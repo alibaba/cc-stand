@@ -1,0 +1,33 @@
+{
+  "passed": true,
+  "url": "<loopback-vite>/qa-images",
+  "viewports": [
+    "1280x900",
+    "390x844"
+  ],
+  "boundary": "Production React components; synthetic Inbox API and PNG responses; real image GET separately verified by Go HTTP tests",
+  "browser": "Bundled Playwright 1.57 (Browser plugin unavailable)",
+  "checks": [
+    "Agent reply Markdown image",
+    "actual PNG 720x280",
+    "bold Markdown",
+    "viewer and double-click zoom",
+    "Escape close",
+    "original Markdown editing",
+    "desktop/mobile no overflow",
+    "missing image placeholder and retry",
+    "zero mutation requests",
+    "console health"
+  ],
+  "imageRequests": [
+    "<synthetic-image>",
+    "<synthetic-image>",
+    "<synthetic-image>",
+    "<synthetic-image>",
+    "<synthetic-image>"
+  ],
+  "requests": [],
+  "errors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

@@ -1,0 +1,180 @@
+# ============================================================================
+# Binary outputs
+# ============================================================================
+/cc-stand
+/stand
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.old
+
+# ============================================================================
+# Go workspace & tooling
+# ============================================================================
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+coverage.html
+coverage.txt
+*.out
+
+# Go workspace files (go.work)
+go.work
+go.work.sum
+
+# Go module environment (local proxy settings)
+go.env
+
+# Dependency directories
+vendor/
+
+# ============================================================================
+# Project-specific
+# ============================================================================
+# Runtime configuration (contains secrets)
+config.toml
+config.*.toml
+.env
+*.local.toml
+
+# Instance lock files (created at startup, released on shutdown)
+*.toml.lock
+
+# Agent workspace runtime state (legacy name retained for read-only compatibility)
+.cc-connect/
+.cc-stand/
+
+# npm / pnpm (for npm package distribution and web admin)
+.npmrc
+package-lock.json
+node_modules/
+.vite/
+
+# ============================================================================
+# Build & distribution
+# ============================================================================
+dist/
+build/
+bin/
+release/
+# Keep web/dist directory (for embedded admin UI) but ignore build artifacts
+web/dist/*
+!web/dist/.keep
+cmd/cc-stand/webdist/*
+!cmd/cc-stand/webdist/.keep
+!cmd/cc-stand/webdist/placeholder.txt
+# TypeScript incremental build cache — generated locally, should not be committed
+web/tsconfig.tsbuildinfo
+
+# ============================================================================
+# Testing & temporary files
+# ============================================================================
+test/
+!web/src/test/
+web/src/test/*
+!web/src/test/setup.ts
+scripts/
+!scripts/
+scripts/*
+!scripts/check-version.sh
+!scripts/check-cc-stand-boundary.sh
+!scripts/test-cc-stand-isolated.sh
+!scripts/test-shims/
+!scripts/fetch-bundled-dws.sh
+!scripts/build-release-pages.sh
+!scripts/fetch-telemetry-stats.mjs
+!scripts/fetch-telemetry-stats.test.mjs
+!scripts/generate-contributors.js
+!scripts/publish-npm.sh
+!scripts/query-telemetry-stats.js
+!scripts/refresh-telemetry-stats.sh
+!scripts/refresh-telemetry-stats.test.sh
+!scripts/sync-version.sh
+tmp/
+temp/
+*.tmp
+*.swp
+*.swo
+*~
+*.pid
+*.log
+
+# ============================================================================
+# IDE & Editor
+# ============================================================================
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Emacs
+*~
+\#*\#
+.\#*
+
+# Vim
+*.swp
+*.swo
+*.swn
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# ============================================================================
+# Documentation (drafts)
+# ============================================================================
+RELEASE.md
+DRAFTS.md
+NOTES.md
+
+# ============================================================================
+# System
+# ============================================================================
+# Thumbs.db on Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ============================================================================
+# AI agent planning artifacts
+# ============================================================================
+.planning/
+.omc/
+
+# ============================================================================
+# Security
+# ============================================================================
+# Never commit secrets or credentials
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+credentials/
+
+.codex
+.qoder
+
+# ============================================================================
+# Bundled DWS release assets (downloaded by scripts/fetch-bundled-dws.sh,
+# SHA256-verified against internal/bundledws/pinned.json; never committed)
+# ============================================================================
+internal/bundledws/assets/
+
+# Runtime data file (scaffolded into the data dir by bridge/memory.go);
+# leaked here when a local run pointed the data dir at the package tree
+bridge/self.md
+cc-stand-v*-*-*

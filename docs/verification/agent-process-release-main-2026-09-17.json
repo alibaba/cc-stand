@@ -1,0 +1,52 @@
+[
+  {
+    "model": "gpt-6-astra",
+    "provider": "codex",
+    "system_prompt": "Synthetic lifecycle test. Follow only the test_task directive for exact text output. Never call tools, read files, send messages, or access external services.",
+    "turns": [
+      {
+        "error": "",
+        "expected": "READY",
+        "input": "Remember this random token in our conversation: a90c10f93964c11342792388. Do not use tools. Reply exactly READY.",
+        "released": true,
+        "response": "READY",
+        "same_id": true,
+        "tool_calls": 0
+      },
+      {
+        "error": "",
+        "expected": "a90c10f93964c11342792388",
+        "input": "What random token did I ask you to remember? Reply only with the token. Do not use tools.",
+        "released": true,
+        "response": "a90c10f93964c11342792388",
+        "same_id": true,
+        "tool_calls": 0
+      }
+    ]
+  },
+  {
+    "model": "Qwen3.8-Flash",
+    "provider": "qoder",
+    "system_prompt": "Synthetic lifecycle test. Follow only the test_task directive for exact text output. Never call tools, read files, send messages, or access external services.",
+    "turns": [
+      {
+        "error": "",
+        "expected": "READY",
+        "input": "Remember this random token in our conversation: 8f98b6279b5d2b6ab4167093. Do not use tools. Reply exactly READY.",
+        "released": true,
+        "response": "READY",
+        "same_id": true,
+        "tool_calls": 0
+      },
+      {
+        "error": "",
+        "expected": "8f98b6279b5d2b6ab4167093",
+        "input": "What random token did I ask you to remember? Reply only with the token. Do not use tools.",
+        "released": true,
+        "response": "8f98b6279b5d2b6ab4167093",
+        "same_id": true,
+        "tool_calls": 0
+      }
+    ]
+  }
+]
