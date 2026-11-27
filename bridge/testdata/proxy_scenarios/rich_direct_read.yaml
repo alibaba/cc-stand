@@ -1,0 +1,23 @@
+version: cc-stand/rich-direct-read-v1
+name: standalone_minutes_search_then_read
+agent:
+  adapter: codex
+  backend: exec
+  model: gpt-5.6-sol
+  reasoning_effort: low
+message:
+  id: m-rich
+  sender: 用户甲
+  sender_open_id: open-user-a
+  content: '@agent 请搜索标题为“合成项目周会”的听记，读取后告诉我确认的上线日期。'
+search:
+  kind: minutes
+  query: 合成项目周会
+  title: 合成项目周会
+  minutes_id: minutes-synthetic
+content:
+  summary: 上线日期是 2026 年 8 月 1 日。
+  transcription: 会上确认按计划上线。
+expect:
+  reply: 听记里确认的上线日期是 2026 年 8 月 1 日。
+  reply_contains: ["2026", "8", "1"]

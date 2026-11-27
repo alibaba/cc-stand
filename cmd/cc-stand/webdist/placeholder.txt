@@ -1,0 +1,1 @@
+placeholder for go:embed when web/dist has not been built

@@ -1,0 +1,132 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
+import { api } from "@/api/client"
+import { queryKeys } from "@/api/queries"
+import { startEventStream, stopEventStream } from "@/api/events"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import type { InboxItem, Subscription } from "@/types/api"
+import { Timeline } from "./timeline"
+
+vi.mock("@/components/composer/composer", () => ({ UnifiedComposer: () => <div>输入框</div> }))
+
+class FakeEventSource extends EventTarget {
+  static latest: FakeEventSource
+  constructor() { super(); FakeEventSource.latest = this }
+  close() {}
+  emit(name: string, data: unknown = {}) {
+    this.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) }))
+  }
+}
+
+afterEach(() => {
+  stopEventStream()
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it("drops local history pages and in-flight pages after subscription cleanup", async () => {
+  let intersect!: IntersectionObserverCallback
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: IntersectionObserverCallback) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  Element.prototype.scrollTo = vi.fn()
+  const subscription = { id: "synthetic", source: { type: "group", target: "synthetic-group" } } as Subscription
+  const message = { id: "old", open_message_id: "old", sender: "合成联系人", content: "本地分页的合成正文", create_time: "2026-09-09T10:00:00Z" }
+  let resolvePage!: (value: unknown) => void
+  let page = 0
+  vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path.includes("before=")) {
+      if (page++ === 0) return { messages: [message], has_more: true, next_before: "synthetic-cursor" }
+      return new Promise((resolve) => { resolvePage = resolve })
+    }
+    if (path.includes("/messages")) return { messages: [], has_more: true }
+    if (path.startsWith("/api/inbox")) return []
+    throw new Error(`Unexpected GET ${path}`)
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} />
+  </TooltipProvider></QueryClientProvider>)
+  const loadPage = () => intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+  try {
+    await waitFor(() => expect(client.getQueryData(queryKeys.subscriptionMessages(subscription.id))).toBeDefined())
+    act(loadPage)
+    expect(await screen.findByText(message.content)).toBeVisible()
+    act(loadPage)
+    await waitFor(() => expect(resolvePage).toBeDefined())
+    await act(async () => {
+      client.setQueryData(queryKeys.subscriptionCleanupVersion(subscription.id), 1)
+      await client.resetQueries({ queryKey: queryKeys.subscriptionMessages(subscription.id) })
+    })
+    await waitFor(() => expect(screen.queryByText(message.content)).not.toBeInTheDocument())
+    await act(async () => resolvePage({ messages: [{ ...message, id: "late", content: "清理前的在途正文" }], has_more: false }))
+    expect(screen.queryByText("清理前的在途正文")).not.toBeInTheDocument()
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
+})
+
+it("renders ongoing and final Agent output from SSE without reloading, including same-timestamp deltas", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource)
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} })
+  Element.prototype.scrollTo = vi.fn()
+  const subscription = { id: "synthetic", source: { type: "group", target: "synthetic-group" } } as Subscription
+  const at = "2026-09-09T10:00:00Z"
+  let current = {
+    id: "synthetic-round", subscription_id: subscription.id, status: "processing",
+    created_at: at, updated_at: at, message: { id: "synthetic-message", content: "执行只读检查" },
+    events: [{ at, role: "proxy", type: "text", content: "开始检查", done: false }],
+  } as InboxItem
+  const reads: (() => void)[] = []
+  vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path.startsWith("/api/subscriptions/synthetic/messages")) return { messages: [], has_more: false }
+    if (path === "/api/inbox/blocked") return []
+    if (path === "/api/inbox?subscription_id=synthetic") {
+      const snapshot = structuredClone(current)
+      return new Promise((resolve) => { reads.push(() => resolve([snapshot])) })
+    }
+    throw new Error(`Unexpected GET ${path}`)
+  })
+  const post = vi.spyOn(api, "post")
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  client.setQueryData(["inbox", subscription.id], [current])
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} />
+  </TooltipProvider></QueryClientProvider>)
+  try {
+    const bubble = await screen.findByRole("article", { name: "Agent 处理气泡" })
+    const scroller = screen.getByRole("list", { name: "对话时间线" }).closest(".overflow-y-auto")!
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 800 + bubble.textContent!.length * 10 })
+    startEventStream(client)
+    current = { ...current, events: [{ ...current.events![0], content: "第一步完成，继续核对结果" }] }
+    act(() => FakeEventSource.latest.emit("agent_event", { type: "text" }))
+    current = { ...current, events: [{ ...current.events![0], content: "第二步完成，正在准备最终结果" }] }
+    act(() => {
+      for (let i = 0; i < 20; i++) FakeEventSource.latest.emit("agent_event", { type: "text" })
+    })
+    expect(reads).toHaveLength(1)
+    await act(async () => reads[0]())
+    await waitFor(() => expect(bubble).toHaveTextContent("第一步完成，继续核对结果"))
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+    // Continuous text now schedules the trailing snapshot at the 1s boundary.
+    await waitFor(() => expect(reads).toHaveLength(2), { timeout: 2_000 })
+    await act(async () => reads[1]())
+    await waitFor(() => expect(bubble).toHaveTextContent("第二步完成，正在准备最终结果"))
+
+    current = { ...current, status: "ignored", events: [{ ...current.events![0], type: "result", content: "检查已完成，无需回复", done: true }] }
+    act(() => FakeEventSource.latest.emit("inbox_updated", current))
+    await waitFor(() => expect(reads).toHaveLength(3))
+    await act(async () => reads[2]())
+    await waitFor(() => expect(bubble).toHaveTextContent("检查已完成，无需回复"))
+    expect(screen.getByRole("status", { name: "Agent 状态：无需回复" })).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
+})

@@ -1,0 +1,12 @@
+{
+  "credential_store_reused": true,
+  "credential_store_unchanged": true,
+  "dws_writes": 0,
+  "interactive_process_cleanup_confirmed": true,
+  "model_tool_calls": 0,
+  "native_session_to_tui": true,
+  "original_session_history_displayed": true,
+  "schema": 1,
+  "tui_prompts_submitted": 0,
+  "verified_at": "2026-10-10T10:19:15Z"
+}

@@ -1,0 +1,35 @@
+package bridge
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"cc-stand/dingconfig"
+)
+
+func mustNewServer(t testing.TB, path string, cfg *dingconfig.Config, engine *Engine) *Server {
+	t.Helper()
+	s, err := NewServer(path, cfg, engine)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return s
+}
+
+// currentConfigETag 读取 GET /api/config 的强 ETag，供整份 PUT 测试
+// 满足 If-Match 前置条件。
+func currentConfigETag(t testing.TB, server *Server) string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/config status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("GET /api/config missing ETag header")
+	}
+	return etag
+}

@@ -1,0 +1,159 @@
+{
+  "date": "2026-10-29",
+  "cli_version": "0.155.0-alpha.16.4",
+  "transport": "Codex App Server stdio",
+  "model": "gpt-6-astra",
+  "scenario": "3 real model turns via isolated cc-stand A2A, 2 instances; synthetic prompts; no DWS sends",
+  "records": [
+    {
+      "turn_ref": "d4db1fd19da7e033",
+      "instance": "real-development",
+      "model": "gpt-6-astra",
+      "provider_total": {
+        "totalTokens": 14998,
+        "inputTokens": 14988,
+        "cachedInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningOutputTokens": 0
+      },
+      "provider_last": {
+        "totalTokens": 14998,
+        "inputTokens": 14988,
+        "cachedInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningOutputTokens": 0
+      },
+      "verified_turn_tokens": {
+        "input_tokens": 14988,
+        "output_tokens": 10,
+        "cache_read_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "ledger_tokens": {
+        "input_tokens": 14988,
+        "output_tokens": 10,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "status": "completed"
+    },
+    {
+      "turn_ref": "5e9cae52b7850285",
+      "instance": "real-development",
+      "model": "gpt-6-astra",
+      "provider_total": {
+        "totalTokens": 31481,
+        "inputTokens": 31461,
+        "cachedInputTokens": 14848,
+        "outputTokens": 20,
+        "reasoningOutputTokens": 0
+      },
+      "provider_last": {
+        "totalTokens": 16483,
+        "inputTokens": 16473,
+        "cachedInputTokens": 14848,
+        "outputTokens": 10,
+        "reasoningOutputTokens": 0
+      },
+      "verified_turn_tokens": {
+        "input_tokens": 16473,
+        "output_tokens": 10,
+        "cache_read_tokens": 14848,
+        "reasoning_tokens": 0
+      },
+      "ledger_tokens": {
+        "input_tokens": 16473,
+        "output_tokens": 10,
+        "cache_read_tokens": 14848,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "status": "completed"
+    },
+    {
+      "turn_ref": "2927349102b149a9",
+      "instance": "real-personal",
+      "model": "gpt-6-astra",
+      "provider_total": {
+        "totalTokens": 14569,
+        "inputTokens": 14559,
+        "cachedInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningOutputTokens": 0
+      },
+      "provider_last": {
+        "totalTokens": 14569,
+        "inputTokens": 14559,
+        "cachedInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 10,
+        "reasoningOutputTokens": 0
+      },
+      "verified_turn_tokens": {
+        "input_tokens": 14559,
+        "output_tokens": 10,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "ledger_tokens": {
+        "input_tokens": 14559,
+        "output_tokens": 10,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "status": "completed"
+    }
+  ],
+  "totals": {
+    "turns": 3,
+    "sessions": 2,
+    "partial": 0,
+    "running": 0,
+    "input": {
+      "value": 46020,
+      "reported": 3,
+      "missing": 0
+    },
+    "output": {
+      "value": 30,
+      "reported": 3,
+      "missing": 0
+    },
+    "cache_read": {
+      "value": 14848,
+      "reported": 3,
+      "missing": 0
+    },
+    "cache_write": {
+      "value": 0,
+      "reported": 3,
+      "missing": 0
+    },
+    "reasoning": {
+      "value": 0,
+      "reported": 3,
+      "missing": 0
+    },
+    "total": {
+      "value": 46050,
+      "reported": 3,
+      "missing": 0
+    },
+    "non_cached_input": {
+      "value": 31172,
+      "reported": 3,
+      "missing": 0
+    },
+    "cache_read_percent": 32.264232942199044
+  },
+  "restart_verified": true,
+  "api_ranges_instances_views_verified": true,
+  "limitations": [
+    "The observer omitted cacheWriteInputTokens in the first two notifications. Those two cache-write values are ledger/API observations, not independently captured provider evidence. The third turn includes and verifies the field.",
+    "Real failure/cancellation, Proxy/Execution/memory paths and DWS traffic were not exercised in this real probe; deterministic tests cover those metering paths."
+  ]
+}

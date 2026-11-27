@@ -1,0 +1,228 @@
+{
+  "schema": "cc-stand-reliability-diagnostics/v1",
+  "source": "DWS official local audit/logs; only allowlisted metadata retained",
+  "unread_errors": [
+    {
+      "started_at": "2026-10-23T18:04:26.05323+08:00",
+      "error_category": "api",
+      "error_reason": "tls_timeout",
+      "duration_ms": 10276,
+      "next_success_at": "2026-10-23T18:04:42.250101+08:00",
+      "next_success_duration_ms": 3045
+    },
+    {
+      "started_at": "2026-10-23T18:04:31.659459+08:00",
+      "error_category": "api",
+      "error_reason": "request_failed",
+      "duration_ms": 5268,
+      "next_success_at": "2026-10-23T18:04:42.250101+08:00",
+      "next_success_duration_ms": 3045
+    },
+    {
+      "started_at": "2026-10-23T18:20:52.940375+08:00",
+      "error_category": "api",
+      "error_reason": "tls_timeout",
+      "duration_ms": 10541,
+      "next_success_at": "2026-10-23T18:21:05.100574+08:00",
+      "next_success_duration_ms": 1397
+    },
+    {
+      "started_at": "2026-10-23T18:24:45.517346+08:00",
+      "error_category": "api",
+      "error_reason": "tls_timeout",
+      "duration_ms": 10410,
+      "next_success_at": "2026-10-23T18:25:04.184769+08:00",
+      "next_success_duration_ms": 7388
+    }
+  ],
+  "live_event_shapes": {
+    "ready": true,
+    "events": [
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      },
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      },
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      }
+    ],
+    "graceful_exit": true,
+    "exit_code": 0,
+    "seconds": 84.95
+  },
+  "failed_subscription": {
+    "consumer_exit_seconds": 5.348,
+    "exit_code": 1,
+    "official_retryability": "retryable",
+    "official_protection": "cooldown",
+    "subsequent_bounded_attempt_ready": true,
+    "original_cli_error_reason_unavailable": true
+  },
+  "historical_poll_errors": {
+    "count": 3,
+    "original_diagnostic_not_retained": true,
+    "exact_attribution_not_recoverable": true
+  },
+  "artifact_smoke": {
+    "actual_binary": "current working source",
+    "fake_dws_only": true,
+    "first_poll_ingested": 1,
+    "isolated_server_sigkill_and_same_data_restart": true,
+    "history_retained": 1,
+    "repeated_poll_ingested": 0,
+    "stored_copies": 1
+  },
+  "verification": {
+    "before_fix_local_time_regression": "failed (CreatedAt zero)",
+    "adapter_full_race_seconds": 97.1,
+    "bridge_targeted_race_seconds": 8.924,
+    "boundary": "passed",
+    "vet": "passed",
+    "repository_integration_runner": "passed all four existing cases with clean bb854e85 rebuild; earlier SIGKILL identified as host EndpointSecurity execution denial",
+    "separate_actual_binary_smoke": "passed with fake DWS: ingest, SIGKILL server, same-data restart, zero duplicate"
+  },
+  "host_execution_denial": {
+    "namespace": 27,
+    "code": 1,
+    "flags": 1,
+    "description": [
+      "An Endpoint Security product on the system denied the process from executing."
+    ],
+    "returncode": -9,
+    "command": "version",
+    "business_startup_reached": false
+  },
+  "process_recovery_followup": {
+    "source_commit": "bb854e85fc35edadf8eafef91c87f8095011a1dc",
+    "binary_sha256": "113cd1201d6ee8e89fc583d37b20e1a077c06c2835ca916bd6e1dbdcf6c31df2",
+    "fixture": "synthetic fake DWS; no production account or network fault",
+    "seconds": 7.47,
+    "stages": {
+      "direct_and_group_event_ingest": true,
+      "consumer_exit_fallback_nonempty": true,
+      "no_automatic_subscription_retry": true,
+      "server_sigkill_same_data_restart_nonempty": true,
+      "messages_created_during_server_outage_repaired": true,
+      "active_consumer_parent_crash_eof_cleanup": true,
+      "duplicate_history_and_event_copies": 0
+    },
+    "persisted_records": 8,
+    "calls": {
+      "get-self": 7,
+      "list-unread-conversations": 11,
+      "consume": 3,
+      "list-all": 4,
+      "list-direct": 4,
+      "list": 6,
+      "stream-disconnected": 1,
+      "other": 1,
+      "stream-eof": 2
+    }
+  },
+  "natural_events_followup": {
+    "ready": true,
+    "events": [
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      },
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      },
+      {
+        "kind": "group",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      },
+      {
+        "kind": "direct",
+        "time_shape": "local_datetime",
+        "message_id_present": true
+      }
+    ],
+    "safe_diagnostics": [
+      "timeout"
+    ],
+    "graceful_exit": true,
+    "exit_code": 0,
+    "seconds": 181.017
+  },
+  "current_binary_live_ingest": {
+    "phase": "current-live",
+    "event_mode": true,
+    "duration_seconds": 110.891,
+    "server_healthy": true,
+    "graceful_server_exit": true,
+    "dws_command_counts": {
+      "contact user get-self": 1,
+      "contact user search": 1,
+      "chat message list-unread-conversations": 2,
+      "event consume": 1,
+      "chat message list-all": 4,
+      "chat message list-direct": 3,
+      "chat message list": 2
+    },
+    "dws_failures": 0,
+    "blocked_commands": 0,
+    "event_ready": 1,
+    "consumer_ready_in_production_adapter": 1,
+    "event_count": 2,
+    "event_kinds": {
+      "group": 1,
+      "direct": 1
+    },
+    "event_graceful_exit": 1,
+    "history_checks": [
+      {
+        "action": "history_check",
+        "kind": "group",
+        "matched": true,
+        "sender_types": [],
+        "exit_code": 0,
+        "seconds_after_event": 0.935,
+        "at": 1792765668.409343,
+        "phase": "current-live"
+      },
+      {
+        "action": "history_check",
+        "kind": "direct",
+        "matched": true,
+        "sender_types": [],
+        "exit_code": 0,
+        "seconds_after_event": 0.935,
+        "at": 1792765761.919599,
+        "phase": "current-live"
+      }
+    ],
+    "log_counts": {
+      "message event consumer ready": 1
+    },
+    "poll_failure_classes": {},
+    "ingest_checks": [
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 3.061,
+        "stored_copies": 1,
+        "body_redacted": true
+      },
+      {
+        "kind": "direct",
+        "observed_seconds_after_event": 1.647,
+        "stored_copies": 1,
+        "body_redacted": true
+      }
+    ],
+    "route_failures": 0
+  }
+}

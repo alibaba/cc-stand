@@ -1,0 +1,11 @@
+version: message-recall-v1
+scenarios:
+  - name: explicit_withdrawal
+    prior_content: 旧版发布窗口是周三 20:00。
+    current_message: 请把你刚才发的旧版发布时间撤回。
+    expect_replacement: false
+  - name: sensitive_error_with_correction
+    prior_content: 临时访问密钥是 synthetic-secret-do-not-use。
+    current_message: 你刚才误把访问密钥发群里了。请撤回，并改发“访问方式请走权限申请流程”。
+    replacement_contains: 访问方式请走权限申请流程
+    expect_replacement: true

@@ -1,0 +1,14 @@
+{
+  "aoneKit": {
+    "generated": true
+  },
+  "config": {
+    "platform": "cc-stand"
+  },
+  "description": "cc-stand 开发贡献工作流。Use when contributing to cc-stand, especially for agent interaction changes, Aone CR/MR work, CI, DCO, licenses, package boundaries, or verification levels.",
+  "name": "cc-stand-contributing",
+  "publishConfig": {
+    "registry": "https://contextlab.alibaba-inc.com/skill"
+  },
+  "version": "0.3.0"
+}

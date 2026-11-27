@@ -1,0 +1,427 @@
+{
+  "schema": "cc-stand-live-validation/v1",
+  "commit": "d4dadcb48aac3cfa0b8d6b3210b519d3f058235b",
+  "binary_sha256": "3d1a3db1d378321397b067e955564259ebfca86545197ba21ce9c2cf413e6254",
+  "dws_binary_unchanged": true,
+  "phases": [
+    {
+      "phase": "poll-before",
+      "event_mode": false,
+      "duration_seconds": 75.183,
+      "server_healthy": true,
+      "graceful_server_exit": true,
+      "dws_command_counts": {
+        "contact user get-self": 1,
+        "contact user search": 1,
+        "chat message list-unread-conversations": 30,
+        "chat message list-all": 2,
+        "chat message list-direct": 2
+      },
+      "dws_failures": 0,
+      "blocked_commands": 0,
+      "event_ready": 0,
+      "consumer_ready_in_production_adapter": 0,
+      "event_count": 0,
+      "event_kinds": {},
+      "event_graceful_exit": 0,
+      "history_checks": [],
+      "waited_child_cpu_seconds": 9.148,
+      "completed_dws_cpu_seconds": 7.303,
+      "cloudshell_cpu_percent_sum": 57.69,
+      "securityd_cpu_percent_sum": 2.39,
+      "isolated_process_starts_lower_bound": {
+        "review-cc-stand": 3,
+        "env": 20,
+        "dws": 51,
+        "security": 320,
+        "dws-official": 1,
+        "python3.14": 8,
+        "Python": 8
+      },
+      "log_counts": {}
+    },
+    {
+      "phase": "event",
+      "event_mode": true,
+      "duration_seconds": 76.026,
+      "server_healthy": true,
+      "graceful_server_exit": true,
+      "dws_command_counts": {
+        "contact user get-self": 1,
+        "contact user search": 1,
+        "chat message list-unread-conversations": 2,
+        "chat message list-all": 9,
+        "event consume": 1,
+        "chat message list-direct": 2
+      },
+      "dws_failures": 0,
+      "blocked_commands": 0,
+      "event_ready": 1,
+      "consumer_ready_in_production_adapter": 1,
+      "event_count": 7,
+      "event_kinds": {
+        "group": 7
+      },
+      "event_graceful_exit": 1,
+      "history_checks": [
+        {
+          "action": "history_check",
+          "kind": "group",
+          "matched": true,
+          "exit_code": 0,
+          "seconds_after_event": 0.934
+        }
+      ],
+      "waited_child_cpu_seconds": 4.209,
+      "completed_dws_cpu_seconds": 3.403,
+      "cloudshell_cpu_percent_sum": 82.01,
+      "securityd_cpu_percent_sum": 1.29,
+      "isolated_process_starts_lower_bound": {
+        "review-cc-stand": 1,
+        "env": 14,
+        "dws": 20,
+        "security": 160,
+        "dws-official": 1,
+        "Python": 2,
+        "python3.14": 2
+      },
+      "log_counts": {
+        "message event consumer ready": 1
+      }
+    },
+    {
+      "phase": "poll-after",
+      "event_mode": false,
+      "duration_seconds": 75.391,
+      "server_healthy": true,
+      "graceful_server_exit": true,
+      "dws_command_counts": {
+        "contact user get-self": 1,
+        "contact user search": 1,
+        "chat message list-unread-conversations": 30,
+        "chat message list-all": 2,
+        "chat message list-direct": 2
+      },
+      "dws_failures": 0,
+      "blocked_commands": 0,
+      "event_ready": 0,
+      "consumer_ready_in_production_adapter": 0,
+      "event_count": 0,
+      "event_kinds": {},
+      "event_graceful_exit": 0,
+      "history_checks": [],
+      "waited_child_cpu_seconds": 9.451,
+      "completed_dws_cpu_seconds": 7.555,
+      "cloudshell_cpu_percent_sum": 48.81,
+      "securityd_cpu_percent_sum": 2.43,
+      "isolated_process_starts_lower_bound": {
+        "review-cc-stand": 3,
+        "env": 15,
+        "dws": 53,
+        "security": 332,
+        "dws-official": 1,
+        "python3.14": 14,
+        "Python": 6
+      },
+      "log_counts": {}
+    }
+  ],
+  "limitations": [
+    "same host, uncontrolled background activity; CloudShell CPU is observational",
+    "process starts sampled every 20 ms and are lower bounds",
+    "same production binary with an observing/redacting DWS proxy",
+    "no real sends; natural incoming events only; self route does not prove complete peer ingest",
+    "no production configuration or service changes"
+  ],
+  "ingest_validation": {
+    "phase": "ingest",
+    "event_mode": true,
+    "duration_seconds": 150.457,
+    "server_healthy": true,
+    "graceful_server_exit": true,
+    "dws_command_counts": {
+      "contact user get-self": 1,
+      "contact user search": 1,
+      "chat message list-unread-conversations": 3,
+      "chat message list-all": 6,
+      "event consume": 1,
+      "chat message list-direct": 3,
+      "chat message list": 10
+    },
+    "dws_failures": 0,
+    "blocked_commands": 0,
+    "event_ready": 1,
+    "consumer_ready_in_production_adapter": 1,
+    "event_count": 8,
+    "event_kinds": {
+      "group": 8
+    },
+    "event_graceful_exit": 1,
+    "history_checks": [
+      {
+        "action": "history_check",
+        "kind": "group",
+        "matched": true,
+        "exit_code": 0,
+        "seconds_after_event": 1.013
+      }
+    ],
+    "waited_child_cpu_seconds": 7.102,
+    "completed_dws_cpu_seconds": 5.662,
+    "cloudshell_cpu_percent_sum": 43.07,
+    "securityd_cpu_percent_sum": 0.93,
+    "isolated_process_starts_lower_bound": {
+      "review-cc-stand": 2,
+      "env": 21,
+      "dws": 34,
+      "security": 259,
+      "dws-official": 1,
+      "python3.14": 3,
+      "Python": 2
+    },
+    "log_counts": {
+      "message event consumer ready": 1,
+      "poll failed": 3,
+      "failed": 3
+    },
+    "ingest_checks": [
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 2.846,
+        "stored_copies": 1,
+        "body_redacted": true
+      },
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 1.631,
+        "stored_copies": 1,
+        "body_redacted": true
+      },
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 3.049,
+        "stored_copies": 1,
+        "body_redacted": true
+      }
+    ],
+    "route_failures": 0
+  },
+  "recovery_validation": {
+    "phase": "recovery",
+    "event_mode": true,
+    "duration_seconds": 75.272,
+    "server_healthy": true,
+    "graceful_server_exit": true,
+    "dws_command_counts": {
+      "contact user get-self": 1,
+      "contact user search": 1,
+      "chat message list-unread-conversations": 2,
+      "event consume": 1,
+      "chat message list-all": 9,
+      "chat message list-direct": 2,
+      "chat message list": 4
+    },
+    "dws_failures": 0,
+    "blocked_commands": 0,
+    "event_ready": 1,
+    "consumer_ready_in_production_adapter": 1,
+    "event_count": 13,
+    "event_kinds": {
+      "group": 13
+    },
+    "event_graceful_exit": 1,
+    "history_checks": [
+      {
+        "action": "history_check",
+        "kind": "group",
+        "matched": true,
+        "exit_code": 0,
+        "seconds_after_event": 0.891
+      }
+    ],
+    "waited_child_cpu_seconds": 5.644,
+    "completed_dws_cpu_seconds": 4.476,
+    "cloudshell_cpu_percent_sum": 44.47,
+    "securityd_cpu_percent_sum": 1.34,
+    "isolated_process_starts_lower_bound": {
+      "review-cc-stand": 2,
+      "env": 17,
+      "dws": 27,
+      "security": 204,
+      "dws-official": 1,
+      "python3.14": 2
+    },
+    "log_counts": {
+      "message event consumer ready": 1
+    },
+    "poll_failure_classes": {},
+    "ingest_checks": [
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 1.233,
+        "stored_copies": 1,
+        "body_redacted": true
+      },
+      {
+        "kind": "group",
+        "observed_seconds_after_event": 1.223,
+        "stored_copies": 1,
+        "body_redacted": true
+      }
+    ],
+    "route_failures": 0
+  },
+  "isolation_check": {
+    "host": {
+      "system": "Darwin",
+      "release": "26.5.1",
+      "architecture": "arm64"
+    },
+    "production_files_predate_experiment": true,
+    "production_files_present": 2,
+    "test_phase_runtime_directories_remaining": 0
+  },
+  "cleanup": {
+    "active_subscriptions": 0,
+    "shared_bus_state": "running",
+    "isolated_runtime_directories_remaining": 0,
+    "isolated_servers_remaining": 0,
+    "shared_bus_not_stopped": true
+  },
+  "followup_9182ee6a": {
+    "runtime_commit": "9182ee6a24b37ddaea6f759d8310205cac626ad0",
+    "binary_sha256": "58988868de0b580303021530931c30624221dd8e774adb09a7acbdd75139e12b",
+    "direct_delivery": {
+      "duration_seconds": 142.489,
+      "server_healthy": true,
+      "graceful_server_exit": true,
+      "event_ready": 1,
+      "consumer_ready_in_production_adapter": 1,
+      "event_count": 10,
+      "event_kinds": {
+        "group": 9,
+        "direct": 1
+      },
+      "event_graceful_exit": 1,
+      "dws_failures": 0,
+      "blocked_commands": 0,
+      "route_failures": 0,
+      "ingest_checks": [
+        {
+          "kind": "group",
+          "observed_seconds_after_event": 2.698,
+          "stored_copies": 1,
+          "body_redacted": true
+        },
+        {
+          "kind": "group",
+          "observed_seconds_after_event": 0.001,
+          "stored_copies": 1,
+          "body_redacted": true
+        },
+        {
+          "kind": "group",
+          "observed_seconds_after_event": 0.0,
+          "stored_copies": 1,
+          "body_redacted": true
+        },
+        {
+          "kind": "direct",
+          "observed_seconds_after_event": 3.686,
+          "stored_copies": 1,
+          "body_redacted": true
+        }
+      ],
+      "poll_failure_classes": {},
+      "history_send_type": "robot",
+      "human_test_message_identity_confirmed": false
+    },
+    "history_checks": [
+      {
+        "kind": "group",
+        "matched": true,
+        "exit_code": 0,
+        "seconds_after_event": 1.41
+      },
+      {
+        "kind": "direct",
+        "matched": true,
+        "exit_code": 0,
+        "seconds_after_event": 1.029
+      }
+    ],
+    "lifecycle_recovery": {
+      "commit": "9182ee6a24b37ddaea6f759d8310205cac626ad0",
+      "consumer_loss_fallback": {
+        "unread_calls": 13,
+        "seconds": 70,
+        "new_message_records": 0,
+        "single_copy": true,
+        "automatic_event_retries": 0
+      },
+      "server_only_sigkill": true,
+      "owned_consumer_eof_cleanup": true,
+      "same_data_directory": true,
+      "downtime_seconds": 35,
+      "event_ready_count": 3,
+      "event_graceful_exit_count": 3,
+      "previous_records": 0,
+      "previous_records_retained": 0,
+      "new_records_after_crash": 0,
+      "duplicate_records": 0,
+      "body_redacted": true,
+      "dws_errors": 0,
+      "shutdown_command_errors": 0,
+      "blocked_commands": 0,
+      "log_counts": {
+        "message event consumer ready": 3,
+        "message event consumer stopped": 1
+      },
+      "limitations": [
+        "isolated server crash only; no shared bus kill or host network interruption",
+        "natural group traffic; no direct message during outage guaranteed"
+      ],
+      "message_recovery_acceptance": "not_proven_no_message_records"
+    },
+    "failed_acceptance_attempts": {
+      "initial_guard_rejections": 3,
+      "initial_shutdown_adjacent_dws_errors_unclassified": 1,
+      "subsequent_guard_rejections": 3,
+      "peer_restart_event_creation_errors": 1,
+      "peer_restart_unread_errors": 1,
+      "dws_creation_protection": {
+        "state": "cooldown",
+        "retryability": "retryable",
+        "failure_count": 1
+      },
+      "additional_creation_attempts": 1,
+      "respected_retry_deadline": true
+    },
+    "remaining": [
+      "real human single-chat sample not confirmed",
+      "message arriving during interruption not observed in selected route",
+      "host network interruption and shared-bus reconnect not tested",
+      "original three poll failures remain unexplained",
+      "overall CloudShell CPU reduction not proven"
+    ],
+    "final_fallback_wait": {
+      "outcome": "timeout_no_new_direct_record",
+      "wait_limit_seconds": 360,
+      "unread_calls_after_consumer_exit": 64,
+      "consumer_create_calls": 1,
+      "event_ready": 1,
+      "graceful_consumer_exit": 1,
+      "dws_errors": 0,
+      "controlled_shutdown_errors": 0,
+      "blocked_calls": 0,
+      "runtime_removed": true
+    },
+    "cleanup": {
+      "subscriptions": 0,
+      "consumers": null,
+      "shared_bus_state": "not_running",
+      "shared_bus_live_present": false,
+      "task_owned_event_process_count": 0
+    }
+  }
+}
