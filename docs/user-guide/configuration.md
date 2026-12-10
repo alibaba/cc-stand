@@ -205,7 +205,7 @@ platforms:
 已有订阅、手动创建、复制订阅和群快捷命令 `create` 都不套用。所有订阅都生效的规则用
 `global_reply_rules`。
 
-可用 Agent 类型以当前 `cmd/cc-stand` 构建为准：`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder`、`qwenwork`。
+可用 Agent 类型以当前 `cmd/cc-stand` 构建为准：`antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder`、`qwenwork`。
 切换默认 Agent 可使用 WebUI 或 `cc-stand agent`，不要假定仓库中任意上游 Agent 都已编译。
 
 当前接入方式如下；`External Execution` 指 Runtime 能否发现并继续同一绝对 cwd 下由其他客户端
@@ -213,6 +213,7 @@ platforms:
 
 | Agent | 当前 transport / 跨轮方式 | External Execution |
 | --- | --- | --- |
+| Antigravity | 官方 `agy acp`，多轮会话，重启后按原 ID 恢复 | 否 |
 | Claude Code | 持久 `stream-json` stdio；已知 ID 用 `--resume` | 是；只展示 transcript 中工作目录明确匹配的会话 |
 | Codex | App Server stdio；Desktop owner 通过 IPC 续接 | 是 |
 | Cursor | `cursor-agent acp`；持久 session 与 load 恢复 | 否 |
@@ -226,7 +227,7 @@ platforms:
 | 千问办公 | CN 内置 `qoderclicn` stream-json；每轮子进程，原 ID resume | 否 |
 
 Runtime 和 `execution list` 默认显示所有已知的 Execution 会话，以及支持外部发现的已配置
-Agent 工作目录中的会话；Cursor、DeepSeek、Loop.at、Pi 和千问办公暂不开放外部发现。是否能继续或分叉由会话状态和
+Agent 工作目录中的会话；Antigravity、Cursor、DeepSeek、Loop.at、Pi 和千问办公暂不开放外部发现。是否能继续或分叉由会话状态和
 provider 能力决定。新建 Execution 可指定 `agents` 配置名，无须指定模型。
 Claude Code 用原生 `--fork-session`、Codex 用 App Server `thread/fork`；Hermes、OpenCode、
 Qoder 仅在 provider 宣告 ACP `session/fork` 时支持分叉。Loop.at、OpenClaw 当前没有可用
@@ -235,7 +236,7 @@ Qoder 仅在 provider 宣告 ACP `session/fork` 时支持分叉。Loop.at、Open
 完整能力边界、ACP-first 接入规范和原生 transport 例外见
 [Agent 接入现状与 ACP-first 规范](../agent-adapter-integration.md)。
 
-Cursor、DeepSeek、Hermes、OpenCode、OpenClaw 和 Qoder 共用 ACP 会话实现，均可配置为 Proxy 与 Execution；DeepSeek 的真实模型 L2 尚未完成。
+Antigravity、Cursor、DeepSeek、Hermes、OpenCode、OpenClaw 和 Qoder 共用 ACP 会话实现，均可配置为 Proxy 与 Execution；DeepSeek 的真实模型 L2 尚未完成。
 同一连接中的下一轮会使用原会话；连接关闭后，cc-stand 用已保存的 provider session ID 恢复。
 旧 Hermes one-shot 和旧 OpenCode prompt contract 下的 managed 会话会在下次执行时新建 provider
 上下文，订阅消息历史、memory 和业务 Execution 记录仍保留。恢复出错会明确失败，不自动重放任务。
@@ -258,6 +259,36 @@ Cursor 的 `session/set_model` 只有在 initialize 声明
 `clientCapabilities._meta.parameterizedModelPicker` 后才可用，adapter 固定携带该声明；自动权限
 仅批准 ACP 的 `allow_once`。CLI 未提供 session 删除命令，provider session 的删除需在 Cursor
 原生界面操作。
+
+### Antigravity
+
+安装 [Antigravity CLI](https://antigravity.google/docs/cli/acp/)，在运行 cc-stand 的账号下执行
+`agy acp --help` 确认版本支持 ACP，再用 `agy acp --login` 登录。已有 CLI 登录可以复用。
+在控制台的 Agent 设置中新增实例，类型选 `antigravity`，设置工作目录后保存。将实例选为
+订阅的 Proxy 或 Execution。也可以直接配置 YAML，例如将默认执行实例改为 Antigravity：
+
+```yaml
+agents:
+  execution:
+    type: antigravity
+    work_dir: /path/to/workspace
+    # options:
+    #   agy_bin: /path/to/agy
+```
+
+后台服务找不到 `agy` 时，可在 `options.agy_bin` 填可执行文件的绝对路径，然后运行
+`cc-stand doctor`。cc-stand 固定启动 `agy acp`，不要把子命令写进路径。登录和凭据由 CLI 管理。
+`model` 留空沿用 CLI 选择。自定义时填写当前 ACP 会话 `configOptions` 中 `model` 的选项值。
+模型不可用或切换未获确认时，本轮会在发送任务前报错。
+
+Execution 在同一连接上处理多轮任务。Proxy 每轮结束后关闭进程，下一轮按原会话 ID 恢复，
+以便加载本轮订阅身份。暂不支持接管其他客户端的会话、分叉或在终端续接。
+
+本地工具可能按 [CLI 权限设置](https://antigravity.google/docs/cli/permissions/) 直接运行。
+普通后台 Proxy 和 Execution 会自动回应 CLI 发出的工具请求，没有人工确认步骤。
+默认优先单次允许。如果 CLI 只提供永久允许，默认模式可能选中 `allow_always`。
+`permission_mode: bypassPermissions` 只选择单次允许 `allow_once`，缺少该选项就取消请求。
+请使用可信的工作目录，并限制启动环境中的敏感变量。钉钉发送仍由订阅的 `send_policy` 控制。
 
 ### DeepSeek Harness
 
@@ -337,7 +368,7 @@ Gateway；Proxy 命令因此支持可选订阅文件：
 cc-stand --context-file /path/to/data/subscriptions/sub-id/tool-context.json ignore "无需处理"
 ```
 
-支持身份环境注入的本地 Agent（Claude Code、Codex、Cursor、DeepSeek、Hermes、OpenCode、Qoder、千问办公）默认示例不带
+支持身份环境注入的本地 Agent（Antigravity、Claude Code、Codex、Cursor、DeepSeek、Hermes、OpenCode、Qoder、千问办公）默认示例不带
 `--context-file`；OpenClaw 的既有 Gateway 才默认附加。命令预览与实际 Prompt 按解析后的 Agent
 类型选择，订阅覆写和自定义配置名称也遵循这一规则。
 

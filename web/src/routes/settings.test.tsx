@@ -146,8 +146,14 @@ function renderAgentsCard(config: Config, registeredAgents: string[] = []) {
   )
 }
 
-describe("DeepSeek model selection", () => {
+describe("ACP model selection", () => {
   afterEach(cleanup)
+
+  it("explains the Antigravity CLI default and ACP model option", () => {
+    render(<AgentModelSelect id="agy-model" agentType="antigravity" value="synthetic-model" onChange={vi.fn()} />)
+    expect(screen.getByText(/留空沿用 agy 的模型/)).toBeVisible()
+    expect(screen.getByPlaceholderText("输入完整 ACP 模型 ID")).toHaveValue("synthetic-model")
+  })
 
   it("explains the opaque ID and preserves its exact contents", async () => {
     const user = userEvent.setup()
@@ -225,7 +231,7 @@ describe("DeepSeek model selection", () => {
 describe("AgentsConfigCard model save", () => {
   afterEach(cleanup)
 
-  it.each(["deepseek", "codex"])("saves an existing %s model with agent-specific normalization when another field changes", async (type) => {
+  it.each(["antigravity", "deepseek", "codex"])("saves an existing %s model with agent-specific normalization when another field changes", async (type) => {
     const user = userEvent.setup()
     const mutate = vi.fn()
     const model = String.raw`  ["synthetic-provider",  "synthetic-\\model\"name"]  `
@@ -739,11 +745,14 @@ describe("SessionsCard", () => {
     expect(screen.getByText("native-1").closest("details")).not.toHaveAttribute("open")
   })
 
-  it("labels DeepSeek while keeping unsupported terminal recovery disabled", () => {
+  it.each([
+    ["deepseek", /DeepSeek Harness/],
+    ["antigravity", /Antigravity/],
+  ] as const)("labels %s while keeping unsupported terminal recovery disabled", (type, label) => {
     useOpenSessionTerminal.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    useSessionShortcuts.mockReturnValue({ data: [{ ...row(2), agent_type: "deepseek", blocked_reason: "暂不支持 TUI 恢复" }] })
+    useSessionShortcuts.mockReturnValue({ data: [{ ...row(2), agent_type: type, blocked_reason: "暂不支持 TUI 恢复" }] })
     render(<SessionsCard />)
-    expect(screen.getByText(/DeepSeek Harness/)).toBeVisible()
+    expect(screen.getByText(label)).toBeVisible()
     expect(screen.getByRole("button", { name: "继续对话：任务 2" })).toBeDisabled()
   })
 

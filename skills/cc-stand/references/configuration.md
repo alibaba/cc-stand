@@ -35,7 +35,7 @@ WebUI 整份配置保存使用 ETag / If-Match。HTTP 409 表示另一页面已�
 
 ## Agent 类型与角色
 
-当前 `cmd/cc-stand` 编译入口注册：`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`qoder`、`pi`、`qwenwork`。以当前二进制的 `cc-stand status --json` 为最终准则。
+当前 `cmd/cc-stand` 编译入口注册：`antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`qoder`、`pi`、`qwenwork`。以当前二进制的 `cc-stand status --json` 为最终准则。
 
 ```yaml
 agents:

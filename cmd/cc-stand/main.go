@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	_ "cc-stand/agent/antigravity"
 	_ "cc-stand/agent/claudecode"
 	_ "cc-stand/agent/codex"
 	_ "cc-stand/agent/cursor"

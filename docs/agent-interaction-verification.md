@@ -1,5 +1,32 @@
 # 智能体核心交互变更验证规范
 
+## Antigravity ACP（L2）
+
+使用官方 `agy` 1.5.27 和 ACP v1，显式选择 CLI 公布的 `gemini-4-neon`。
+`TestACPModelReplay` 的四个场景均通过。每个场景使用临时工作目录和合成数据，
+DWS 由拒绝写入的替身接管。真实 DWS 写入为零。没有改动审批或消息投递，L3 不适用。
+
+| 场景 | 自动断言 |
+| --- | --- |
+| 会话连续性 | 不用工具准确返回随机标记，关闭后按同一 ID 恢复仍能返回。另一工作目录的 `pwd` 正确，关闭首个进程不影响第二个会话。 |
+| Proxy | 通过本轮环境绑定调用生产 CLI，取得上下文并成功执行 `ignore`，消息状态为 `ignored`。 |
+| 权限和取消 | 拒绝写入后文件不存在。另一轮实际启动 `sleep`，取消后该进程退出，终态可匹配 `context.Canceled`，原会话继续回答。 |
+| Execution | 根据 `pwd` 返回的真实目录提交一次 milestone，执行会话回到 `idle`。 |
+
+复测时先运行 `go test ./agent/antigravity ./agent/acpsession`。L1 覆盖启动参数、权限、
+模型校验、跨轮环境隔离和取消。L2 需要已登录的 CLI。将 `CC_STAND_ACP_REPLAY_OPTIONS`
+指向私有 JSON 文件，按需提供 `agy_bin` 和 `model`，再运行以下命令。
+
+```sh
+CC_STAND_MODEL_REPLAY=1 CC_STAND_ACP_REPLAY_PROVIDER=antigravity \
+  go test -count=1 -timeout=14m ./bridge -run '^TestACPModelReplay$'
+```
+
+若 CLI 已预授权工具，拒绝场景会因收不到权限请求而失败。此次用测试专用启动脚本为
+`agy acp` 追加 `--cli_dir_name` 选择独立配置，设置 `toolPermission` 为 `request-review`，
+并在 `permissions.ask` 中指定 `command(*)` 和 `write_file(*)`。不要修改日常权限配置。
+macOS 上回放程序曾被系统终止。复测使用同一源码单独构建并签名的 `CC_STAND_REPLAY_BIN`。
+
 ## 2026-11-25：订阅清理 CR 修订（L1）
 
 本轮先复现集成 fixture 缺少 `source.target` 导致 CLI 配置校验失败，补齐目标并在落盘前显式

@@ -20,8 +20,8 @@ cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人�
 - 配置：`dingconfig` 的 YAML schema。
 - Web 控制台：`web/`，只调用 bridge HTTP API，不复制后端状态机。
 - 可选桌面壳：`desktop/`，管理本地 server sidecar，不直接编辑业务配置。
-- 当前编译入口直接支持 `claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork` 十一类 Agent；
-  十一者当前都可配置为 subscription proxy 或 execution，但 transport、续接和可选能力不同。
+- 当前编译入口直接支持 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork` 十二类 Agent；
+  这些 Agent 都可配置为 subscription proxy 或 execution，但 transport、续接和可选能力不同。
 
 仓库不再携带通用多平台 bot 入口或未选 Agent 实现，不能把 cc-stand 描述为全平台、
 全 Agent bridge。增加 Agent 或平台需要先更新产品决策、入口和依赖门禁；新增 Agent transport

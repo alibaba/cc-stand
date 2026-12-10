@@ -150,6 +150,7 @@ clean:
 CC_STAND_BUILD_PACKAGES := \
 	./a2a \
 	./agent/acpsession \
+	./agent/antigravity \
 	./agent/claudecode \
 	./agent/codex \
 	./agent/cursor \

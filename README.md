@@ -14,7 +14,7 @@ cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人�
 
 它围绕你的上下文、表达习惯和授权，理解消息、推进任务并准备回复。你可以在工作台观察处理过程、补充信息、修改草稿、审批发送或接管任务。
 
-当前内置的消息平台是钉钉 DWS，监听你关心的群聊和单聊；Agent 已接入 `claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`。其他消息平台通过统一的平台契约扩展，飞书等仍需实现并验证对应适配器。
+当前内置的消息平台是钉钉 DWS，监听你关心的群聊和单聊；Agent 已接入 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`。其他消息平台通过统一的平台契约扩展，飞书等仍需实现并验证对应适配器。
 
 你仍然像平时一样工作：别人给你发消息，你在控制台里看到 cc-stand 正在理解、执行、生成草稿。对外看到的是你的回复，不是一段生硬的机器人输出。
 
@@ -398,7 +398,8 @@ subscriptions:
 独立 guardian 处理 cc-stand 被强制终止后的同组清理。范围与限制见
 [Agent 进程所有权设计](docs/agent-process-ownership-design.md)。
 
-`cmd/cc-stand` 当前注册的 agent 类型包括 `claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`。
+`cmd/cc-stand` 当前注册的 agent 类型包括 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`。
+Antigravity 通过官方 `agy acp` 接入，登录、工具权限和会话恢复见[配置指南](docs/user-guide/configuration.md#antigravity)。
 DeepSeek Harness 使用官方 `dsh --profile acp`；原生凭据、完整 ACP 模型 ID 和 preview 验证限制见[配置指南](docs/user-guide/configuration.md#deepseek-harness)。
 `subscription_proxy` 需要在收到消息的当轮直接调用内部动作，不应使用会触发 Plan Mode 的权限模式。
 默认 `claudecode` agent 使用 `bypassPermissions` 放行本地工具权限；钉钉消息是否发送仍由订阅的

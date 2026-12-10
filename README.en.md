@@ -14,7 +14,9 @@ cc-stand is a personal digital stand-in workbench for work message flows, suppor
 
 It uses your context, communication style, and authorization to understand messages, carry out tasks, and prepare replies. The workbench lets you observe progress, add context, edit drafts, approve sending, or take over.
 
-The current messaging adapter is DingTalk DWS, which reads the groups and direct conversations you choose. The registered agents are `claudecode`, `codex`, `cursor`, `deepseek`, `hermes`, `loopat`, `openclaw`, `opencode`, `pi`, `qoder`, and `qwenwork`. Other messaging platforms use the shared platform contract; adapters such as Feishu still need implementation and verification.
+The current messaging adapter is DingTalk DWS, which reads the groups and direct conversations you choose. The registered agents are `antigravity`, `claudecode`, `codex`, `cursor`, `deepseek`, `hermes`, `loopat`, `openclaw`, `opencode`, `pi`, `qoder`, and `qwenwork`. Other messaging platforms use the shared platform contract; adapters such as Feishu still need implementation and verification.
+
+Antigravity uses the official `agy acp` command. See the [configuration guide](docs/user-guide/configuration.md#antigravity) for sign-in, permissions and session recovery.
 
 DeepSeek Harness uses the official `dsh --profile acp` transport. Native credential setup, opaque ACP model IDs, and developer-preview verification limits are documented in the [configuration guide](docs/user-guide/configuration.md#deepseek-harness); real-model L2 verification is not yet complete.
 

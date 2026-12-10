@@ -60,14 +60,14 @@ desktop/                   Tauri shell with cc-stand sidecar
 deploy/install-launchd.sh  macOS user LaunchAgent deployment
 ```
 
-当前编译后的 `cmd/cc-stand` 入口只导入它直接使用的 agent：`claudecode`、`codex`、`cursor`、
+当前编译后的 `cmd/cc-stand` 入口只导入它直接使用的 agent：`antigravity`、`claudecode`、`codex`、`cursor`、
 `deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`。不要把 cc-stand 描述成全 agent / 全平台桥，除非这个产品决策已经明确，
 并且已在 `cmd/cc-stand` 实现。
 
 新增 agent 或为现有 agent 新增主传输前，必须先按 `docs/agent-adapter-integration.md`
 评估稳定 ACP endpoint。ACP 能满足 cc-stand 的 cwd、prompt、session、事件、取消、权限和生命周期
 契约时，生产主路径优先使用 ACP；选择原生协议时必须在设计和 CR 中记录能力缺口、验证证据与
-重新评估条件。不要为统一形式提前恢复通用 ACP gateway；Hermes、OpenCode、OpenClaw 和 Qoder 复用 `agent/acpsession` 最小共享 transport。
+重新评估条件。不要为统一形式提前恢复通用 ACP gateway；Antigravity、Cursor、DeepSeek、Hermes、OpenCode、OpenClaw 和 Qoder 复用 `agent/acpsession` 最小共享 transport。
 
 ## 设计文档纪律
 
@@ -150,8 +150,8 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
-- `docs/shared-acp-design.md`：四个 ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
-- `docs/agent-adapter-integration.md`：当前十一个 Agent 的 transport/session 能力清单、
+- `docs/shared-acp-design.md`：ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
+- `docs/agent-adapter-integration.md`：当前十二个 Agent 的 transport/session 能力清单、
   新 Agent 的 ACP-first 选择规则、原生协议例外与验收清单。
 - `docs/desktop-app.md` 与 `docs/launchd.md`：桌面 sidecar 和 macOS 后台部署行为。
 

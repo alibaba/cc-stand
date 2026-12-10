@@ -1941,7 +1941,7 @@ func TestExecutionPromptForSystemPromptAgentUsesPlainTaskAndHistoryCommand(t *te
 		ExecutionRules: "执行前先验证环境",
 	}
 	task := "继续核验命名规则。\n不要重复已经完成的查询。"
-	for _, agentType := range []string{"claudecode", "codex", "deepseek", "qoder", "hermes", "opencode", "openclaw"} {
+	for _, agentType := range []string{"antigravity", "claudecode", "codex", "deepseek", "qoder", "hermes", "opencode", "openclaw"} {
 		prompt := executionPromptForAgent(sub, &InboxItem{}, task, "/tmp/repo", "/tmp/state", agentType, nil)
 		if !strings.HasSuffix(prompt, task) {
 			t.Fatalf("%s prompt does not end with the literal task:\n%s", agentType, prompt)

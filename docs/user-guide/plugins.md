@@ -1,7 +1,7 @@
 # Agent 与消息平台接入
 
 cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人数字替身工作台。
-当前发布内置十一个 Agent 和钉钉 DWS；飞书等尚未内置。
+当前发布内置十二个 Agent 和钉钉 DWS；飞书等尚未内置。
 插件目前是编译进 cc-stand 的 Go 包，注册后重新构建程序，不支持运行时下载或安装任意插件。
 
 仓库使用本地 Go 模块名 `cc-stand`，新增插件通过 `cc-stand/agent/runtime`、`cc-stand/platform`

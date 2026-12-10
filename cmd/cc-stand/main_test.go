@@ -256,6 +256,16 @@ func TestCCStandRegistersDeepSeekForBothRoles(t *testing.T) {
 	}
 }
 
+func TestAntigravityAvailableAsDefaultAgent(t *testing.T) {
+	d, ok := agentruntime.DefaultRegistry.Lookup("antigravity")
+	if !ok || d.DisplayName != "Antigravity" || !d.Prompt.SystemPrompt || d.Prompt.Contract == "" {
+		t.Fatalf("unexpected Antigravity registration: %+v", d)
+	}
+	if err := validateDefaultAgentType("antigravity"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestValidateDefaultAgentTypeRejectsUnknownAgent(t *testing.T) {
 	err := validateDefaultAgentType("not-an-agent")
 	if err == nil {

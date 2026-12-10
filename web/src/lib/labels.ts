@@ -10,6 +10,7 @@ import type {
 } from "@/types/api"
 
 const AGENT_TYPE_LABELS: Record<string, string> = {
+  antigravity: "Antigravity",
   codex: "Codex",
   claudecode: "Claude Code",
   cursor: "Cursor",

@@ -409,7 +409,7 @@ func (s *Session) runPrompt(turn *promptTurn, blocks []acp.ContentBlock) {
 	event := agentruntime.Event{Type: agentruntime.EventResult, Content: content, SessionID: s.CurrentSessionID(), Done: true,
 		Metadata: map[string]any{"stop_reason": string(response.StopReason)}}
 	if err == nil && response.StopReason == acp.StopReasonCancelled {
-		err = errors.New("acp: turn cancelled")
+		err = context.Canceled
 	}
 	if err == nil && s.unrestoredRefusal(response.StopReason, content, produced) {
 		// Do not pass this through safeRequestError: that type drops the

@@ -178,6 +178,7 @@ func TestProxyContextBindingUsesResolvedAgentType(t *testing.T) {
 	}{
 		{name: "claudecode", agentType: "claudecode"},
 		{name: "codex", agentType: "codex"},
+		{name: "antigravity", agentType: "antigravity"},
 		{name: "deepseek", agentType: "deepseek"},
 		{name: "hermes", agentType: "hermes"},
 		{name: "opencode", agentType: "opencode"},

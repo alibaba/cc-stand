@@ -29,8 +29,9 @@ Pi 的安装、RPC 会话、权限边界和终端恢复见 [Pi](pi.md)。
 
 - cc-stand 的产品入口是 `cmd/cc-stand`。
 - 当前内置消息平台是 DWS，扩展平台通过根 `platform` 契约接入。
-- 当前入口直接编译的 Agent 是 `claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`；
-  十一者当前都可配置为 subscription proxy 或 execution，但 transport、续接和可选能力不同。
+- 当前入口直接编译的 Agent 是 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`pi`、`qoder` 和 `qwenwork`；
+  这些 Agent 都可配置为 subscription proxy 或 execution，但 transport、续接和可选能力不同。
+  Antigravity 的登录和权限见[配置](configuration.md#antigravity)。
   DeepSeek Harness 的安装、凭据和 preview 限制见[配置](configuration.md#deepseek-harness)。
 - 新增平台与 Agent 必须显式注册，并同步更新入口、依赖门禁与验证。
 - 运行时配置以 `dingconfig/` YAML schema 和 `cc-stand init-config` 的输出为准。

@@ -62,12 +62,13 @@ L1 至少使用 fake ACP server 固定 handshake、分页、事件映射、取�
 
 ## 当前产品接入清单
 
-当前 `cmd/cc-stand` 直接注册十一个 Agent。配置层没有禁止其中任何一个承担
+当前 `cmd/cc-stand` 直接注册十二个 Agent。配置层没有禁止其中任何一个承担
 `subscription_proxy`；execution 也对全部已注册 adapter 开放。具体 transport 和 session
 语义并不相同：
 
 | Agent | 当前生产 transport | cc-stand 驱动的 session 语义 | External Execution catalog | ACP 结论 |
 | --- | --- | --- | --- | --- |
+| Antigravity (`antigravity`) | 官方 `agy acp`，共享 ACP v1 stdio | Execution 复用连接，Proxy 逐轮关闭并恢复。按能力优先 resume、其次 load。模型通过 `session/set_config_option` 选择 | 否，仅按工作目录列举 | [传输契约与验证](shared-acp-design.md#antigravity) |
 | Claude Code (`claudecode`) | Claude CLI 双向 `stream-json` stdio，配合 stdio permission tool | 一个 CLI 子进程承载多轮；已知 ID 用 `--resume`，原生 `--fork-session` 产生独立会话 | 是；只读 JSONL 且 transcript cwd 精确匹配 | 当前不是 ACP。未来新增主传输时先评估稳定 ACP endpoint，并保留现有 prompt/permission/interrupt 语义。 |
 | Codex (`codex`) | Codex App Server JSON-RPC stdio；Desktop-owned thread 使用本机 IPC 续接 | App Server 保持连接并复用 thread ID；Desktop IPC 把输入交给原 owner，避免第二 writer | 是；App Server `thread/list` + transcript fallback，并用 Desktop IPC/OS writer lock 补强状态与 owner transport | 当前不是 ACP，属于已有原生接入；现有 provider-specific thread/status/owner 能力继续保留，重大改造时重新评估 ACP。 |
 | Cursor (`cursor`) | `cursor-agent acp`，共享 ACP v1 stdio | 持久 child；跨轮复用 native session，关闭后 load；yolo 只批准 allow_once。`session/set_model` 只有在 initialize 声明 `clientCapabilities._meta.parameterizedModelPicker` 后才可用，adapter 经 acpsession `ClientMeta` 固定携带 | 否；实现 ACP ListSessions，未新增 external opt-in | ACP 主路径。CLI v2026.09.28 探针验证 initialize/prompt/list/load/set_model 与 permission 流；`acp` 子命令无参数，模型选择只能走 `session/set_model`，且只接受 `session/new` configOptions 公布的基础 ID（`--list-models` 的参数化别名会被拒绝，模型目录经 acpsession `ListModelOptions` 从 ACP 读取）；无 session delete 命令，未实现 SessionDeleter；未接入 `cursor/list_available_models` 扩展方法。 |
@@ -83,13 +84,13 @@ L1 至少使用 fake ACP server 固定 handshake、分页、事件映射、取�
 这里必须区分 `agentruntime.Agent.ListSessions` 和 `agentruntime.ExternalSessionDiscoverer`：前者是历史 Agent
 接口，可能只为旧 UI、删除或恢复 managed session 服务；后者才表示这些结果可以安全进入
 Execution catalog。当前 Claude Code、Codex、Hermes、OpenCode、OpenClaw 与 Qoder 实现后者；
-Cursor 与 DeepSeek 尚未加入外部发现；千问办公未开放列表；Loop.at 的远程 loop 缺少 exact-cwd 身份，暂不开放外部发现。
+Antigravity、Cursor 与 DeepSeek 尚未加入外部发现；千问办公未开放列表；Loop.at 的远程 loop 缺少 exact-cwd 身份，暂不开放外部发现。
 Proxy provider session 仍通过当前和历史 provenance 排除，不能仅靠标题猜测。
 
 ## 共享实现边界
 
 `agent/acpsession` 从 Qoder 抽取连接生命周期、初始化、内容块与事件映射、分页、cancel 和错误
-归一化，供 Cursor、DeepSeek、Hermes、OpenCode、OpenClaw、Qoder 使用；不增加通用 gateway。
+归一化，供 Antigravity、Cursor、DeepSeek、Hermes、OpenCode、OpenClaw、Qoder 使用；不增加通用 gateway。
 provider 启动参数、cwd 修正、标题补全、模型/权限模式和能力缺口留在各自 adapter。
 依赖继续使用 `github.com/coder/acp-go-sdk` v0.13.5。协议边界、迁移、环境传递与逐项验证结果见
 [共用 ACP 会话与订阅上下文](shared-acp-design.md)。

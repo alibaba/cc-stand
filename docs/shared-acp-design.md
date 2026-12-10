@@ -52,6 +52,27 @@ ACP session/list 不提供消息总数，OpenCode 列表不再另查本地 SQLit
 子进程 Env 的 nil 表示继承，显式空切片表示空环境；client 保留独立快照，terminal 使用同一基础环境。
 OpenCode 原生删除命令使用与 ACP 相同的配置快照和环境，避免删除时误落入默认 profile。
 
+## Antigravity
+
+使用 [官方 `agy acp`](https://antigravity.google/docs/cli/acp/) 的 ACP v1 stdio 接口，复用
+`acp-go-sdk` 和 `agent/acpsession`。CLI 负责登录、原生会话和工具执行。适配器在切换目录前
+解析 `options.agy_bin`，不拼接 shell 参数。进程和 session 使用相同的绝对工作目录。连接首轮
+前置 bridge 原始提示词。Execution 复用连接，Proxy 每轮按新环境启动，再用保存的 ID 恢复。
+按原生能力优先 resume、其次 load。失败沿用共享恢复策略，不切换到文本模式重发任务。
+
+显式模型通过 `configOptions` 的 `model` 目录校验，调用 `session/set_config_option` 并核对返回值。
+留空不改模型。图片按 provider 能力发送，文件通过共享层暂存并附路径。会话列表按 canonical cwd
+过滤。未验证外部会话的身份、占用与并发控制，因此不启用外部接管，也不声明 fork 或终端续接。
+
+权限设置只影响 CLI 提交给 ACP 的请求。原生策略可直接允许工作区内操作。后台 bridge 会自动回应
+工具请求，显式 bypass 模式只批准单次操作。客户端不传全局跳过权限的启动参数。
+共享层将 `stopReason=cancelled` 映射为可识别的取消错误，保留本轮终态和后续轮次的隔离。
+
+[L2 验证记录](agent-interaction-verification.md#antigravity-acpl2)。用模拟 ACP 检查启动参数、环境快照、提示词、模型选择、拒绝和中断。
+真实回放使用合成任务、隔离目录及拦截写入的 DWS 替身。检查跨轮随机标记、重启恢复、两个工作目录、
+Proxy 忽略、Execution 进度和取消后续轮。未改变消息审批或投递路径。回滚前先将使用该类型的实例
+切回其他已安装 Agent，避免旧版本读到未知类型。
+
 ## DeepSeek Harness 与模型配置
 
 DeepSeek 使用官方 `dsh --profile acp`，复用共享 ACP v1 transport，不新增 SDK 或认证层。

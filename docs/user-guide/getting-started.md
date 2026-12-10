@@ -8,9 +8,10 @@ cc-stand 监听你选择的钉钉群聊和单聊，把相关消息转换成 Agen
 - macOS、Linux 或 Windows。
 - 一个可登录的钉钉账号。
 - DWS CLI；npx 启动器可以按需引导安装（发布产物内置钉住版本的官方 DWS 二进制，无外网时离线落盘），登录与 token 管理由官方 `dws auth` 命令负责。
-- 至少一个可用的 Agent：Claude Code、Codex、Cursor、DeepSeek Harness、Hermes、Loop.at、OpenClaw、OpenCode、Pi、Qoder 或千问办公；需要本地 CLI
-  的类型必须安装并完成对应原生认证。十一者当前都可配置为 subscription proxy 或 execution；千问办公的
+- 至少一个可用的 Agent：Antigravity、Claude Code、Codex、Cursor、DeepSeek Harness、Hermes、Loop.at、OpenClaw、OpenCode、Pi、Qoder 或千问办公；需要本地 CLI
+  的类型必须安装并完成对应原生认证。这些 Agent 都可配置为 subscription proxy 或 execution；千问办公的
   集团登录见[千问办公](./qwenwork.md)，Pi 的安装与私有会话目录见 [Pi](./pi.md)，
+  Antigravity 需先用 `agy acp --login` 登录，详见[配置](./configuration.md#antigravity)。
   DeepSeek 的安装、凭据和 preview 限制见[配置](./configuration.md#deepseek-harness)，具体
   transport 和续接能力见[配置指南](./configuration.md)。
 

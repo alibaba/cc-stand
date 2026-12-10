@@ -37,6 +37,7 @@ check_runtime_dependencies() {
 	cat >"$expected" <<'EOF'
 a2a
 agent/acpsession
+agent/antigravity
 agent/claudecode
 agent/codex
 agent/cursor
@@ -118,6 +119,7 @@ check_repository_packages() {
 	cat >"$expected" <<'EOF'
 a2a
 agent/acpsession
+agent/antigravity
 agent/claudecode
 agent/codex
 agent/cursor
@@ -201,6 +203,7 @@ check_selected_surface_directories() {
 
 	cat >"$expected" <<'EOF'
 agent/acpsession
+agent/antigravity
 agent/claudecode
 agent/codex
 agent/cursor
@@ -314,7 +317,7 @@ check_legacy_prompt_references() {
 
 	if git -c core.quotePath=false grep --untracked -n -I -E "$pattern" -- \
 		cmd/cc-stand bridge dingconfig platform/dingtalkdws a2a internal \
-		agent/acpsession agent/claudecode agent/codex agent/cursor agent/deepseek agent/hermes agent/loopat agent/openclaw agent/opencode agent/pi agent/qoder agent/qwenwork \
+		agent/acpsession agent/antigravity agent/claudecode agent/codex agent/cursor agent/deepseek agent/hermes agent/loopat agent/openclaw agent/opencode agent/pi agent/qoder agent/qwenwork \
 		web desktop deploy \
 		>"$hits" 2>"$err"; then
 		fail "cc-stand product code still references the deferred core AgentSystemPrompt"
@@ -638,7 +641,7 @@ check_product_branding() {
 		go.mod Makefile README.md README.en.md README.zh-CN.md AGENTS.md CLAUDE.md CONTRIBUTING.md .gitignore \
 		THIRD_PARTY_NOTICES.md UPSTREAM.md CHANGELOG.md \
 		cmd/cc-stand bridge dingconfig platform/dingtalkdws \
-		agent/acpsession agent/claudecode agent/codex agent/cursor agent/deepseek agent/hermes agent/loopat agent/openclaw agent/opencode agent/pi agent/qoder agent/qwenwork \
+		agent/acpsession agent/antigravity agent/claudecode agent/codex agent/cursor agent/deepseek agent/hermes agent/loopat agent/openclaw agent/opencode agent/pi agent/qoder agent/qwenwork \
 		a2a internal agent/runtime \
 		web desktop npm deploy scripts .github docs \
 		specs \

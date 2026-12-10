@@ -16,7 +16,7 @@
 - macOS、Linux 或 Windows；
 - 可登录的钉钉账号；
 - DWS CLI，或包含内置 DWS 的 cc-stand 发布产物；
-- 至少一个可用 Agent。当前入口注册 `claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`qoder`、`pi`、`qwenwork`。
+- 至少一个可用 Agent。当前入口注册 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`loopat`、`openclaw`、`opencode`、`qoder`、`pi`、`qwenwork`。
 
 cc-stand 不安装这些 Agent CLI。使用某类 Agent 前，确保运行 server 的同一用户与 PATH 能找到并登录对应 CLI；Loop.at 没有本地 CLI 依赖。
 

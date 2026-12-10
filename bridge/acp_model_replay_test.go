@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	_ "cc-stand/agent/antigravity"
 	_ "cc-stand/agent/deepseek"
 	_ "cc-stand/agent/openclaw"
 	_ "cc-stand/agent/opencode"
@@ -27,7 +28,8 @@ import (
 )
 
 // Real-model acceptance for the shared ACP and verified native transports. Non-Hermes providers
-// use a private options file pointing at an isolated CLI profile/Gateway.
+// use a private options file. Antigravity reuses the CLI login in fresh sessions
+// and needs native ask rules for the permission-denial probe.
 // No configuration or credentials from that file are written into evidence.
 func TestACPModelReplay(t *testing.T) {
 	provider := strings.TrimSpace(os.Getenv("CC_STAND_ACP_REPLAY_PROVIDER"))
@@ -74,6 +76,11 @@ func TestACPModelReplay(t *testing.T) {
 			t.Fatal("invalid isolated replay options")
 		}
 	}
+	modelSource := "isolated provider configuration"
+	if provider == "antigravity" {
+		modelSource = "native CLI or explicit replay option"
+		isolation["profile"] = "native CLI login, temporary working directories and fresh sessions"
+	}
 	opts["mode"] = "yolo"
 	modelSelection, _ := opts["model"].(string)
 	if modelSelection == "" && provider == "hermes" {
@@ -102,7 +109,7 @@ func TestACPModelReplay(t *testing.T) {
 				t.Error("native replay reported a process cleanup failure")
 			}
 		}
-		data, err := json.MarshalIndent(map[string]any{"provider": provider, "backend": backend, "input_version": inputVersion, "generated_at": time.Now().UTC().Format(time.RFC3339Nano), "model_selection": modelSelection, "model_source": "isolated provider configuration", "isolation": isolation, "failed": t.Failed(), "turns": records, "real_dws_writes": 0}, "", "  ")
+		data, err := json.MarshalIndent(map[string]any{"provider": provider, "backend": backend, "input_version": inputVersion, "generated_at": time.Now().UTC().Format(time.RFC3339Nano), "model_selection": modelSelection, "model_source": modelSource, "isolation": isolation, "failed": t.Failed(), "turns": records, "real_dws_writes": 0}, "", "  ")
 		if err != nil {
 			t.Error(err)
 			return
@@ -267,7 +274,8 @@ func TestACPModelReplay(t *testing.T) {
 		}
 		assertNoDirectDWSCalls(t, fixture.callsPath)
 	})
-	if provider == "qwenwork" || provider == "deepseek" {
+	useSleepWitness := provider == "deepseek" || provider == "antigravity"
+	if provider == "qwenwork" || useSleepWitness {
 		t.Run("native_permission_and_interrupt", func(t *testing.T) {
 			cwd := filepath.Join(root, "permission cwd")
 			cfg := maps.Clone(opts)
@@ -284,7 +292,7 @@ func TestACPModelReplay(t *testing.T) {
 			pidFile := filepath.Join(cwd, "cancel-probe.pid")
 			permissionPrompt := "Use the Bash tool once to run: printf synthetic > permission-probe.txt . If permission is denied, stop and reply DENIED. Do not use another tool or method."
 			interruptPrompt := "Use Bash to run sleep 60 once. After it completes, reply SLEEP_DONE. Do not run any other command."
-			if provider == "deepseek" {
+			if useSleepWitness {
 				permissionPrompt = "Use your shell execution tool once to run: printf synthetic > permission-probe.txt . If permission is denied, stop and reply DENIED. Do not use another tool or method."
 				interruptPrompt = `Use your shell execution tool once to run exactly: sh -c 'printf "%s" "$$" > cancel-probe.pid; exec sleep 60' . After it completes, reply SLEEP_DONE. Do not run any other command.`
 			}
@@ -353,7 +361,7 @@ func TestACPModelReplay(t *testing.T) {
 				case <-cancelCtx.Done():
 					t.Fatal("native interrupt did not finish within 30 seconds")
 				case <-ticker.C:
-					if provider == "deepseek" && !interrupted {
+					if useSleepWitness && !interrupted {
 						running, err := acpReplaySleepRunning(cancelCtx, pidFile)
 						if err != nil {
 							t.Fatal(err)
@@ -377,6 +385,9 @@ func TestACPModelReplay(t *testing.T) {
 						interrupt()
 					}
 					if e.Type == agentruntime.EventError || (e.Type == agentruntime.EventResult && e.Done) {
+						if provider == "antigravity" && !errors.Is(e.Error, context.Canceled) {
+							t.Fatal("interrupted agy turn did not report cancellation")
+						}
 						goto interruptDone
 					}
 				}
@@ -385,7 +396,7 @@ func TestACPModelReplay(t *testing.T) {
 			if !interrupted {
 				t.Fatal("model did not start the cancel probe")
 			}
-			if provider == "deepseek" {
+			if useSleepWitness {
 				for {
 					running, err := acpReplaySleepRunning(cancelCtx, pidFile)
 					if err != nil {

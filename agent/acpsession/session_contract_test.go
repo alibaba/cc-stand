@@ -2,6 +2,7 @@ package acpsession
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -140,6 +141,9 @@ func TestSessionCancelDrainsTurnAndCapturedCancelCannotReachNextTurn(t *testing.
 	events := acptest.Turn(t, s)
 	if len(events) != 2 || events[0].Content != "cancel tail" || events[1].Type != agentruntime.EventError {
 		t.Fatalf("cancelled turn = %#v", events)
+	}
+	if !errors.Is(events[1].Error, context.Canceled) {
+		t.Fatalf("cancelled prompt must retain the cancellation cause: %v", events[1].Error)
 	}
 	if err := s.Send("next", nil, nil); err != nil {
 		t.Fatal(err)

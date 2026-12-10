@@ -55,7 +55,9 @@ export function AgentModelSelect({
     () => modelChoicesForAgent(agentType),
     [agentType],
   )
-  const isDeepSeek = agentType.trim().toLowerCase() === "deepseek"
+  const type = agentType.trim().toLowerCase()
+  const isDeepSeek = type === "deepseek"
+  const isAntigravity = type === "antigravity"
   const modelValue = isDeepSeek ? value : value.trim()
   const known = modelValue === "" || choices.some((choice) => choice.value === modelValue)
   const [customEditing, setCustomEditing] = React.useState(!known)
@@ -144,18 +146,20 @@ export function AgentModelSelect({
               e.currentTarget.blur()
             }
           }}
-          placeholder={isDeepSeek ? "输入完整 ACP 模型 ID" : "输入供应商模型名"}
+          placeholder={isDeepSeek || isAntigravity ? "输入完整 ACP 模型 ID" : "输入供应商模型名"}
           className="h-8 font-mono text-xs"
         />
       )}
       <p className="text-[11px] text-text-muted">
         {isDeepSeek
           ? "留空使用 dsh 原生模型；自定义须填写目录中的完整 ACP 模型 ID，不是 API 模型名。"
-          : agentType
-            ? choices.length > 0
-              ? "预置候选模型，可手填其他供应商模型名。"
-              : "该 agent 无预置候选，可手填供应商模型名。"
-            : "无法识别 runtime 类型，可使用自定义模型名。"}
+          : isAntigravity
+            ? "留空沿用 agy 的模型。自定义时填写 ACP 模型目录中 model 选项的 ID。"
+            : agentType
+              ? choices.length > 0
+                ? "预置候选模型，可手填其他供应商模型名。"
+                : "该 agent 无预置候选，可手填供应商模型名。"
+              : "无法识别 runtime 类型，可使用自定义模型名。"}
       </p>
     </div>
   )

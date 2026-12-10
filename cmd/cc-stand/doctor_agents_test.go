@@ -97,6 +97,25 @@ func TestCheckConfiguredAgentsCoversSubscriptionOverrides(t *testing.T) {
 	}
 }
 
+func TestCheckAntigravityCLIOverride(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	cfg := &dingconfig.Config{Agents: map[string]dingconfig.AgentConfig{
+		"subscription_proxy": {Type: "antigravity", Options: map[string]any{"agy_bin": bin}},
+		"execution":          {Type: "antigravity"},
+	}}
+	checks := checkConfiguredAgents(cfg)
+	if got := findAgentCheck(t, checks, "subscription_proxy"); !got.OK {
+		t.Fatalf("explicit agy_bin failed: %+v", got)
+	}
+	if got := findAgentCheck(t, checks, "execution"); got.OK || !strings.Contains(got.Detail, "agy_bin") {
+		t.Fatalf("missing CLI did not report agy_bin: %+v", got)
+	}
+}
+
 func TestCheckConfiguredDeepSeekBinary(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "dsh")
