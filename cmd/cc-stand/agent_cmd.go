@@ -53,11 +53,12 @@ func setDefaultAgent(configPath, agentType string) error {
 		return err
 	}
 	var cfg dingconfig.Config
-	if err := apiGet(configPath, "/api/config", &cfg); err != nil {
+	etag, err := apiGetWithETag(configPath, "/api/config", &cfg)
+	if err != nil {
 		return err
 	}
 	cfg.SetDefaultAgentType(agentType)
-	return apiRequest(configPath, http.MethodPut, "/api/config", &cfg, nil)
+	return apiRequestWithHeaders(configPath, http.MethodPut, "/api/config", &cfg, nil, configIfMatchHeaders(etag))
 }
 
 func validateDefaultAgentType(agentType string) error {

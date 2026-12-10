@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,13 +291,19 @@ func TestValidateDefaultAgentTypeAllowsHermesAfterLift(t *testing.T) {
 }
 
 func TestSetDefaultAgentUpdatesBothLiveTemplates(t *testing.T) {
+	const revision = `"agent-config-v1"`
 	cfg := dingconfig.DefaultConfig()
 	var updated dingconfig.Config
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
+			w.Header().Set("ETag", revision)
 			_ = json.NewEncoder(w).Encode(cfg)
 		case http.MethodPut:
+			if r.Header.Get("If-Match") != revision {
+				http.Error(w, "missing config revision", http.StatusPreconditionRequired)
+				return
+			}
 			if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
 				t.Errorf("decode config: %v", err)
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -321,5 +328,29 @@ func TestSetDefaultAgentUpdatesBothLiveTemplates(t *testing.T) {
 		if got := updated.Agents[name].Type; got != "qoder" {
 			t.Fatalf("updated agent %q type = %q, want qoder", name, got)
 		}
+	}
+}
+
+func TestSetDefaultAgentRejectsStaleConfig(t *testing.T) {
+	var puts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", `"before"`)
+			_ = json.NewEncoder(w).Encode(dingconfig.DefaultConfig())
+		case http.MethodPut:
+			puts.Add(1)
+			if r.Header.Get("If-Match") != `"before"` {
+				t.Error("missing or stale precondition")
+			}
+			w.Header().Set("ETag", `"after"`)
+			http.Error(w, "concurrent edit", http.StatusConflict)
+		}
+	}))
+	defer server.Close()
+	configPath := writeExecuteTestConfig(t, server.URL)
+	err := setDefaultAgent(configPath, "antigravity")
+	if !isConfigWriteConflict(err) || puts.Load() != 1 {
+		t.Fatalf("stale update must stop after one attempt: puts=%d, err=%v", puts.Load(), err)
 	}
 }

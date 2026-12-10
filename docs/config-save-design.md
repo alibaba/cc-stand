@@ -66,6 +66,10 @@ worker 等路径依赖 `pollMu → mailbox/turnMu` 锁序；轮询周期与配�
   走 `UpdateConfig` 锁内 clone-mutate（RMW），与整份 CAS 共用同一把锁，
   天然不互相覆盖；过期整份 PUT 无法静默吞掉并发窄更新。
 
+`cc-stand agent set-default` 读取当前配置并更新 Proxy 和 Execution 的默认类型。
+提交整份配置时用同一次 GET 返回的 ETag 作为 `If-Match`，避免服务器以 428 拒绝切换。
+若另一个客户端先完成修改，命令返回冲突并停止。再次执行时会先读取最新配置。
+
 ## 整份提交的 body 契约（fail-closed 拒绝缺键）
 
 `PUT /api/config` 是**整份**提交，不是部分更新。历史实现的 PUT 分支直接
