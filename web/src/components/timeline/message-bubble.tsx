@@ -21,6 +21,7 @@ import type { DingAttachment, DingMessage, InboxItem, QuotedMessage, Subscriptio
 import { sessionKeyOfItem } from "@/lib/sessions"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { CopyButton } from "@/components/ui/copy-button"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { AgentInputBar } from "./agent-input-bar"
 import { ImageLightbox } from "@/components/ui/image-lightbox"
@@ -46,14 +47,16 @@ export function TheirBubble({
       : message.create_time,
   )
   const images = imageAttachments(message.attachments)
-  const content = stripImageMarkers(message.content)
+  const body = stripImageMarkers(message.content)
+  const content = body.trim()
   return (
     <div data-message-id={message.id} className="flex w-fit max-w-full flex-col items-start">
-      <div className="mb-0.5 flex items-baseline gap-2 px-1 text-[11px] text-text-subtle">
+      <div className="mb-0.5 flex items-center gap-2 px-1 text-[11px] text-text-subtle">
         {message.sender ? (
           <span className="font-medium text-text-muted">{message.sender}</span>
         ) : null}
         {time ? <time>{time}</time> : null}
+        <CopyButton text={body} className="-my-1" />
       </div>
       <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-text-primary">
         {message.quoted_message ? <QuotedBlock quote={message.quoted_message} /> : null}
@@ -76,7 +79,7 @@ function attachmentURL(path: string): string {
 const imageMarkerPattern = /\[图片消息\]\(mediaId=[^)]+\)/g
 
 function stripImageMarkers(content: string): string {
-  return content.replace(imageMarkerPattern, "").trim()
+  return content.replace(imageMarkerPattern, "")
 }
 
 function QuotedBlock({ quote }: { quote: QuotedMessage }) {
@@ -148,10 +151,12 @@ export function MyBubble({
   annotation?: React.ReactNode
 }) {
   const images = imageAttachments(attachments)
-  const displayContent = stripImageMarkers(content)
+  const body = stripImageMarkers(content)
+  const displayContent = body.trim()
   return (
     <div className="flex flex-col items-end">
-      <div className="mb-0.5 flex items-baseline gap-1.5 px-1 text-[11px] text-text-subtle">
+      <div className="mb-0.5 flex items-center gap-1.5 px-1 text-[11px] text-text-subtle">
+        <CopyButton text={body} className="-my-1" />
         {sender ? (
           <span className="font-medium text-text-muted">{sender}</span>
         ) : null}
@@ -185,7 +190,8 @@ export function MyBubble({
 export function ProactiveBubble({ content, at }: { content: string; at?: string }) {
   return (
     <div className="flex flex-col items-end">
-      <div className="mb-0.5 px-1 text-[11px] text-text-subtle">
+      <div className="mb-0.5 flex items-center gap-1.5 px-1 text-[11px] text-text-subtle">
+        <CopyButton text={content} className="-my-1" />
         主动发起 · {formatTime(at)}
       </div>
       <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-lg border border-dashed border-border-strong bg-surface px-3 py-2 text-sm leading-relaxed text-text-secondary">

@@ -2,6 +2,8 @@ import { useState } from "react"
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { cn } from "@/lib/utils"
+import { MarkdownCodeBlock } from "./code-block"
+import { CopyButton } from "./copy-button"
 import { ImageLightbox } from "./image-lightbox"
 
 export function agentImageURL(source: string, itemId?: string): string {
@@ -34,6 +36,7 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
 }
 
 const agentMarkdownComponents: Components = {
+  pre: MarkdownCodeBlock,
   img: ({ src, alt }) => <MarkdownImage key={src} src={src ?? ""} alt={alt ?? ""} />,
   a: ({ href, children }) => {
     if (href && (isImageLink(href) || /^\/api\/inbox\/[^/]+\/image\?source=/.test(href))) {
@@ -50,5 +53,6 @@ export function AgentMarkdown({ content, itemId, className }: { content: string;
       if (key === "src" || (node.tagName === "a" && isImageLink(url))) return agentImageURL(url, itemId)
       return defaultUrlTransform(url)
     }} components={agentMarkdownComponents}>{content}</Markdown>
+    <CopyButton text={content} showLabel className="not-prose -ml-1.5 align-middle" />
   </div>
 }

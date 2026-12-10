@@ -24,7 +24,8 @@ import type { Block, NarrativeKind, RuntimeEvent } from "@/lib/sessions"
 import { decisionActionLabel } from "@/lib/labels"
 import { formatClock } from "@/lib/time"
 import { cn } from "@/lib/utils"
-import { CodeBlock } from "@/components/ui/code-block"
+import { CodeBlock, MarkdownCodeBlock } from "@/components/ui/code-block"
+import { CopyButton } from "@/components/ui/copy-button"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { EmptyState } from "@/components/ui/empty-state"
 
@@ -343,12 +344,13 @@ function UserBubble({ event, kind }: { event: RuntimeEvent; kind: NarrativeKind 
   return (
     <div className="flex justify-end py-5">
       <div className="max-w-[82%] sm:max-w-[68%]">
-        <div className="mb-1 flex justify-end gap-2 text-[11px] text-text-muted">
+        <div className="mb-1 flex items-center justify-end gap-2 text-[11px] text-text-muted">
+          {event.content && <CopyButton text={event.content} className="-my-1" />}
           {event.sender && <span>{event.sender}</span>}
           <time>{formatClock(event.at)}</time>
         </div>
         <div className="break-words rounded-[18px] bg-surface-muted px-4 py-2.5 text-[15px] leading-6 text-text-primary">
-          <Markdown remarkPlugins={[remarkGfm]}>{event.content ?? config.label}</Markdown>
+          <Markdown remarkPlugins={[remarkGfm]} components={{ pre: MarkdownCodeBlock }}>{event.content ?? config.label}</Markdown>
         </div>
       </div>
     </div>
@@ -370,7 +372,7 @@ function DecisionBlock({ event }: { event: RuntimeEvent }) {
       </div>
       {event.content && (
         <div className="prose prose-neutral dark:prose-invert max-w-none break-words text-[15px] leading-7 text-text-primary prose-p:my-2 prose-code:rounded-md prose-code:bg-surface-muted prose-code:px-1.5 prose-code:py-0.5 prose-code:before:content-none prose-code:after:content-none">
-          <Markdown remarkPlugins={[remarkGfm]}>{event.content}</Markdown>
+          <Markdown remarkPlugins={[remarkGfm]} components={{ pre: MarkdownCodeBlock }}>{event.content}</Markdown>
         </div>
       )}
     </section>
