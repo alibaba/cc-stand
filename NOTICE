@@ -1,0 +1,15 @@
+cc-stand
+
+This project's code is licensed under the Apache License, Version 2.0.
+See LICENSE for the full terms, including the standard application appendix.
+
+Retained derived portions carry their upstream MIT license notice.
+Other components retain their respective licenses and notices.
+See THIRD_PARTY_NOTICES.md for attribution, component details and terms.
+
+CODE_OF_CONDUCT.md adapts Contributor Covenant 3.0, maintained by the
+Organization for Ethical Source, under CC BY-SA 4.0. Its license is separate
+from the code's Apache-2.0 license; see its attribution and THIRD_PARTY_NOTICES.md.
+
+This notice does not identify a confirmed legal entity, grant trademark
+rights, or imply endorsement by any upstream project or service provider.

@@ -1,0 +1,227 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+/* class-based dark mode：在 <html> 上 toggle .dark */
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  /* 颜色 token —— 来自 specs/design.md 视觉系统 */
+  --color-background: #f8fafc;
+  --color-foreground: #111827;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f5f9;
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+
+  --color-primary: #2563eb;
+  --color-primary-foreground: #ffffff;
+  --color-primary-soft: #eff6ff;
+  --color-success: #16a34a;
+  --color-success-soft: #f0fdf4;
+  --color-warning: #d97706;
+  --color-warning-soft: #fffbeb;
+  --color-destructive: #dc2626;
+  --color-destructive-soft: #fef2f2;
+  --color-decision: #7c3aed;
+
+  --color-text-primary: #111827;
+  --color-text-secondary: #4b5563;
+  --color-text-muted: #64748b;
+  --color-text-subtle: #94a3b8;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+
+  /* radius：控件 6px / 面板 8px / 弹窗 10px */
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 暗色主题：重定义所有颜色 token，名称不变，所有 bg- text- 工具类自动切换。 */
+  .dark {
+    --color-background: #0b1220;
+    --color-foreground: #e6edf3;
+    --color-surface: #111827;
+    --color-surface-muted: #1f2937;
+    --color-border: #1f2937;
+    --color-border-strong: #374151;
+
+    --color-primary: #3b82f6;
+    --color-primary-foreground: #ffffff;
+    --color-primary-soft: rgba(59, 130, 246, 0.14);
+    --color-success: #22c55e;
+    --color-success-soft: rgba(34, 197, 94, 0.14);
+    --color-warning: #f59e0b;
+    --color-warning-soft: rgba(245, 158, 11, 0.14);
+    --color-destructive: #ef4444;
+    --color-destructive-soft: rgba(239, 68, 68, 0.14);
+    --color-decision: #a855f7;
+
+    --color-text-primary: #e6edf3;
+    --color-text-secondary: #cbd5e1;
+    --color-text-muted: #94a3b8;
+    --color-text-subtle: #64748b;
+  }
+
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-border);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .agent-border {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-primary), var(--color-decision), var(--color-success)) border-box;
+  }
+
+  .agent-border-sent {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-primary), var(--color-decision), var(--color-success)) border-box;
+  }
+
+  .agent-border-ignored {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-primary), var(--color-decision), var(--color-text-subtle)) border-box;
+  }
+
+  .agent-border-draft {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-primary), var(--color-decision), var(--color-warning)) border-box;
+  }
+
+  .agent-border-pending-reply {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-primary), var(--color-decision), #a855f7) border-box;
+  }
+
+  .agent-border-error {
+    border: 2px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(135deg, var(--color-destructive), #ef4444, var(--color-warning)) border-box;
+  }
+
+  .agent-status-tab {
+    --agent-status-color: var(--color-text-muted);
+    --agent-status-start: var(--color-text-subtle);
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    z-index: 10;
+    display: flex;
+    height: 24px;
+    min-width: 80px;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 8px;
+    border-radius: 12px 0 6px 0;
+    background: linear-gradient(90deg, var(--agent-status-start), var(--agent-status-color));
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1;
+    box-shadow: none;
+    pointer-events: none;
+    transition:
+      background 180ms ease-out,
+      color 180ms ease-out;
+  }
+
+  .agent-status-tab-sent {
+    --agent-status-color: var(--color-success);
+    --agent-status-start: #22c55e;
+  }
+
+  .agent-status-tab-ignored {
+    --agent-status-color: var(--color-text-muted);
+    --agent-status-start: var(--color-text-subtle);
+  }
+
+  .agent-status-tab-draft {
+    --agent-status-color: var(--color-warning);
+    --agent-status-start: #f59e0b;
+  }
+
+  .agent-status-tab-pending-reply {
+    --agent-status-color: var(--color-decision);
+    --agent-status-start: #8b5cf6;
+  }
+
+  .agent-status-tab-error {
+    --agent-status-color: var(--color-destructive);
+    --agent-status-start: #ef4444;
+  }
+
+  .agent-process-trace {
+    animation: agent-process-reveal 180ms ease-out;
+    transform-origin: top right;
+  }
+
+  @keyframes agent-process-reveal {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

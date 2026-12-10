@@ -1,0 +1,406 @@
+package bridge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/alibaba/cc-stand/dingconfig"
+)
+
+func (e *Engine) lockMissionTurnCapability(subscriptionID, itemID, capability string) (unlock func(), globalAuthority bool, finalPlanHash string, ok bool) {
+	if strings.TrimSpace(capability) == "" {
+		return func() {}, false, "", false
+	}
+	e.mu.Lock()
+	runtime := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	e.mu.Unlock()
+	if runtime == nil {
+		return func() {}, false, "", false
+	}
+	runtime.turnMu.Lock()
+	if runtime.turnCancel == nil || runtime.interrupted || runtime.turnItemID != itemID || runtime.turnCapability != capability {
+		runtime.turnMu.Unlock()
+		return func() {}, false, "", false
+	}
+	return runtime.turnMu.Unlock, runtime.turnGlobalAuthority, runtime.turnFinalPlanHash, true
+}
+
+type missionActor struct {
+	ProxyTurnContext
+	GlobalAuthority bool
+	FinalPlanHash   string
+}
+
+// Called after the Store commit lock is released; the inverse lock order would
+// deadlock with a message lease (runtime -> Store). Manual writes cannot grant it.
+func (e *Engine) rememberFinalPlanForReport(subID, itemID, capability, planHash string) {
+	e.mu.Lock()
+	rt := e.runtimes[sessionKey(subID, "proxy")]
+	e.mu.Unlock()
+	if rt == nil || capability == "" {
+		return
+	}
+	rt.turnMu.Lock()
+	defer rt.turnMu.Unlock()
+	if rt.turnCancel != nil && !rt.interrupted && rt.turnItemID == itemID && rt.turnCapability == capability {
+		rt.turnFinalPlanHash = planHash
+	}
+}
+
+func missionEndpointRef(sub dingconfig.SubscriptionConfig) string {
+	return missionDigest(
+		"dws-endpoint-v1",
+		strings.TrimSpace(sub.Platform),
+		strings.TrimSpace(sub.Source.Profile),
+		strings.TrimSpace(sub.Source.Type),
+		strings.TrimSpace(sub.Source.Target),
+		strings.TrimSpace(sub.Source.TargetOpenID),
+	)
+}
+
+func missionSourceTypeSupported(sourceType string) bool {
+	switch strings.TrimSpace(sourceType) {
+	case "user", "group":
+		return true
+	default:
+		return false
+	}
+}
+
+func missionDigest(parts ...string) string {
+	hash := sha256.New()
+	for _, part := range parts {
+		_, _ = hash.Write([]byte(part))
+		_, _ = hash.Write([]byte{0})
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// leaseMissionActor pins current configuration and Turn authority through the
+// Store commit. Owner control is authorized by the HTTP layer, never by a body
+// field supplied by an Agent.
+func (e *Engine) leaseMissionActor(subID, capability string, owner bool) (missionActor, func(), error) {
+	e.pollMu.RLock()
+	if owner {
+		return missionActor{}, e.pollMu.RUnlock, nil
+	}
+	turn, err := e.resolveProxyTurnContextWithConfigLockHeld(subID)
+	if err != nil {
+		e.pollMu.RUnlock()
+		return missionActor{}, nil, err
+	}
+	unlock, globalAuthority, finalPlanHash, ok := e.lockMissionTurnCapability(subID, turn.ItemID, capability)
+	if !ok {
+		e.pollMu.RUnlock()
+		return missionActor{}, nil, errors.New("stale_turn")
+	}
+	return missionActor{ProxyTurnContext: turn, GlobalAuthority: globalAuthority, FinalPlanHash: finalPlanHash}, func() { unlock(); e.pollMu.RUnlock() }, nil
+}
+
+func (e *Engine) missionRecordAccess(r *MissionRecord, subID string, owner bool) bool {
+	if owner {
+		return true
+	}
+	sub, ok := e.subscriptionWithConfigLockHeld(subID)
+	return ok && sub.IsEnabled() && containsMissionString(r.Participants, subID) && r.Endpoints[subID] == missionEndpointRef(sub)
+}
+
+func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req MissionRecordRequest, capability string, owner bool) (any, error) {
+	turn, release, err := e.leaseMissionActor(req.ProxySubscriptionID, capability, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	switch operation {
+	case "start":
+		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
+		if !ok || !source.IsEnabled() {
+			return nil, errors.New("source_subscription_unavailable")
+		}
+		if req.Goal == nil || strings.TrimSpace(*req.Goal) == "" {
+			return nil, errors.New("goal is required")
+		}
+		goal, background := strings.TrimSpace(*req.Goal), ""
+		if req.Context != nil {
+			background = *req.Context
+		}
+		if len(goal)+len(background) > 64000 {
+			return nil, errors.New("mission content is too large")
+		}
+		payloadHash := missionDigest(goal, background)
+		key := req.RequestID
+		if key == "" {
+			key = payloadHash
+		}
+		now := time.Now().UTC()
+		r := &MissionRecord{ID: "mission_" + missionDigest(source.ID, turn.ItemID, key)[:32], OriginSubscriptionID: source.ID, OriginItemID: turn.ItemID, Participants: []string{source.ID}, Endpoints: map[string]string{source.ID: missionEndpointRef(source)}, Goal: goal, Context: background, RequestHash: payloadHash, CreatedAt: now, UpdatedAt: now}
+		r.OriginGlobalAuthority = source.IsGlobalAgent() && (owner || turn.GlobalAuthority)
+		if item := e.store.ItemSnapshot(turn.ItemID); item != nil {
+			for _, m := range item.AllMessages() {
+				if m.ID != "" {
+					r.SourceMessageIDs = append(r.SourceMessageIDs, m.ID)
+				}
+			}
+		}
+		r, err = e.store.createMissionRecord(ctx, r, turn.Revision)
+		if err != nil {
+			return nil, err
+		}
+		return publicMissionRecord(*r), nil
+	case "list", "active":
+		if req.Scope != "" && req.Scope != "originated" && req.Scope != "received" && req.Scope != "participating" {
+			return nil, errors.New("invalid mission scope")
+		}
+		page, err := e.store.MissionRecords(ctx, req.ProxySubscriptionID, req.Scope, req.IncludeArchived, req.Offset, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		visible := []MissionRecord{}
+		for _, r := range page.Records {
+			if e.missionRecordAccess(&r, req.ProxySubscriptionID, owner) {
+				visible = append(visible, publicMissionRecord(r))
+			}
+		}
+		page.Records = visible
+		return page, nil
+	case "show", "update", "archive":
+		r, err := e.store.MissionRecord(ctx, req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !e.missionRecordAccess(r, req.ProxySubscriptionID, owner) {
+			return nil, errors.New("mission_access_denied")
+		}
+		if operation == "show" {
+			messages, next, err := e.store.subscriptionMessages(ctx, r.ID, "", req.Offset, req.Limit)
+			if err != nil {
+				return nil, err
+			}
+			for i := range messages {
+				messages[i] = publicSubscriptionMessage(messages[i])
+			}
+			return MissionRecordDetail{Record: publicMissionRecord(*r), Messages: messages, NextOffset: next}, nil
+		}
+		for _, v := range []*string{req.Goal, req.Context, req.Progress} {
+			if v != nil && len(*v) > 64000 {
+				return nil, errors.New("mission content is too large")
+			}
+		}
+		updated, err := e.store.updateMissionRecord(ctx, req.ProxySubscriptionID, turn.ItemID, turn.Revision, req, operation == "archive", owner)
+		if err != nil {
+			return nil, err
+		}
+		return publicMissionRecord(*updated), nil
+	default:
+		return nil, errors.New("unknown mission operation")
+	}
+}
+
+func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMessageRequest, capability string, owner bool) (SubscriptionMessage, error) {
+	var result *InboxItem
+	var created bool
+	err := func() error {
+		turn, release, err := e.leaseMissionActor(req.ProxySubscriptionID, capability, owner)
+		if err != nil {
+			return err
+		}
+		defer release()
+		source, sourceOK := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
+		target, targetOK := e.subscriptionWithConfigLockHeld(req.To)
+		if !sourceOK || !source.IsEnabled() || !targetOK || !target.IsEnabled() {
+			return errors.New("subscription_unavailable")
+		}
+		if !missionSourceTypeSupported(source.Source.Type) || !missionSourceTypeSupported(target.Source.Type) || source.ID == target.ID {
+			return errors.New("invalid_target_subscription")
+		}
+		req.Content = strings.TrimSpace(req.Content)
+		if req.Content == "" || len(req.Content) > 64000 {
+			return errors.New("message content must contain 1 to 64000 bytes")
+		}
+		hash := missionDigest(req.To, req.Content, req.MissionID, req.InReplyTo)
+		key := req.RequestID
+		if key == "" {
+			key = hash
+		}
+		id := "sm_" + missionDigest(source.ID, turn.ItemID, key)[:32]
+		message := &SubscriptionMessage{ID: id, From: source.ID, To: target.ID, Content: req.Content, MissionID: req.MissionID, InReplyTo: req.InReplyTo, CreatedAt: time.Now().UTC(), SourceEndpoint: missionEndpointRef(source), TargetEndpoint: missionEndpointRef(target), RequestHash: hash}
+		message.SenderGlobalAuthority = source.IsGlobalAgent() && (owner || turn.GlobalAuthority)
+		allowed, err := e.subscriptionMessageAuthorized(ctx, message, source, target)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return errors.New("cross_subscription_messages_disabled")
+		}
+		item := newRoundItem(target, nil, nil)
+		item.ID = target.ID + "-internal-" + id
+		item.SubscriptionMessage = message
+		result, created, err = e.store.persistSubscriptionMessage(ctx, item, turn.ItemID, turn.Revision, turn.FinalPlanHash)
+		return err
+	}()
+	if err != nil {
+		return SubscriptionMessage{}, err
+	}
+	if created {
+		e.emit("inbox_created", result)
+	}
+	e.activateSubscriptionMessage(result.ID)
+	message := publicSubscriptionMessage(*result.SubscriptionMessage)
+	message.Status = result.Status
+	return message, nil
+}
+
+// subscriptionMessageAuthorized runs under pollMu's config read lease, both at
+// acceptance and before execution/action claim. Persisted role facts distinguish
+// administrator requests from unrelated messages sent before a role promotion.
+func (e *Engine) subscriptionMessageAuthorized(ctx context.Context, m *SubscriptionMessage, source, target dingconfig.SubscriptionConfig) (bool, error) {
+	var previous *SubscriptionMessage
+	if m.InReplyTo != "" {
+		messages, _, err := e.store.subscriptionMessages(ctx, "", m.InReplyTo, 0, 1)
+		if err != nil {
+			return false, err
+		}
+		if len(messages) != 1 {
+			return false, errors.New("reply_message_not_found")
+		}
+		previous = &messages[0]
+		if previous.To != m.From || previous.From != m.To || previous.MissionID != m.MissionID ||
+			previous.SourceEndpoint != m.TargetEndpoint || previous.TargetEndpoint != m.SourceEndpoint {
+			return false, errors.New("reply_message_scope_mismatch")
+		}
+	}
+	// Receiving and replying are independent of either initiation switch.
+	if previous != nil {
+		return true, nil
+	}
+	if m.SenderGlobalAuthority && source.IsGlobalAgent() {
+		return true, nil
+	}
+	// A live role promotion cannot grant an older standard Turn new authority.
+	if source.EffectiveAllowCrossSubscriptionCoordination(e.cfg.Runtime) {
+		return true, nil
+	}
+	if m.MissionID == "" {
+		return false, nil
+	}
+	record, err := e.store.MissionRecord(ctx, m.MissionID)
+	if err != nil {
+		return false, err
+	}
+	return record.OriginSubscriptionID == target.ID &&
+		containsMissionString(record.Participants, source.ID) &&
+		record.Endpoints[source.ID] == m.SourceEndpoint && record.Endpoints[target.ID] == m.TargetEndpoint, nil
+}
+
+// Called with the config read lease held, including at the action claim.
+func (e *Engine) subscriptionMessagePolicy(item *InboxItem) error {
+	if item.MissionLink != nil || item.LegacyMissionRetired {
+		return errors.New("旧版事项已停止，请新建请求")
+	}
+	m := item.SubscriptionMessage
+	if m == nil {
+		return nil
+	}
+	source, sok := e.subscriptionWithConfigLockHeld(m.From)
+	target, tok := e.subscriptionWithConfigLockHeld(m.To)
+	if !sok || !tok || !source.IsEnabled() || !target.IsEnabled() {
+		return errors.New("订阅已停用，内部消息保持未执行")
+	}
+	if missionEndpointRef(source) != m.SourceEndpoint || missionEndpointRef(target) != m.TargetEndpoint {
+		return errors.New("订阅路由已变更，请重新发起请求")
+	}
+	allowed, err := e.subscriptionMessageAuthorized(context.Background(), m, source, target)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errors.New("跨订阅消息能力已关闭")
+	}
+	return nil
+}
+
+func (e *Engine) activateSubscriptionMessage(itemID string) {
+	item := e.store.ItemSnapshot(itemID)
+	if item == nil || item.SubscriptionMessage == nil || item.Status != StatusQueued || item.UserInterrupted || item.ActionPlan != nil {
+		return
+	}
+	if e.skipProactiveProcessingForTest {
+		return
+	}
+	sub, ok := e.subscription(item.SubscriptionID)
+	if !ok {
+		return
+	}
+	w := e.workerFor(sub)
+	if w.beginRound(itemID) {
+		w.launchClaimedRound(sub, itemID)
+	}
+}
+
+func (e *Engine) activateRecoveredSubscriptionMessages() {
+	for _, i := range e.store.ListInboxFor(InboxReadPurposeRecovery) {
+		e.activateSubscriptionMessage(i.ID)
+	}
+}
+
+func (e *Engine) missionTurnContext(subID string, item *InboxItem) MissionTurnContext {
+	sub, ok := e.subscription(subID)
+	if !ok {
+		return MissionTurnContext{}
+	}
+	return e.missionTurnContextForSubscription(sub, item)
+}
+
+func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionConfig, item *InboxItem) MissionTurnContext {
+	result := MissionTurnContext{}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	page, err := e.store.MissionRecords(ctx, sub.ID, "", false, 0, 8)
+	if err != nil {
+		result.Truncated = true
+		return result
+	}
+	records := page.Records
+	if item != nil && item.SubscriptionMessage != nil && item.SubscriptionMessage.MissionID != "" {
+		current, err := e.store.MissionRecord(ctx, item.SubscriptionMessage.MissionID)
+		if err == nil {
+			records = append([]MissionRecord{*current}, records...)
+		}
+	}
+	seen := map[string]bool{}
+	for _, r := range records {
+		if seen[r.ID] || !containsMissionString(r.Participants, sub.ID) || r.Endpoints[sub.ID] != missionEndpointRef(sub) {
+			continue
+		}
+		seen[r.ID] = true
+		r = publicMissionRecord(r)
+		if len(r.Participants) > 16 {
+			r.Participants = r.Participants[:16]
+			result.Truncated = true
+		}
+		if len(r.SourceMessageIDs) > 8 {
+			r.SourceMessageIDs = r.SourceMessageIDs[:8]
+			result.Truncated = true
+		}
+		for _, v := range []*string{&r.Goal, &r.Context, &r.Progress} {
+			if len([]rune(*v)) > 1200 {
+				*v = truncatePromptRunes(*v, 1200)
+				result.Truncated = true
+			}
+		}
+		result.Records = append(result.Records, r)
+	}
+	result.Truncated = result.Truncated || page.NextOffset != nil
+	return result
+}

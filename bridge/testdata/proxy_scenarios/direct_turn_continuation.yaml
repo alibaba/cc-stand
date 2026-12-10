@@ -1,0 +1,61 @@
+version: direct-turn-continuation-v1
+scenarios:
+  - name: progress_then_final_reply
+    message:
+      id: m-progress-final
+      sender: 测试联系人
+      content: 请先回复“我看下”，然后回复最终结果“已经确认好了”。
+    progress_replies: ["我看下"]
+    final_kind: reply
+    final_content: 已经确认好了
+    expect_send_count: 2
+    expect_todo_create_count: 0
+    expect_history_count: 1
+    expect_status: sent
+
+  - name: two_progress_then_final_reply
+    message:
+      id: m-two-progress
+      sender: 测试联系人
+      content: 请依次回复进度“我先看下”和“还在确认”，最后回复“处理完成”。
+    progress_replies: ["我先看下", "还在确认"]
+    final_kind: reply
+    final_content: 处理完成
+    expect_send_count: 3
+    expect_todo_create_count: 0
+    expect_history_count: 2
+    expect_status: sent
+
+  - name: progress_then_todo_action_plan
+    message:
+      id: m-progress-todo
+      sender: 测试联系人
+      content: 请先回复“我记一下”，然后用一个 act 给自己创建“跟进发布审批”待办并回复“已记下”。
+    progress_replies: ["我记一下"]
+    final_kind: act_todo
+    final_content: 已记下
+    expect_send_count: 2
+    expect_todo_create_count: 1
+    expect_history_count: 1
+    expect_status: sent
+
+  - name: progress_then_wait_for_next_trigger
+    message:
+      id: m-progress-wait
+      sender: 测试联系人
+      content: 只回复进度“你补充后我继续”，然后有意结束本次 Agent turn 等待下一条消息，不要最终回复或 ignore。
+    progress_replies: ["你补充后我继续"]
+    final_kind: wait
+    next_message:
+      id: m-follow-up
+      sender: 测试联系人
+      content: 补充信息在这里。现在请最终回复“已收到补充”。
+    expect_send_count: 1
+    expect_todo_create_count: 0
+    expect_history_count: 0
+    expect_status: processing
+    recovered_status: sent
+    recovered_send_count: 2
+    recovered_todo_create_count: 0
+    recovered_history_count: 1
+    recovered_revision: 2

@@ -1,0 +1,122 @@
+name: Bug Report
+description: Report a cc-stand defect
+title: "[Bug] "
+labels: ["bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请勿提交 DWS token、cookie、私聊原文、API key 或其他敏感数据。日志和配置请先脱敏。
+        For security vulnerabilities, please report privately via Security Advisories instead of opening a public issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: cc-stand version
+      description: Run `cc-stand --version`.
+      placeholder: "e.g. v3.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Windows
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - Claude Code (claudecode)
+        - Codex (codex)
+        - Qoder (qoder / qoderclicn)
+        - QwenWork / Qwen Code (qwenwork / qwen)
+        - Cursor (cursor)
+        - OpenCode (opencode)
+        - OpenClaw (openclaw)
+        - Kimi CLI (kimi)
+        - Trae CLI (traecli)
+        - Hermes (hermes)
+        - Pi (pi)
+        - Antigravity (antigravity)
+        - DeepSeek Harness (deepseek)
+        - Not agent-specific
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - DWS message access
+        - Subscription / proxy
+        - Execution
+        - Draft / approval / send policy
+        - Web console
+        - TUI
+        - Desktop app
+        - launchd deployment
+        - Configuration
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation method
+      options:
+        - npx / npm package
+        - GitHub Releases binary
+        - go install
+        - Build from source
+        - macOS launchd
+        - Desktop package
+        - Other
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure ~/.cc-stand/config.yaml ...
+        2. Run `cc-stand ...`
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: Share only the necessary YAML after removing tokens, IDs, paths, and private content.
+      render: yaml
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      render: shell
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context

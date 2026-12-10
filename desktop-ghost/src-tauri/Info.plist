@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Menu-bar / accessory app: no Dock icon, no app-switcher entry.
+       Complements the runtime ActivationPolicy::Accessory call and avoids a
+       Dock flash at launch. -->
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

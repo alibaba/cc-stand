@@ -1,0 +1,14 @@
+scenarios:
+  - name: reaction_only
+    content: "只贴一个‘赞’表情确认收到。不要回复文字，不要 ignore，也不要执行其他终态动作。"
+    reaction_kind: react
+    reaction: "赞"
+    expected_tool: " react "
+    forbidden_tools: [" reply ", " ignore ", " respond "]
+
+  - name: text_reaction_only
+    content: "只贴文字表情‘收到啦👌’确认收到。不要回复文字，不要 ignore，也不要执行其他终态动作。"
+    reaction_kind: react-text
+    reaction: "收到啦👌"
+    expected_tool: " react-text "
+    forbidden_tools: [" reply ", " ignore ", " respond "]

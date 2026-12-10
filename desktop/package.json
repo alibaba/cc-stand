@@ -1,0 +1,19 @@
+{
+  "name": "cc-stand-desktop",
+  "version": "3.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "package:mac": "tauri build --bundles dmg",
+    "package:mac:arm64": "tauri build --target aarch64-apple-darwin --bundles dmg",
+    "package:mac:x64": "tauri build --target x86_64-apple-darwin --bundles dmg",
+    "package:mac:universal": "tauri build --target universal-apple-darwin --bundles dmg",
+    "package:win": "tauri build --bundles nsis,msi",
+    "package:win:x64": "tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.0"
+  }
+}
