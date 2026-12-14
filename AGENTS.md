@@ -130,6 +130,8 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/unified-subscription-repair-design.md`：统一订阅问题修复——右上角一键
   修复一轮收敛，跨组织隔离批量授权（只读、账号级全量、固定 24h）、
   「已提交 ≠ 生效」语义与结构化汇总（v2.5.3）。
+- `docs/dingtalk-subscription-groups-design.md`：侧边栏按钉钉自定义会话分组展示——
+  DWS 只读分组/成员查询、服务端 5 分钟内存缓存、categoryId 为身份与失败降级。
 - `docs/stock-blank-subscription-migration-design.md`：存量空白单聊订阅固化——
   7/15「空 profile=主组织」兼容决策收尾，摄取证据优先的预填清单 +
   一键确认、未确认不落盘与保 ID 窄增量改绑（v2.5.3）。

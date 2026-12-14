@@ -101,6 +101,13 @@ type Server struct {
 	// 确认端点消费后清空（见 docs/stock-blank-subscription-migration-design.md）。
 	stockMigration stockMigrationState
 
+	// subscriptionCategoriesMu 保护钉钉会话分组只读缓存；分类归属按 DWS
+	// 返回的成员关系缓存，响应中的订阅映射每次按当前配置快照重算。
+	subscriptionCategoriesMu        sync.Mutex
+	subscriptionCategoriesLoaded    bool
+	subscriptionCategoriesAt        time.Time
+	subscriptionCategoryMemberships []dingtalkdws.ProfileConversationCategories
+
 	// installMu 保护 Windows 受控安装的单飞状态；installOS 允许测试显式
 	// 指定平台，runWindowsInstall 允许测试注入安装器（避免真实执行）。
 	installMu         sync.Mutex
@@ -704,6 +711,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/dws/status", s.json(s.handleDWSStatus))
 	mux.HandleFunc("/api/dws/authorization", s.json(s.handleDWSAuthorization))
 	mux.HandleFunc("/api/dws/active-profiles", s.json(s.handleDWSActiveProfiles))
+	mux.HandleFunc("/api/dws/subscription-categories", s.json(s.handleDWSSubscriptionCategories))
 	mux.HandleFunc("/api/dws/profiles/delete", s.json(s.handleDWSProfileDelete))
 	mux.HandleFunc("/api/dws/cross-org-authorization", s.json(s.handleDWSCrossOrgAuthorization))
 	mux.HandleFunc("/api/dws/install", s.json(s.handleDWSInstall))
