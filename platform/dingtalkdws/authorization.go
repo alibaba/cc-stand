@@ -524,7 +524,9 @@ func (a *Adapter) GrantCrossOrgDataAuth(ctx context.Context, profile, grantType,
 	default:
 		return CrossOrgAuthorizationResult{}, fmt.Errorf("跨组织授权的 grant_type 只支持 timed 或 permanent")
 	}
-	args = append(args, "--format", "json")
+	// DWS 要求非交互环境显式传 --yes，否则以 exit 3 confirmation_required
+	// 拒绝；人工确认由调用方（顶部「刷新连接」弹窗）收集。
+	args = append(args, "--yes", "--format", "json")
 
 	out, err := a.withProfile(profile).run(ctx, args...)
 	if err != nil {
