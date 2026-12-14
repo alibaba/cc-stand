@@ -205,6 +205,21 @@ func (a *Adapter) ManagedProfiles(ctx context.Context) ([]ManagedProfile, error)
 	}
 	primary := strings.TrimSpace(response.PrimaryProfile)
 	current := strings.TrimSpace(response.CurrentProfile)
+	activeExact := 0
+	for _, raw := range response.Profiles {
+		corpID := strings.TrimSpace(raw.CorpID)
+		userID := strings.TrimSpace(raw.UserID)
+		selector := strings.TrimSpace(raw.Profile)
+		exact := strings.Contains(selector, ":") || (selector == "" && corpID != "" && userID != "")
+		status := strings.TrimSpace(raw.Status)
+		if exact && (status == "" || status == "active") {
+			activeExact++
+		}
+	}
+	// DWS 1.0.67 may omit primaryProfile while reporting a single active
+	// account; mirror discoverProfiles' single-active fallback so the legacy
+	// blank primary tag still resolves to that account.
+	fallbackPrimary := primary == "" && activeExact == 1
 	profiles := make([]ManagedProfile, 0, len(response.Profiles))
 	for _, raw := range response.Profiles {
 		corpID := strings.TrimSpace(raw.CorpID)
@@ -233,6 +248,7 @@ func (a *Adapter) ManagedProfiles(ctx context.Context) ([]ManagedProfile, error)
 			account = "账号名称不可用"
 		}
 		status := strings.TrimSpace(raw.Status)
+		activeStatus := status == "" || status == "active"
 		if status == "" {
 			status = "unknown"
 		}
@@ -242,7 +258,7 @@ func (a *Adapter) ManagedProfiles(ctx context.Context) ([]ManagedProfile, error)
 			Organization: organization,
 			Account:      account,
 			Status:       status,
-			Primary:      raw.IsPrimary || selector == primary,
+			Primary:      raw.IsPrimary || selector == primary || (fallbackPrimary && exactSelector && activeStatus),
 			Current:      raw.IsCurrent || raw.IsOrgCurrent || selector == current,
 			Exact:        exactSelector,
 			Deletable:    exactSelector,

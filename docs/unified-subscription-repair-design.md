@@ -82,6 +82,10 @@ GET /api/dws/repair-preview   （只读，不触发修复）
   不发 profile-list / grant 命令，无关修复零外部调用。
 - **授权只读**：`scope=chat.data:cross-org`、`grantCategory=data`，不含
   发送/撤回/群管理。
+- **空 profile / 主账号解析**：隔离行的空 profile 写法表示主账号；
+  主账号识别与 `discoverProfiles` 一致——DWS 省略 `primaryProfile` 且仅有
+  一个 active 精确账号时回退到该唯一账号，避免 DWS 1.0.67 响应导致全部
+  订阅被静默判为「账号不可用」。
 - **非交互显式确认**：DWS 在 agent/非交互环境要求 `--yes`，否则以 exit 3
   `confirmation_required` 拒绝；`GrantCrossOrgDataAuth` 固定带 `--yes`，
   人工确认由用户点击顶部「刷新连接」这一动作承担，宿主二次确认不受影响。
