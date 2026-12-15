@@ -1,0 +1,69 @@
+name: Publish cc-stand v3.1.0 to GitHub Packages
+
+on:
+  push:
+    branches: [codex/github-packages-v3.1.0]
+    paths: [.github/workflows/github-packages-v3.1.0.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'alibaba/cc-stand'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify the public v3.1.0 launcher
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-3.1.0.tgz -o launcher.tgz
+          echo 'd690b95ceeed54163a2d805271f3be5f0fe101ad4f95768cc5886c2f6d7db295  launcher.tgz' | sha256sum -c -
+          tar -xzf launcher.tgz
+          cd package
+          node <<'NODE'
+          const fs = require('node:fs')
+          const pkg = require('./package.json')
+          if (pkg.name !== 'cc-stand' || pkg.version !== '3.1.0' ||
+              pkg.repository.url !== 'https://github.com/alibaba/cc-stand.git' ||
+              pkg.bin['cc-stand'] !== 'run.js') throw Error('Unexpected release metadata')
+          pkg.name = '@alibaba/cc-stand'
+          pkg.publishConfig = { registry: 'https://npm.pkg.github.com/' }
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
+          NODE
+          cat > README.md <<'README'
+          # cc-stand · 钉钉个人数字替身工作台
+
+          cc-stand 通过钉钉 DWS 跟进你订阅的会话，让 Claude Code、Codex、Qoder 等本机 AI Agent 用你的口吻起草回复，默认由你确认后发送。
+
+          This package provides the same launcher as [cc-stand on npm](https://www.npmjs.com/package/cc-stand). It downloads the matching [GitHub Release](https://github.com/alibaba/cc-stand/releases/tag/v3.1.0) for macOS, Linux or Windows.
+
+          ## GitHub Packages
+
+          [Authenticate with GitHub Packages](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry) and map the `@alibaba` scope to `https://npm.pkg.github.com`, then run
+
+          ```sh
+          npm install -g @alibaba/cc-stand
+          cc-stand
+          ```
+
+          ## Public npm
+
+          ```sh
+          npx cc-stand
+          ```
+
+          [入门指南](https://github.com/alibaba/cc-stand/blob/main/docs/user-guide/getting-started.md) · [English](https://github.com/alibaba/cc-stand/blob/main/README.en.md)
+          README
+          npm pack --ignore-scripts --pack-destination ..
+      - name: Publish the scoped launcher
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/cc-stand.npmrc"
+          printf '%s\n' '@alibaba:registry=https://npm.pkg.github.com/' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          npm publish ./alibaba-cc-stand-3.1.0.tgz --ignore-scripts --registry=https://npm.pkg.github.com/ --tag=latest --access=public
+          npm view @alibaba/cc-stand@3.1.0 name version repository.url dist.shasum --registry=https://npm.pkg.github.com/
