@@ -96,6 +96,10 @@ function renderDocument(document, index) {
               const route = hash ? `${target}--${hash.slice(1)}` : target
               return React.createElement("a", { href: `#${route}`, "data-doc": target }, children)
             }
+            // Pages 仅部署 user-guide，上一层设计文档按 Markdown 源文件的位置解析。
+            if (href.startsWith("../")) {
+              href = new URL(href, `https://github.com/alibaba/cc-stand/blob/main/${document.source}`).href
+            }
             const external = /^https?:\/\//.test(href)
             return React.createElement(
               "a",
