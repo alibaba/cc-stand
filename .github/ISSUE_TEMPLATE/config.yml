@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: 功能建议、Agent 接入与 PR 提案 · Ideas
+    url: https://github.com/alibaba/cc-stand/discussions/new?category=ideas
+    about: Propose changes here. External contributors must wait for /approve-pr on their own discussion before opening a PR.
   - name: 使用求助 · Q&A
     url: https://github.com/alibaba/cc-stand/discussions/categories/q-a
     about: Ask about installation, authentication, configuration, or subscriptions.
-  - name: 想法讨论 · Ideas
-    url: https://github.com/alibaba/cc-stand/discussions/categories/ideas
-    about: Discuss a use case or explore alternatives before proposing a concrete change.
   - name: Security Vulnerability Reporting
     url: https://github.com/alibaba/cc-stand/security/advisories/new
     about: Report vulnerabilities privately. Never include tokens, credentials, or private messages.

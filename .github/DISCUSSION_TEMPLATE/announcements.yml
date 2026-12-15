@@ -1,0 +1,17 @@
+body:
+  - type: textarea
+    id: change
+    attributes:
+      label: 有哪些变化，影响谁？ · What changed and who is affected?
+      description: 请注明生效日期或适用版本。Include the effective date or affected versions.
+    validations:
+      required: true
+  - type: textarea
+    id: action
+    attributes:
+      label: 用户需要做什么？ · What should users do?
+      description: 如需升级或调整配置，请附步骤和相关文档。Link to upgrade instructions or migration notes where relevant.
+  - type: input
+    id: reference
+    attributes:
+      label: 相关链接 · Release or documentation link

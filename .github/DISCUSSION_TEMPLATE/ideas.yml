@@ -1,18 +1,47 @@
 body:
-  - type: textarea
-    id: scenario
+  - type: markdown
     attributes:
-      label: 使用场景 · What problem would you like to solve?
-      description: 请用虚构示例描述操作和困难。Use a fictional example without credentials or private messages.
+      value: |
+        计划提交 PR？请用同一 GitHub 账号发起讨论，保持讨论开放，等维护者单独发表 `/approve-pr` 顶层评论后再开 PR。已有 Issue 时请附链接。
+        Planning a PR? Start this discussion yourself and wait for a maintainer’s top-level `/approve-pr` comment. See the [contribution guide](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md).
+        请用虚构示例。Never post credentials or private messages. [Report security issues privately](https://github.com/alibaba/cc-stand/security/advisories/new).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 讨论类型 · What are you proposing?
+      options:
+        - 想法交流 · Exploring an idea
+        - 缺陷修复 · Bug fix
+        - 文档勘误 · Documentation
+        - 功能改进 · Feature
+        - Agent 接入 · Agent adapter
+        - 测试、构建或其他 · Tests, tooling or other changes
     validations:
       required: true
   - type: textarea
-    id: outcome
+    id: scenario
     attributes:
-      label: 理想结果 · What would a better outcome look like?
-      placeholder: 例如，出差时只暂停某个群的订阅，回到办公室后再恢复。
+      label: 遇到的问题 · What needs to change?
+      description: 请描述使用场景，附上相关 Issue 或讨论链接。Include a concrete example and any related issue or discussion.
+      placeholder: 例如，Windows 用户按入门指南解压后，找不到需要运行的程序。
+    validations:
+      required: true
   - type: textarea
-    id: tradeoffs
+    id: scope
     attributes:
-      label: 想和大家讨论什么？ · What is still open?
-      description: Mention alternatives, trade-offs, or actions that should still require approval.
+      label: 改动范围 · What would you change?
+      description: 请说明你计划负责的部分和替代方案。Mention any impact on approvals, sending, sessions or existing YAML configuration.
+      placeholder: 在入门指南补充 Windows 文件名和 PowerShell 启动示例，保留现有安装方式。
+  - type: textarea
+    id: verification
+    attributes:
+      label: 验收方式 · How could we verify it?
+      description: 写出复现步骤、期望结果或回归测试。Describe what a reviewer should try and see.
+      placeholder: 在 Windows 上解压后按示例运行，确认版本与下载的 Release 一致。
+  - type: textarea
+    id: adapter
+    attributes:
+      label: 接入新 Agent 时填写 · Agent adapters only
+      description: |
+        请先阅读 [Agent 接入指南](https://github.com/alibaba/cc-stand/blob/main/docs/agent-adapter-integration.md)。列出命令、版本、官方文档和稳定 ACP 支持情况。
+        Include the CLI version, available transports, session resume and cancellation support, and authentication method. Do not paste credentials.

@@ -83,10 +83,51 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      discussions: read
+      pull-requests: read
     steps:
+      # Evaluate the trusted policy before checking out or running any PR files.
+      - name: Load policy from main
+        if: github.event_name == 'pull_request' && github.repository == 'alibaba/cc-stand'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/main
+          path: policy
+          persist-credentials: false
+          sparse-checkout: .github/pr-gate.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Require an approved proposal for external changes
+        if: github.event_name == 'pull_request' && github.repository == 'alibaba/cc-stand'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: context.payload.number
+            })
+            const policy = './policy/.github/pr-gate.cjs'
+            // Only a writer may bootstrap the policy while it is absent on main.
+            if (!require('node:fs').existsSync(policy)) {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                ...context.repo, username: pr.user.login
+              })
+              if (data.user?.id !== pr.user.id || !['admin', 'maintain', 'write'].includes(data.permission)) {
+                core.setFailed('Missing contribution policy on main')
+              }
+              return
+            }
+            const denial = await require(policy).decision(github, pr)
+            if (denial) core.setFailed(denial)
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the contribution policy
+        run: node --test .github/pr-gate.test.cjs
 
       - name: Set up Go
         uses: actions/setup-go@v5

@@ -1,0 +1,21 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎分享工作流、设置经验和工具。请使用示例数据，截图或录屏需先脱敏。
+        Use sample data and redact screenshots. For changes to cc-stand, [open an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas).
+  - type: textarea
+    id: result
+    attributes:
+      label: 你做了什么，解决了什么问题？ · What did you build and why?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何试用？ · How can others try it?
+      description: 可附版本、操作步骤和公开链接。Include versions, steps and public links if helpful.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: 希望得到哪些反馈？ · What feedback would help?

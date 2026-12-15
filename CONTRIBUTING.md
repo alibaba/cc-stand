@@ -1,26 +1,31 @@
 # 参与 cc-stand 开发
 
-第一次参与？欢迎直接修正一处文档、补一个最小复现，或为已确认的问题写一条回归测试。用中文或英文都可以。
+欢迎用中文或英文参与。报告缺陷或文档错误可直接开 Issue。**外部贡献者提交任何 PR 前，请先在 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 发起提案，等维护者发出 `/approve-pr` 后再提交。** 文档勘误、缺陷修复和 Draft PR 也适用。
+
+## 选择合适的入口
 
 | 你想做什么 | 从这里开始 |
 | --- | --- |
-| 咨询安装、配置或使用问题 | 在 [Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a) 说明目标和卡住的步骤，问题解决后可标记有用的回答。 |
-| 讨论一个还在探索的想法 | 在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 分享使用场景。明确了预期行为后，可以开功能 Issue 跟踪实现。 |
-| 报告缺陷、文档错误，或提议具体功能和 Agent 接入 | 先[搜索已有 Issue](https://github.com/alibaba/cc-stand/issues)，再[选择对应表单](https://github.com/alibaba/cc-stand/issues/new/choose)。已有同类问题时，直接补充证据。 |
-| 找一个任务 | 看 [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) 或 [help wanted](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22)。可以先留言说明打算改哪部分，避免重复工作。 |
-| 报告安全漏洞 | 按 [安全政策](SECURITY.md) 走[私密报告](https://github.com/alibaba/cc-stand/security/advisories/new)，不要在公开 Issue、PR 或群聊披露。 |
+| 提议新功能、接入 Agent 或认领任务 | 在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 讨论方案、范围和验收方法。可以从 [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) 或 [help wanted](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22) 选择任务，在提案中附上 Issue 链接。 |
+| 咨询安装、配置或使用问题 | 在 [Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a) 说明目标和卡住的步骤，解决后可标记有用的回答。 |
+| 分享自己做的工具或工作流 | 在 [Show and tell](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell) 展示脱敏示例和复现步骤。 |
+| 交流实践、发起投票或查看公告 | [General](https://github.com/alibaba/cc-stand/discussions/categories/general) 用于交流经验，[Polls](https://github.com/alibaba/cc-stand/discussions/categories/polls) 用于征集意见，[Announcements](https://github.com/alibaba/cc-stand/discussions/categories/announcements) 用于维护者公告。 |
+| 报告缺陷或文档错误 | 先[搜索已有 Issue](https://github.com/alibaba/cc-stand/issues)，再[选择对应表单](https://github.com/alibaba/cc-stand/issues/new/choose)。已有同类问题时，直接补充证据。 |
+| 报告安全漏洞 | 按[安全政策](SECURITY.md)走[私密报告](https://github.com/alibaba/cc-stand/security/advisories/new)，不要在讨论、Issue、PR 或群聊披露。 |
 
 参与讨论时请遵守[行为准则](CODE_OF_CONDUCT.md)。[维护者](MAINTAINERS.md) 通常在 3 个工作日内初步分类缺陷和功能请求，在 3–5 个工作日内首次评审 PR。涉及核心状态机或发送策略的方案可能需要更多时间。
 
-## 第一个 PR
+## 从讨论到 PR
 
-1. 小修复可以直接开 PR。涉及新 Agent、消息投递或配置兼容性时，建议先在 Issue 里约定改动范围和验收场景。
-2. [Fork 仓库](https://github.com/alibaba/cc-stand/fork)，从 `main` 创建分支。只改文字时，也可以在 GitHub 直接编辑并预览。
-3. 让一个 PR 解决一个问题，按照[本地验证](#本地验证)记录复现步骤、命令和结果。改动还在讨论时可以先发 Draft PR。
-4. 将分支推到自己的 fork，向 `alibaba/cc-stand:main` 提交 PR。关联 Issue，标明需要维护者重点检查的地方。
-5. 查看 PR 的 Checks 和 CLA Assistant 留言。如果 `license/cla` 提示未签署，请本人阅读并按提示处理。已签署但仍在等待时，可点留言中的 `recheck`。提交时的 DCO 签名和 CLA 分别处理。
+1. **用提交 PR 的同一个 GitHub 账号[发起 Ideas 讨论](https://github.com/alibaba/cc-stand/discussions/new?category=ideas)。** 说明遇到的问题、准备改动的范围、如何验证。已有 Issue 或他人的讨论时，附上链接并写清自己准备负责的部分。
+2. **等待维护者批准。** 保持讨论开放。@XinhhD 或 @dark2momo 确认范围和验收方法后，会在讨论下单独发表一条顶层评论，内容仅为 `/approve-pr`。回复其他评论、添加标签或认领 Issue 都不能代替批准。维护者可用同样方式发布 `/revoke-pr` 撤回批准。请不要编辑指令评论，检查只识别未编辑、未隐藏的顶层指令。修改提案正文后需要重新获批。
+3. **按讨论范围实现并验证。** [Fork 仓库](https://github.com/alibaba/cc-stand/fork)，从 `main` 创建分支。按照[本地验证](#本地验证)记录复现步骤、命令和结果。
+4. **向 `alibaba/cc-stand:main` 提交 PR。** 在 PR 正文单独写一行 `Discussion: https://github.com/alibaba/cc-stand/discussions/123`，将 `123` 替换为本人获批的讨论编号。只写一条，保留完整链接，不加反引号或列表符号。相关 Issue 另起一行。
+5. **完成评审。** 查看 Checks 和 CLA Assistant 留言。若 `license/cla` 提示未签署，请本人阅读并按提示处理。已签署但仍在等待时，可点留言中的 `recheck`。提交时的 DCO 签名和 CLA 分别处理。
 
-维护者按 [CODEOWNERS](.github/CODEOWNERS) 中的目录分工评审。提交后若修改了实现，请在 PR 中补充最新的验证结果。等待评审的 PR 不会因长期无活动被自动关闭。
+**批准必须早于 PR 创建。** 未通过讨论检查的外部 PR 会被自动关闭。若链接有误或在创建后才获得批准，请确认讨论仍开放且批准有效，再用正确的链接新建 PR。可以复用原分支。讨论获批只确认可以提交方案，合并仍需通过检查和代码评审。
+
+本仓库有 Write、Maintain 或 Admin 权限的成员和本仓库的 Dependabot 更新免于讨论前置检查。维护者按 [CODEOWNERS](.github/CODEOWNERS) 中的目录分工评审。修改实现后，请在 PR 中补充最新验证结果。等待评审的 PR 不会因长期无活动被自动关闭。
 
 ## 本地开发环境
 
@@ -51,7 +56,7 @@ git switch -c fix/reproduce-issue
 
 不要恢复已经删除的旧产品入口、legacy TOML 配置或第二套发送编排。当前 `cmd/cc-stand` 直接编译十五个 Agent（`antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`kimi`、`openclaw`、`opencode`、`pi`、`qoder`、`qoderclicn`、`qwen`、`qwenwork`、`traecli`）；新增 Agent 必须先按 `docs/agent-adapter-integration.md` 评估稳定 ACP endpoint。
 
-## 提 issue
+## 报告缺陷和提出建议
 
 提交 bug 时请写清楚：
 
@@ -62,7 +67,7 @@ git switch -c fix/reproduce-issue
 - 预期行为和实际行为。
 - 相关日志，但必须先删除 token、cookie、DWS auth output、私聊原文和其他敏感信息。
 
-提交功能建议时请说明：
+在 Ideas 提交功能建议时，请说明以下内容。
 
 - 这个功能服务哪类个人工作消息流或工作台操作，涉及哪些消息平台。
 - 默认发送策略应该是审批还是自动发送。
@@ -73,7 +78,7 @@ git switch -c fix/reproduce-issue
 
 提交信息建议使用 Conventional Commits（如 `feat(bridge): ...`、`fix(dws): ...`、`docs: ...`）并附带 DCO `Signed-off-by`（`git commit -s`）。
 
-PR 描述里至少写清楚三件事（已提供 `.github/PULL_REQUEST_TEMPLATE.md`）：
+除获批讨论链接外，请在 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 中说明以下内容。
 
 - 改了什么，以及为什么要改。
 - 哪些目录或运行路径受影响。
@@ -153,6 +158,7 @@ Desktop 是 Tauri shell。生产桌面模式管理自己的 sidecar 生命周期
 
 提交前逐项确认：
 
+- 外部贡献者已在创建 PR 前获批，且正文关联了本人仍开放的 Ideas 讨论。
 - 改动范围属于 cc-stand，并通过 package boundary 与 public boundary 门禁。
 - 没有绕过 `bridge` 审批/发送策略直接发送钉钉消息。
 - 没有记录或提交 token、cookie、private message payload 或 credentials。

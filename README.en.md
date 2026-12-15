@@ -175,10 +175,10 @@ cc-stand is a multi-agent workbench built in Go (Golang). The Proxy drafts repli
 
 ## Contributing & Community
 
-Contributions are welcome!
+**Planning a pull request?** External contributors must [start an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) with the same GitHub account and wait for a maintainer to post `/approve-pr` as a top-level comment before opening a PR. This includes small fixes and documentation. Follow the [contributing guide](CONTRIBUTING.md) to link the approved discussion in your PR.
 
-- Start with the [contributing guide](CONTRIBUTING.md). Try a documentation fix, share a minimal reproduction, or pick a [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
-- **Discussions & Issues**: [GitHub Discussions](https://github.com/alibaba/cc-stand/discussions) · [GitHub Issues](https://github.com/alibaba/cc-stand/issues)
+- Looking for a first task? Browse [good first issues](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+- [Ask for help](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [Report an issue](https://github.com/alibaba/cc-stand/issues/new/choose) · [Share your work](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell)
 - **Security**: Never disclose DWS tokens, cookies, or private messages publicly. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 - **Governance**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [MAINTAINERS.md](MAINTAINERS.md)
 - **DingTalk Community Group**: Join external DingTalk group **`191365014294`** (`cc-stand交流群`) or scan the QR code below:
