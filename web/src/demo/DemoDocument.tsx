@@ -141,7 +141,7 @@ function DocsOverview() {
     </div>
     <section className="docs-overview">
       <h2 data-intro>快速开始</h2>
-      <p>准备好 Node.js、个人钉钉账号和一个已登录的 Agent。首版发布前，请按<a href="?doc=getting-started#用-go-工具链从源码构建">源码构建指南</a>启动。</p>
+      <p>准备好 Node.js、个人钉钉账号和一个已登录的 Agent。在终端运行以下命令，打开本机控制台。</p>
       {quickStart && <CodeBlock title="终端" text={quickStart} className="docs-code" />}
       <p>不带参数运行会同时启动控制台和后台服务。在「设置 → DWS 可用性」中登录个人钉钉账号，确认 Agent 和默认订阅范围。</p>
       <h2 data-intro>按场景学习</h2>

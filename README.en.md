@@ -1,23 +1,28 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./web/src/assets/brand/cc-stand-avatar-dark-128.png">
-    <img src="./web/src/assets/brand/cc-stand-avatar-light-128.png" alt="cc-stand" width="88" height="88">
+    <img src="./web/src/assets/brand/cc-stand-avatar-light-128.png" alt="cc-stand personal digital stand-in for DingTalk" width="88" height="88">
   </picture>
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/cc-stand"><img src="https://img.shields.io/npm/v/cc-stand?logo=npm" alt="npm version"></a>
+  <a href="https://github.com/alibaba/cc-stand/releases/latest"><img src="https://img.shields.io/github/v/release/alibaba/cc-stand" alt="Latest GitHub release"></a>
   <a href="https://github.com/alibaba/cc-stand/actions/workflows/ci.yml"><img src="https://github.com/alibaba/cc-stand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white" alt="Go 1.25+">
 </p>
 
 <p align="center">
+  <a href="https://alibaba.github.io/cc-stand/">Website</a> ·
+  <a href="https://alibaba.github.io/cc-stand/#demo">Interactive demo</a> ·
+  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">Docs</a> ·
   <strong>English</strong> · <a href="./README.md">中文</a>
 </p>
 
 # cc-stand · Personal Digital Stand-in for DingTalk (No Bot Required)
 
-cc-stand connects your DingTalk account to local AI agents like Claude Code, Codex, and Qoder through the official DWS CLI. Your personal assistant follows selected chats and drafts replies in your voice. **By default, you review each reply before it goes out under your name.**
+cc-stand is an open-source personal AI assistant for DingTalk. Through the official DWS CLI, local agents like Claude Code, Codex, and Qoder follow your selected chats and draft replies in your voice. **By default, you approve each reply before it’s sent. You can take over at any time.**
 
 <p align="center">
   <picture>
@@ -36,11 +41,11 @@ cc-stand connects your DingTalk account to local AI agents like Claude Code, Cod
 
 ## Quickstart
 
+Follow these three steps to review your first DingTalk reply in the console.
+
 ### 1. Launch the console
 
 You’ll need Node.js, a personal DingTalk account, and a signed-in agent such as Claude Code, Codex, or Qoder. The launcher supports macOS, Linux, and Windows.
-
-> **Before the first release**, build from source with the Go toolchain below. The npm launcher needs both a published npm package and a matching [GitHub Release](https://github.com/alibaba/cc-stand/releases).
 
 **Run with npx** to download the binary for your platform and open the console.
 
@@ -54,6 +59,8 @@ npx cc-stand
 npm install -g cc-stand
 cc-stand
 ```
+
+If npm can’t find the package, [download the prebuilt binary for your platform](https://github.com/alibaba/cc-stand/releases/latest), extract the archive, and run the executable.
 
 **Build from source** on macOS or Linux with Git, GNU Make, Go 1.25+, and Node.js 24 with npm.
 
@@ -84,7 +91,7 @@ If the background service is stopped, select **启动 daemon** on the home page.
 
 | Component | Requirement | Notes |
 |---|---|---|
-| **OS** | macOS / Linux / Windows | The source build commands above cover macOS and Linux |
+| **OS** | macOS / Linux / Windows | Prebuilt binaries support x64 and arm64. The source build commands above cover macOS and Linux |
 | **DingTalk & DWS CLI** | Personal DingTalk account + `dws auth login` | cc-stand invokes the configured `dws` binary and never reads, copies, or persists your DWS tokens |
 | **AI Agent CLI** | At least 1 supported local agent CLI | Authenticate or set API keys in the native agent CLI beforehand |
 
@@ -123,6 +130,14 @@ The default `approval` policy keeps you in the loop for every reply. You can cha
 ### How can I make replies sound more like me?
 
 Give the agent context, tone preferences, or an example of your writing in the console. You can edit the draft yourself before approving it.
+
+### Can I use it in HR or operations without coding?
+
+Yes. Initial setup involves running a terminal command and signing in to DingTalk and one agent. After that, you can review, edit, and approve drafts in the web console. Try the [interactive demo](https://alibaba.github.io/cc-stand/#demo) to practice with sample conversations.
+
+### Do I need to install multiple AI agents?
+
+One signed-in agent is enough. If you use Codex, set both **Proxy 默认** and **Execution 默认** to Codex in **Settings → Agent Profile**. The proxy drafts replies and the execution agent handles tasks.
 
 ### Does message content leave my machine?
 

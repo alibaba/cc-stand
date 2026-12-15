@@ -1,23 +1,28 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./web/src/assets/brand/cc-stand-avatar-dark-128.png">
-    <img src="./web/src/assets/brand/cc-stand-avatar-light-128.png" alt="cc-stand" width="88" height="88">
+    <img src="./web/src/assets/brand/cc-stand-avatar-light-128.png" alt="cc-stand 钉钉个人数字替身工作台" width="88" height="88">
   </picture>
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/cc-stand"><img src="https://img.shields.io/npm/v/cc-stand?logo=npm" alt="npm 版本"></a>
+  <a href="https://github.com/alibaba/cc-stand/releases/latest"><img src="https://img.shields.io/github/v/release/alibaba/cc-stand" alt="GitHub 最新版本"></a>
   <a href="https://github.com/alibaba/cc-stand/actions/workflows/ci.yml"><img src="https://github.com/alibaba/cc-stand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white" alt="Go 1.25+">
 </p>
 
 <p align="center">
+  <a href="https://alibaba.github.io/cc-stand/">官网</a> ·
+  <a href="https://alibaba.github.io/cc-stand/#demo">体验演示</a> ·
+  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">使用文档</a> ·
   <a href="./README.en.md">English</a> · <strong>中文</strong>
 </p>
 
 # cc-stand · 钉钉个人数字替身工作台（无需群机器人）
 
-cc-stand 通过钉钉（DingTalk）官方 DWS CLI 接入你的个人账号，让本机的 Claude Code、Codex、Qoder 等 AI Agent 跟进单聊和群聊，用你的口吻拟好回复。**默认等你确认后，才会以你的身份发送。**
+cc-stand 是一款开源的钉钉（DingTalk）个人 AI 助手。它通过官方 DWS CLI 接入你的账号，让本机的 Claude Code、Codex、Qoder 等 Agent 跟进单聊和群聊，用你的口吻起草回复。**默认由你审批后发送，你也可以随时接手。**
 
 <p align="center">
   <picture>
@@ -36,11 +41,11 @@ cc-stand 通过钉钉（DingTalk）官方 DWS CLI 接入你的个人账号，让
 
 ## 快速开始
 
+跟着这三步，在控制台查看第一条待审批的钉钉回复草稿。
+
 ### 1. 启动控制台
 
 准备好 Node.js、个人钉钉账号，以及一个已登录的 Agent（例如 Claude Code、Codex 或 Qoder）。支持 macOS、Linux 和 Windows。
-
-> **首次发布前**，请用下方的 Go 工具链从源码构建。npx 和 npm 需要同版本的 [GitHub Release](https://github.com/alibaba/cc-stand/releases) 和 npm 包。
 
 **用 npx 直接启动**，自动下载当前平台的预编译程序并打开控制台。
 
@@ -54,6 +59,8 @@ npx cc-stand
 npm install -g cc-stand
 cc-stand
 ```
+
+如果 npm 找不到包，也可以[下载对应平台的预编译程序](https://github.com/alibaba/cc-stand/releases/latest)，解压后直接运行。
 
 **用 Go 工具链从源码构建**，适用于 macOS 或 Linux，需要 Git、GNU Make、Go 1.25+ 和 Node.js 24（含 npm）。
 
@@ -123,6 +130,14 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
 ### 怎么让回复更像我写的？
 
 在控制台补充背景、措辞偏好或一条你写过的示例，查看改写结果。发送前仍可直接编辑草稿。
+
+### 我做 HR 或运营，不会写代码，能用吗？
+
+可以。首次安装需要在终端运行命令，并登录钉钉和一个 Agent。之后在网页控制台就能查看、修改和批准草稿。想先试试，可以打开[交互演示](https://alibaba.github.io/cc-stand/#demo)，用模拟会话体验审批流程。
+
+### 需要同时安装多个 AI Agent 吗？
+
+装好并登录一个就能开始。如果使用 Codex，在「设置 → Agent Profile」中把「Proxy 默认」和「Execution 默认」都设为 Codex，分别负责起草回复和执行任务。
 
 ### 消息内容会离开本机吗？
 

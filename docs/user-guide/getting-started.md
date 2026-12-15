@@ -11,8 +11,6 @@
 
 ## 最快启动
 
-> 首版发布前，请先用下方的 Go 工具链。npx 和 npm 需要同版本的 npm 包和 GitHub Release。
-
 用 npx 启动，首次运行时按提示确认下载当前平台的预编译程序。
 
 ```bash
@@ -25,6 +23,8 @@ npx cc-stand
 npm install -g cc-stand
 cc-stand
 ```
+
+如果 npm 提示找不到包，请从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载与你的系统和处理器匹配的压缩包。解压后将可执行文件重命名为 `cc-stand`（Windows 上保留 `.exe` 扩展名）。在该目录打开终端，macOS 和 Linux 运行 `./cc-stand`，Windows PowerShell 运行 `.\cc-stand.exe`。
 
 不带参数运行会同时启动控制台和后台服务（daemon），按当前订阅设置处理消息。若想先检查配置，使用 `npx cc-stand server --addr 127.0.0.1:8420 --open`。
 
