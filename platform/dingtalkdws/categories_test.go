@@ -19,6 +19,7 @@ case "$*" in
   "chat category list-conversations --category-id 22 --format json --profile corp-primary") echo '{"success":true,"result":{"conversations":[{"openConversationId":"cid-1","singleChat":false,"title":"群一"}]}}' ;;
   "chat category list-conversations --category-id 33 --format json --profile corp-primary") echo '{"success":true,"result":{"conversations":[{"openConversationId":"cid-2","singleChat":true,"title":"单聊"}]}}' ;;
   "chat category list-conversations --category-id 44 --format json --profile corp-primary") echo '{"success":true,"result":{"conversations":[]}}' ;;
+  "chat list-top-conversations --limit 1000 --format json --profile corp-primary") echo '{"success":true,"result":{"conversations":[{"openConversationId":"cid-pin-1"},{"openConversationId":"cid-pin-2"},{"openConversationId":"cid-pin-1"}]}}' ;;
   *) echo "unexpected args: $*" >&2; exit 1 ;;
 esac
 `
@@ -47,6 +48,9 @@ esac
 	}
 	if _, ok := snapshot.ConversationCategoryIDs["cid-missing"]; ok {
 		t.Fatalf("unexpected membership for missing conversation")
+	}
+	if len(snapshot.PinnedConversationIDs) != 2 || snapshot.PinnedConversationIDs[0] != "cid-pin-1" || snapshot.PinnedConversationIDs[1] != "cid-pin-2" {
+		t.Fatalf("pinned = %v, want deduplicated [cid-pin-1 cid-pin-2]", snapshot.PinnedConversationIDs)
 	}
 }
 

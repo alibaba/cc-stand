@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useNavigate, useParams } from "@tanstack/react-router"
-import { AlertTriangle, ChevronDown, ChevronRight, Folder, Plus, RefreshCw, Users, User, Inbox as InboxIcon, CheckCheck, Sparkles, Pause, Play, Search, X } from "lucide-react"
+import { AlertTriangle, ChevronDown, ChevronRight, Folder, Pin, Plus, RefreshCw, Users, User, Inbox as InboxIcon, CheckCheck, Sparkles, Pause, Play, Search, X } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
@@ -266,7 +266,17 @@ export function Sidebar({
     return buildDingtalkSubscriptionGroups(sortedSubs, dingtalkData, lastActiveMs).map((group) => ({
       key: group.key,
       label: group.label,
-      icon: group.kind === "category" ? Folder : group.kind === "paused" ? Pause : InboxIcon,
+      icon: group.kind === "pinned"
+        ? Pin
+        : group.kind === "direct"
+          ? User
+          : group.kind === "group"
+            ? Users
+            : group.kind === "paused"
+              ? Pause
+              : group.kind === "ungrouped"
+                ? InboxIcon
+                : Folder,
       items: group.items,
     }))
   }, [dingtalkMode, dingtalkData, subscriptionGroups, sortedSubs, lastActiveMs])

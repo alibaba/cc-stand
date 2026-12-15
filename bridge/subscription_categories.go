@@ -19,14 +19,26 @@ const (
 	subscriptionCategoriesErrorMessage = "读取钉钉会话分组失败，显示上次结果；稍后重试可刷新"
 	subscriptionCategoryDefaultTitle   = "未命名分组"
 	subscriptionCategoriesRefreshQuery = "refresh"
+
+	categoryKindCustom         = "custom"
+	categoryKindPinned         = "pinned"
+	categoryKindDirect         = "direct"
+	categoryKindGroup          = "group"
+	categoryBuiltinTitlePinned = "置顶"
+	categoryBuiltinTitleDirect = "单聊"
+	categoryBuiltinTitleGroup  = "群聊"
+	categoryBuiltinPinnedKey   = "__pinned__"
+	categoryBuiltinDirectKey   = "__direct__"
+	categoryBuiltinGroupKey    = "__group__"
 )
 
-// SubscriptionCategoryGroup is one DingTalk custom conversation group in the
+// SubscriptionCategoryGroup is one DingTalk conversation group in the
 // sidebar's read-only grouping API. ID is profile-scoped and keyed by
-// CategoryID, never by title (DWS allows duplicate category titles).
+// CategoryID (or a built-in group key), never by title.
 type SubscriptionCategoryGroup struct {
 	ID              string   `json:"id"`
 	Title           string   `json:"title"`
+	Kind            string   `json:"kind"`
 	Organization    string   `json:"organization,omitempty"`
 	Profile         string   `json:"profile"`
 	SubscriptionIDs []string `json:"subscription_ids"`
@@ -102,6 +114,25 @@ func buildSubscriptionCategoriesResponse(
 ) SubscriptionCategoriesResponse {
 	groups := make([]SubscriptionCategoryGroup, 0)
 	groupIndex := make(map[string]int)
+	addGroup := func(membership dingtalkdws.ProfileConversationCategories, groupID, title, kind string) {
+		if _, exists := groupIndex[groupID]; exists {
+			return
+		}
+		groupIndex[groupID] = len(groups)
+		groups = append(groups, SubscriptionCategoryGroup{
+			ID:              groupID,
+			Title:           title,
+			Kind:            kind,
+			Organization:    membership.Organization,
+			Profile:         membership.Profile,
+			SubscriptionIDs: make([]string, 0),
+		})
+	}
+	// Fixed built-in order: 置顶 -> custom categories -> 单聊 -> 群聊.
+	for _, membership := range memberships {
+		profileKey := categoryProfileKey(membership)
+		addGroup(membership, builtinCategoryGroupID(profileKey, categoryBuiltinPinnedKey), categoryBuiltinTitlePinned, categoryKindPinned)
+	}
 	for _, membership := range memberships {
 		profileKey := categoryProfileKey(membership)
 		for _, category := range membership.Categories {
@@ -109,19 +140,34 @@ func buildSubscriptionCategoriesResponse(
 			if title == "" {
 				title = subscriptionCategoryDefaultTitle
 			}
-			groupID := fmt.Sprintf("%s:%d", profileKey, category.CategoryID)
-			if _, exists := groupIndex[groupID]; exists {
-				continue
-			}
-			groupIndex[groupID] = len(groups)
-			groups = append(groups, SubscriptionCategoryGroup{
-				ID:              groupID,
-				Title:           title,
-				Organization:    membership.Organization,
-				Profile:         membership.Profile,
-				SubscriptionIDs: make([]string, 0),
-			})
+			addGroup(membership, fmt.Sprintf("%s:%d", profileKey, category.CategoryID), title, categoryKindCustom)
 		}
+	}
+	for _, membership := range memberships {
+		profileKey := categoryProfileKey(membership)
+		addGroup(membership, builtinCategoryGroupID(profileKey, categoryBuiltinDirectKey), categoryBuiltinTitleDirect, categoryKindDirect)
+	}
+	for _, membership := range memberships {
+		profileKey := categoryProfileKey(membership)
+		addGroup(membership, builtinCategoryGroupID(profileKey, categoryBuiltinGroupKey), categoryBuiltinTitleGroup, categoryKindGroup)
+	}
+	pinnedByProfile := make(map[string]map[string]struct{}, len(memberships))
+	for _, membership := range memberships {
+		profileKey := categoryProfileKey(membership)
+		pinned := make(map[string]struct{}, len(membership.PinnedConversationIDs))
+		for _, conversationID := range membership.PinnedConversationIDs {
+			if trimmed := strings.TrimSpace(conversationID); trimmed != "" {
+				pinned[trimmed] = struct{}{}
+			}
+		}
+		pinnedByProfile[profileKey] = pinned
+	}
+	appendSubscription := func(groupID, subscriptionID string) {
+		index, ok := groupIndex[groupID]
+		if !ok {
+			return
+		}
+		groups[index].SubscriptionIDs = append(groups[index].SubscriptionIDs, subscriptionID)
 	}
 	ungrouped := make([]string, 0)
 	for _, sub := range subscriptions {
@@ -134,24 +180,38 @@ func buildSubscriptionCategoriesResponse(
 			continue
 		}
 		membership := findProfileConversationCategories(memberships, sub.Source.Profile)
-		conversationID := subscriptionConversationID(sub)
-		if membership == nil || conversationID == "" {
+		if membership == nil {
 			ungrouped = append(ungrouped, sub.ID)
 			continue
 		}
-		categoryIDs := membership.ConversationCategoryIDs[conversationID]
 		profileKey := categoryProfileKey(*membership)
-		matched := false
-		for _, categoryID := range categoryIDs {
-			groupID := fmt.Sprintf("%s:%d", profileKey, categoryID)
-			index, ok := groupIndex[groupID]
-			if !ok {
+		conversationID := subscriptionConversationID(sub)
+		if conversationID != "" {
+			if _, pinned := pinnedByProfile[profileKey][conversationID]; pinned {
+				appendSubscription(builtinCategoryGroupID(profileKey, categoryBuiltinPinnedKey), sub.ID)
 				continue
 			}
-			groups[index].SubscriptionIDs = append(groups[index].SubscriptionIDs, sub.ID)
-			matched = true
 		}
-		if !matched {
+		matched := false
+		if conversationID != "" {
+			for _, categoryID := range membership.ConversationCategoryIDs[conversationID] {
+				groupID := fmt.Sprintf("%s:%d", profileKey, categoryID)
+				if _, ok := groupIndex[groupID]; !ok {
+					continue
+				}
+				appendSubscription(groupID, sub.ID)
+				matched = true
+			}
+		}
+		if matched {
+			continue
+		}
+		switch strings.TrimSpace(sub.Source.Type) {
+		case "user":
+			appendSubscription(builtinCategoryGroupID(profileKey, categoryBuiltinDirectKey), sub.ID)
+		case "group":
+			appendSubscription(builtinCategoryGroupID(profileKey, categoryBuiltinGroupKey), sub.ID)
+		default:
 			ungrouped = append(ungrouped, sub.ID)
 		}
 	}
@@ -163,6 +223,10 @@ func buildSubscriptionCategoriesResponse(
 		Groups:                   groups,
 		UngroupedSubscriptionIDs: ungrouped,
 	}
+}
+
+func builtinCategoryGroupID(profileKey, key string) string {
+	return profileKey + ":" + key
 }
 
 func categoryProfileKey(membership dingtalkdws.ProfileConversationCategories) string {

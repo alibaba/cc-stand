@@ -854,6 +854,7 @@ export interface ActiveProfile {
 export interface SubscriptionCategoryGroup {
   id: string
   title: string
+  kind: "custom" | "pinned" | "direct" | "group"
   organization?: string
   profile: string
   subscription_ids: string[]

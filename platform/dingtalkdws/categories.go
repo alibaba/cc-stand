@@ -23,6 +23,7 @@ type ProfileConversationCategories struct {
 	Organization            string                 `json:"organization"`
 	Categories              []ConversationCategory `json:"categories"`
 	ConversationCategoryIDs map[string][]int64     `json:"conversation_category_ids"`
+	PinnedConversationIDs   []string               `json:"pinned_conversation_ids"`
 }
 
 func (a *Adapter) activeCategoryProfiles(ctx context.Context) ([]ActiveProfile, error) {
@@ -55,7 +56,8 @@ func (a *Adapter) ListProfileConversationCategories(ctx context.Context) ([]Prof
 	}
 	result := make([]ProfileConversationCategories, 0, len(profiles))
 	for _, profile := range profiles {
-		categories, memberships, err := a.withProfile(profile.Selector).listProfileConversationCategories(ctx)
+		worker := a.withProfile(profile.Selector)
+		categories, memberships, pinned, err := worker.listProfileConversationCategories(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("profile %q: %w", profile.Profile, err)
 		}
@@ -65,15 +67,16 @@ func (a *Adapter) ListProfileConversationCategories(ctx context.Context) ([]Prof
 			Organization:            profile.Organization,
 			Categories:              categories,
 			ConversationCategoryIDs: memberships,
+			PinnedConversationIDs:   pinned,
 		})
 	}
 	return result, nil
 }
 
-func (a *Adapter) listProfileConversationCategories(ctx context.Context) ([]ConversationCategory, map[string][]int64, error) {
+func (a *Adapter) listProfileConversationCategories(ctx context.Context) ([]ConversationCategory, map[string][]int64, []string, error) {
 	out, err := a.run(ctx, "chat", "category", "list", "--format", "json")
 	if err != nil {
-		return nil, nil, fmt.Errorf("读取 DWS 会话分组失败: %w", err)
+		return nil, nil, nil, fmt.Errorf("读取 DWS 会话分组失败: %w", err)
 	}
 	var response struct {
 		Success bool `json:"success"`
@@ -85,7 +88,7 @@ func (a *Adapter) listProfileConversationCategories(ctx context.Context) ([]Conv
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(out, &response); err != nil || !response.Success {
-		return nil, nil, fmt.Errorf("DWS 会话分组响应格式无效")
+		return nil, nil, nil, fmt.Errorf("DWS 会话分组响应格式无效")
 	}
 	categories := make([]ConversationCategory, 0, len(response.Result.Categories))
 	for _, raw := range response.Result.Categories {
@@ -99,7 +102,7 @@ func (a *Adapter) listProfileConversationCategories(ctx context.Context) ([]Conv
 	}
 	conversationIDs, err := a.listCategoryConversationIDs(ctx, categories)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	memberships := make(map[string][]int64)
 	for index, ids := range conversationIDs {
@@ -108,7 +111,43 @@ func (a *Adapter) listProfileConversationCategories(ctx context.Context) ([]Conv
 			memberships[conversationID] = append(memberships[conversationID], categoryID)
 		}
 	}
-	return categories, memberships, nil
+	pinned, err := a.listPinnedConversationIDs(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return categories, memberships, pinned, nil
+}
+
+func (a *Adapter) listPinnedConversationIDs(ctx context.Context) ([]string, error) {
+	out, err := a.run(ctx, "chat", "list-top-conversations", "--limit", "1000", "--format", "json")
+	if err != nil {
+		return nil, fmt.Errorf("读取 DWS 置顶会话失败: %w", err)
+	}
+	var response struct {
+		Success bool `json:"success"`
+		Result  struct {
+			Conversations []struct {
+				OpenConversationID string `json:"openConversationId"`
+			} `json:"conversations"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil || !response.Success {
+		return nil, fmt.Errorf("DWS 置顶会话响应格式无效")
+	}
+	seen := make(map[string]struct{}, len(response.Result.Conversations))
+	ids := make([]string, 0, len(response.Result.Conversations))
+	for _, conversation := range response.Result.Conversations {
+		id := strings.TrimSpace(conversation.OpenConversationID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func (a *Adapter) listCategoryConversationIDs(ctx context.Context, categories []ConversationCategory) ([][]string, error) {
