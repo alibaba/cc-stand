@@ -1,30 +1,30 @@
-## Summary
+<!-- 中文或英文均可。Use Chinese or English. Remove sections that do not apply. -->
 
-<!-- Describe what this PR changes and why. Link related issues (`Closes #...`) if any. -->
+## 改动目的 · Summary
 
-## Affected Packages / Surfaces
+<!-- What problem does this solve? Describe the before and after behavior.
+     Link the issue or discussion if available. Use “Closes #123” only if fully resolved. -->
 
-- [ ] `cmd/cc-stand` (CLI / entrypoint)
-- [ ] `dingconfig` (YAML config / defaults / validation)
-- [ ] `bridge` (state machine / polling / approval / send policy / HTTP API)
-- [ ] `agent/*` (agent runtime / ACP / CLI adapters)
-- [ ] `platform/*` (messaging platform contract / DWS adapter)
-- [ ] `web` (React Web console)
-- [ ] `desktop` / `deploy` (Tauri shell / launchd)
-- [ ] `docs` / `.github` (documentation / workflows)
+## 影响范围 · Scope and risk
 
-## Verification
+<!-- Which packages or user flows changed? Mention any configuration migration,
+     approval or send-policy changes, compatibility concerns, and how to undo them. -->
 
-<!-- List the exact commands you ran locally and their outcomes. Note any skipped checks and why. -->
+## 验证结果 · Verification
 
-- [ ] `make test-boundary-ci test-public-boundary test-release-placeholders`
-- [ ] `make test-unit-ci`
-- [ ] `make test-integration-ci`
-- [ ] `cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test` (if `web/` or cross-language status changed)
-- [ ] `gofmt` applied
+<!-- List commands and observed results. Include reproduction steps or sanitized
+     screenshots for visible changes. Note skipped checks and remaining risks.
+     See CONTRIBUTING.md for the full list. Examples from the repository root:
+     make test-boundary-ci test-public-boundary test-release-placeholders
+     make test-unit-ci test-integration-ci
+     (cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test)
+     npm --prefix npm test
+-->
 
-## Safety & Hygiene Checklist
+## 提交前检查 · Checklist
 
-- [ ] No DWS tokens, cookies, private message payloads, API keys, or internal corp URLs/identities are included in code, fixtures, screenshots, or logs.
-- [ ] Execution paths still cannot send IM messages directly without passing through `bridge` approval and `send_policy`.
-- [ ] User-facing docs (`README.md`, `README.en.md`, `docs/user-guide/*`) and design docs (`docs/*-design.md`) are updated if behavior or configuration changed.
+- [ ] I removed secrets, private messages, identities, and internal URLs from code, fixtures, screenshots, and logs.
+- [ ] All outgoing messages still pass through `bridge` approval and `send_policy`.
+- [ ] I updated relevant tests and documentation for behavior or configuration changes.
+
+<!-- After opening this PR, check CLA Assistant's comment and the status of license/cla. -->

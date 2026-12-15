@@ -178,7 +178,7 @@ cc-stand 用 Go（Golang）实现多 Agent 协作。Proxy 负责理解消息和�
 
 欢迎通过 Issue、PR 和 Discussions 参与共建！
 
-- **贡献指南**：阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解本地测试命令、代码边界与 PR 规范，可从 [`good first issue`](https://github.com/alibaba/cc-stand/labels/good%20first%20issue) 认领首个任务（如接入新 Agent CLI、补充场景规则模板）。
+- 从[贡献指南](CONTRIBUTING.md)开始。第一次参与可以修正文档、补充复现步骤，或从 [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) 挑选任务。
 - **社区讨论**：[GitHub Discussions](https://github.com/alibaba/cc-stand/discussions) · [GitHub Issues](https://github.com/alibaba/cc-stand/issues)
 - **安全漏洞上报**：请勿公开披露敏感漏洞，参阅 [SECURITY.md](SECURITY.md) 私密上报。
 - **行为准则与维护者**：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [MAINTAINERS.md](MAINTAINERS.md)

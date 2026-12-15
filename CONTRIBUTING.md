@@ -1,25 +1,35 @@
-# cc-stand 贡献须知
+# 参与 cc-stand 开发
 
-cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人数字替身工作台。
+第一次参与？欢迎直接修正一处文档、补一个最小复现，或为已确认的问题写一条回归测试。用中文或英文都可以。
 
-仓库只发布和运行 cc-stand 产品面；部分基础类型与 Agent adapter 的代码来源记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中。提 issue、开 PR 或改实现前，先确认改动属于哪个 owner。
+| 你想做什么 | 从这里开始 |
+| --- | --- |
+| 咨询安装、配置或使用问题 | 在 [Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a) 说明目标和卡住的步骤，问题解决后可标记有用的回答。 |
+| 讨论一个还在探索的想法 | 在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 分享使用场景。明确了预期行为后，可以开功能 Issue 跟踪实现。 |
+| 报告缺陷、文档错误，或提议具体功能和 Agent 接入 | 先[搜索已有 Issue](https://github.com/alibaba/cc-stand/issues)，再[选择对应表单](https://github.com/alibaba/cc-stand/issues/new/choose)。已有同类问题时，直接补充证据。 |
+| 找一个任务 | 看 [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) 或 [help wanted](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22)。可以先留言说明打算改哪部分，避免重复工作。 |
+| 报告安全漏洞 | 按 [安全政策](SECURITY.md) 走[私密报告](https://github.com/alibaba/cc-stand/security/advisories/new)，不要在公开 Issue、PR 或群聊披露。 |
 
-- 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)（Contributor Covenant 3.0）
-- 漏洞上报：[SECURITY.md](SECURITY.md)（安全问题请通过 GitHub Security Advisories 私密上报，勿在公开 Issue 披露）
-- 维护者与响应 SLA：[MAINTAINERS.md](MAINTAINERS.md)
-- 新手入口：[`good first issue`](https://github.com/alibaba/cc-stand/labels/good%20first%20issue)（如接入新 Agent CLI、补充场景规则模板或英文文档）
+参与讨论时请遵守[行为准则](CODE_OF_CONDUCT.md)。[维护者](MAINTAINERS.md) 通常在 3 个工作日内初步分类缺陷和功能请求，在 3–5 个工作日内首次评审 PR。涉及核心状态机或发送策略的方案可能需要更多时间。
+
+## 第一个 PR
+
+1. 小修复可以直接开 PR。涉及新 Agent、消息投递或配置兼容性时，建议先在 Issue 里约定改动范围和验收场景。
+2. [Fork 仓库](https://github.com/alibaba/cc-stand/fork)，从 `main` 创建分支。只改文字时，也可以在 GitHub 直接编辑并预览。
+3. 让一个 PR 解决一个问题，按照[本地验证](#本地验证)记录复现步骤、命令和结果。改动还在讨论时可以先发 Draft PR。
+4. 将分支推到自己的 fork，向 `alibaba/cc-stand:main` 提交 PR。关联 Issue，标明需要维护者重点检查的地方。
+5. 查看 PR 的 Checks 和 CLA Assistant 留言。如果 `license/cla` 提示未签署，请本人阅读并按提示处理。已签署但仍在等待时，可点留言中的 `recheck`。提交时的 DCO 签名和 CLA 分别处理。
+
+维护者按 [CODEOWNERS](.github/CODEOWNERS) 中的目录分工评审。提交后若修改了实现，请在 PR 中补充最新的验证结果。等待评审的 PR 不会因长期无活动被自动关闭。
 
 ## 本地开发环境
 
-前置工具：
-
-- Go 1.25+
-- Node.js 20+ 与 pnpm 10+（Web 控制台与跨语言校验）
+准备 Git、GNU Make 和 Go 1.25+。开发 Web 控制台和运行跨语言校验时，建议使用 Node.js 24 和 pnpm 10。将下面的 `YOUR_GITHUB_USER` 换成自己的 GitHub 用户名。
 
 ```bash
-git clone https://github.com/alibaba/cc-stand.git
+git clone https://github.com/YOUR_GITHUB_USER/cc-stand.git
 cd cc-stand
-cd web && pnpm install --frozen-lockfile && cd ..
+git switch -c fix/reproduce-issue
 ```
 
 ## 先确认改动范围
@@ -36,18 +46,17 @@ cd web && pnpm install --frozen-lockfile && cd ..
 - `web/`：React Web 控制台。
 - `desktop/`：Tauri 桌面壳和 sidecar 生命周期。
 - `deploy/`：macOS launchd 部署脚本。
+- `npm/`：下载并启动对应平台程序的 npm 启动器。
 - `docs/`：架构、状态机、部署、测试和已知约束。
 
 不要恢复已经删除的旧产品入口、legacy TOML 配置或第二套发送编排。当前 `cmd/cc-stand` 直接编译十五个 Agent（`antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`kimi`、`openclaw`、`opencode`、`pi`、`qoder`、`qoderclicn`、`qwen`、`qwenwork`、`traecli`）；新增 Agent 必须先按 `docs/agent-adapter-integration.md` 评估稳定 ACP endpoint。
 
 ## 提 issue
 
-推荐使用 `.github/ISSUE_TEMPLATE/` 下的结构化模板（Bug Report / Feature Request / Agent Adapter Proposal）。
-
 提交 bug 时请写清楚：
 
 - cc-stand 版本或 commit（`cc-stand --version`）。
-- 操作系统和启动方式：npx / npm、Release 二进制、`go install`、launchd、Desktop 或源码运行。
+- 操作系统和启动方式：npx / npm、GitHub Packages、Release 二进制、launchd、Desktop 或源码运行。
 - 使用的命令和配置入口，例如 `cc-stand server --config ... --data-dir ...`。
 - 复现步骤，越小越好。
 - 预期行为和实际行为。
@@ -107,38 +116,21 @@ PR 描述里至少写清楚三件事（已提供 `.github/PULL_REQUEST_TEMPLATE.
 
 ## 本地验证
 
-默认 PR 门禁按分层测试来跑。先跑确定性测试，不依赖真实钉钉账号、DWS token、真实 agent API key 或桌面系统能力。
+以下命令从仓库根目录运行。先用合成数据、临时目录和 fake DWS 验证，日常测试无需登录真实钉钉或提供 Agent 密钥。
 
-```bash
-# 包边界 + 公开仓库边界 + 占位符检查
-make test-boundary-ci test-public-boundary test-release-placeholders
+| 改动范围 | 验证方法 |
+| --- | --- |
+| 所有改动 | `git diff --check` 和 `make test-boundary-ci test-public-boundary test-release-placeholders`。检查前将新增文件加入 Git 暂存区，确保扫描覆盖这些文件。 |
+| 文档、截图或示例 | 预览改过的页面，点开链接，验证示例命令，检查截图是否脱敏。 |
+| Go 代码 | 用 `gofmt` 格式化，运行 `make test-unit-ci`。也可用 `make test-fast` 一并运行边界和单元测试。 |
+| CLI、daemon、HTTP API 或 DWS | `make test-integration-ci`。涉及 DWS 账号选择时加跑 `make test-dws-profile-release-gate`。 |
+| Web、官网或前后端共享状态 | `(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test)`。演示页改动再跑 `(cd web && pnpm demo:build)`。 |
+| npm 启动器 | `npm --prefix npm test` 和 `npm pack ./npm --dry-run`。核对包内文件，无需发布。 |
+| 大范围改动或发版 | 先安装 Web 依赖，再运行 `make test-full`。发版用 `make test-release`，已包含完整测试。 |
 
-# 边界检查 + Go 单元
-make test-fast
+Web 测试会核对 Go 和 TypeScript 的状态定义。涉及 Agent 核心交互时，按[分层验证说明](docs/agent-interaction-verification.md)记录各层结果，真实消息发送需要单独授权。更多命令见[测试说明](docs/testing.md)。
 
-# cc-stand 进程/API 集成测试：fake DWS + 临时 config/data-dir
-make test-integration-ci
-```
-
-Web 改动需要额外跑：
-
-```bash
-cd web
-pnpm install --frozen-lockfile
-pnpm build
-pnpm test
-```
-
-`pnpm test` 不是可选项：`web/scripts/*.test.mjs` 里放着跨语言守卫（例如 `inbox-status-parity.test.mjs` 断言 Go 的 `openClass()` 开放集合与 TS 的 `isOpenItem` 白名单相等）。只 build 不 test，这类漂移不会有任何门禁响。
-
-发布或较大改动再跑：
-
-```bash
-make test-full
-make test-release
-```
-
-如果某个测试暂时无法运行，在 PR 描述里写清楚原因和风险，不要只写“未测试”。
+PR 里写清楚命令、观察到的结果和未覆盖的风险。例如「修复前同一条消息产生两条草稿，修复后只产生一条。已用 fake DWS 复现，未发送真实消息」。
 
 ## 代码风格
 
@@ -164,7 +156,7 @@ Desktop 是 Tauri shell。生产桌面模式管理自己的 sidecar 生命周期
 - 改动范围属于 cc-stand，并通过 package boundary 与 public boundary 门禁。
 - 没有绕过 `bridge` 审批/发送策略直接发送钉钉消息。
 - 没有记录或提交 token、cookie、private message payload 或 credentials。
-- 引入或移植第三方/上游代码时，已保留原始 license notice，并按需更新 `THIRD_PARTY_NOTICES.md`。
+- 引入或移植第三方/上游代码时，已保留原始 license notice，并按需更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 行为、配置、部署、端口、data-dir 或桌面逻辑变化已更新文档。
 - 新增行为有对应测试；bug fix 有回归测试。
 - 已运行必要验证命令，并在 PR 描述里写清楚结果。

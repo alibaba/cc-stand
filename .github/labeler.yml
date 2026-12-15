@@ -1,0 +1,6 @@
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ['*.md', 'docs/**', '.github/*TEMPLATE*/**']
+agent-adapter:
+  - changed-files:
+      - any-glob-to-any-file: ['agent/**', 'docs/agent-adapter-integration.md']

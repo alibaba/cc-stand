@@ -1,9 +1,15 @@
-name: Feature Request
+name: 功能建议 · Feature Request
 description: Suggest an improvement to cc-stand's personal work message workflow
 title: "[Feature] "
 labels: ["enhancement"]
 
 body:
+  - type: markdown
+    attributes:
+      value: |
+        For early ideas, start a [discussion](https://github.com/alibaba/cc-stand/discussions/categories/ideas).
+        Use fictional examples. Do not include credentials or real chat content.
+
   - type: dropdown
     id: area
     attributes:
@@ -34,7 +40,7 @@ body:
     id: solution
     attributes:
       label: Proposed behavior
-      description: Explain the desired behavior, including approval and sending expectations.
+      description: Give a concrete example that shows how to verify the change. Include approval and sending expectations if relevant.
     validations:
       required: true
 

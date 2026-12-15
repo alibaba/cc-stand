@@ -177,7 +177,7 @@ cc-stand is a multi-agent workbench built in Go (Golang). The Proxy drafts repli
 
 Contributions are welcome!
 
-- **Contributing Guide**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, test commands, package boundaries, and PR guidelines. Pick up a [`good first issue`](https://github.com/alibaba/cc-stand/labels/good%20first%20issue) to get started (e.g., adding a new Agent adapter or scenario rule template).
+- Start with the [contributing guide](CONTRIBUTING.md). Try a documentation fix, share a minimal reproduction, or pick a [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
 - **Discussions & Issues**: [GitHub Discussions](https://github.com/alibaba/cc-stand/discussions) · [GitHub Issues](https://github.com/alibaba/cc-stand/issues)
 - **Security**: Never disclose DWS tokens, cookies, or private messages publicly. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 - **Governance**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [MAINTAINERS.md](MAINTAINERS.md)

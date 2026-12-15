@@ -1,0 +1,13 @@
+# Match MAINTAINERS.md. Later, more specific rules take precedence.
+*                              @XinhhD
+/web/                          @dark2momo
+/site/                         @dark2momo
+/desktop/                      @dark2momo
+/docs/user-guide/              @dark2momo
+/README*.md                    @dark2momo
+/CONTRIBUTING.md               @dark2momo
+/.github/ISSUE_TEMPLATE/       @dark2momo
+/.github/DISCUSSION_TEMPLATE/  @dark2momo
+/.github/PULL_REQUEST_TEMPLATE.md @dark2momo
+/.github/CODEOWNERS            @XinhhD @dark2momo
+/MAINTAINERS.md                @XinhhD @dark2momo

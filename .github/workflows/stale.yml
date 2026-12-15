@@ -2,43 +2,32 @@ name: Stale Issue Handler
 
 on:
   schedule:
-    - cron: '0 0 * * *'  # 每天运行一次
-  workflow_dispatch:  # 手动触发
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
 
 jobs:
   stale:
     runs-on: ubuntu-latest
-    permissions:
-      issues: write
-      pull-requests: write
+    timeout-minutes: 10
     steps:
       - uses: actions/stale@v9
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          # Issue settings
-          stale-issue-message: |
-            ⚠️ This issue has been inactive for 30 days.
-
-            If this is still relevant, please add a comment; otherwise it will be closed in 7 days.
-          close-issue-message: |
-            🔒 This issue has been automatically closed due to inactivity.
-
-            If this is still relevant, feel free to reopen or create a new issue.
-          stale-issue-label: 'stale'
           days-before-issue-stale: 30
           days-before-issue-close: 7
-
-          # PR settings
-          stale-pr-message: |
-            ⚠️ This PR has been inactive for 60 days.
-
-            If this change is still needed, please update the code or add a comment; otherwise it will be closed in 7 days.
-          close-pr-message: |
-            🔒 This PR has been automatically closed due to inactivity.
-          stale-pr-label: 'stale'
-          days-before-pr-stale: 60
-          days-before-pr-close: 7
-
-          # 豁免标签
-          exempt-issue-labels: 'pinned,security,enhancement'
-          exempt-pr-labels: 'pinned,security'
+          stale-issue-label: stale
+          stale-issue-message: |
+            This issue has been quiet for 30 days. If it still affects you, please share
+            the version and a short, redacted update within 7 days to keep it open.
+          close-issue-message: |
+            Closing after a week without an update. If the problem persists, you can
+            reopen this issue or link to it from a new report.
+          exempt-issue-labels: 'pinned,security,enhancement,good first issue,help wanted'
+          exempt-all-issue-assignees: true
+          exempt-all-issue-milestones: true
+          # Review time is a maintainer responsibility.
+          days-before-pr-stale: -1
+          days-before-pr-close: -1

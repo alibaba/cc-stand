@@ -1,4 +1,4 @@
-name: Agent Adapter Proposal
+name: 接入新 Agent · Agent Adapter Proposal
 description: Propose or implement support for a new AI Agent CLI
 title: "[Agent] "
 labels: ["enhancement", "agent-adapter"]
@@ -7,8 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        New agents must follow the ACP-first evaluation rules in `docs/agent-adapter-integration.md`.
-        Please verify CLI flags, session resume/cancel semantics, and credentials before submitting.
+        Review the [ACP-first integration guide](https://github.com/alibaba/cc-stand/blob/main/docs/agent-adapter-integration.md).
+        Include the tested CLI version and a public documentation link if available. Never paste credentials or private conversations.
 
   - type: input
     id: agent-name

@@ -1,0 +1,18 @@
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景 · What problem would you like to solve?
+      description: 请用虚构示例描述操作和困难。Use a fictional example without credentials or private messages.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 理想结果 · What would a better outcome look like?
+      placeholder: 例如，出差时只暂停某个群的订阅，回到办公室后再恢复。
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: 想和大家讨论什么？ · What is still open?
+      description: Mention alternatives, trade-offs, or actions that should still require approval.
