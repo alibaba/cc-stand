@@ -88,6 +88,10 @@ scripts/*
 !scripts/check-public-boundary.test.py
 !scripts/check-high-risk-history.py
 !scripts/check-release-placeholders.sh
+!scripts/check-release-artifacts.py
+!scripts/check-release-artifacts.test.py
+!scripts/prepare-pages.mjs
+!scripts/prepare-pages.test.mjs
 !scripts/test-cc-stand-isolated.sh
 !scripts/test-shims/
 !scripts/fetch-bundled-dws.sh

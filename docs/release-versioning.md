@@ -1,6 +1,6 @@
 # cc-stand 版本与发布流程
 
-本文档记录 cc-stand 的版本号来源、打 tag、构建 release 产物和发布桌面更新清单的流程。
+维护者先通过 PR 合入版本和发布说明，再给已验证的提交打 tag。GitHub Actions 构建并发布 GitHub Release，随后更新官网。npm 和 GitHub Packages 各自单独发布。
 
 ## 版本来源
 
@@ -98,7 +98,8 @@ Release Notes 面向用户说明主要功能和重要修复，应根据实际改
 make check-version
 make test-boundary-ci
 make test-unit-ci
-cd web && npm run build
+npm --prefix npm test
+(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm demo:build && pnpm test)
 ```
 
 如果要做完整发布门禁：
@@ -122,54 +123,49 @@ make desktop-package-win-x64
 
 ## 打 tag
 
-推荐顺序是先提交版本同步和变更，再打 annotated tag：
-
-```bash
-git status --short
-git add Makefile README.md docs/release-versioning.md scripts/sync-version.sh scripts/check-version.sh \
-  desktop/src-tauri/tauri.conf.json desktop/package.json desktop/src-tauri/Cargo.toml desktop/src-tauri/Cargo.lock \
-  web/package.json npm/package.json
-git commit -m "chore: release v2.0.1"
-git tag -a v2.0.1 -m "v2.0.1"
-```
-
-推送分两步，先推分支，再推 tag：
-
-```bash
-git push origin HEAD
-git push origin v2.0.1
-```
-
-如果 tag 打错，不要直接覆盖远端 tag。先确认没有人依赖该 tag，再删除并重打：
-
-```bash
-git tag -d v2.0.1
-git push origin :refs/tags/v2.0.1
-git tag -a v2.0.1 -m "v2.0.1"
-git push origin v2.0.1
-```
-
-## 发版提交写回 main
-
-tag 推上去之后，同一个发版提交必须写回 `main`，这一步是发版流程的一部分，不是可选收尾。
-需要写回的内容至少包括：
-
-- `Makefile` 和各 package 文件里同步过的版本号
-- `docs/releases/<tag>.md`
-- 本次发版一起改动的依赖 pin（例如 `internal/bundledws/pinned.json`）
-
-如果 release 分支就是从 `main` 切出来的，直接把它合回 `main`；如果 release 分支上还有不打算进
-`main` 的内容，就单独提一个只带上述改动的 CR。
-
-校验方式：
+在版本 PR 中一并提交版本文件、依赖更新和 `docs/releases/<tag>.md`。合并后，确认 `origin/main` 上准备打 tag 的提交通过了 [CI](./testing.md#github-actions)，并核对版本和发布说明。以下命令从该提交读取版本，推送 tag 会触发正式发布。
 
 ```bash
 git fetch origin main --tags
-git show origin/main:Makefile | grep '^VERSION'
-git describe --tags --abbrev=0 origin/main
+commit=$(git rev-parse origin/main)
+tag=$(git show "$commit":Makefile | awk '$1 == "VERSION" {print $3; exit}')
+git log -1 --oneline "$commit"
+git show "$commit:docs/releases/$tag.md"
 ```
 
-两者版本不一致，说明上一次发版没有写回，先补上再发下一个版本。
+确认提交和说明无误后再执行：
+
+```bash
+git tag -a "$tag" "$commit" -m "$tag"
+git push origin "refs/tags/$tag"
+```
+
+如果构建失败且版本还未发布，可在 Actions 的 Release 页面针对同一 tag 重跑。若需要修改已发布的代码，请发补丁版本，保留原 tag 和文件。
+
+## GitHub Release、官网和 npm
+
+1. [Release](../.github/workflows/release.yml) 先检查 tag、各组件版本和发布说明，记录提交 ID。随后并行构建 Linux、macOS、Windows 的 amd64 和 arm64 二进制。
+2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
+3. [Pages](../.github/workflows/pages.yml) 从默认分支构建官网、文档和演示，复用已发布稳定版的文件与清单。更新文档后，可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+4. 维护者发布公共 npm 包时，使用已通过校验的 Release 压缩包。下列命令适用于稳定版。在空目录中下载并核验，确认本机 npm 账号有发布权限。首版 `v3.1.0` 的启动器摘要仅记录在 `latest.json`，该版本已经发布，无需重发。
+
+```bash
+version=${tag#v}
+gh release download "$tag" --repo alibaba/cc-stand --dir "$tag" &&
+  (cd "$tag" && shasum -a 256 -c checksums.txt)
+npm whoami --registry=https://registry.npmjs.org/
+npm publish "./$tag/cc-stand-$version.tgz" --dry-run --access=public --registry=https://registry.npmjs.org/
+```
+
+校验和预演通过后，由维护者执行正式发布并按提示完成认证：
+
+```bash
+npm publish "./$tag/cc-stand-$version.tgz" --access=public --registry=https://registry.npmjs.org/
+npm view "cc-stand@$version" version --registry=https://registry.npmjs.org/
+CC_STAND_SKIP_BOOTSTRAP=1 npx --yes "cc-stand@$version" --version
+```
+
+[GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand) 使用独立包名 `@alibaba/cc-stand` 和 `https://npm.pkg.github.com`。更新该渠道时，单独核对包名、注册表和版本。公共 npm 的发布命令不会同步更新它。
 
 ## 构建 CLI/server release
 
@@ -252,40 +248,6 @@ dist/desktop/v2.0.1/
 ```
 
 桌面 App 目前只检查更新并打开下载链接，不做静默自动安装。
-
-## 推荐完整流程
-
-```bash
-scripts/sync-version.sh v2.0.1
-make check-version
-
-${EDITOR:-vi} docs/releases/v2.0.1.md
-
-make test-boundary-ci
-make test-unit-ci
-cd web && npm run build && cd ..
-
-make release-all
-make desktop-package-mac
-
-git status --short
-git add .gitignore Makefile README.md docs/release-versioning.md docs/releases/v2.0.1.md \
-  scripts/sync-version.sh scripts/check-version.sh \
-  desktop/src-tauri/tauri.conf.json desktop/package.json desktop/src-tauri/Cargo.toml desktop/src-tauri/Cargo.lock \
-  web/package.json npm/package.json
-git commit -m "chore: release v2.0.1"
-git tag -a v2.0.1 -m "v2.0.1"
-git push origin HEAD
-git push origin v2.0.1
-
-git fetch origin main --tags
-git show origin/main:Makefile | grep '^VERSION'
-```
-
-如果工作区里还有本次 release 需要包含的功能修复文件，也在 commit 前显式加入。不要用 `git add .` 收进无关改动。
-
-最后一步的校验必须看到 `main` 上的 `VERSION` 已经是刚发布的版本；还是旧版本就按
-[发版提交写回 main](#发版提交写回-main) 把发版提交合回去。
 
 ## 回滚与补丁版本
 

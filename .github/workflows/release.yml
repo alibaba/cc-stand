@@ -10,179 +10,178 @@ on:
         required: true
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DISTRIBUTION: oss
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Validate release tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check component versions and curated release notes
+        id: source
+        run: |
+          set -euo pipefail
+          make check-version
+          expected="v$(node -p 'require("./npm/package.json").version')"
+          if [[ "$RELEASE_TAG" != "$expected" || ! -s "docs/releases/$RELEASE_TAG.md" ]]; then
+            echo "Expected tag $expected with docs/releases/$expected.md" >&2
+            exit 1
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: validate
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
       matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
-          - goos: windows
-            goarch: arm64
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'pnpm'
+          node-version: '24'
+          cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
-          go-version-file: 'go.mod'
+          go-version-file: go.mod
           cache: true
 
-      - name: Build web assets
+      - name: Install locked web dependencies
         working-directory: web
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Stage web assets and DWS payload
-        run: |
-          make prepare-webdist
-          scripts/fetch-bundled-dws.sh
+        run: pnpm install --frozen-lockfile
 
       - name: Build binary and archive
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          PLATFORM: ${{ matrix.goos }}
+          ARCH: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
-          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          ext=""
-          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-          name="cc-stand-${tag}-${GOOS}-${GOARCH}${ext}"
-          mkdir -p dist
-          # ccstand_oss keeps the internal host literals out of the binary.
-          CGO_ENABLED=0 go build -tags ccstand_bundled_dws,ccstand_oss \
-            -ldflags "-s -w -X main.version=${tag} -X main.commit=$(git rev-parse --short=12 HEAD) -X main.buildTime=$(date -u '+%Y-%m-%dT%H:%M:%SZ') -X github.com/alibaba/cc-stand/internal/distribution.Distribution=oss" \
-            -o "dist/${name}" ./cmd/cc-stand
+          # make release stages the console and the verified DWS payload.
+          make release TARGET="$PLATFORM/$ARCH" COMMIT="$(git rev-parse --short=12 HEAD)"
           cd dist
-          if [ "$GOOS" = "windows" ]; then
-            zip "cc-stand-${tag}-${GOOS}-${GOARCH}.zip" "$name"
+          name="cc-stand-$RELEASE_TAG-$PLATFORM-$ARCH"
+          if [[ "$PLATFORM" == windows ]]; then
+            zip "$name.zip" "$name.exe"
           else
-            tar czf "cc-stand-${tag}-${GOOS}-${GOARCH}.tar.gz" "$name"
+            tar czf "$name.tar.gz" "$name"
           fi
 
-      - name: Upload archives
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+          compression-level: 0
           if-no-files-found: error
 
-  publish:
+  package:
+    needs: [validate, build]
     runs-on: ubuntu-latest
-    needs: build
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'pnpm'
+          node-version: '24'
+          cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-
-      - name: Download archives
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
 
-      - name: Package npm launcher and checksums
+      - name: Package the npm launcher once and verify release metadata
         run: |
           set -euo pipefail
-          cd dist
-          # macOS ships sha256sum with coreutils only; use the cross-platform shasum.
-          shasum -a 256 -- *.tar.gz *.zip > checksums.txt
-          npm pack ../npm --pack-destination .
-
-      - name: Resolve release tag
-        id: tag
-        env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: |
-          set -euo pipefail
-          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
-            echo "invalid release tag: $tag" >&2
-            exit 1
-          fi
-          echo "tag=$tag" >>"$GITHUB_OUTPUT"
-
-      - name: Build static release site
-        env:
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          make prepare-webdist
-          scripts/fetch-bundled-dws.sh
+          pnpm --dir web install --frozen-lockfile
+          (cd dist && shasum -a 256 -- *.tar.gz *.zip > checksums.txt)
           scripts/build-public-pages.sh
+          assets="build/release-pages/releases/$RELEASE_TAG"
+          cp build/release-pages/latest.json "$assets/"
+          python3 scripts/check-release-artifacts.py "$RELEASE_TAG" "$assets"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-assets
+          path: build/release-pages/releases/${{ env.RELEASE_TAG }}/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-assets
+          path: dist
 
       - name: Publish GitHub release
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
           set -euo pipefail
-          notes="docs/releases/${TAG}.md"
-          if [ -s "$notes" ]; then
-            notes_args=(--notes-file "$notes")
-          else
-            notes_args=(--generate-notes)
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" != "$COMMIT" ]]; then
+            echo "Tag $RELEASE_TAG changed during the build" >&2
+            exit 1
           fi
-          gh release create "$TAG" \
-            dist/*.tar.gz dist/*.zip dist/*.tgz dist/checksums.txt \
-            build/release-pages/latest.json \
-            "${notes_args[@]}" \
-            --title "cc-stand ${TAG}" \
-            --verify-tag
+          sha256sum --check --strict checksums.txt
+          jq -er '.notes' latest.json > "$RUNNER_TEMP/notes.md"
+          flags=()
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}" \
+            ./*.tar.gz ./*.zip ./*.tgz checksums.txt latest.json \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "cc-stand $RELEASE_TAG" --verify-tag

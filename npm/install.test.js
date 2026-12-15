@@ -122,7 +122,10 @@ test("a successful install in another package root makes the next install an upd
     await installBinary(first.dependencies);
     const marker = path.join(dataDir, "telemetry-binary-version");
     assert.equal(fs.readFileSync(marker, "utf8"), PACKAGE.version);
-    assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+    // Windows exposes a read-only flag rather than POSIX owner/group modes.
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+    }
     await installBinary(second.dependencies);
     assert.deepEqual(events, ["binary_install_success", "binary_update_success"]);
   } finally {
