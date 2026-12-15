@@ -92,6 +92,17 @@ test("Docs SPA opens linked headings and resolves standalone Markdown under the 
     assert.ok(guide.querySelector('a[href^="#troubleshooting--"]'))
     assert.ok(guide.querySelector('a[href="./docs/user-guide/pi.md"]'))
     assert.ok(document.querySelector('a[href^="./docs/user-guide/qwenwork.md#"]'))
+    assert.equal(document.querySelector('.doc a[href^="../"]'), null)
+    const repoDocs = "https://github.com/alibaba/cc-stand/blob/main/docs/"
+    const launchd = document.querySelector(`.doc a[href^="${repoDocs}launchd.md#"]`)
+    assert.ok(launchd)
+    assert.equal(decodeURIComponent(launchd.hash), "#dws-登录态与-launchd-环境")
+    assert.equal(launchd.target, "_blank")
+    assert.ok(launchd.relList.contains("noopener"))
+    for (const link of document.querySelectorAll(`.doc a[href^="${repoDocs}"]`)) {
+      const file = new URL(link.href).pathname.split("/blob/main/")[1]
+      assert.ok(existsSync(resolve(repoRoot, decodeURIComponent(file))), link.href)
+    }
     for (const link of document.querySelectorAll('.doc a[data-doc][href*="--"]')) {
       link.click()
       const article = document.querySelector(".doc.active")
