@@ -966,6 +966,13 @@ func TestExactEpochInterruptAndControlOrdering(t *testing.T) {
 		if last.Type != agentruntime.EventError || !strings.Contains(last.Error.Error(), "interrupted") {
 			t.Fatalf("interrupt terminal = %+v", last)
 		}
+		// The terminal event precedes async cleanup. Wait for the fake RPC
+		// process to drain stdin and finish recording both control requests.
+		select {
+		case <-s.(*Session).waitDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("fake Pi RPC did not exit after interrupt")
+		}
 		var control []string
 		for _, row := range readFakeRecords(t, f.record) {
 			if row["type"] == "clear_queue" || row["type"] == "abort" {
