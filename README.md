@@ -60,6 +60,8 @@ npm install -g cc-stand
 cc-stand
 ```
 
+如果团队使用 [GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand#readme)，请先按包页面的说明完成 GitHub 认证，再安装 `@alibaba/cc-stand`。
+
 如果 npm 找不到包，也可以[下载对应平台的预编译程序](https://github.com/alibaba/cc-stand/releases/latest)，解压后直接运行。
 
 **用 Go 工具链从源码构建**，适用于 macOS 或 Linux，需要 Git、GNU Make、Go 1.25+ 和 Node.js 24（含 npm）。

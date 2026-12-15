@@ -60,6 +60,8 @@ npm install -g cc-stand
 cc-stand
 ```
 
+If your team uses [GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand#readme), follow the authentication instructions there before installing `@alibaba/cc-stand`.
+
 If npm can’t find the package, [download the prebuilt binary for your platform](https://github.com/alibaba/cc-stand/releases/latest), extract the archive, and run the executable.
 
 **Build from source** on macOS or Linux with Git, GNU Make, Go 1.25+, and Node.js 24 with npm.
