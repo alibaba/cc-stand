@@ -3,7 +3,7 @@ body:
     attributes:
       value: |
         欢迎分享工作流、设置经验和工具。请使用示例数据，截图或录屏需先脱敏。
-        Use sample data and redact screenshots. For changes to cc-stand, [open an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas).
+        Use sample data and redact screenshots. For feature requests, [open an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas).
   - type: textarea
     id: result
     attributes:

@@ -11,3 +11,7 @@
 /.github/PULL_REQUEST_TEMPLATE.md @dark2momo
 /.github/CODEOWNERS            @XinhhD @dark2momo
 /MAINTAINERS.md                @XinhhD @dark2momo
+/.github/MAINTAINERS           @XinhhD @dark2momo
+/.github/APPROVED_CONTRIBUTORS @XinhhD @dark2momo
+/.github/pr-gate*              @XinhhD @dark2momo
+/.github/workflows/pr-gate.yml @XinhhD @dark2momo

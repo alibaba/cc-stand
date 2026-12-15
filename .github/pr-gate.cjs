@@ -1,113 +1,69 @@
-// No PR code or dependencies are needed. The write-enabled workflow uses only
-// the copy on main. Keep these immutable GitHub user IDs aligned with MAINTAINERS.md.
+// Read only the trusted copy on main. This workflow never needs a PR checkout.
+const { readFileSync } = require('node:fs')
+const { join } = require('node:path')
 const repo = { owner: 'alibaba', repo: 'cc-stand' }
-const maintainers = new Set([33118163, 200794057]) // XinhhD, dark2momo
-const ideas = 'https://github.com/alibaba/cc-stand/discussions/new?category=ideas'
+const automation = new Set([49699333, 41898282]) // Dependabot and GitHub Actions
 
-function discussionNumber(body) {
-  const lines = (body || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .split(/\r?\n/).filter(line => /^Discussion:/i.test(line))
-  if (lines.length !== 1) return null
-  const match = /^Discussion: https:\/\/github\.com\/alibaba\/cc-stand\/discussions\/([1-9]\d*)$/.exec(lines[0].trimEnd())
-  return match && Number(match[1]) <= 2147483647 ? Number(match[1]) : null
+function parseUserList(text) {
+  return new Set(text.split(/\r?\n/).map(line => line.trim().toLowerCase())
+    .filter(line => line && !line.startsWith('#')))
 }
 
-async function canWrite(github, login, id) {
-  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...repo, username: login })
-  return data.user?.id === id && ['write', 'maintain', 'admin'].includes(data.permission)
+function loadPolicy() {
+  const users = file => parseUserList(readFileSync(join(__dirname, file), 'utf8'))
+  const maintainers = users('MAINTAINERS')
+  if (!maintainers.size) throw new Error('Missing maintainers on main')
+  return { maintainers, approved: users('APPROVED_CONTRIBUTORS') }
 }
 
-const query = `query Proposal($number: Int!, $cursor: String) {
-  repository(owner: "alibaba", name: "cc-stand") {
-    discussion(number: $number) {
-      category { slug }
-      author { ... on User { databaseId } }
-      closed createdAt lastEditedAt
-      comments(first: 100, after: $cursor) {
-        nodes { body createdAt lastEditedAt isMinimized author { ... on User { databaseId login } } }
-        pageInfo { hasNextPage endCursor }
-      }
-    }
-  }
-}`
-
-// A denial is a message. A network or permission error must throw, never close.
-async function decision(github, pr) {
-  const user = pr.user
-  if (user.id === 49699333 && pr.head.repo?.full_name === 'alibaba/cc-stand') return null
-  if (await canWrite(github, user.login, user.id)) return null
-  const number = discussionNumber(pr.body)
-  if (!number) return 'Include one Discussion line linking your proposal, as shown in the PR template.'
-
-  let cursor = null
-  let latest
-  let proposalTime
-  do {
-    let result
-    try {
-      result = await github.graphql(query, { number, cursor })
-    } catch (error) {
-      if (error.errors?.length && error.errors.every(e => e.type === 'NOT_FOUND' &&
-          e.path?.join('.') === 'repository.discussion')) return 'The linked discussion was not found.'
-      throw error
-    }
-    const discussion = result.repository.discussion
-    if (!discussion || discussion.closed || discussion.category.slug !== 'ideas' ||
-        discussion.author?.databaseId !== user.id) return 'Link your own open discussion in Ideas.'
-    proposalTime = Date.parse(discussion.lastEditedAt || discussion.createdAt)
-    for (const c of discussion.comments.nodes) {
-      if (!maintainers.has(c.author?.databaseId) || c.isMinimized || c.lastEditedAt) continue
-      const command = c.body.trim()
-      if (!['/approve-pr', '/revoke-pr'].includes(command)) continue
-      const time = Date.parse(c.createdAt)
-      if (!latest || time > latest.time || (time === latest.time && command === '/revoke-pr')) {
-        latest = { command, time, author: c.author }
-      }
-    }
-    const page = discussion.comments.pageInfo
-    cursor = page.hasNextPage ? page.endCursor : null
-  } while (cursor)
-
-  if (latest?.command !== '/approve-pr' || !(latest.time >= proposalTime && latest.time < Date.parse(pr.created_at)) ||
-      !await canWrite(github, latest.author.login, latest.author.databaseId)) {
-    return 'A maintainer must approve the current proposal before the PR is opened.'
-  }
-  return null
+async function isMaintainer(github, user, policy) {
+  if (!user?.login || !policy.maintainers.has(user.login.toLowerCase())) return false
+  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+    ...repo, username: user.login,
+  })
+  return data.user?.id === user.id && ['write', 'maintain', 'admin'].includes(data.permission)
 }
 
-async function review(github, number) {
+// A denial returns a message. An API error must be visible and must not close a PR.
+async function decision(github, pr, policy = loadPolicy()) {
+  if (automation.has(pr.user.id)) return null
+  if (await isMaintainer(github, pr.user, policy)) return null
+  if (policy.approved.has(pr.user.login.toLowerCase())) return null
+
+  // Only the most recent close/reopen cycle can authorize this specific PR.
+  const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+    ...repo, issue_number: pr.number, per_page: 100,
+  })
+  const last = events.findLast(e => e.event === 'closed' || e.event === 'reopened')
+  if (last?.event === 'reopened' && await isMaintainer(github, last.actor, policy)) return null
+  return 'This PR needs a verified maintainer or an approved contributor.'
+}
+
+async function run(github, payload, policy = loadPolicy()) {
+  const number = payload.pull_request.number
   const args = { ...repo, pull_number: number }
   const { data: pr } = await github.rest.pulls.get(args)
-  if (pr.state !== 'open') return
-  const reason = await decision(github, pr)
-  if (!reason) return
+  if (pr.state !== 'open' || !await decision(github, pr, policy)) return
 
-  // Do not act on stale event data after a push, edit or close.
+  // Recheck the timeline in case a maintainer reopened the PR during this run.
   const { data: current } = await github.rest.pulls.get(args)
-  if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.body !== pr.body) return
-  // A locked thread or a comment rate limit must not leave a rejected PR open.
+  if (current.state !== 'open' || current.head.sha !== pr.head.sha ||
+      !await decision(github, current, policy)) return
+
+  // A locked conversation must not prevent closing an unapproved PR.
   await github.rest.pulls.update({ ...args, state: 'closed' })
-  const issue = { ...repo, issue_number: number }
-  const marker = '<!-- cc-stand:discussion-review -->'
+  const marker = '<!-- cc-stand:pr-gate -->'
   const body = [
-    marker, reason,
-    '谢谢参与！请先在 [Ideas](' + ideas + ') 讨论改动范围，等维护者发布 `/approve-pr` 后再提交 PR。',
-    'Please open a PR after approval and follow the [contribution guide](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md).',
+    marker,
+    '谢谢参与！目前仅接受维护者和受邀贡献者的 PR。请在 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose) 报告可复现的问题，在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 讨论功能建议。',
+    'PRs are limited to maintainers and approved contributors. Reporting a bug or discussing a proposal does not grant permission to submit a PR. A verified maintainer can reopen this PR as a one-time exception.',
+    '[贡献指南 · Contributing guide](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md)',
   ].join('\n\n')
+  const issue = { ...repo, issue_number: number }
   const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 })
   const old = comments.find(c => c.user?.id === 41898282 && c.body?.startsWith(marker))
   if (!old) await github.rest.issues.createComment({ ...issue, body })
   else if (old.body !== body) await github.rest.issues.updateComment({ ...repo, comment_id: old.id, body })
 }
 
-async function run(github, payload) {
-  if (payload.pull_request) return review(github, payload.pull_request.number)
-  // Recheck linked requests when the proposal or its comments change.
-  const number = payload.discussion.number
-  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 })
-  for (const pr of pulls) {
-    if (discussionNumber(pr.body) === number) await review(github, pr.number)
-  }
-}
-
-module.exports = { decision, discussionNumber, run }
+module.exports = { parseUserList, decision, run }

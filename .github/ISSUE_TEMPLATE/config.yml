@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 功能建议、Agent 接入与 PR 提案 · Ideas
+  - name: 功能建议与 Agent 接入 · Ideas
     url: https://github.com/alibaba/cc-stand/discussions/new?category=ideas
-    about: Propose changes here. External contributors must wait for /approve-pr on their own discussion before opening a PR.
+    about: Discuss feature changes and new Agent integrations. Discussions do not authorize pull requests.
   - name: 使用求助 · Q&A
     url: https://github.com/alibaba/cc-stand/discussions/categories/q-a
     about: Ask about installation, authentication, configuration, or subscriptions.

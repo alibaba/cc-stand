@@ -3,7 +3,7 @@ body:
     attributes:
       value: |
         可用中文或英文提问。请用虚构示例，删除账号、密钥、私聊和群聊原文。
-        提交 PR 前请转到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 发起提案。
+        功能建议和新 Agent 请到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 发起提案。
         Use sample data only. [Report security issues privately](https://github.com/alibaba/cc-stand/security/advisories/new).
   - type: textarea
     id: question

@@ -175,10 +175,11 @@ cc-stand is a multi-agent workbench built in Go (Golang). The Proxy drafts repli
 
 ## Contributing & Community
 
-**Planning a pull request?** External contributors must [start an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) with the same GitHub account and wait for a maintainer to post `/approve-pr` as a top-level comment before opening a PR. This includes small fixes and documentation. Follow the [contributing guide](CONTRIBUTING.md) to link the approved discussion in your PR.
+Report reproducible bugs and documentation errors in [Issues](https://github.com/alibaba/cc-stand/issues/new/choose). Discuss feature changes and new Agent integrations in [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) first.
 
-- Looking for a first task? Browse [good first issues](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
-- [Ask for help](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [Report an issue](https://github.com/alibaba/cc-stand/issues/new/choose) · [Share your work](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell)
+**Only verified maintainers and listed contributors may open PRs.** Maintainers invite contributors based on prior work and do not accept applications. Issues and discussions cannot authorize a PR. PRs from unlisted contributors close automatically. See the [contributing guide](CONTRIBUTING.md).
+
+- [Ask for help](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [Share your work](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell)
 - **Security**: Never disclose DWS tokens, cookies, or private messages publicly. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 - **Governance**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [MAINTAINERS.md](MAINTAINERS.md)
 - **DingTalk Community Group**: Join external DingTalk group **`191365014294`** (`cc-stand交流群`) or scan the QR code below:

@@ -1,34 +1,32 @@
-name: Check contribution proposals
+name: PR Gate
 
 on:
   pull_request_target:
-    types: [opened, edited, reopened, synchronize, ready_for_review]
-  discussion:
-    types: [edited, deleted, transferred, category_changed]
-  discussion_comment:
-    types: [created, edited, deleted]
+    types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
-  discussions: read
   pull-requests: write
 
 concurrency:
-  group: proposal-${{ github.event.pull_request.number || github.event.discussion.number }}
+  group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
-  proposal:
+  check-contributor:
     if: github.repository == 'alibaba/cc-stand'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Only this trusted file is loaded. Never fetch a contributor's ref here.
+      # Only trusted files from main. Never fetch or execute PR code in this job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/heads/main
           persist-credentials: false
-          sparse-checkout: .github/pr-gate.cjs
+          sparse-checkout: |
+            .github/pr-gate.cjs
+            .github/MAINTAINERS
+            .github/APPROVED_CONTRIBUTORS
           sparse-checkout-cone-mode: false
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:

@@ -1,5 +1,5 @@
 name: 缺陷反馈 · Bug Report
-description: Report a cc-stand defect
+description: 报告可复现的缺陷 · Report a reproducible cc-stand bug.
 title: "[Bug] "
 labels: ["bug"]
 
@@ -7,8 +7,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        本表用于跟踪问题。外部贡献者提交 PR 前，请先[发起 Ideas 讨论](https://github.com/alibaba/cc-stand/discussions/new?category=ideas)，等维护者发表 `/approve-pr` 顶层评论。
-        To submit a PR, external contributors need their own approved Ideas discussion, even for a reported issue.
+        先搜索已有 Issue，再描述你亲自复现的问题和影响。功能建议和新 Agent 请到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 讨论。
+        Search open and closed issues first. Share the shortest reproduction and only the relevant logs.
+
+        报告缺陷不会取得提交 PR 的资格。Filing an issue does not authorize a PR. See the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
 
         请勿提交 DWS token、cookie、私聊原文、API key 或其他敏感数据。日志和配置请先脱敏。
         For security vulnerabilities, please [report privately](https://github.com/alibaba/cc-stand/security/advisories/new).
@@ -94,7 +96,7 @@ body:
     id: description
     attributes:
       label: Expected and actual behavior
-      description: What did you expect? What happened instead? Include the exact error after removing sensitive data.
+      description: What did you expect? What happened, and how did it affect your work? Remove sensitive data from any error message.
     validations:
       required: true
 

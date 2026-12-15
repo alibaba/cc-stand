@@ -2,42 +2,31 @@ body:
   - type: markdown
     attributes:
       value: |
-        计划提交 PR？请用同一 GitHub 账号发起讨论，保持讨论开放，等维护者单独发表 `/approve-pr` 顶层评论后再开 PR。已有 Issue 时请附链接。
-        Planning a PR? Start this discussion yourself and wait for a maintainer’s top-level `/approve-pr` comment. See the [contribution guide](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md).
+        在这里讨论功能改动和新 Agent。缺陷和文档勘误请用 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose)。讨论和投票不会授予提交 PR 的资格。
+        Share the problem and desired outcome. Discussions and votes do not authorize PRs. Read the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
         请用虚构示例。Never post credentials or private messages. [Report security issues privately](https://github.com/alibaba/cc-stand/security/advisories/new).
-  - type: dropdown
-    id: kind
-    attributes:
-      label: 讨论类型 · What are you proposing?
-      options:
-        - 想法交流 · Exploring an idea
-        - 缺陷修复 · Bug fix
-        - 文档勘误 · Documentation
-        - 功能改进 · Feature
-        - Agent 接入 · Agent adapter
-        - 测试、构建或其他 · Tests, tooling or other changes
-    validations:
-      required: true
   - type: textarea
     id: scenario
     attributes:
-      label: 遇到的问题 · What needs to change?
-      description: 请描述使用场景，附上相关 Issue 或讨论链接。Include a concrete example and any related issue or discussion.
-      placeholder: 例如，Windows 用户按入门指南解压后，找不到需要运行的程序。
+      label: 遇到的问题 · What are you trying to do?
+      description: 请描述具体场景和目前的困难。Describe the task and what makes it difficult.
+      placeholder: 我订阅了多个会话，每次都要逐个打开才能知道哪些草稿在等我审批。
     validations:
       required: true
   - type: textarea
-    id: scope
+    id: change
     attributes:
-      label: 改动范围 · What would you change?
-      description: 请说明你计划负责的部分和替代方案。Mention any impact on approvals, sending, sessions or existing YAML configuration.
-      placeholder: 在入门指南补充 Windows 文件名和 PowerShell 启动示例，保留现有安装方式。
+      label: 期望的变化 · What should change?
+      placeholder: 希望能在会话列表里筛选待审批的草稿。
+    validations:
+      required: true
   - type: textarea
-    id: verification
+    id: impact
     attributes:
-      label: 验收方式 · How could we verify it?
-      description: 写出复现步骤、期望结果或回归测试。Describe what a reviewer should try and see.
-      placeholder: 在 Windows 上解压后按示例运行，确认版本与下载的 Release 一致。
+      label: 谁会受益，为什么？ · Who would benefit and how?
+      placeholder: 同时跟进十几个会话的人可以一次找到所有待处理的消息。
+    validations:
+      required: true
   - type: textarea
     id: adapter
     attributes:

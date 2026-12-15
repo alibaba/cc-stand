@@ -3,7 +3,7 @@ body:
     attributes:
       value: |
         这里适合交流经验和社区话题。使用问题请到 [Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a)。
-        For PR proposals, [open an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas). Do not post credentials or private messages.
+        For feature requests, [open an Ideas discussion](https://github.com/alibaba/cc-stand/discussions/new?category=ideas). Do not post credentials or private messages.
   - type: textarea
     id: topic
     attributes:

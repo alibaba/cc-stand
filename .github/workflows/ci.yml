@@ -85,7 +85,6 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      discussions: read
       pull-requests: read
     steps:
       # Evaluate the trusted policy before checking out or running any PR files.
@@ -96,10 +95,13 @@ jobs:
           ref: refs/heads/main
           path: policy
           persist-credentials: false
-          sparse-checkout: .github/pr-gate.cjs
+          sparse-checkout: |
+            .github/pr-gate.cjs
+            .github/MAINTAINERS
+            .github/APPROVED_CONTRIBUTORS
           sparse-checkout-cone-mode: false
 
-      - name: Require an approved proposal for external changes
+      - name: Check who can submit a pull request
         if: github.event_name == 'pull_request' && github.repository == 'alibaba/cc-stand'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:

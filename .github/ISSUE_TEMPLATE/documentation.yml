@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        本表用于跟踪问题。外部贡献者提交 PR 前，请先[发起 Ideas 讨论](https://github.com/alibaba/cc-stand/discussions/new?category=ideas)，等维护者发表 `/approve-pr` 顶层评论。
-        To submit a PR, external contributors need their own approved Ideas discussion, even for a reported issue.
+        请提供具体页面和出错位置。报告文档问题不会取得提交 PR 的资格。
+        Include the page and heading. Filing an issue does not authorize a PR. See the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
 
   - type: input
     id: page

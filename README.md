@@ -176,10 +176,11 @@ cc-stand 用 Go（Golang）实现多 Agent 协作。Proxy 负责理解消息和�
 
 ## 参与贡献与交流渠道
 
-**准备提交 PR？** 外部贡献者请先用自己的 GitHub 账号[发起 Ideas 讨论](https://github.com/alibaba/cc-stand/discussions/new?category=ideas)，等维护者在讨论中发表 `/approve-pr` 顶层评论，再按[贡献指南](CONTRIBUTING.md)关联讨论并提交 PR。文档和小修复也适用。
+欢迎在 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose) 报告可复现的缺陷和文档错误。功能改动和新 Agent 请先在 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 讨论。
 
-- 想找个入门任务，可以从 [good first issue](https://github.com/alibaba/cc-stand/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) 开始。
-- [使用求助](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [反馈问题](https://github.com/alibaba/cc-stand/issues/new/choose) · [分享实践](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell)
+**PR 仅向经核验的维护者和已列名的贡献者开放。** 维护者根据既往工作邀请贡献者，不接受申请。提交 Issue 或参与讨论不会取得 PR 资格，未列名的外部 PR 会自动关闭。详见[贡献指南](CONTRIBUTING.md)。
+
+- [使用求助](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [分享实践](https://github.com/alibaba/cc-stand/discussions/categories/show-and-tell)
 - **安全漏洞上报**：请勿公开披露敏感漏洞，参阅 [SECURITY.md](SECURITY.md) 私密上报。
 - **行为准则与维护者**：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [MAINTAINERS.md](MAINTAINERS.md)
 - **钉钉交流群**：欢迎加入外部群 **`cc-stand交流群`**（群号：**`191365014294`**），使用钉钉扫描下方二维码即可加入：
