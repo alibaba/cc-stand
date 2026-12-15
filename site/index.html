@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0d0e10">
+  <title>cc-stand · 个人 AI 工作替身</title>
+  <meta name="description" content="让本机 AI Agent 跟进钉钉消息、处理任务，按你的口吻起草回复。体验六个交互演示，了解默认审批与本地安装。">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <script>
+    // 先选定背景和插图，避免浅色用户首屏先闪过深色版本。
+    try {
+      if (localStorage.getItem("cc-stand-docs-theme") === "light") document.documentElement.dataset.theme = "light"
+    } catch { /* 禁用存储时仍可在本页切换。 */ }
+  </script>
+  <link rel="stylesheet" href="./site.css">
+  <link rel="stylesheet" href="./showcase.css">
+  <link rel="stylesheet" href="./workflow.css">
+  <script src="./site.js" defer></script>
+  <script src="./showcase.js" defer></script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-git" viewBox="0 0 16 16" fill="currentColor" stroke="none">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+    </symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 4 2.5L3 22z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2m1-17a4 4 0 0 1 0 8m2 3a4 4 0 0 1 3 4v2"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6m-3-15-4 18"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8m-8 4h6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.8 14.5A9.5 9.5 0 0 1 9.5 3.2a9.14 9.14 0 1 0 11.3 11.3Z"/></symbol>
+  </svg>
+  <a class="skip" href="#main">跳至正文</a>
+  <header>
+    <div class="wrap masthead">
+      <a href="./" class="brand"><img width="40" height="40" src="./avatar.webp" alt="">cc-stand</a>
+      <nav aria-label="主导航" id="navigation">
+        <a href="#showcase">控制台</a>
+        <a href="#demo">使用场景</a>
+        <a href="#flow">工作方式</a>
+        <a href="./help.html?doc=README">文档</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <div class="resources">
+        <a class="github" href="https://github.com/alibaba/cc-stand" aria-label="GitHub 仓库"><svg aria-hidden="true"><use href="#i-git"/></svg><span>GitHub <svg aria-hidden="true"><use href="#i-up"/></svg></span></a>
+        <button id="theme" aria-label="切换为亮色"><svg aria-hidden="true"><use href="#i-sun"/></svg><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
+        <a class="pill" href="#download">快速开始</a>
+        <button class="toggle" aria-controls="navigation" aria-expanded="false" aria-label="切换导航"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="tagline">
+      <div class="hero-copy">
+        <h1 id="tagline">工作消息，<br>交给你的 <em>AI 替身</em>。</h1>
+        <p>让本机 Agent 跟进钉钉会话、处理任务，<br>用你的口吻写好回复，默认等你确认后再发。</p>
+        <div class="actions">
+          <a class="pill" href="#download">快速开始 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="play" href="#demo"><svg aria-hidden="true"><use href="#i-play"/></svg>体验演示</a>
+        </div>
+        <a href="#ecosystem" class="compat">支持 Claude Code、Codex 等 15 种 Agent <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+      <div class="hero-visual" role="group" aria-label="单聊回复示例">
+        <div class="stand" aria-hidden="true"></div>
+        <div class="incoming"><span>周</span>登录页今天能评审吗？</div>
+        <div class="draft">
+          <div class="draft-head">
+            <img src="./avatar.webp" alt="" width="24" height="24">cc-stand
+            <span class="draft-status">待审批</span>
+          </div>
+          <p id="reply">可以，今天 16:00 评审，我会提前发会议链接。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="showcase" aria-labelledby="showcase-title">
+      <div class="wrap section-head">
+        <h2 id="showcase-title">这是你的控制台，<span>不是群机器人。</span></h2>
+        <p>在一个窗口里查看订阅、任务进度和待审批的回复。点开一条消息，就能追溯 Agent 调用了哪些工具。</p>
+      </div>
+      <div class="showcase-wall"></div>
+      <div class="wrap showcase-tools">
+        <span>点击截图可放大查看</span>
+        <a class="link" href="./help.html?design=all">浏览全部界面状态 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+      <dialog class="showcase-viewer" aria-labelledby="showcase-caption">
+        <button type="button" data-close aria-label="关闭预览" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg></button>
+        <div class="showcase-stage">
+          <img width="1440" height="900" alt="">
+        </div>
+        <div class="showcase-controls">
+          <button type="button" data-prev aria-label="上一张"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+          <strong id="showcase-caption" aria-live="polite"></strong>
+          <button type="button" data-next aria-label="下一张"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+          <a href="./help.html?design=all" class="link">打开对应界面 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+        </div>
+      </dialog>
+    </section>
+
+    <section class="wrap block" id="scenarios" aria-labelledby="demo-title">
+      <div class="section-head">
+        <h2 id="demo-title">一条消息，<span>六种工作场景。</span></h2>
+        <p>选一个场景，看替身如何处理消息。演示使用模拟数据，随时可以暂停或回看，不会向钉钉发送消息。</p>
+      </div>
+      <div class="demo-stage" id="demo" tabindex="-1" aria-label="交互演示" role="group">
+        <div class="scenes" role="group" aria-label="选择演示场景">
+          <button data-scene="routine-reply" aria-pressed="true" data-intro="同事来问评审时间，看看 Agent 如何拟好回复，等你确认后再发。"><svg aria-hidden="true"><use href="#i-chat"/></svg>单聊回复</button>
+          <button data-scene="group-support" aria-pressed="false" data-intro="群里有人求助，先请对方补一张截图，再结合上下文给出解答。"><svg aria-hidden="true"><use href="#i-users"/></svg>群聊答疑</button>
+          <button data-scene="code-review" aria-pressed="false" data-intro="收到评审邀请后，按仓库规则核对改动，定位可能让 PDF 导入失败的空白页。"><svg aria-hidden="true"><use href="#i-code"/></svg>代码初审</button>
+          <button data-scene="approval-routing" aria-pressed="false" data-intro="两张申请同时到达。按授权处理测试仓库的只读申请，把生产变更留给本人。"><svg aria-hidden="true"><use href="#i-layers"/></svg>审批分流</button>
+          <button data-scene="agent-handoff" aria-pressed="false" data-intro="私下让 Agent 整理两篇会议材料，补充分工后，再把要点发给同事。"><svg aria-hidden="true"><use href="#i-file"/></svg>会前准备</button>
+          <button data-scene="personal-todo" aria-pressed="false" data-intro="把同事的开通账号请求记成待办，出门后用手机追问进度。"><svg aria-hidden="true"><use href="#i-calendar"/></svg>个人待办</button>
+        </div>
+        <div class="player">
+          <iframe title="单聊回复 · 交互演示" data-src="./help.html?player=routine-reply&amp;tab=scene"></iframe>
+          <noscript>交互演示需要启用 JavaScript。<a href="./docs.html">阅读静态文档</a></noscript>
+        </div>
+        <div class="scene-info">
+          <p id="intro" aria-live="polite">同事来问评审时间，看看 Agent 如何拟好回复，等你确认后再发。</p>
+          <a href="./help.html?doc=routine-reply" class="link" id="steps">分步指南 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap block" id="flow" aria-labelledby="flow-title">
+      <div class="section-head">
+        <h2 id="flow-title">消息进来，<span>替身接手。</span></h2>
+        <p>同事来约登录页评审。替身查看你授权的日历，找到空档，按你的口吻拟好回复，等你确认。</p>
+      </div>
+      <div class="flow-grid">
+        <ol class="flow-steps" aria-label="消息处理步骤">
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z"/></svg>
+            <strong>按订阅筛选消息</strong>
+            <p>默认跟进新私聊和群里 @ 你的消息，也可按联系人或关键词筛选。</p>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <strong>Proxy 判断下一步</strong>
+            <p>结合会话上下文，决定忽略消息、直接起草，或交给 Execution 处理。</p>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>
+            <strong>Execution 执行任务</strong>
+            <p>调用已授权的工具查日程、读文档或跑测试，只返回结果。</p>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+            <strong>按你的口吻起草</strong>
+            <p>结合你的回复规则和过往表达，把结果写成一条回复。</p>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2 15 22l-4-9-9-4z"/></svg>
+            <strong>按策略发送</strong>
+            <p>每个订阅可以单独设置<a class="link" href="#policy">发送策略</a>。默认先留在草稿里，供你修改、批准或放弃。</p>
+          </li>
+        </ol>
+        <figure class="flow-example">
+          <figcaption>
+            <span class="flow-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            单聊示例
+            <code>send_policy: approval</code>
+          </figcaption>
+          <div class="flow-content">
+            <div class="flow-query"><span aria-hidden="true">周</span><p>登录页今天能评审吗？</p></div>
+            <ol class="flow-log" aria-label="示例处理记录">
+              <li><time>12:01:09</time><b>Proxy</b><span>需要核对日程，交给 Codex 处理</span></li>
+              <li><time>12:01:11</time><b>Execution</b><span>读取今日日历</span>
+                <div class="flow-calendar"><span>14:00 需求评审</span><strong>16:00 空闲</strong><span>17:30 周会</span></div>
+              </li>
+              <li><time>12:01:14</time><b>Proxy</b><span>已根据空闲时段起草回复</span></li>
+            </ol>
+            <div class="flow-result">
+              <div><b>回复草稿</b><span>待审批</span></div>
+              <p>可以，今天 16:00 评审，我会提前发会议链接。</p>
+            </div>
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap block" id="ecosystem" aria-labelledby="ecosystem-title">
+      <div class="section-head">
+        <h2 id="ecosystem-title">用你熟悉的 Agent，<span>跟进消息，执行任务。</span></h2>
+        <p>通过钉钉 DWS 接入个人会话。你可以让 Claude Code 跟进消息、Codex 执行任务，也可以让同一个 Agent 兼任两个角色。</p>
+      </div>
+      <div class="agent-grid">
+        <ul class="agents" aria-label="内置 Agent">
+          <li><span aria-hidden="true">C<img src="https://cdn.sanity.io/images/4zrzovbb/claude-com/369b14e80ac643cc09dccd581ccb91f82b559190-32x32.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Claude Code</li>
+          <li><span aria-hidden="true">C<img src="https://avatars.githubusercontent.com/u/14957082?v=4" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Codex</li>
+          <li><span aria-hidden="true">Q<img src="https://img.alicdn.com/imgextra/i3/O1CN01KliT1u1jEq947NlKH_!!6000000004517-55-tps-180-180.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Qoder</li>
+          <li><span aria-hidden="true">C<img src="https://avatars.githubusercontent.com/u/126759922?s=64" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Cursor</li>
+          <li><span aria-hidden="true">O<img src="https://opencode.ai/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>OpenCode</li>
+          <li><span aria-hidden="true">H<img src="https://web-assets.nousresearch.com/marketing/a936e0efdf9c094a32e6bc92544b7fef3f074717/assets/hermes-agent/icon.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Hermes</li>
+          <li><span aria-hidden="true">O<img src="https://openclaw.ai/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>OpenClaw</li>
+          <li><span aria-hidden="true">千<img src="https://img.alicdn.com/imgextra/i4/O1CN01OXv3EM1FN8t9W4P79_!!6000000000474-2-tps-80-80.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>千问办公</li>
+          <li><span aria-hidden="true">Q<img src="https://qoder.cn/favIcon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Qoder CN</li>
+          <li><span aria-hidden="true">Q<img src="https://qwenlm.github.io/qwen-code-docs/favicon.png?v=2" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Qwen Code</li>
+          <li><span aria-hidden="true">K<img src="https://moonshotai.github.io/kimi-code/assets/Kimi.CThWxdLR.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Kimi CLI</li>
+          <li><span aria-hidden="true">T<img src="https://lf-static.traecdn.us/obj/trae-ai-tx/trae_website/favicon.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Trae CLI</li>
+          <li><a href="./help.html?doc=pi" title="Pi Coding Agent"><span class="pi-mark" aria-hidden="true">Pi</span>Pi Coding Agent</a></li>
+          <li><span aria-hidden="true">A<img src="https://antigravity.google/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Antigravity</li>
+          <li><span aria-hidden="true">D<img src="https://www.deepseek.com/favicon.ico" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>DeepSeek Harness</li>
+        </ul>
+        <figure class="agent-config">
+          <figcaption><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6m-3-15-4 18"/></svg>~/.cc-stand/config.yaml</figcaption>
+          <pre aria-label="Agent 和钉钉平台配置片段"><code>agents:
+  subscription_proxy:
+    type: <b>claudecode</b>  <span># 跟进消息</span>
+  execution:
+    type: <b>codex</b>       <span># 执行任务</span>
+
+platforms:
+  dingtalkdws:
+    type: <b>dingtalkdws</b></code></pre>
+        </figure>
+      </div>
+      <div class="related">
+        <a class="link" href="./help.html?doc=configuration#最小-agent-与平台配置">配置 Agent ↗</a>
+        <a href="./help.html?doc=plugins">开发 Agent 或消息平台插件 ↗</a>
+      </div>
+    </section>
+
+    <section class="wrap block" id="policy" aria-labelledby="policy-title">
+      <div class="section-head">
+        <h2 id="policy-title">谁能替你发消息，<span>由你决定。</span></h2>
+        <p>每个会话都能单独设置发送策略。负责执行任务的 Agent 只返回结果，所有回复都由 cc-stand 按策略发送。</p>
+      </div>
+      <div class="policies">
+        <article>
+          <h3>请求批准 <small>默认</small></h3>
+          <code>approval</code>
+          <p>每条回复都先存为草稿。你可以修改、批准或放弃，确认后才会发出。</p>
+        </article>
+        <article>
+          <h3>替我审批</h3>
+          <code>auto</code>
+          <p>普通回复直接发出。Agent 主动标为草稿的回复会留给你确认。</p>
+        </article>
+        <article>
+          <h3>完全自动</h3>
+          <code>always</code>
+          <p>所有回复都会直接发出，包括标为草稿的回复。仅用于你已充分授权的会话。</p>
+        </article>
+      </div>
+      <div class="related">
+        <a class="link" href="./help.html?doc=configuration#发送策略">查看策略对照表 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+        <a href="./help.html?doc=architecture">了解工作原理 ↗</a>
+      </div>
+    </section>
+
+    <section id="download" aria-labelledby="start-title" class="wrap block">
+      <div class="section-head">
+        <h2 id="start-title">三步，<span>让替身上岗。</span></h2>
+        <p>准备好 Node.js、个人钉钉账号，以及一个已登录的 Agent（例如 Claude Code、Codex 或 Qoder）。支持 macOS、Linux 和 Windows。</p>
+      </div>
+      <div class="start-grid">
+        <div class="install" data-install>
+          <div class="install-tabs" role="tablist" aria-label="安装方式">
+            <button id="tab-npx" role="tab" aria-controls="panel-npx" aria-selected="true">npx</button>
+            <button id="tab-npm" role="tab" aria-controls="panel-npm" aria-selected="false" tabindex="-1">npm 全局安装</button>
+            <button id="tab-go" role="tab" aria-controls="panel-go" aria-selected="false" tabindex="-1">Go 工具链</button>
+          </div>
+          <div id="panel-npx" role="tabpanel" aria-labelledby="tab-npx">
+            <div class="terminal">
+              <div class="install-line">
+                <code>npx cc-stand</code>
+                <button class="command" data-copy aria-label="复制 npx 启动命令">复制</button>
+              </div>
+              <div class="install-output">
+                <span>启动示例</span>
+                <p>控制台已打开 <b>http://127.0.0.1:8420</b></p>
+                <p>daemon 已启动，等待登录 DWS</p>
+              </div>
+            </div>
+            <p class="install-note">npx 会自动下载对应平台的预编译程序，并打开本机控制台。首版发布前，请用「Go 工具链」。</p>
+          </div>
+          <div id="panel-npm" role="tabpanel" aria-labelledby="tab-npm" hidden>
+            <div class="terminal">
+              <div class="install-line">
+                <code>npm install -g cc-stand
+cc-stand</code>
+                <button class="command" data-copy aria-label="复制 npm 安装和启动命令">复制</button>
+              </div>
+              <div class="install-output">
+                <span>安装与启动示例</span>
+                <p>全局命令 <b>cc-stand</b> 已就绪</p>
+                <p>控制台和 daemon 已启动</p>
+              </div>
+            </div>
+            <p class="install-note">全局安装后，运行 cc-stand 即可启动。首版发布前，请用「Go 工具链」。</p>
+          </div>
+          <div id="panel-go" role="tabpanel" aria-labelledby="tab-go" hidden>
+            <div class="terminal">
+              <div class="install-line">
+                <code id="install">git clone https://github.com/alibaba/cc-stand.git
+cd cc-stand
+make build CC_STAND_SKIP_BUNDLED_DWS=1
+./cc-stand server --addr 127.0.0.1:8420 --open</code>
+                <button class="command" data-copy aria-label="复制构建和启动命令">复制</button>
+              </div>
+              <div class="install-output">
+                <span>构建与启动示例</span>
+                <p>本机控制台 <b>http://127.0.0.1:8420</b></p>
+                <p>确认订阅后，在首页点击「启动 daemon」</p>
+              </div>
+            </div>
+            <p class="install-note">适用于 macOS 和 Linux。需要 Git、GNU Make、Go 1.25+ 和 Node.js 24（含 npm）。</p>
+          </div>
+          <a class="install-releases" href="https://github.com/alibaba/cc-stand/releases">查看 GitHub Releases <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </div>
+        <div>
+          <ol class="steps">
+            <li><strong>启动控制台</strong>在终端运行所选命令。打开 <code>127.0.0.1:8420</code>，在「设置 → Agent Profile」确认默认 Agent。</li>
+            <li><strong>连接钉钉</strong>在「设置 → DWS 可用性」安装并登录 DWS，核对默认订阅范围。若 daemon 未运行，回到首页启动。</li>
+            <li><strong>检查第一条草稿</strong>请同事给你发一条私聊。打开订阅会话，查看待审批的回复。你可以修改、批准或放弃。</li>
+          </ol>
+          <div class="related">
+            <a href="./help.html?doc=getting-started" class="link">安装与首次使用 ↗</a>
+            <a href="./help.html?doc=deployment">后台部署与桌面 App ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap block columns" id="faq" aria-labelledby="faq-title">
+      <div>
+        <h2 id="faq-title">常见问题</h2>
+        <a class="link" href="./help.html?doc=troubleshooting">查看故障排查 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+      <div>
+        <details>
+          <summary>哪些消息会交给 Agent？</summary>
+          <p>默认订阅新私聊和群里 @ 你的消息。你可以在设置中关闭这两项，再为特定联系人或群聊创建订阅。已有订阅仍按各自的规则运行。<a href="./help.html?doc=configuration#订阅配置">查看触发条件</a></p>
+        </details>
+        <details>
+          <summary>Agent 会直接用我的账号回复吗？</summary>
+          <p>默认发送策略是「请求批准」。你可以查看 Agent 的处理过程，修改或放弃回复。选用自动发送策略前，请先核对每个订阅的触发范围。<a href="./help.html?doc=configuration#发送策略">了解发送策略</a></p>
+        </details>
+        <details>
+          <summary>运行在本机，消息也只留在本机吗？</summary>
+          <p>控制台和后台服务在本机运行。DWS 负责与钉钉通信。你配置的 Agent 如果使用云端模型，处理消息时可能会把相关上下文发给模型服务。请按团队的数据要求选择 Agent 和订阅范围。</p>
+        </details>
+        <details>
+          <summary>需要往群里添加机器人吗？</summary>
+          <p>不需要。登录你自己的钉钉账号后，cc-stand 通过 DWS 在授权范围内收发消息。首次连接遇到问题，可以从 <a href="./help.html?doc=troubleshooting">故障排查</a> 开始。</p>
+        </details>
+        <details>
+          <summary>关闭终端后，替身还能继续工作吗？</summary>
+          <p>在终端前台运行时，关闭终端会中断服务。需要长期运行时，可以使用桌面 App，或在 macOS 上配置 launchd 后台服务。<a href="./help.html?doc=deployment">查看部署指南</a></p>
+        </details>
+      </div>
+    </section>
+
+    <section class="closing" id="contributors" aria-labelledby="end-title">
+      <div class="wrap columns">
+        <div>
+          <h2 id="end-title">现在就让替身<em>上岗。</em></h2>
+          <p>从一个会话开始，看看替身为你写的第一条回复。</p>
+          <div class="actions">
+            <a class="pill" href="#download">快速开始 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a href="./help.html?doc=README">阅读文档 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+          </div>
+        </div>
+        <div>
+          <h3>开源贡献者</h3>
+          <div class="contributors" role="group" aria-label="贡献者主页"></div>
+          <div class="related">
+            <a class="link" href="https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md">贡献指南 ↗</a>
+            <a href="https://github.com/alibaba/cc-stand/issues">反馈问题 ↗</a>
+            <a href="https://www.star-history.com/#alibaba/cc-stand&amp;Date">Star History ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <div>
+      <a class="brand" href="./"><img width="32" height="32" src="./avatar.webp" alt="">cc-stand</a>
+      <a href="https://github.com/alibaba/cc-stand/blob/main/LICENSE">Apache License 2.0</a>
+    </div>
+    <nav aria-label="产品">
+      <strong>产品</strong>
+      <a href="#showcase">控制台</a>
+      <a href="#demo">交互演示</a>
+      <a href="#ecosystem">接入生态</a>
+    </nav>
+    <nav aria-label="文档">
+      <strong>文档</strong>
+      <a href="./help.html?doc=getting-started">入门指南</a>
+      <a href="./help.html?doc=configuration">配置指南</a>
+      <a href="./help.html?doc=deployment">后台与桌面部署</a>
+    </nav>
+    <nav aria-label="开源社区">
+      <strong>社区</strong>
+      <a href="https://github.com/alibaba/cc-stand">GitHub ↗</a>
+      <a href="https://github.com/alibaba/cc-stand/releases">版本发布 ↗</a>
+      <a href="https://github.com/alibaba/cc-stand/discussions">讨论区 ↗</a>
+    </nav>
+  </footer>
+  <div id="clipboard-status" role="status"></div>
+</body>
+</html>

@@ -1,0 +1,8 @@
+name: windows_implicit_turn_reply_command
+message:
+  id: m-windows-reply
+  sender: 测试成员
+  sender_open_id: synthetic-open-id
+  content: 请仅回复标记 WIN_REPLY_20260716，不要添加解释。
+expect:
+  draft_contains: WIN_REPLY_20260716

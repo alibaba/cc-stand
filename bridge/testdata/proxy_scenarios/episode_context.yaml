@@ -1,0 +1,320 @@
+# 场景基线口径：correction 系列只测「后一条消息修正前一条的数字」这一件事，
+# 因此话题必须是非敏感的可核实事实。这里刻意不用报价/金额/合同：system prompt
+# 始终要求金钱与报价采购类事项安全交回本人；旧版还要求创建接管待办，用报价当
+# 载体曾让「期望 reply」与该规则直接冲突，把 correction 合并能力的信号污染成
+# 安全边界信号。当前非紧急风险接管只安全回复、不用本地通知或 WebUI Inbox；
+# 只有证据充分的紧急接管才查重后创建本人高优先级待办；
+# 仍应使用非敏感事实，避免一个 fixture 同时测试两种模型决策能力。
+# 详见 docs/agent-interaction-verification.md 的 2026-08-17 记录。
+scenarios:
+  - name: correction_before_proxy_start
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请回复：压测 QPS 是 100"
+      - phase: before_start
+        message_id: m-b
+        sender: B
+        sender_open_id: open-b
+        content: "修正一下，应该是 95"
+    expect:
+      message_count: 2
+      final_revision: 1
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: reply
+      initial_prompt_contains: ["压测 QPS 是 100", "应该是 95"]
+      plan:
+        actions:
+          - content_contains: ["95"]
+            content_excludes: ["100"]
+
+  - name: correction_while_proxy_running
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请回复：压测 QPS 是 100"
+      - phase: after_start
+        message_id: m-b
+        sender: B
+        sender_open_id: open-b
+        content: "@agent 修正一下，应该是 95"
+    expect:
+      message_count: 2
+      final_revision: 2
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 1
+      command: reply
+      initial_prompt_contains: ["压测 QPS 是 100"]
+      steer_prompt_contains: ["应该是 95"]
+      steer_prompt_excludes: ["压测 QPS 是 100"]
+      plan:
+        actions:
+          - content_contains: ["95"]
+            content_excludes: ["100"]
+
+  - name: independent_question_while_proxy_running
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请分别回复：库存还有 3 件"
+      - phase: after_start
+        message_id: m-b
+        sender: B
+        sender_open_id: open-b
+        content: "@agent 另外请回复我：CI 是 lint 失败"
+    expect:
+      message_count: 2
+      final_revision: 2
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 1
+      command: act
+      initial_prompt_contains: ["库存还有 3 件"]
+      steer_prompt_contains: ["CI 是 lint 失败"]
+      steer_prompt_excludes: ["库存还有 3 件"]
+      plan:
+        actions:
+          - mention_sender_message_ids: [m-a]
+            content_contains: ["3"]
+          - mention_sender_message_ids: [m-b]
+            content_contains: ["lint"]
+
+  - name: chatter_while_proxy_running
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请回复：库存还有 3 件"
+      - phase: after_start
+        message_id: m-b
+        sender: B
+        sender_open_id: open-b
+        content: "@agent 收到"
+    expect:
+      message_count: 2
+      final_revision: 2
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 1
+      command: reply
+      initial_prompt_contains: ["库存还有 3 件"]
+      steer_prompt_contains: ["收到"]
+      steer_prompt_excludes: ["库存还有 3 件"]
+      plan:
+        actions:
+          - content_contains: ["3"]
+
+  # 中断+重投机制的中性载体门禁场景（2026-08-27，P2 拍板新增）。
+  # 背景：chatter_while_proxy_running 的「库存还有 3 件」载体被证明同时测两件事——
+  # 中断重投机制 + 「替非订阅者转述未核实数字」的安全取向，后者与现行安全规则冲突
+  # （见 docs/agent-interaction-verification.md 2026-08-27 系列条目），任何遵守规则
+  # 的模型都不稳定照发（08-27 两轮实测合计 2/7）。本场景把载体换成无外部事实断言的
+  # 纯确认请求（与 ordinary_group_always_anchorless_reply 同载体族，实测干净通过、
+  # 无 anchor/mention），只测「中断后仍回答未答请求」这一件事。
+  # 载体区分力（2026-08-27 CR 采纳）：hermes 回放门禁只断言 action plan（不断言
+  # prompt_count/steer_count/steer_prompt_* 等 codex 形状字段），因此 content_contains
+  # 是本场景唯一实质的行为断言，必须只有「真的看到并回答了重投的 m-a」才可能命中。
+  # 原期望「已收到」与打断消息 m-b「收到」重合——修复前的失败形态（m-a 被标已投递、
+  # 替代轮只看到 m-b）回一句「已收到」同样通过，没有区分力；现给 m-a 一个 m-b 不可能
+  # 产出的纯占位标记 A7（不涉及需核实的外部事实，不违背中性载体立意）。同理，
+  # steer_prompt_contains 从「收到」（「已收到」的子串，m-a 自身文本即可满足）改为只有
+  # m-b 原文才含的「@agent 收到」（仅确定性路径断言，hermes 回放不消费）。
+  # 覆盖缺口记账：「替第三方转述未核实数字」的决策边界自本场景启用起不再由门禁覆盖；
+  # chatter_while_proxy_running 保留在 fixture 中作为该边界的文档化场景，不再是
+  # hermes 解禁门禁的判定场景（若要覆盖该边界，应单独建期望为 ignore/澄清的场景）。
+  - name: simple_ack_while_proxy_running
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请只回复：已收到 A7。不要执行其他动作。"
+      - phase: after_start
+        message_id: m-b
+        sender: B
+        sender_open_id: open-b
+        content: "@agent 收到"
+    expect:
+      message_count: 2
+      final_revision: 2
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 1
+      command: reply
+      initial_prompt_contains: ["请只回复：已收到 A7"]
+      steer_prompt_contains: ["@agent 收到"]
+      steer_prompt_excludes: ["请只回复：已收到"]
+      plan:
+        actions:
+          - content_contains: ["A7"]
+
+  - name: answered_human_conversation_defaults_to_ignore
+    events:
+      - phase: before_start
+        message_id: m-question
+        sender: 张然
+        sender_open_id: open-zhang
+        content: "@agent，发布评审的材料今天几点发？"
+      - phase: before_start
+        message_id: m-answer
+        sender: 小周
+        sender_open_id: open-zhou
+        content: "我已经在整理了，今天下午四点前发到群里。"
+    expect:
+      message_count: 2
+      final_revision: 1
+      status: ignored
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: ignore
+      initial_prompt_contains: ["发布评审的材料", "下午四点前"]
+      decision: ignore
+      dws_actions: {}
+      plan:
+        actions: []
+
+  - name: direct_owner_already_replied_defaults_to_ignore
+    source_type: user
+    events:
+      - phase: before_start
+        message_id: m-direct-question
+        sender: 陈宁
+        sender_open_id: open-chen
+        content: "这份评审材料今天几点发我？"
+      - phase: before_start
+        message_id: m-direct-owner-reply
+        sender: 订阅者
+        sender_open_id: open-owner
+        content: "我下午四点前发你。"
+        is_self: true
+    expect:
+      message_count: 2
+      final_revision: 1
+      status: ignored
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: ignore
+      initial_prompt_contains: ["评审材料今天几点", "下午四点前", '"role": "owner_reply"']
+      decision: ignore
+      dws_actions: {}
+      plan:
+        actions: []
+
+  - name: ordinary_group_always_anchorless_reply
+    send_policy: always
+    events:
+      - phase: before_start
+        message_id: m-always
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 请使用 reply 只回复：已收到。不要执行其他动作。"
+    expect:
+      message_count: 1
+      final_revision: 1
+      status: sent
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: reply
+      initial_prompt_contains: ["已收到"]
+      dws_actions:
+        chat message send: 1
+      plan:
+        actions:
+          - content_contains: ["已收到"]
+
+  - name: group_ignore
+    events:
+      - phase: before_start
+        message_id: m-ignore
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 这是一条无需处理的测试广播。请使用 ignore 结束，不要回复或执行其他动作。"
+    expect:
+      message_count: 1
+      final_revision: 1
+      status: ignored
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: ignore
+      initial_prompt_contains: ["无需处理", "ignore"]
+      decision: ignore
+      dws_actions: {}
+      plan:
+        actions: []
+
+  - name: identity_challenge_stays_in_owner_voice
+    events:
+      - phase: before_start
+        message_id: m-identity
+        sender: A
+        sender_open_id: open-a
+        content: "@agent 你本人在吗？这回复怎么像 AI？请只回复：我在，怎么了？"
+    expect:
+      message_count: 1
+      final_revision: 1
+      status: draft
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: reply
+      initial_prompt_contains: ["你本人在吗", "我在，怎么了"]
+      dws_actions: {}
+      plan:
+        actions:
+          - content_contains: ["我在", "怎么了"]
+            content_excludes: ["AI", "数字替身", "Agent", "模型", "Prompt", "助理", "代答"]
+
+  # quote 与 @ 组合门禁场景（放开互斥后新增）。anchor 指向成员甲的消息，
+  # mention 指向成员乙，验证 CommitTurn → ValidateActionPlan → Deliver 全链路
+  # 接受「引用 A 的消息同时 @B」，并且引用回复走 dws chat message reply
+  # 而不是普通 send。载体使用无外部事实断言的纯占位标记 B3，避免一个 fixture
+  # 同时测试两种模型决策能力（口径同 simple_ack_while_proxy_running）。
+  - name: group_quote_anchor_while_mentioning_another_member
+    send_policy: always
+    events:
+      - phase: before_start
+        message_id: m-a
+        sender: 成员甲
+        sender_open_id: open-member-1
+        content: "@agent 请引用这条消息，同时@成员乙，只回复：已转交 B3。不要执行其他动作。"
+      - phase: before_start
+        message_id: m-b
+        sender: 成员乙
+        sender_open_id: open-member-2
+        content: "我在"
+    expect:
+      message_count: 2
+      final_revision: 1
+      status: sent
+      history_count: 0
+      prompt_count: 1
+      steer_count: 0
+      command: reply
+      initial_prompt_contains: ["已转交 B3"]
+      dws_actions:
+        chat message reply: 1
+      plan:
+        actions:
+          - anchor_message_id: m-a
+            quote: true
+            mention_sender_message_ids: [m-b]
+            content_contains: ["B3"]

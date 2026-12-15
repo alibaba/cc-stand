@@ -1,0 +1,122 @@
+#showcase {
+  --gutter: clamp(12px, 1vw, 18px);
+  padding-block: clamp(36px, 4.5vw, 72px) clamp(34px, 4vw, 64px);
+}
+.showcase-wall {
+  mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
+  padding-block: 6px;
+}
+.showcase-lane { display: flex; overflow: clip; padding-block: calc(var(--gutter) / 2); }
+.showcase-lane + .showcase-lane { margin-left: -12vw; }
+.showcase-strip {
+  display: flex;
+  flex: none;
+  gap: var(--gutter);
+  padding-right: var(--gutter);
+  animation: showcase-scroll 72s linear infinite;
+}
+.showcase-lane:last-child .showcase-strip { animation-duration: 84s; animation-direction: reverse; }
+@keyframes showcase-scroll { to { transform: translateX(-100%); } }
+.showcase-strip a {
+  position: relative;
+  width: max(19vw, clamp(320px, 31vw, 540px));
+  aspect-ratio: 8 / 5;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--rule), 0 6px 15px #0000000c;
+  background: var(--line);
+  cursor: zoom-in;
+  overflow: hidden;
+}
+.showcase-strip img { display: block; width: 100%; height: 100%; }
+.showcase-strip a::after {
+  content: attr(data-title);
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 13px;
+  opacity: 0;
+  transition: opacity .2s;
+}
+.showcase-strip a:is(:hover, :focus-visible) { box-shadow: 0 0 0 2px var(--mint); }
+.showcase-strip a:is(:hover, :focus-visible)::after { opacity: 1; }
+.showcase-lane:has(a:active) .showcase-strip,
+#showcase:has(dialog[open]) .showcase-strip { animation-play-state: paused; }
+.showcase-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 6px;
+}
+.showcase-tools a { margin-left: auto; min-height: 42px; }
+
+/* 键盘浏览时让焦点回到可视区域。减少动态时保留两条可手动滑动的列表。 */
+.showcase-wall:has(a:focus-visible:not(.showcase-picked)) { mask-image: none; }
+.showcase-lane:has(a:focus-visible:not(.showcase-picked)) { margin-left: 0; padding-inline: 5vw; overflow-x: auto; }
+.showcase-lane:has(a:focus-visible:not(.showcase-picked)) .showcase-strip { animation: none; }
+.showcase-lane:has(a:focus-visible:not(.showcase-picked)) [aria-hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .showcase-wall { mask-image: none; }
+  .showcase-lane, .showcase-lane + .showcase-lane {
+    margin-left: 0;
+    padding-inline: 5vw;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+  .showcase-strip { animation: none; }
+  .showcase-strip a { scroll-snap-align: center; }
+  .showcase-strip[aria-hidden] { display: none; }
+}
+
+html:has(.showcase-viewer[open]) { overflow: hidden; }
+.showcase-viewer {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  margin: auto;
+  color: var(--ink);
+  width: min(94vw, 1440px, calc(153.6dvh - 176px));
+  max-height: 96dvh;
+  max-width: 96vw;
+}
+.showcase-viewer::backdrop {
+  background: color-mix(in srgb, var(--bg) 91%, transparent);
+  backdrop-filter: blur(12px);
+}
+.showcase-stage {
+  position: relative;
+  aspect-ratio: 8 / 5;
+  overflow: hidden;
+  background: var(--line);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  cursor: zoom-out;
+}
+.showcase-stage :is(img, iframe) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  border: 0;
+}
+.showcase-stage iframe { opacity: 0; }
+.showcase-stage iframe.ready { opacity: 1; }
+.showcase-viewer button { width: 44px; height: 44px; border-radius: 50%; }
+.showcase-viewer button:hover { background: var(--line); }
+.showcase-viewer :focus-visible { outline-offset: -3px; }
+.showcase-viewer [data-close] { display: flex; margin: 0 0 6px auto; }
+.showcase-controls { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; }
+.showcase-controls strong { text-align: center; min-width: 10em; font-weight: 550; }
+.showcase-controls a { margin-left: auto; padding: 8px; }
+@media (max-width: 720px) {
+  .showcase-strip a { width: min(86vw, 420px); }
+  .showcase-tools { font-size: 13px; }
+  .showcase-controls { flex-wrap: wrap; justify-content: space-between; font-size: 15px; }
+  .showcase-controls a { flex: 1 1 100%; }
+}

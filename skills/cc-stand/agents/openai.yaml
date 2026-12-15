@@ -1,0 +1,4 @@
+interface:
+  display_name: "cc-stand"
+  short_description: "安装、配置、使用并排查 cc-stand 个人数字替身工作台。"
+  default_prompt: "使用 $cc-stand 安装、配置、使用或排查 cc-stand，并按当前 WebUI、CLI 与 DWS 能力完成验证。"

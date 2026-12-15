@@ -1,0 +1,3 @@
+#!/bin/sh
+printf '%s\n' 'cc-stand tests require an explicit fake dws binary' >&2
+exit 77

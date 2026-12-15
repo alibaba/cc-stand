@@ -1,0 +1,321 @@
+/* cc-stand ghost bar styles.
+   Theme tokens replicate web/src/styles/globals.css (light @theme + .dark). */
+
+:root {
+  /* light (default) */
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
+  --border: #e2e8f0;
+  --primary: #2563eb;
+  --success: #16a34a;
+  --warning: #d97706;
+  --destructive: #dc2626;
+  --decision: #7c3aed;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #64748b;
+  --text-subtle: #94a3b8;
+  --shadow: 0 3px 12px rgba(15, 23, 42, 0.10);
+}
+
+:root[data-theme="dark"] {
+  --surface: #111827;
+  --surface-muted: #1f2937;
+  --border: #1f2937;
+  --primary: #3b82f6;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --destructive: #ef4444;
+  --decision: #a855f7;
+  --text-primary: #e6edf3;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-subtle: #64748b;
+  --shadow: 0 3px 12px rgba(0, 0, 0, 0.38);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  background: transparent;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei",
+    system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* The blanket `user-select: none` above keeps the ghost bar feeling like app
+   chrome rather than a document, but it also propagates into form controls and
+   makes the settings text fields impossible to caret into, select or edit.
+   Opt those back in explicitly. */
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+select,
+button {
+  cursor: pointer;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ---------- ghost bar ---------- */
+.ghost {
+  width: 100%;
+  height: auto;
+  padding: 16px;
+}
+
+.bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+  min-height: 52px;
+}
+
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.header-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.status-dot {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.at-sub {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--decision);
+  font-weight: 600;
+}
+
+.header-status {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+/* The draft/conversation text is the one long, variable-length segment. Let it
+   be the flex item that shrinks and ellipsis-truncates, so a long reply never
+   overflows the card and slides under the action buttons on the right. */
+.header-draft {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+/* ---------- timeline ---------- */
+.timeline {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.step {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step .glyph {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+}
+.step .label {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+.step .arrow {
+  flex: 0 0 auto;
+  color: var(--text-subtle);
+}
+.step .detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.step.error .label,
+.step.error .detail {
+  color: var(--destructive);
+}
+
+.glyph.g-error {
+  color: var(--destructive);
+}
+.glyph.g-text {
+  color: var(--primary);
+}
+.glyph.g-result {
+  color: var(--success);
+}
+.glyph.g-tool {
+  color: var(--text-muted);
+}
+.glyph.g-default {
+  color: var(--text-subtle);
+}
+
+.collapse-line {
+  font-size: 11.5px;
+  color: var(--text-subtle);
+}
+.collapse-line b {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* ---------- actions ---------- */
+.actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.btn {
+  font-size: 12px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: filter 0.12s ease;
+}
+.btn:hover {
+  filter: brightness(0.97);
+}
+.btn:active {
+  filter: brightness(0.92);
+}
+.btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+/* ---------- settings ---------- */
+.settings {
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+}
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.field input,
+.field select {
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+.settings-actions {
+  display: flex;
+  gap: 8px;
+}
+.settings-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-height: 14px;
+}
+.settings-ax {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle, transparent);
+}
+.settings-ax-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.settings-ax-msg {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.settings-ax.warn {
+  border-color: var(--warning);
+}
+.settings-ax.warn .settings-ax-msg {
+  color: var(--warning);
+}
+.settings-ax.ok {
+  border-color: var(--border);
+}
+.settings-ax.ok .settings-ax-msg {
+  color: var(--text-muted);
+}

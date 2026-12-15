@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>cc-stand ghost</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Ghost bar overlay -->
+    <div id="ghost" class="ghost hidden" data-view="bar">
+      <div class="bar" data-tauri-drag-region>
+        <div class="content">
+          <div id="header" class="header-line"></div>
+          <div id="timeline" class="timeline"></div>
+        </div>
+        <div class="actions">
+          <button id="btn-accept" class="btn btn-primary">采纳</button>
+          <button id="btn-regen" class="btn">换一版</button>
+          <button id="btn-ignore" class="btn">忽略</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings panel -->
+    <div id="settings" class="settings hidden">
+      <div class="settings-card">
+        <div class="settings-title">cc-stand ghost 设置</div>
+        <label class="field">
+          <span>cc-stand 服务地址</span>
+          <input id="set-base" type="text" placeholder="https://host:8420" />
+        </label>
+        <label class="field">
+          <span>主题</span>
+          <select id="set-theme">
+            <option value="auto">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+        <div id="ax-panel" class="settings-ax hidden">
+          <div class="settings-ax-title">macOS 辅助功能权限</div>
+          <div id="ax-status" class="settings-ax-msg">检查中…</div>
+          <button id="ax-open" class="btn">打开辅助功能设置</button>
+        </div>
+        <div class="settings-actions">
+          <button id="set-save" class="btn btn-primary">保存</button>
+          <button id="set-test" class="btn">测试连接</button>
+          <button id="set-close" class="btn">关闭</button>
+        </div>
+        <div id="set-status" class="settings-status"></div>
+      </div>
+    </div>
+
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

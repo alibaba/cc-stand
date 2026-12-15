@@ -1,0 +1,33 @@
+/* 工作台使用原生主题，只有播放栏与引导浮层单独配色。 */
+.dark .demo-director,
+.dark .demo-coachmark {
+  --mint: #76efca;
+  color: #f4f7f6;
+  background: rgb(23 27 29 / 94%);
+  border: 1px solid rgb(220 242 237 / 22%);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
+  backdrop-filter: blur(16px);
+}
+.dark .demo-director button { color: #e4ebe9; }
+.dark .demo-director :is(.demo-count, .demo-track-secondary) { color: #b5c3c1; }
+.dark .demo-director .demo-play {
+  color: var(--mint);
+  background: rgb(118 239 202 / 10%);
+  border-color: rgb(118 239 202 / 32%);
+}
+.dark .demo-director button:hover:not(:disabled),
+.dark .demo-coachmark button:hover {
+  color: var(--mint);
+  background: rgb(118 239 202 / 17%);
+}
+.dark .demo-director button:focus-visible,
+.dark .demo-coachmark button:focus-visible { outline-color: var(--mint); }
+.dark .demo-progress-segment::before { background: #475150; }
+.dark .demo-progress-fill { background: var(--mint); }
+.dark .demo-focus-outline {
+  border-color: #76efca;
+  box-shadow: 0 0 0 4px #76efca22, 0 0 0 150vmax rgb(0 0 0 / 36%);
+}
+.dark .demo-coachmark { border-color: rgb(118 239 202 / 55%); }
+.dark .demo-coachmark [aria-live] { color: inherit; }
+.dark .demo-coachmark button { color: #c7d2cf; }

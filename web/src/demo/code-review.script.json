@@ -1,0 +1,76 @@
+{
+  "id": "code-review",
+  "name": "自动代码初审",
+  "subtitle": "空白页会让整份 PDF 导入失败吗？",
+  "goal": "按仓库规则找出一处边界问题。",
+  "trigger": "周杨邀请你评审 PDF 批量导入功能。",
+  "outcome": "周杨回复会改成跳过空页，并补充测试。变更仍待复审。",
+  "conversation": "代码评审助手",
+  "sender": "代码评审助手",
+  "rules": "使用已授权的代码评审 Skill。批量导入需容忍空白页，只做初审，不自动合并。",
+  "steps": [
+    {
+      "title": "收到评审邀请",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "周杨邀请你评审 PDF 批量导入功能。",
+      "operation": "从代码助手单聊查看仓库和变更编号。",
+      "caption": "先确认要评审的仓库和变更。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "incoming": "周杨邀请你评审 paper-import #42：支持批量导入 PDF。",
+      "decision": "收到评审请求，正在读取变更。"
+    },
+    {
+      "title": "读取仓库规则",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "已接入的评审工具读取该仓库的导入约定。",
+      "operation": "展开执行规则，核对本次评审范围。",
+      "caption": "允许跳过空白页，但要继续导入其余页面。",
+      "focus": "rules",
+      "mutation": "showFrame",
+      "decision": "已加载批量导入的容错规则。"
+    },
+    {
+      "title": "检查代码差异",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "解析器遇到空白页就从整个函数返回，循环随之结束。",
+      "operation": "看第 38 行，判断第 4 页还能否被处理。",
+      "caption": "第 3 页为空时，后面的内容也会丢失。",
+      "focus": "agent",
+      "mutation": "showFrame",
+      "decision": "parse.ts 第 38 行遇到空白页就会提前返回。"
+    },
+    {
+      "title": "拟定行内评论",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "Agent 把问题定位到具体代码行，并给出可复现的输入。",
+      "operation": "核对评论措辞和测试建议。",
+      "caption": "建议用一个中间有空白页的四页文件做回归测试。",
+      "focus": "agent",
+      "mutation": "showFrame",
+      "decision": "拟在第 38 行询问后续页面是否仍会被导入。"
+    },
+    {
+      "title": "发布初审意见",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "评审工具按授权把评论写到变更行旁。",
+      "operation": "核对评论位置，查看作者收到的提醒。",
+      "caption": "评审工具发布了评论，没有点通过。",
+      "focus": "agent",
+      "mutation": "showFrame",
+      "decision": "行内评论已发布，等待作者处理。"
+    },
+    {
+      "title": "查看作者反馈",
+      "route": "/subscriptions/sub-code-review",
+      "plot": "周杨回复会改成跳过空页，并补充测试。变更仍待复审。",
+      "operation": "检查评审回执和变更状态。",
+      "caption": "作者修改后，你仍可进行最终评审。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "incoming": "#42 周杨回复：确实会漏掉后续页面，我改成 continue，再补一条用例。",
+      "done": true,
+      "decision": "作者已确认问题，等待新提交。"
+    }
+  ]
+}

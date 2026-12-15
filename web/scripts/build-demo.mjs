@@ -1,0 +1,37 @@
+import fs from "node:fs"
+import path from "node:path"
+
+const root = path.resolve(import.meta.dirname, "..")
+const dist = path.join(root, "dist-demo")
+const assets = path.join(dist, "assets")
+const jsName = fs.readdirSync(assets).find((name) => name.endsWith(".js"))
+const cssName = fs.readdirSync(assets).find((name) => name.endsWith(".css"))
+if (!jsName || !cssName) throw new Error("Demo build assets are missing")
+
+const css = fs.readFileSync(path.join(assets, cssName), "utf8").replaceAll("</style", "<\\/style")
+const js = fs.readFileSync(path.join(assets, jsName), "utf8").replaceAll("</script", "<\\/script")
+const favicon = fs.readFileSync(path.join(dist, "favicon.svg")).toString("base64")
+const scriptDir = path.join(root, "src", "demo")
+const scripts = fs.readdirSync(scriptDir)
+  .filter((name) => name.endsWith(".script.json"))
+  .map((name) => JSON.parse(fs.readFileSync(path.join(scriptDir, name), "utf8")))
+fs.writeFileSync(path.join(dist, "demo-scripts.json"), JSON.stringify(scripts, null, 2))
+const html = `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'self' file:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${favicon}" />
+    <title>cc-stand 控制台 · Demo</title>
+    <style>${css}</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">${js}</script>
+  </body>
+</html>
+`
+const target = path.join(dist, "cc-stand-demo.html")
+fs.writeFileSync(target, html)
+console.log(`Built ${path.relative(root, target)}`)

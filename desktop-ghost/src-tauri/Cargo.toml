@@ -1,0 +1,41 @@
+[package]
+name = "cc-stand-ghost"
+version = "0.1.0"
+edition = "2021"
+description = "cc-stand ghost bar - floating reply-draft overlay above DingTalk"
+authors = ["cc-stand"]
+
+[lib]
+name = "cc_stand_ghost_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "cc-stand-ghost"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accessibility-sys = "0.1"
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+core-graphics = "0.24"
+libc = "0.2"
+objc2 = "0.5"
+objc2-app-kit = { version = "0.2", features = ["NSWorkspace", "NSWindow", "NSResponder", "NSApplication", "NSRunningApplication"] }
+objc2-foundation = "0.2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

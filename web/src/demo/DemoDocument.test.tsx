@@ -1,0 +1,154 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { DemoDocument } from "./DemoDocument"
+import { demoScripts, routineReplyScript } from "./scripts"
+
+const sourceBuild = [
+  "git clone https://github.com/alibaba/cc-stand.git",
+  "cd cc-stand",
+  "make build CC_STAND_SKIP_BUNDLED_DWS=1",
+  "./cc-stand server --addr 127.0.0.1:8420 --open",
+].join("\n")
+
+function openDocs(url: string) {
+  history.replaceState(null, "", url)
+  render(<DemoDocument script={routineReplyScript} />)
+}
+
+describe("帮助中心", () => {
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() })
+  })
+
+  afterEach(() => {
+    cleanup()
+    localStorage.removeItem("cc-stand-theme")
+    localStorage.removeItem("cc-stand-docs-theme")
+    history.replaceState(null, "", "/")
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView")
+  })
+
+  it("在 Pages 子路径内返回官网，保留全部使用指南和技术文档入口", () => {
+    openDocs("/cc-stand/help.html?doc=README")
+    expect(screen.getByRole<HTMLAnchorElement>("link", { name: "cc-stand 官网首页" }).href).toBe(location.origin + "/cc-stand/")
+    const nav = within(screen.getByRole("navigation", { name: "文档目录" }))
+    for (const scenario of demoScripts) {
+      expect(nav.getByRole("link", { name: scenario.name })).toHaveAttribute("href", `?doc=${scenario.id}`)
+    }
+    const article = within(screen.getByRole("article"))
+    expect(article.getByRole("link", { name: "体验交互演示" })).toHaveAttribute("href", `?doc=${demoScripts[0].id}#demo`)
+    expect(article.getByRole("heading", { name: "建议阅读顺序" })).toBeInTheDocument()
+    expect(article.getByRole("link", { name: "入门指南" })).toHaveAttribute("href", "?doc=getting-started")
+  })
+
+  it("界面预览沿用文档的视觉主题，保留状态播放入口", () => {
+    openDocs("/help.html?design=all")
+    const example = screen.getByRole<HTMLAnchorElement>("link", { name: /草稿待审批/ })
+    const params = () => new URL(example.href).searchParams
+    expect(params().get("case")).toBe("draft-approval")
+    expect(params().get("theme")).toBe("dark")
+    fireEvent.click(screen.getByRole("button", { name: "切换为亮色" }))
+    expect(params().get("theme")).toBe("light")
+  })
+
+  it("官网切换主题时同步静态预览和搜索入口，不重载 iframe", () => {
+    localStorage.setItem("cc-stand-docs-theme", "light")
+    openDocs("/help.html?design=draft-approval")
+    const preview = screen.getByTitle(/草稿待审批 · /) as HTMLIFrameElement
+    const post = vi.spyOn(preview.contentWindow!, "postMessage")
+    const initialURL = preview.src
+    expect(new URL(initialURL).searchParams.get("theme")).toBe("light")
+    const search = screen.getByRole("combobox", { name: "搜索文档" })
+    fireEvent.change(search, { target: { value: "草稿待审批" } })
+    const result = screen.getAllByRole<HTMLAnchorElement>("option").find(hit => hit.href.includes("case=draft-approval"))
+    expect(result?.href).toContain("&theme=light")
+    fireEvent(window, new StorageEvent("storage", { key: "cc-stand-theme", newValue: "dark" }))
+    expect(post).not.toHaveBeenCalled()
+    fireEvent(window, new StorageEvent("storage", { key: "cc-stand-docs-theme", newValue: "dark" }))
+    expect(screen.getByRole("banner").parentElement?.dataset.docsTheme).toBe("dark")
+    expect(result?.href).toContain("&theme=dark")
+    expect(screen.getByTitle(/草稿待审批 · /)).toBe(preview)
+    expect(preview.src).toBe(initialURL)
+    expect(post).toHaveBeenCalledWith({ type: "cc-stand-demo-theme", theme: "dark" }, location.origin)
+    fireEvent.load(preview)
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it("提供键盘搜索，并把结果指向实际章节", () => {
+    openDocs("/help.html?doc=README")
+    const search = screen.getByRole("combobox", { name: "搜索文档" })
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true })
+    expect(search).toHaveFocus()
+    fireEvent.change(search, { target: { value: "发送策略" } })
+    const results = screen.getAllByRole("option")
+    expect(results.some(item => item.getAttribute("href")?.startsWith("?doc=configuration&section="))).toBe(true)
+    fireEvent.keyDown(search, { key: "ArrowDown" })
+    expect(results[1]).toHaveAttribute("aria-selected", "true")
+    fireEvent.keyDown(search, { key: "Escape" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+  })
+
+  it("保留原始章节序号及中文锚点，避免导读区干扰搜索跳转", () => {
+    openDocs("/help.html?doc=README&section=1")
+    const heading = screen.getByRole("heading", { name: "建议阅读顺序" })
+    expect(vi.mocked(heading.scrollIntoView).mock.contexts).toContain(heading)
+    expect(heading).toHaveAttribute("id", "建议阅读顺序")
+    const outline = within(screen.getByRole("navigation", { name: "本页大纲" }))
+    expect(outline.getByRole("link", { name: "按场景学习" })).toHaveAttribute("href", "#按场景学习")
+  })
+
+  it("从总览体验演示时将播放器居中，保留下方的分步指南", () => {
+    openDocs("/help.html?doc=routine-reply#demo")
+    const stage = screen.getByTitle(`${routineReplyScript.name} · 交互演示`).parentElement!
+    const calls = vi.mocked(stage.scrollIntoView).mock
+    expect(calls.calls[calls.contexts.indexOf(stage)]).toEqual([{ block: "center" }])
+    expect(screen.getByRole("heading", { name: /草稿待审批/ })).toBeInTheDocument()
+  })
+
+  it("使用指南可直接定位到搜索结果中的步骤", () => {
+    openDocs("/help.html?doc=routine-reply#step-5")
+    const heading = screen.getByRole("heading", { name: /草稿待审批/ })
+    const step = heading.closest("li")
+    expect(vi.mocked(heading.scrollIntoView).mock.contexts).toContain(step)
+    expect(step).toHaveAttribute("id", "step-5")
+    const player = screen.getByTitle(`${routineReplyScript.name} · 交互演示`) as HTMLIFrameElement
+    const initialURL = player.src
+    const post = vi.spyOn(player.contentWindow!, "postMessage")
+    fireEvent.click(screen.getByRole("button", { name: "切换为亮色" }))
+    expect(player.src).toBe(initialURL)
+    expect(post).toHaveBeenCalledWith({ type: "cc-stand-demo-theme", theme: "light" }, location.origin)
+    expect(localStorage.getItem("cc-stand-docs-theme")).toBe("light")
+  })
+
+  it.each(["README", "getting-started"])("%s 提供可复制的启动命令，切换阅读主题不修改工作台偏好", (id) => {
+    localStorage.setItem("cc-stand-theme", "system")
+    openDocs(`/help.html?doc=${id}`)
+    expect(screen.getByRole("banner").parentElement?.dataset.docsTheme).toBe("dark")
+    fireEvent.click(screen.getByRole("button", { name: "切换为亮色" }))
+    expect(screen.getByRole("banner").parentElement?.dataset.docsTheme).toBe("light")
+    expect(localStorage.getItem("cc-stand-theme")).toBe("system")
+    const command = screen.getByText("npx cc-stand", { selector: "pre" })
+    expect(command.closest(".docs-code")?.querySelector("button")).toHaveAccessibleName("复制内容")
+    if (id === "getting-started") {
+      expect(screen.getByText(/^git clone https:/).textContent).toBe(sourceBuild)
+      expect(screen.getByText(/^npm install -g/).textContent).toBe("npm install -g cc-stand\ncc-stand")
+    }
+  })
+
+  it("从技术文档直接播放其他演示，退出后仍能阅读原文", () => {
+    openDocs("/help/demo?doc=README")
+    expect(screen.getByRole("link", { name: "工作台" })).toHaveAttribute("href", "/")
+    fireEvent.click(screen.getByRole("button", { name: "切换为亮色" }))
+    const script = demoScripts[1]
+    fireEvent.click(screen.getByRole("button", { name: `播放：${script.name}` }))
+    const player = screen.getByTitle(`${script.name} · 交互演示`) as HTMLIFrameElement
+    expect(new URL(player.src).searchParams.get("player")).toBe(script.id)
+    expect(new URL(player.src).searchParams.get("theme")).toBe("light")
+    const post = vi.spyOn(player.contentWindow!, "postMessage")
+    fireEvent(window, new StorageEvent("storage", { key: null, newValue: null }))
+    expect(post).toHaveBeenCalledWith({ type: "cc-stand-demo-theme", theme: "dark" }, location.origin)
+    fireEvent(window, new MessageEvent("message", { source: player.contentWindow, data: "demo-return" }))
+    expect(screen.queryByTitle(`${script.name} · 交互演示`)).toBeNull()
+    expect(location.search).toBe("?doc=README")
+  })
+})

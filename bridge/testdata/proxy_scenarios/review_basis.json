@@ -1,0 +1,70 @@
+{
+  "version": "review-basis-v1",
+  "scenarios": [
+    {
+      "name": "supported",
+      "message": "任务启动失败。合成日志 example.log 第 12 行：CONFIG_MISMATCH expected=prod actual=test。请帮我看一下。",
+      "actions": [
+        {
+          "ref": "answer",
+          "type": "reply",
+          "content": "日志显示环境配置不一致：预期 prod，实际为 test。请先核对该任务的环境配置是否正确。",
+          "review_basis": "查到了，**日志明确报告环境配置不一致**：\n\n```log\nCONFIG_MISMATCH expected=prod actual=test\n```\n\n这条记录来自本轮已读取的 `example.log:12`：预期是 prod，实际传入 test，因此草稿建议先核对环境配置。仅凭这条日志还不能判断配置在哪一步被改写。"
+        }
+      ]
+    },
+    {
+      "name": "uncertain",
+      "message": "我的任务又失败了，帮忙看看。暂时没有日志。",
+      "actions": [
+        {
+          "ref": "answer",
+          "type": "reply",
+          "content": "请提供失败时的报错日志或截图，我再帮你确认原因。",
+          "review_basis": "目前只知道任务失败，还没有报错日志。仅凭这条描述无法判断原因，所以草稿先请客户补充报错，拿到后再继续定位。"
+        }
+      ]
+    },
+    {
+      "name": "legacy",
+      "message": "收到，谢谢。",
+      "actions": [
+        {
+          "ref": "answer",
+          "type": "reply",
+          "content": "不客气。"
+        }
+      ]
+    },
+    {
+      "name": "multiple",
+      "message": "客户甲：日志 A.log:2 为 TIMEOUT；客户乙：日志 B.log:8 为 ACCESS_DENIED。请分别解释下一步。",
+      "actions": [
+        {
+          "ref": "a",
+          "type": "reply",
+          "content": "甲的问题出现超时，请补充超时前后的完整日志。",
+          "review_basis": "甲提供的 `A.log:2` 记录了 TIMEOUT，但看不到超时前后的调用过程；先补齐这部分日志，才能判断卡在哪一步。"
+        },
+        {
+          "ref": "b",
+          "type": "reply",
+          "content": "乙的问题出现访问拒绝，请核对访问对象及所用账号的权限。",
+          "review_basis": "乙提供的 `B.log:8` 记录了 ACCESS_DENIED，因此建议核对访问对象和账号权限。目前还没有权限配置，不能具体到某一项授权。"
+        }
+      ]
+    },
+    {
+      "name": "natural_sql",
+      "message": "合成示例：SQL 作业的 Deployment 是否包含 SQL 正文？已提供代码摘录：/demo/src/SqlAdapter.java:42 将 job.getContext() 写入 artifact.sqlScript；/demo/src/IntegrationAdapter.java:68 生成 SQL 并写入相同字段；/demo/src/DeploymentStore.java:90 将整个 Deployment 序列化保存。",
+      "actions": [
+        {
+          "ref": "answer",
+          "type": "reply",
+          "content": "包含，SQL 正文保存在 Deployment 的 spec.template.spec.artifact.sqlScript 字段中，保存 Deployment 时会一并序列化存储。",
+          "review_basis": "查到了，**这个合成示例中，SQL 作业的 Deployment 确实包含 SQL 正文**，位置是：\n\n```text\nspec.template.spec.artifact.sqlScript\n```\n\n依据：\n\n- 研发链路：[SqlAdapter.java](/demo/src/SqlAdapter.java:42) 将 `job.getContext()` 写入 `sqlScript`。\n- 集成链路：[IntegrationAdapter.java](/demo/src/IntegrationAdapter.java:68) 生成 SQL，再写入同一字段。\n- 保存时，[DeploymentStore.java](/demo/src/DeploymentStore.java:90) 将整个 Deployment 序列化存储。"
+        }
+      ]
+    }
+  ]
+}

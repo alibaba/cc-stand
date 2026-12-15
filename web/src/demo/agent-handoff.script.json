@@ -1,0 +1,124 @@
+{
+  "id": "agent-handoff",
+  "name": "「给 Agent」与「直发」",
+  "subtitle": "让 Agent 整理会前准备事项，自己补充分工",
+  "goal": "区分对外消息与给 Agent 的私有指令。",
+  "trigger": "周杨想知道周五的月度例会要准备什么。",
+  "outcome": "周杨收到你改过的摘要，你用「直发」回应他的夸奖。",
+  "conversation": "周杨",
+  "sender": "周杨",
+  "rules": "只根据最近两篇文档拟稿，先交给本人确认。",
+  "steps": [
+    {
+      "title": "周杨发来两篇文档",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "周杨想知道周五的月度例会要准备什么。",
+      "operation": "查看最新的会议议程和汇报要求。",
+      "caption": "周杨想确认会前要准备什么。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "decision": "需要核对会议时间和材料提交要求。",
+      "history": "刚收到《月度例会议程》和《汇报材料要求》。",
+      "incoming": "这周轮到我汇报了。能帮我划下重点吗？材料最晚什么时候交？"
+    },
+    {
+      "title": "选择「给 Agent」",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "你想把会议时间、汇报内容和提交期限整理成一条消息。",
+      "operation": "在输入框中写下要求，点击「给 Agent」。",
+      "caption": "点「给 Agent」，这句话不会发给周杨。",
+      "focus": "agentButton",
+      "mutation": "showFrame",
+      "decision": "等待你交代任务。"
+    },
+    {
+      "title": "私下交代任务",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "两篇文档的内容会整理成一条回复草稿。",
+      "operation": "查看只出现在控制台里的指令。",
+      "caption": "这条指令只发给了 Agent。",
+      "focus": "instruction",
+      "mutation": "showFrame",
+      "decision": "正在阅读《月度例会议程》和《汇报材料要求》。",
+      "instruction": "总结最近这两篇文档，把开会时间、要准备的材料和截止时间写成一条回复，先给我看。"
+    },
+    {
+      "title": "核对两篇文档的要点",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "议程写明了例会时间，材料要求列出了汇报内容和提交期限。",
+      "operation": "核对会议时间、材料页数和截止时间。",
+      "caption": "点铅笔，补上你能帮忙的部分。",
+      "focus": "pencil",
+      "mutation": "showFrame",
+      "decision": "已核对会议议程和材料要求。",
+      "draft": "周五上午 10 点开会。准备两页就行，一页讲本月进展，一页讲下月计划。周四下午 5 点前交。"
+    },
+    {
+      "title": "编辑草稿",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "你手里有最新的统计数据，可以帮周杨准备进展页。",
+      "operation": "补充谁负责哪一页，保存修改。",
+      "caption": "告诉周杨，你来准备进展页。",
+      "focus": "edit",
+      "mutation": "showFrame",
+      "decision": "会议安排来自两篇文档，分工由你补充。",
+      "draft": "周五上午 10 点开会。准备两页就行，一页讲本月进展，一页讲下月计划。周四下午 5 点前交。进展那页我来写，你准备下月计划就好。"
+    },
+    {
+      "title": "确认发送",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "修改后的草稿还没有发给周杨。",
+      "operation": "确认时间和分工，点击「发送」。",
+      "caption": "点「发送」，周杨才会收到回复。",
+      "focus": "send",
+      "mutation": "showFrame",
+      "decision": "会议安排来自两篇文档，分工由你补充。",
+      "draft": "周五上午 10 点开会。准备两页就行，一页讲本月进展，一页讲下月计划。周四下午 5 点前交。进展那页我来写，你准备下月计划就好。"
+    },
+    {
+      "title": "发送修改后的回复",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "你确认修改并发送，周杨收到的是最终版。",
+      "operation": "查看已发送的内容，确认包含刚补充的分工。",
+      "caption": "周杨只会收到你确认的版本。",
+      "focus": "receipt",
+      "mutation": "showFrame",
+      "decision": "已发送修改后的摘要。",
+      "approve": true
+    },
+    {
+      "title": "周杨回复「高效！」",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "周杨看完摘要，马上回了一句「高效！」。",
+      "operation": "看一下周杨的回复，这次你可以自己回。",
+      "caption": "周杨回了一句「高效！」。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "decision": "消息还在排队，Agent 尚未开始处理。",
+      "incoming": "高效！",
+      "queued": true
+    },
+    {
+      "title": "选择「直发」",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "你在输入框写下「谢谢！」。",
+      "operation": "在输入框里写「谢谢！」，点击「直发」。",
+      "caption": "点「直发」，把原话发给周杨。",
+      "focus": "directButton",
+      "mutation": "showFrame",
+      "decision": "直发会把原话发给周杨。",
+      "queued": true
+    },
+    {
+      "title": "查看直发结果",
+      "route": "/subscriptions/sub-agent-handoff",
+      "plot": "周杨收到了你直发的「谢谢！」。",
+      "operation": "查看对话中自己发出的消息。",
+      "caption": "你已回复，Agent 跳过了这一轮。",
+      "focus": "mine",
+      "mutation": "showFrame",
+      "decision": "本人已回复，Agent 跳过本轮处理。",
+      "direct": "谢谢！"
+    }
+  ]
+}

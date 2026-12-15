@@ -1,0 +1,55 @@
+name: Agent Adapter Proposal
+description: Propose or implement support for a new AI Agent CLI
+title: "[Agent] "
+labels: ["enhancement", "agent-adapter"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        New agents must follow the ACP-first evaluation rules in `docs/agent-adapter-integration.md`.
+        Please verify CLI flags, session resume/cancel semantics, and credentials before submitting.
+
+  - type: input
+    id: agent-name
+    attributes:
+      label: Agent name & CLI command
+      placeholder: "e.g. Goose (`goose`)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: acp-support
+    attributes:
+      label: Stable ACP endpoint availability
+      description: Does this CLI provide an official ACP stdio endpoint (preferred over custom wrappers)?
+      options:
+        - Yes (official ACP endpoint verified)
+        - No (native stream-json / RPC / one-shot CLI)
+        - Unknown / needs investigation
+    validations:
+      required: true
+
+  - type: textarea
+    id: transport-notes
+    attributes:
+      label: Transport & session capabilities
+      description: Note CLI command/subcommand, cwd handling, session resume/load, model selection, cancel, and permission behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: auth-notes
+    attributes:
+      label: Authentication & environment prerequisites
+      description: How do users authenticate the CLI locally (login command, env vars)? Never paste real API keys.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Readiness
+      options:
+        - label: I read `docs/agent-adapter-integration.md` and `docs/architecture.md`
+        - label: I am interested in contributing the adapter PR

@@ -1,0 +1,30 @@
+{
+  "version": "1.0.58",
+  "release_base": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download",
+  "assets": {
+    "linux_amd64": {
+      "archive": "dws-linux-amd64.tar.gz",
+      "archive_sha256": "3ccadcc6f070a39d2b2ba20429a4fcdc2f21639bf79f34361dc7d16f501bfda6",
+      "binary_sha256": "61dfc2d29cc11357fb9eff772dad68c0bc80611c5f4106c86973c05423fbda38",
+      "size": 31211873
+    },
+    "darwin_arm64": {
+      "archive": "dws-darwin-arm64.tar.gz",
+      "archive_sha256": "7d98599f90cae9d42b51ff2863efc87dbfb4a3176ff3c84fc2216110c0157a70",
+      "binary_sha256": "c3a84e7a1f30b5205ded240a2a4f20949c32fd8b085edf685f93abd96643d4c8",
+      "size": 27845360
+    },
+    "windows_amd64": {
+      "archive": "dws-windows-amd64.zip",
+      "archive_sha256": "b8c50d9111115eafdb466978f1dd8f9421bcc2d5fac848023108353dc5a236cb",
+      "binary_sha256": "fc9ef0000ab48be1b30849e272e32bfdc724fefcb5d1628a76dbc5ade1e790f3",
+      "size": 10762889
+    },
+    "windows_arm64": {
+      "archive": "dws-windows-arm64.zip",
+      "archive_sha256": "e1303ded8a863be9affc41c89ac1a889a14374888702b749c8d0507ad6abd202",
+      "binary_sha256": "c035a81953e8a143ac30d6a2feb0fa3ea682be97435665bd90fbc548f41df609",
+      "size": 9761803
+    }
+  }
+}

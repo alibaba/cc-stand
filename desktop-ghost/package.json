@@ -1,0 +1,19 @@
+{
+  "name": "cc-stand-ghost",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "cc-stand ghost bar - floating reply-draft overlay above DingTalk (macOS only).",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "package:mac": "tauri build --bundles dmg",
+    "package:mac:arm64": "tauri build --target aarch64-apple-darwin --bundles dmg",
+    "package:mac:x64": "tauri build --target x86_64-apple-darwin --bundles dmg",
+    "package:mac:universal": "tauri build --target universal-apple-darwin --bundles dmg",
+    "test": "node --test ui/ccstand.test.js"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.0"
+  }
+}

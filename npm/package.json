@@ -1,0 +1,40 @@
+{
+  "name": "cc-stand",
+  "version": "3.1.0",
+  "description": "cc-stand: a personal digital stand-in workbench for work messages, multiple AI agents, and messaging platforms",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "ai-coding",
+    "dingtalk",
+    "dws",
+    "personal-assistant",
+    "bridge",
+    "multi-agent",
+    "messaging-platforms",
+    "digital-stand-in"
+  ],
+  "homepage": "https://github.com/alibaba/cc-stand",
+  "bugs": {
+    "url": "https://github.com/alibaba/cc-stand/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alibaba/cc-stand.git"
+  },
+  "license": "Apache-2.0",
+  "author": "cc-stand contributors",
+  "bin": {
+    "cc-stand": "run.js"
+  },
+  "scripts": {
+    "postinstall": "node install.js",
+    "test": "node --test install.test.js run.test.js telemetry.test.js"
+  },
+  "files": [
+    "install.js",
+    "run.js",
+    "telemetry.js",
+    "README.md"
+  ]
+}

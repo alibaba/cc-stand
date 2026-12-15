@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <rect width="36" height="36" rx="9" fill="#ffffff"/>
+  <defs>
+    <linearGradient id="ccStandMark" x1="9" y1="2" x2="27" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0891B2"/>
+      <stop offset="0.55" stop-color="#10B981"/>
+      <stop offset="1" stop-color="#C026D3"/>
+    </linearGradient>
+  </defs>
+  <path d="M18 3.8c-5 3-7.4 7.6-6.4 12.2.5 2.5 2.3 4 4.5 5.1 2.8 1.4 4.7 2.5 4.1 5.2-.4 2-2.2 3.3-4.7 3.9" fill="#FFFFFF" stroke="url(#ccStandMark)" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M21.6 6.8c-3.6.9-6.3 2.8-6.9 5.5-.8 3.6 2.5 5 5.9 6.6 3.5 1.7 5.7 3.5 4.5 7.1-.8 2.4-3.2 4.2-6.7 4.7" stroke="#FFFFFF" stroke-width="4.8" stroke-linecap="round"/>
+  <path d="M21.6 6.8c-3.6.9-6.3 2.8-6.9 5.5-.8 3.6 2.5 5 5.9 6.6 3.5 1.7 5.7 3.5 4.5 7.1-.8 2.4-3.2 4.2-6.7 4.7" stroke="url(#ccStandMark)" stroke-width="2.7" stroke-linecap="round"/>
+  <rect x="4.3" y="19.4" width="22.8" height="12" rx="3" fill="#0F172A" stroke="#0891B2" stroke-width="1.8"/>
+  <circle cx="7.9" cy="22.4" r="1.1" fill="#C026D3"/>
+  <circle cx="11" cy="22.4" r="1.1" fill="#10B981"/>
+  <circle cx="14.1" cy="22.4" r="1.1" fill="#06B6D4"/>
+  <path d="M8.3 27.3l3.6-2.4-3.6-2.4" fill="none" stroke="#a7f3d0" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2"/>
+  <path d="M14.5 27.4h7.5" stroke="#f8fafc" stroke-linecap="round" stroke-width="2.2"/>
+  <path d="M28.4 13.8h4M29.7 17.6h5M28.4 21.4h4.5" stroke="#10B981" stroke-width="2" stroke-linecap="round"/>
+</svg>

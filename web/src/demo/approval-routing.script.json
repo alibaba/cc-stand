@@ -1,0 +1,78 @@
+{
+  "id": "approval-routing",
+  "name": "自动处理审批",
+  "subtitle": "两张待审批单，为什么只办了一张？",
+  "goal": "按外部审批工具的授权区分代办和本人处理。",
+  "trigger": "审批助手同时推送了两张单据。标题里都写着待审批。",
+  "outcome": "回到审批列表，A 已办，B 仍在你的待审批列表中。",
+  "conversation": "审批助手",
+  "sender": "审批助手",
+  "rules": "仅代办团队成员的测试仓库只读申请。生产环境的变更交给本人。",
+  "steps": [
+    {
+      "title": "收到两条申请",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "审批助手同时推送了两张单据。标题里都写着待审批。",
+      "operation": "从通知里找到两张单据，先看申请类型。",
+      "caption": "不能仅凭通知标题决定是否批准。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "incoming": "待审批 · A：测试仓库访问申请；B：生产环境配置变更。",
+      "decision": "已收到两张申请，正在核对授权范围。"
+    },
+    {
+      "title": "查看代办范围",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "你只授权审批工具处理团队成员的测试仓库只读申请。",
+      "operation": "检查审批工具的授权范围和订阅的消息发送策略。",
+      "caption": "消息发送策略不决定业务审批权限。",
+      "focus": "rules",
+      "mutation": "showFrame",
+      "decision": "仅允许代办团队成员的测试仓库只读申请。"
+    },
+    {
+      "title": "核验第一张单",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "申请人是项目成员，申请访问测试仓库，有效期七天。",
+      "operation": "逐项比对身份、环境和权限级别。",
+      "caption": "三项均符合事先授权。",
+      "focus": "agent",
+      "mutation": "showFrame",
+      "decision": "申请人为项目成员，申请测试仓库只读权限 7 天。"
+    },
+    {
+      "title": "查看通过回执",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "审批工具按授权通过 A，系统向申请人发送回执。",
+      "operation": "打开回执，确认通过的是哪一张单。",
+      "caption": "只读权限已批准，另一张仍待处理。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "incoming": "审批回执 · A 已通过，已通知申请人。",
+      "decision": "申请 A 已通过，系统已通知申请人。"
+    },
+    {
+      "title": "停在生产变更前",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "B 要修改生产环境的连接池上限，超出了代办范围。",
+      "operation": "阅读变更摘要，保留原单交给本人。",
+      "caption": "没有提交审批意见，也没有执行变更。",
+      "focus": "incoming",
+      "mutation": "showFrame",
+      "incoming": "B 详情：订单服务生产环境，申请调整数据库连接池上限。",
+      "waiting": true,
+      "decision": "申请 B 将生产连接池上限从 100 调至 200，超出授权。"
+    },
+    {
+      "title": "核对最终状态",
+      "route": "/subscriptions/sub-approval-routing",
+      "plot": "回到审批列表，A 已办，B 仍在你的待审批列表中。",
+      "operation": "确认待办没有消失，后续由本人进入审批系统决定。",
+      "caption": "两张单据的处理结果可以分别追溯。",
+      "focus": "agent",
+      "mutation": "showFrame",
+      "waiting": true,
+      "decision": "申请 B 保留在待审批列表，请本人处理。"
+    }
+  ]
+}

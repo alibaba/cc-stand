@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/api/transport": ["src/demo/transport.ts"],
+      "@/*": ["src/*"]
+    }
+  },
+  "include": ["src/demo", "src/vite-env.d.ts", "vite.demo.config.ts"],
+  "exclude": []
+}

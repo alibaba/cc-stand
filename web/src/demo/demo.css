@@ -1,0 +1,5 @@
+@import "../styles/globals.css";
+@import "./docs.css";
+
+/* 避免在帮助中心内嵌的控制台中重复显示帮助入口。 */
+header a[aria-label="使用帮助"] { display: none; }
