@@ -140,7 +140,7 @@ git tag -a "$tag" "$commit" -m "$tag"
 git push origin "refs/tags/$tag"
 ```
 
-如果构建失败且版本还未发布，可在 Actions 的 Release 页面针对同一 tag 重跑。若需要修改已发布的代码，请发补丁版本，保留原 tag 和文件。
+如果构建失败且版本还未发布，可在 Actions 的 Release 页面重跑原任务。手动触发时，执行工作流的提交必须与 tag 指向的提交一致。例如，用 `gh workflow run release.yml --ref "$tag" -f tag="$tag"` 选择同一 tag。若需要修改已发布的代码，请发补丁版本，保留原 tag 和文件。
 
 ## GitHub Release、官网和 npm
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to publish (e.g. v3.1.0)'
+        description: 'Existing tag at the selected ref (e.g. v3.1.0)'
         required: true
 
 concurrency:
@@ -23,19 +23,27 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    outputs:
-      commit: ${{ steps.source.outputs.commit }}
     steps:
-      - name: Validate release tag
+      - name: Verify that the tag points to the triggering commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: $RELEASE_TAG" >&2
             exit 1
           fi
 
+          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "Select the tag itself as the workflow ref when retrying a release." >&2
+            exit 1
+          fi
+
+      # Keep all checkouts on the immutable event SHA. Never run a separately
+      # supplied tag's code in the default branch's cache context.
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4
@@ -43,7 +51,6 @@ jobs:
           node-version: '24'
 
       - name: Check component versions and curated release notes
-        id: source
         run: |
           set -euo pipefail
           make check-version
@@ -52,7 +59,6 @@ jobs:
             echo "Expected tag $expected with docs/releases/$expected.md" >&2
             exit 1
           fi
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: validate
@@ -64,7 +70,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate.outputs.commit }}
           persist-credentials: false
 
       - uses: pnpm/action-setup@v4
@@ -117,7 +122,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate.outputs.commit }}
           persist-credentials: false
 
       - uses: pnpm/action-setup@v4
@@ -154,7 +158,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [validate, package]
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,10 +172,9 @@ jobs:
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
           set -euo pipefail
-          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" != "$COMMIT" ]]; then
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" != "$GITHUB_SHA" ]]; then
             echo "Tag $RELEASE_TAG changed during the build" >&2
             exit 1
           fi

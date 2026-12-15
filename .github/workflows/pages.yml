@@ -22,10 +22,6 @@ on:
         description: 'Release tag to render (latest.json, releases.json, file list)'
         required: false
 
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
@@ -142,6 +138,9 @@ jobs:
           path: build/release-pages
 
   deploy:
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     needs: build
     permissions:
