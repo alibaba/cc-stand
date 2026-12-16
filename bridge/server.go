@@ -31,6 +31,7 @@ import (
 
 	"github.com/alibaba/cc-stand/a2a"
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -68,8 +69,9 @@ type Server struct {
 	schedules         *ScheduleScheduler
 	waitDaemonRestart func()
 
-	a2aExec *agentExecutor
-	webFS   fs.FS
+	a2aExec   *agentExecutor
+	webFS     fs.FS
+	workspace tree.Workspace
 
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
@@ -717,6 +719,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/conversations/top", s.json(s.handleTopConversations))
 	mux.HandleFunc("/api/subscriptions", s.json(s.handleSubscriptions))
 	mux.HandleFunc("/api/subscriptions/", s.json(s.handleSubscriptionByID))
+	mux.HandleFunc("/api/tree", s.json(s.handleTree))
+	mux.HandleFunc("/api/tree/", s.json(s.handleTree))
+	mux.HandleFunc("/api/stands", s.json(s.handleStands))
+	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
+	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
+	mux.HandleFunc("/api/cc", s.json(s.handleCC))
+	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
+	mux.HandleFunc("/api/activity", s.json(s.handleActivity))
 	mux.HandleFunc("/api/schedules", s.json(s.handleSchedules))
 	mux.HandleFunc("/api/schedules/", s.json(s.handleScheduleByID))
 	mux.HandleFunc("/api/missions", s.json(s.handleMissionRecords))
@@ -2510,6 +2520,9 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 			return nil
 		}); err != nil {
 			return nil, err
+		}
+		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
+			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
 		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
