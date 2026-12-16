@@ -216,6 +216,21 @@ JSON 走 `dingconfig` 的严格解码并在本地校验，作者错误在发起�
   代价是「关键词 OR 结构化」这种组合表达不了，需要拆成两条订阅。
 - `reaction_scope`：不改变触发规则，但受触发结论约束（见「判定位置」）。
 
+## CC 复用触发字段
+
+CC 的对话消息来源把触发条件放在 `when` 中，直接复用 `trigger_scope`、`trigger_keywords`、
+`trigger_match` 和 `reaction_emoji`，不另建一套匹配语言。四个字段的取值、关键词 OR、关键词与
+结构化条件的 AND 叠加、`{me}` 的权威 @ 见证、正则限制及 fail-closed 方向都与订阅相同；
+`trigger_match` 保存前仍使用同一个 `ValidateTriggerMatch` 校验。
+
+这种复用只共享判定契约，不改变两条处理体系的归属：没有接管 CC 的订阅仍读取 `config.yaml`
+中的原字段并走旧路径；CC 路径读取 `state.db` 中该条 CC 的 `when`。同一条消息命中多条 CC 时，
+各条独立判定，不能用一条 CC 的结果代替另一条，也不能共享缓存会话。`reaction_emoji` 仍只是
+命中后的反应配置，是否真正执行继续受 CC 的允许动作和发送策略约束。
+
+未来非对话来源可以按自己的事件字段扩展 `when`，但不能借复用字段悄悄改变现有对话条件的语义。
+详见 [Workspace 树与 CC 设计](workspace-tree-design.md)。
+
 ## 取舍
 
 - **小而够用的 schema，而不是表达式语言**：一层嵌套已经覆盖工单里的形状；通用表达式
