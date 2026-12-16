@@ -17,6 +17,8 @@ GO_BUILD_TAGS := ccstand_oss
 endif
 
 GO_TEST_FLAGS := $(if $(strip $(GO_BUILD_TAGS)),-tags=$(GO_BUILD_TAGS))
+# Keep local runs serial. CI can overlap packages without changing in-package concurrency.
+GO_TEST_PACKAGE_PARALLELISM ?= 1
 
 LDFLAGS := -s -w \
   -X main.version=$(VERSION) \
@@ -193,6 +195,10 @@ CC_STAND_BUILD_PACKAGES := \
 	./platform/dingtalkdws
 
 CC_STAND_TEST_PACKAGES := $(CC_STAND_BUILD_PACKAGES) ./deploy ./internal/acptest
+ifneq ($(GO_TEST_PACKAGE_PARALLELISM),1)
+# Start the longest suite first so the other worker can run the adapters alongside it.
+CC_STAND_TEST_PACKAGES := $(filter ./bridge,$(CC_STAND_TEST_PACKAGES)) $(filter-out ./bridge,$(CC_STAND_TEST_PACKAGES))
+endif
 
 pre-test: test-boundary-ci test-public-boundary test-release-placeholders test-build-ci test-vet-ci test-web-ci
 
@@ -242,13 +248,13 @@ test-web-ci:
 
 # Deterministic cc-stand unit gate used by CI.
 test-unit-ci:
-	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -p 1 -timeout=25m $(CC_STAND_TEST_PACKAGES)
+	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -p $(GO_TEST_PACKAGE_PARALLELISM) -timeout=25m $(CC_STAND_TEST_PACKAGES)
 
 test-race-ci:
-	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -race -p 1 -timeout=30m $(CC_STAND_TEST_PACKAGES)
+	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -race -p $(GO_TEST_PACKAGE_PARALLELISM) -timeout=30m $(CC_STAND_TEST_PACKAGES)
 
 test-coverage-ci:
-	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -p 1 -timeout=25m -coverpkg=./... $(CC_STAND_TEST_PACKAGES) -coverprofile=coverage.out -covermode=atomic
+	scripts/test-cc-stand-isolated.sh go test $(GO_TEST_FLAGS) -p $(GO_TEST_PACKAGE_PARALLELISM) -timeout=25m -coverpkg=./... $(CC_STAND_TEST_PACKAGES) -coverprofile=coverage.out -covermode=atomic
 
 # Real cc-stand process/API integration gate with fake DWS and isolated data.
 test-integration-ci:

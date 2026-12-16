@@ -179,10 +179,37 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.8
           "$(go env GOPATH)/bin/actionlint" -color
 
-  unit-test:
+  go-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.select.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Compare the tested merge tree to its first parent, including deletions.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test Go suite selection
+        run: node --test .github/go-suites.test.cjs
+      - name: Select Go suites
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/go-suites.cjs >> "$GITHUB_OUTPUT"
+
+  go-tests:
+    needs: go-plan
+    name: Go / ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
-
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.go-plan.outputs.suites) }}
+    env:
+      GO_TEST_PACKAGE_PARALLELISM: '2'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -199,28 +226,55 @@ jobs:
           go mod download
           go mod verify
 
-      - name: Build
-        run: make test-build-ci
+      - name: Build and vet
+        if: matrix.suite == 'unit' || matrix.suite == 'contracts'
+        run: make test-build-ci test-vet-ci
 
-      - name: Vet
-        run: make test-vet-ci
-
-      - name: Run tests
-        run: make test-unit-ci
-
-      - name: Run race tests
-        run: make test-race-ci
-
-      - name: Run tests with coverage
-        run: make test-coverage-ci
+      - name: Run Go suite
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            unit|race|coverage) make "test-$SUITE-ci" ;;
+            contracts)
+              # go test exits successfully when a filter matches zero tests.
+              log="$RUNNER_TEMP/contracts.log"
+              scripts/test-cc-stand-isolated.sh go test -tags=ccstand_oss -count=1 -v \
+                -run '^Test(Docs|Web)' ./cmd/cc-stand ./bridge | tee "$log"
+              for check in TestDocsDescribeUnifiedActionPlanTodoContract TestWebIsOpenItemMatchesGoOpenClass \
+                TestWebIsOpenItemStaysAWhitelist TestWebParityGuardFailsLoudlyWithoutWebTree; do
+                grep -q "^--- PASS: $check " "$log" || { echo "Missing contract: $check" >&2; exit 1; }
+              done
+              ;;
+            *) echo "Unknown Go test suite" >&2; exit 1 ;;
+          esac
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.suite == 'coverage'
         with:
           name: go-coverage
           path: coverage.out
           if-no-files-found: error
+
+  # Keep the required check name stable. A skipped or cancelled dependency must
+  # not silently turn the branch protection check into a successful skip.
+  unit-test:
+    needs: [go-plan, go-tests, web, distribution]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all selected suites and site checks
+        env:
+          PLAN: ${{ needs.go-plan.result }}
+          GO_TESTS: ${{ needs.go-tests.result }}
+          WEB: ${{ needs.web.result }}
+          DISTRIBUTION_CHECK: ${{ needs.distribution.result }}
+        run: |
+          echo "go-plan=$PLAN go-tests=$GO_TESTS web=$WEB distribution=$DISTRIBUTION_CHECK"
+          test "$PLAN,$GO_TESTS,$WEB,$DISTRIBUTION_CHECK" = success,success,success,success
 
   ccstand-integration:
     runs-on: ubuntu-latest

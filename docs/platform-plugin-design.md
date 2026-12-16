@@ -96,4 +96,5 @@ userId 认亲并保留订阅 ID、历史和发送策略。保存前备份，无�
 
 门禁通过 `scripts/test-cc-stand-isolated.sh` 将只读拒绝脚本置于 PATH 首位，测试必须显式
 提供 fake DWS。固定脚本路径便于并行运行和 Go 缓存，不接触用户已登录的 DWS。
-unit/race 按包串行，包内 goroutine 并发仍由 race 检查；子进程夹具必须在失败路径关闭。
+本地默认按包串行。CI 的单元测试、竞态检测和覆盖率任务各自最多并行运行两个包。
+包内 goroutine 并发仍由 race 检查。子进程夹具必须在失败路径关闭。
