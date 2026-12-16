@@ -61,6 +61,7 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		if err := s.engine.store.DeleteCC(id); err != nil {
 			return nil, ccAPIError(err)
 		}
+		s.engine.discardCCSession(id)
 		s.reloadCCs()
 		s.Broadcast("cc_changed", map[string]any{"id": id})
 		return map[string]string{"status": "ok"}, nil
@@ -107,9 +108,14 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 		}
 		return nil, err
 	}
+	old, existed, _ := s.engine.store.GetCC(rule.ID)
 	stored, err := s.engine.store.PutCC(rule, time.Now())
 	if err != nil {
 		return nil, ccAPIError(err)
+	}
+	if existed && (old.Source != rule.Source || old.StandID != rule.StandID || old.Folder != rule.Folder) {
+		// 换了来源、Stand 或工作子目录：旧会话不再接续。
+		s.engine.discardCCSession(rule.ID)
 	}
 	s.reloadCCs()
 	s.Broadcast("cc_changed", map[string]any{"id": id})

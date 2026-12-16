@@ -121,8 +121,11 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	}
 	shouldTrigger := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
 	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
-	if t, ok := e.activeCCTakeover(sub.ID); ok && !t.rule.allows(ActionTypeReact) {
-		shouldReact = false // 接管 CC 的边界不允许贴表情时，触发时也不自动贴
+	if sub.CCID != "" {
+		// 接管 CC 的边界不允许贴表情、或接管 CC 查不到时，触发时也不自动贴
+		if t, ok := e.activeCCTakeover(sub.ID); !ok || !t.rule.allows(ActionTypeReact) {
+			shouldReact = false
+		}
 	}
 	w := e.workerFor(sub)
 	w.mu.Lock()
@@ -614,6 +617,10 @@ func (w *subWorker) newExecutionResultRound(sub dingconfig.SubscriptionConfig, i
 	// so operators can answer "did that round send anything?" from either item
 	// without parsing the deterministic result-round ID.
 	item.OriginItemID = strings.TrimSpace(input.Event.ItemID)
+	if origin := w.engine.store.ItemSnapshot(item.OriginItemID); origin != nil {
+		// 结果回到发起执行的那条 CC，不改由对话或别的 CC 处理。
+		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
+	}
 	// Carry the complete origin episode identity while advancing the delivery
 	// cursor to the end. The result remains anchored to the exact messages that
 	// started the execution without replaying them as new user input.
@@ -656,6 +663,7 @@ func (w *subWorker) newExecutionProgressRound(sub dingconfig.SubscriptionConfig,
 		}
 		item.ControlOnly = origin.ControlOnly
 		item.ConsoleOrigin = origin.ConsoleOrigin
+		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
 		messages := origin.AllMessages()
 		if len(messages) > 0 {
 			item.Message = messages[0]

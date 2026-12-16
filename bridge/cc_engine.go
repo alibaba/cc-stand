@@ -290,6 +290,16 @@ func (e *Engine) proxyRuntimeKey(subID, itemID string) string {
 	return sessionKey(subID, "proxy")
 }
 
+// discardCCSession 丢掉一条 CC 的实际会话（runtime 和持久化的会话 id）：删 CC、改来源时调用，
+// 同 id 重建或换了来源都不能接续旧会话。
+func (e *Engine) discardCCSession(ccID string) {
+	for _, key := range []string{ccSessionKey(ccID), "execution:cc:" + ccID} {
+		if err := e.discardRuntimeSessionAtBoundary(key); err != nil {
+			slog.Warn("cc: discard session", "cc", ccID, "key", key, "error", err)
+		}
+	}
+}
+
 // ccStandPrompt 是接到 system prompt 末尾的 Stand 说明；不是 CC 的配置或 CC 用不了时为空。
 func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 	if sub.CCID == "" {
@@ -455,7 +465,7 @@ func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg plat
 }
 
 func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBinding, msg platformapi.Message, msgKey string) {
-	sum := sha256.Sum256([]byte(b.rule.ID + "\x00" + msgKey))
+	sum := sha256.Sum256([]byte(b.rule.ID + "\x00" + base.ID + "\x00" + msgKey))
 	item := newRoundItem(base, []platformapi.Message{msg}, nil)
 	item.ID = "cc_" + hex.EncodeToString(sum[:12])
 	item.CCID, item.StandID, item.CCStacked = b.rule.ID, b.rule.StandID, true
@@ -492,8 +502,15 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 	item := e.store.ItemSnapshot(itemID)
 	stacked := item != nil && item.CCStacked
 	ws := e.ccWorkspace()
-	if ws == nil || e.store == nil {
+	if e.store == nil {
+		return ccBinding{}, ccRoundLegacy, ""
+	}
+	if ws == nil {
+		// 树不可用时，只有确认这个对话没有接管 CC 才能走旧体系。
 		if stacked {
+			return ccBinding{}, ccRoundBlocked, "workspace unavailable"
+		}
+		if _, found, err := e.store.TakeoverCC(subID); err != nil || found {
 			return ccBinding{}, ccRoundBlocked, "workspace unavailable"
 		}
 		return ccBinding{}, ccRoundLegacy, ""

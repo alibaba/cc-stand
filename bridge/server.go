@@ -2541,6 +2541,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		} else if len(doomed) > 0 {
 			s.reloadCCs()
 			for _, rule := range doomed {
+				s.engine.discardCCSession(rule.ID)
 				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
 			}
 		}
