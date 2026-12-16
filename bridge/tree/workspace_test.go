@@ -482,3 +482,51 @@ func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+func TestStandAgentsAndAgentsChain(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	root := filepath.Join(dataDir, "workspace")
+	if _, err := workspace.Stands(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("根的说明"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	team, err := workspace.CreateStand("", "team", "团队的说明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("team", "plain"); err != nil {
+		t.Fatal(err)
+	}
+	review, err := workspace.CreateStand("team/plain", "review", "评审的说明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 在 stand.yaml 里指定 Agent
+	data, _ := yaml.Marshal(standMetadata{ID: review.ID, ProxyAgent: "codex", ExecutionAgent: "claude"})
+	if err := os.WriteFile(filepath.Join(root, "team", "plain", "review", ".stand", "stand.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workspace.Stand(review.ID)
+	if err != nil || got.ProxyAgent != "codex" || got.ExecutionAgent != "claude" || got.ParentID != team.ID {
+		t.Fatalf("stand = %#v, %v", got, err)
+	}
+
+	chain, err := workspace.AgentsChain(review.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths, contents []string
+	for _, doc := range chain {
+		paths = append(paths, doc.Path)
+		contents = append(contents, doc.Content)
+	}
+	if !reflect.DeepEqual(paths, []string{"AGENTS.md", "team/AGENTS.md", "team/plain/review/AGENTS.md"}) ||
+		contents[0] != "根的说明" || contents[1] != "团队的说明" || contents[2] != "评审的说明" {
+		t.Fatalf("chain = %#v", chain)
+	}
+	if _, err := workspace.AgentsChain("stand_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing stand error = %v", err)
+	}
+}

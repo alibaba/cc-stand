@@ -258,6 +258,9 @@ type Engine struct {
 	platformRegistry *platformapi.Registry
 	agentRegistry    *agentruntime.Registry
 
+	// ccTakeovers 缓存各对话的接管 CC（见 cc_engine.go）；独立的叶子锁。
+	ccTakeovers ccTakeoverCache
+
 	cfg         *dingconfig.Config
 	store       *Store
 	configPath  string
@@ -5697,6 +5700,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		})
 		return policyErr
 	}
+	if takeover, ok := e.beginCCRound(sub.ID, itemID); ok {
+		defer e.finishCCRound(sub, takeover, itemID)
+	}
 	e.emit("inbox_updated", item)
 	defer func() {
 		// The round claim itself is released by the caller (worker goroutine or
@@ -6858,6 +6864,9 @@ func (e *Engine) internalReply(ctx context.Context, itemID, content string, forc
 		}
 	}
 	if err := validateExtendedSend(sub, item, len(explicitAtOpenIDs) > 0); err != nil {
+		return "", err
+	}
+	if err := e.ccActionAllowed(item, ActionTypeReply); err != nil {
 		return "", err
 	}
 	if len(explicitAtOpenIDs) > 0 && sub.Source.Type != "group" {
@@ -8750,7 +8759,8 @@ func (e *Engine) runAgentTurnWithAutoRotate(ctx context.Context, sub dingconfig.
 // a config edit cannot move the continuation onto a fresh, context-free
 // session between Done and the bounded retry.
 func (e *Engine) runAgentTurnWithAutoRotateTracked(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, role, prompt string, images []agentruntime.ImageAttachment) (string, *agentRuntime, error) {
-	if role != "proxy" || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
+	_, ccRound := e.ccTakeoverFor(sub.ID)
+	if role != "proxy" || ccRound || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
 		var rt *agentRuntime
 		result, err := e.runAgentTurnInternalWithRuntime(ctx, sub, itemID, role, prompt, images, false, nil, &rt)
 		return result, rt, err
@@ -9649,6 +9659,7 @@ func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) stri
 // them does not rotate the Proxy runtime. Execution rules remain bound to an
 // Execution runtime because they are also part of its system prompt.
 func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string) (agentRuntimeSpec, error) {
+	sub = e.applyCCTakeover(sub)
 	spec := agentRuntimeSpec{key: e.runtimeKey(sub, role), role: role, subID: sub.ID}
 	agentCfg, err := e.effectiveAgentConfig(sub, role)
 	spec.agentCfg = agentCfg
@@ -9693,6 +9704,9 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
 		actualPrompt := buildSystemMessage(sub, proxyDir, ownerName, promptContext)
+		if standPrompt := e.ccStandPrompt(sub.ID); standPrompt != "" {
+			actualPrompt += "\n" + standPrompt
+		}
 		opts["system_prompt"] = actualPrompt
 
 		compatibilityPrompt = normalizeProxySystemPromptForHash(actualPrompt, pilotBinaryPath())
@@ -10635,7 +10649,7 @@ func (e *Engine) subscription(id string) (dingconfig.SubscriptionConfig, bool) {
 func (e *Engine) subscriptionWithConfigLockHeld(id string) (dingconfig.SubscriptionConfig, bool) {
 	for _, sub := range e.cfg.Subscriptions {
 		if sub.ID == id {
-			return sub, true
+			return e.applyCCTakeover(sub), true
 		}
 	}
 	return dingconfig.SubscriptionConfig{}, false

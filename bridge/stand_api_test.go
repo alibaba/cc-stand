@@ -94,6 +94,10 @@ func (f *apiFakeWorkspace) Abs(standID, rel string) (string, error) {
 	return "", nil
 }
 
+func (f *apiFakeWorkspace) AgentsChain(standID string) ([]tree.Doc, error) {
+	return nil, nil
+}
+
 func newStandAPIFixture(t *testing.T, withWorkspace bool) (*Server, *Store, *apiFakeWorkspace) {
 	t.Helper()
 	dir := t.TempDir()

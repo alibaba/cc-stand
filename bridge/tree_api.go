@@ -10,6 +10,16 @@ import (
 
 func (s *Server) SetWorkspace(w tree.Workspace) {
 	s.workspace = w
+	if s.engine != nil {
+		s.engine.SetWorkspace(w)
+	}
+}
+
+// reloadCCTakeovers 在 CC 或树变化后让引擎重读接管 CC。
+func (s *Server) reloadCCTakeovers() {
+	if s.engine != nil {
+		s.engine.reloadCCTakeovers()
+	}
 }
 
 func (s *Server) workspaceOrError() (tree.Workspace, error) {
@@ -83,6 +93,7 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 			return nil, treeAPIError(err)
 		}
 		w.Header().Set("ETag", etag)
+		s.reloadCCTakeovers()
 		s.Broadcast("tree_changed", map[string]any{"paths": []string{path}})
 		return map[string]any{"path": path, "etag": etag}, nil
 	default:
@@ -125,6 +136,7 @@ func (s *Server) handleTreeCreateNode(r *http.Request) (any, error) {
 	default:
 		return nil, httpError{status: http.StatusBadRequest, msg: "kind must be stand or folder"}
 	}
+	s.reloadCCTakeovers()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Parent, path}})
 	return result, nil
 }
@@ -148,6 +160,7 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	s.reloadCCTakeovers()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, body.NewParent, entry.Path}})
 	return entry, nil
 }
@@ -171,6 +184,7 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	s.reloadCCTakeovers()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, entry.Path}})
 	return entry, nil
 }
