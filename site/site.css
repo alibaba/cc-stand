@@ -384,6 +384,17 @@ h2 { font-size: clamp(32px, 3vw, 44px); line-height: 1.24; }
 .steps strong { display: block; font-size: 17px; color: var(--ink); margin-bottom: 4px; }
 .steps code { font: 13px var(--mono); background: var(--panel); padding: 2px 5px; border-radius: 4px; border: 1px solid var(--line); white-space: nowrap; }
 .steps + .related { padding-left: 46px; margin-top: 20px; }
+.faq-guides { margin-top: 20px; max-width: 24em; color: var(--soft); }
+.faq-guides a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 0;
+  text-wrap: pretty;
+}
+.faq-guides svg { width: 1em; color: var(--mint); }
 #faq .link { margin-top: 20px; }
 details { border-bottom: 1px solid var(--line); }
 details:first-child { border-top: 1px solid var(--line); }
@@ -509,6 +520,7 @@ footer strong { color: var(--ink); margin-bottom: 5px; }
   .steps li { padding-bottom: 18px; }
   .steps strong { font-size: 16px; }
   .related { gap: 10px 16px; font-size: 14px; }
+  .faq-guides { margin-top: 12px; font-size: 15px; }
   summary { font-size: 16px; }
   .contributors a { width: 34px; height: 34px; }
   footer { padding-block: 32px; grid-template-columns: repeat(3, 1fr); gap: 26px 8px; font-size: 13px; }
@@ -521,6 +533,16 @@ footer strong { color: var(--ink); margin-bottom: 5px; }
   .brand { font-size: 18px; }
   .scenes button { font-size: 13px; gap: 4px; }
   .hero-copy h1 { font-size: 8.9vw; }
+}
+@media (scripting: none) {
+  #theme, .toggle, #showcase .showcase-tools, .scenes, .scene-info, .player iframe, .install-tabs, .command { display: none; }
+  #showcase noscript img { display: block; height: auto; border: 1px solid var(--line); border-radius: 12px; }
+  .demo-stage { display: block; height: auto; scroll-margin-top: 0; }
+  .player { display: block; padding: 20px; }
+  .terminal { border-top: 1px solid var(--rule); border-radius: 12px; }
+}
+@media (min-width: 941px) {
+  .resources noscript { display: none; }
 }
 @media (forced-colors: active) {
   h1 em, .closing em { -webkit-text-fill-color: currentColor; }

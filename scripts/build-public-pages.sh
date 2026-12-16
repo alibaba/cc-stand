@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the static release site: per-tag artifacts, latest.json, releases.json,
-# the release history page and the user-guide SPA.
+# the release history page and the user guides.
 #
 # Release builds consume local dist/ archives and curated notes. Pages sets
 # PUBLISHED_RELEASE_DIR to mirror the uploaded artifacts and metadata verbatim.
@@ -51,7 +51,11 @@ if [ -f web/public/favicon.svg ]; then
 fi
 mkdir -p "$OUT_DIR/docs/user-guide"
 cp docs/user-guide/*.md "$OUT_DIR/docs/user-guide/"
-node web/scripts/render-docs.mjs "$OUT_DIR/docs.html"
+if [ -n "${GLOBAL_SITE_DIR:-}" ] || [ -n "${PUBLISHED_RELEASE_DIR:-}" ]; then
+  node web/scripts/render-docs.mjs "$OUT_DIR/docs.html" --pages
+else
+  node web/scripts/render-docs.mjs "$OUT_DIR/docs.html"
+fi
 
 RELEASE_DIR="$OUT_DIR/releases/$TAG"
 rm -rf "$RELEASE_DIR"

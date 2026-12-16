@@ -163,6 +163,11 @@ git push origin "refs/tags/$tag"
 Pages 从 `site/` 原样复制 Google Search Console 验证文件。请保留此文件，避免中断站点所有权验证。
 Google 和 Bing 使用同一份 [sitemap.xml](https://alibaba.github.io/cc-stand/sitemap.xml)，其中包含首页、文档、演示和已生成的发布页。
 
+在 [文档清单](../web/scripts/docs-pages.json) 登记每篇 [Markdown 指南](user-guide/README.md) 的路径、栏目、短标题和摘要。
+Pages 构建用 `node web/scripts/render-docs.mjs build/release-pages/docs.html --pages` 同时输出原版单文件文档和
+`docs/<slug>/index.html`。新增或删除清单条目会同步更新站点地图，并在部署后通知 IndexNow。
+保留已发布的 slug，避免外部链接失效。单文件离线版沿用标记为 `legacy` 的原有章节和锚点。
+
 仓库的 Actions secret `CC_STAND_INDEXNOW_KEY` 仅用于 IndexNow。首次部署时，Pages 将验证文件放在
 `/cc-stand/` 下，并在部署成功后提交站点地图中的页面。后续构建对比 `page-digests.json`，只通知有变化的页面。
 没有配置密钥时仍会生成站点地图。通知失败时，检查 Pages 工作流中的 `indexnow` 任务，单独重跑失败任务即可。

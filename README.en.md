@@ -16,7 +16,8 @@
 <p align="center">
   <a href="https://alibaba.github.io/cc-stand/">Website</a> ·
   <a href="https://alibaba.github.io/cc-stand/#demo">Interactive demo</a> ·
-  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">Docs</a> ·
+  <a href="https://alibaba.github.io/cc-stand/docs/getting-started/">Docs</a> ·
+  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">Help center</a> ·
   <strong>English</strong> · <a href="./README.md">中文</a>
 </p>
 
@@ -170,6 +171,13 @@ cc-stand is a multi-agent workbench built in Go (Golang). The Proxy drafts repli
 - [Architecture Guide](docs/architecture.md): Contributor-facing system overview & how to add an Agent or Platform
 - [Agent Adapter Integration](docs/agent-adapter-integration.md): ACP-first rules and capability matrix
 - [Testing Guide](docs/testing.md): Local deterministic gates and CI layers
+
+### Practical guides (in Chinese)
+
+- [Draft replies for your personal DingTalk account with Claude Code or Codex](https://alibaba.github.io/cc-stand/docs/dingtalk-personal-assistant/)
+- [Limit drafts to messages that mention you in one group](https://alibaba.github.io/cc-stand/docs/group-mentions/)
+- [Troubleshoot group mentions that don’t trigger a draft after DWS sign-in](https://alibaba.github.io/cc-stand/docs/dws-diagnostics/)
+- [Choose between a personal assistant, a group bot, and OpenClaw](https://alibaba.github.io/cc-stand/docs/agent-comparison/)
 
 ---
 

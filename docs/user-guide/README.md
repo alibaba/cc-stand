@@ -25,6 +25,13 @@ Pi 的安装、RPC 会话、权限边界和终端恢复见 [Pi](pi.md)。
 结束临时监听，见[从 Agent App 发起临时单聊](agent-initiated-conversation.md)。真实联系人回复
 唤醒原聊天与主动关闭已验证；busy 时通过官方 CLI 排入 App 原生 Queue，支持范围与逐层验证边界以该章为准。
 
+## 场景问答
+
+- [不加群机器人，怎么让 Claude Code 或 Codex 帮我回钉钉？](./dingtalk-personal-assistant.md)
+- [怎样让 AI 只在指定钉钉群有人 @ 我时起草回复？](./group-mentions.md)
+- [钉钉 DWS 已登录，为什么群里 @ 我却没有回复草稿？](./dws-diagnostics.md)
+- [个人钉钉助手、群机器人和 OpenClaw 该怎么选？](./agent-comparison.md)
+
 ## 内容边界
 
 - cc-stand 的产品入口是 `cmd/cc-stand`。

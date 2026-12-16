@@ -27,7 +27,14 @@ const html = `<!doctype html>
     <style>${css}</style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <noscript>
+        <main style="max-width:36rem;max-height:100%;overflow:auto;margin:auto;padding:2rem 1.25rem;font-size:1rem;line-height:1.8">
+          <h1 style="font-size:1.25rem;font-weight:600">cc-stand 使用帮助</h1>
+          <p>交互演示和文档搜索需要 JavaScript。联网后，你可以直接阅读<a style="color:var(--color-primary);text-decoration:underline" href="https://alibaba.github.io/cc-stand/docs/getting-started/" rel="noreferrer">入门指南</a>，从目录打开其他文档。</p>
+        </main>
+      </noscript>
+    </div>
     <script type="module">${js}</script>
   </body>
 </html>

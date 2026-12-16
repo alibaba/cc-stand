@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import docPages from "../../scripts/docs-pages.json"
 import { DemoDocument } from "./DemoDocument"
 import { demoScripts, routineReplyScript } from "./scripts"
 
@@ -41,6 +42,15 @@ describe("帮助中心", () => {
     expect(article.getByRole("link", { name: "入门指南" })).toHaveAttribute("href", "?doc=getting-started")
   })
 
+  it.each(docPages.filter(page => page.group === "场景问答"))("场景问答 $slug 可以从帮助中心直接打开", ({ slug, navTitle }) => {
+    openDocs(`/cc-stand/help.html?doc=${slug}`)
+    const article = within(screen.getByRole("article"))
+    expect(article.getByRole("heading", { level: 1, name: navTitle })).toBeInTheDocument()
+    expect(article.getAllByRole("heading", { level: 2 }).length).toBeGreaterThan(0)
+    const nav = within(screen.getByRole("navigation", { name: "文档目录" }))
+    expect(nav.getByRole("link", { name: navTitle })).toHaveAttribute("aria-current", "page")
+  })
+
   it("界面预览沿用文档的视觉主题，保留状态播放入口", () => {
     openDocs("/help.html?design=all")
     const example = screen.getByRole<HTMLAnchorElement>("link", { name: /草稿待审批/ })
@@ -72,6 +82,14 @@ describe("帮助中心", () => {
     expect(post).toHaveBeenCalledWith({ type: "cc-stand-demo-theme", theme: "dark" }, location.origin)
     fireEvent.load(preview)
     expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it("从独立文档进入搜索时自动聚焦，并能检索新增问题", () => {
+    openDocs("/cc-stand/help.html?doc=README#search-input")
+    const search = screen.getByRole("combobox", { name: "搜索文档" })
+    expect(search).toHaveFocus()
+    fireEvent.change(search, { target: { value: "指定群" } })
+    expect(screen.getAllByRole("option").some(hit => hit.getAttribute("href")?.startsWith("?doc=group-mentions"))).toBe(true)
   })
 
   it("提供键盘搜索，并把结果指向实际章节", () => {

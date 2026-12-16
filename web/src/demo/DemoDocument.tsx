@@ -12,6 +12,7 @@ import type { DemoScript } from "./types"
 import { demoDesignCases, designPlaylistId, designPlaylistScript } from "./design"
 import { DemoDesign, DemoFrame, type DocsTheme } from "./DemoDesign"
 
+import docPages from "../../scripts/docs-pages.json"
 import { searchDocs, createSearchSnippet } from "../../scripts/docs-search.mjs"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -33,6 +34,9 @@ const guideGroups = [
   { name: "功能指南", icon: Layers, items: [
     readGuide("codex-usage"), readGuide("agent-initiated-conversation", "发起临时单聊"),
   ] },
+  { name: "场景问答", icon: MessagesSquare, items: docPages
+    .filter(page => page.group === "场景问答")
+    .map(page => readGuide(page.slug, page.navTitle)) },
   { name: "专项配置", icon: Settings, items: [readGuide("qwenwork"), readGuide("pi")] },
   { name: "部署与维护", icon: Monitor, items: [readGuide("deployment"), readGuide("troubleshooting")] },
   { name: "开发与扩展", icon: Puzzle, items: [
@@ -75,6 +79,7 @@ function DocsSearch({ theme }: { theme: DocsTheme }) {
   const hits = query.trim() ? searchDocs(searchEntries, query) : []
   const destination = (href: string) => href.startsWith("?player=") ? `${href}&theme=${theme}` : href
   useEffect(() => {
+    if (location.hash === "#search-input") input.current?.focus()
     const focusSearch = (event: KeyboardEvent) => {
       if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return
       event.preventDefault()

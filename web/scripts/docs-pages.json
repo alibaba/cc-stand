@@ -1,0 +1,115 @@
+[
+  {
+    "slug": "getting-started",
+    "navTitle": "入门指南",
+    "description": "在 macOS、Linux 或 Windows 上启动 cc-stand，登录钉钉 DWS 和本机 Agent，用一条单聊消息验证首份待审批草稿。",
+    "source": "docs/user-guide/getting-started.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "architecture",
+    "navTitle": "架构说明",
+    "description": "了解钉钉消息怎样从 DWS 进入 cc-stand，订阅代理、执行 Agent 和发送策略分别负责什么。",
+    "source": "docs/user-guide/architecture.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "configuration",
+    "navTitle": "配置指南",
+    "description": "配置 cc-stand 的 YAML 文件、Agent 实例、钉钉账号和消息订阅规则，选择哪些回复需要本人确认。",
+    "source": "docs/user-guide/configuration.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "plugins",
+    "navTitle": "插件接入",
+    "description": "查看 cc-stand 支持的 Agent 和消息平台，了解插件类型、实例、账号的关系及各自的能力边界。",
+    "source": "docs/user-guide/plugins.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "peer-handoff",
+    "navTitle": "外部任务交接",
+    "description": "通过 CLI 在 cc-stand 和 task-intake 之间交接任务，核对状态通知、审批策略与联调限制。",
+    "source": "docs/user-guide/peer-handoff.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "codex-usage",
+    "navTitle": "用量统计",
+    "description": "在 cc-stand 控制台查看 Codex App Server 用量，按实例核对处理记录，排查统计缺失的原因。",
+    "source": "docs/user-guide/codex-usage.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "deployment",
+    "navTitle": "部署指南",
+    "description": "选择 cc-stand 前台运行、macOS launchd 后台服务或桌面 App，检查进程、数据目录与登录环境。",
+    "source": "docs/user-guide/deployment.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "troubleshooting",
+    "navTitle": "故障排查",
+    "description": "用 cc-stand doctor 和运行日志排查钉钉消息未触发、Agent 执行异常和审批发送问题。",
+    "source": "docs/user-guide/troubleshooting.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
+    "slug": "agent-initiated-conversation",
+    "navTitle": "主动发起单聊",
+    "description": "从 Codex Desktop 联系钉钉用户，将新回复送回原聊天，并在任务结束后关闭临时监听。",
+    "source": "docs/user-guide/agent-initiated-conversation.md",
+    "group": "使用指南"
+  },
+  {
+    "slug": "pi",
+    "navTitle": "Pi 接入",
+    "description": "安装并配置 Pi CLI，了解它在 cc-stand 中的 RPC 会话、认证、工具权限和终端恢复方式。",
+    "source": "docs/user-guide/pi.md",
+    "group": "使用指南"
+  },
+  {
+    "slug": "qwenwork",
+    "navTitle": "千问办公",
+    "description": "在 macOS 或 Linux 上接入千问办公，检查登录状态、共享凭据和终端会话恢复。",
+    "source": "docs/user-guide/qwenwork.md",
+    "group": "使用指南"
+  },
+  {
+    "slug": "dingtalk-personal-assistant",
+    "navTitle": "个人钉钉接入 AI",
+    "description": "用个人钉钉账号接入 Claude Code 或 Codex，无需添加群机器人。跟着步骤生成草稿并在发送前确认。",
+    "source": "docs/user-guide/dingtalk-personal-assistant.md",
+    "group": "场景问答"
+  },
+  {
+    "slug": "group-mentions",
+    "navTitle": "只处理指定群的 @ 消息",
+    "description": "配置钉钉群的订阅范围、提及条件和发送审批，用两种消息验证 cc-stand 何时起草回复。",
+    "source": "docs/user-guide/group-mentions.md",
+    "group": "场景问答"
+  },
+  {
+    "slug": "dws-diagnostics",
+    "navTitle": "登录后没收到消息",
+    "description": "钉钉 DWS 已登录却没触发回复时，按账号、订阅、触发条件和运行状态逐项排查。",
+    "source": "docs/user-guide/dws-diagnostics.md",
+    "group": "场景问答"
+  },
+  {
+    "slug": "agent-comparison",
+    "navTitle": "个人助手与群机器人",
+    "description": "比较个人账号代拟回复、群机器人和 OpenClaw 的使用场景，按发送身份、消息范围和审批需求选择接入方式。",
+    "source": "docs/user-guide/agent-comparison.md",
+    "group": "场景问答"
+  }
+]

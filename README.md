@@ -16,7 +16,8 @@
 <p align="center">
   <a href="https://alibaba.github.io/cc-stand/">官网</a> ·
   <a href="https://alibaba.github.io/cc-stand/#demo">体验演示</a> ·
-  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">使用文档</a> ·
+  <a href="https://alibaba.github.io/cc-stand/docs/getting-started/">使用文档</a> ·
+  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">帮助中心</a> ·
   <a href="./README.en.md">English</a> · <strong>中文</strong>
 </p>
 
@@ -171,6 +172,13 @@ cc-stand 用 Go（Golang）实现多 Agent 协作。Proxy 负责理解消息和�
 - [部署指南](docs/user-guide/deployment.md)：本地前台、macOS `launchd` 常驻与版本升级
 - [架构说明](docs/architecture.md)：面向贡献者的系统结构与扩展点指南
 - [故障排查](docs/user-guide/troubleshooting.md)：`cc-stand doctor`、日志与常见问题
+
+### 场景指南
+
+- [怎么让 Claude Code 或 Codex 帮我起草个人钉钉回复？](https://alibaba.github.io/cc-stand/docs/dingtalk-personal-assistant/)
+- [怎么只处理指定群里 @ 我的消息？](https://alibaba.github.io/cc-stand/docs/group-mentions/)
+- [DWS 已登录，为什么群里 @ 我时没生成草稿？](https://alibaba.github.io/cc-stand/docs/dws-diagnostics/)
+- [个人助手、群机器人和 OpenClaw 怎么选？](https://alibaba.github.io/cc-stand/docs/agent-comparison/)
 
 ---
 

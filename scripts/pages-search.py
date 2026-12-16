@@ -15,13 +15,36 @@ from xml.etree import ElementTree as ET
 BASE = 'https://alibaba.github.io/cc-stand/'
 PAGES = {'': 'index.html', 'docs.html': 'docs.html', 'help.html': 'help.html',
          'releases/': 'releases/index.html'}
+DOCS = Path(__file__).resolve().parents[1] / 'web/scripts/docs-pages.json'
 MANIFEST = 'page-digests.json'
+
+
+def project_route(route):
+    # The submit job checks out only this script. Former slugs are valid removal
+    # notifications, but raw Markdown, query strings and nested paths never are.
+    if not isinstance(route, str) or route == 'docs/user-guide/':
+        return False
+    return route in PAGES or re.fullmatch(r'docs/[a-z0-9]+(?:-[a-z0-9]+)*/', route) is not None
+
+
+def pages():
+    entries = json.loads(DOCS.read_text(encoding='utf-8'))
+    if not isinstance(entries, list) or not entries:
+        raise ValueError('Expected a non-empty document registry')
+    routes = PAGES.copy()
+    for entry in entries:
+        slug = entry.get('slug') if isinstance(entry, dict) else None
+        route = f'docs/{slug}/'
+        if not isinstance(slug, str) or not project_route(route) or route in routes:
+            raise ValueError(f'Invalid or duplicate document slug: {slug!r}')
+        routes[route] = route + 'index.html'
+    return routes
 
 
 def build(root):
     sitemap = ET.Element('urlset', xmlns='http://www.sitemaps.org/schemas/sitemap/0.9')
     digests = {}
-    for route, filename in PAGES.items():
+    for route, filename in pages().items():
         path = root / filename
         if route == 'releases/' and not path.exists():
             continue  # A fresh installation may not have a stable release yet.
@@ -41,7 +64,7 @@ def build(root):
 def previous():
     try:
         with urlopen(BASE + MANIFEST, timeout=10) as response:
-            data = json.loads(response.read(8192))
+            data = json.loads(response.read(65536))
             if isinstance(data, dict):
                 return data
     except HTTPError as error:
@@ -54,12 +77,12 @@ def previous():
 
 
 def changed(before, after):
-    # Only local routes can be submitted, including a removed release page.
-    return [route for route in PAGES if before.get(route) != after.get(route)]
+    return [route for route in after | before
+            if project_route(route) and before.get(route) != after.get(route)]
 
 
 def submit(routes, key):
-    if not isinstance(routes, list) or not routes or any(route not in PAGES for route in routes):
+    if not isinstance(routes, list) or not routes or not all(map(project_route, routes)):
         raise ValueError('Expected known project pages')
     location = BASE + key + '.txt'
     # The Pages CDN may take a moment to serve a new key.

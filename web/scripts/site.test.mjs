@@ -9,6 +9,7 @@ const demo = resolve(import.meta.dirname, "../src/demo")
 const scripts = readdirSync(demo).filter(name => name.endsWith(".script.json"))
   .map(name => JSON.parse(readFileSync(resolve(demo, name), "utf8")))
 const root = "https://example.org/cc-stand/"
+const docPages = JSON.parse(readFileSync(resolve(import.meta.dirname, "docs-pages.json"), "utf8"))
 
 function openSite(t, reduced = false) {
   const { window } = new JSDOM(readFileSync(resolve(site, "index.html"), "utf8"), {
@@ -61,8 +62,11 @@ test("首页分享、源码元数据和双语 README 指向同一套公开入口
   assert.ok(readFileSync(resolve(site, image.slice(homepage.length))).length > 0)
   for (const file of ["README.md", "README.en.md"]) {
     const source = readFileSync(resolve(site, "..", file), "utf8")
-    for (const href of [homepage, homepage + "#demo", homepage + "help.html?doc=README", npm]) {
+    for (const href of [homepage, homepage + "#demo", homepage + "docs/getting-started/", homepage + "help.html?doc=README", npm]) {
       assert.ok(source.includes(`href="${href}"`), file + " 缺少 " + href)
+    }
+    for (const { slug } of docPages.filter(page => page.group === "场景问答")) {
+      assert.ok(source.includes(`](${homepage}docs/${slug}/)`), file + " 缺少 " + slug)
     }
   }
 })
@@ -111,7 +115,23 @@ test("偏好减少动态效果时不自动播放，站内链接和图标可解�
     const id = link.getAttribute("href").slice(1)
     assert.ok(document.getElementById(id), "缺少 " + id)
   }
-  assert.equal(document.querySelector('#navigation a[href*="help"]').href, root + "help.html?doc=README")
+  assert.equal(document.querySelector('#navigation a[href^="./docs/"]').href, root + "docs/getting-started/")
+  assert.equal(document.querySelector('footer a[href*="help"]').href, root + "help.html?doc=README")
+})
+
+test("不执行脚本也能从首页打开独立文档和场景问答，保留 Pages 子路径", t => {
+  const { window } = new JSDOM(readFileSync(resolve(site, "index.html"), "utf8"), { url: root })
+  t.after(() => window.close())
+  const { document } = window
+  const urls = new Set(docPages.map(page => root + "docs/" + page.slug + "/"))
+  for (const link of document.querySelectorAll('a[href^="./docs/"]')) {
+    assert.ok(urls.has(link.href.split("#")[0]), "未生成的文档链接 " + link.href)
+  }
+  for (const { slug, group } of docPages) {
+    const selector = group === "场景问答" ? "#faq nav" : "body"
+    const links = document.querySelectorAll(`${selector} a[href="./docs/${slug}/"]`)
+    assert.ok([...links].some(link => !link.closest("noscript, [hidden], details")), "缺少可见的文档入口 " + slug)
+  }
 })
 
 test("首屏保留替身与回复，紧接控制台全景、场景和工作流程", t => {
@@ -140,7 +160,7 @@ test("配置展示与实际字段、发送策略和 Pi 文档一致", t => {
   assert.match(sample, /execution:\s+type: codex/)
   assert.match(sample, /dingtalkdws:\s+type: dingtalkdws/)
   assert.equal(document.querySelectorAll(".agents li").length, 15)
-  assert.equal(document.querySelector(".pi-mark").closest("a").href, root + "help.html?doc=pi")
+  assert.equal(document.querySelector(".pi-mark").closest("a").href, root + "docs/pi/")
   assert.deepEqual(Array.from(document.querySelectorAll(".policies code"), n => n.textContent), ["approval", "auto", "always"])
   assert.equal(document.querySelectorAll(".flow-steps li").length, 5)
   assert.equal(document.querySelectorAll("#faq details").length, 5)

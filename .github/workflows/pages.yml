@@ -107,7 +107,7 @@ jobs:
             cp -R site/. build/release-pages/
             cp web/public/favicon.svg build/release-pages/
             cp docs/user-guide/*.md build/release-pages/docs/user-guide/
-            node web/scripts/render-docs.mjs build/release-pages/docs.html
+            node web/scripts/render-docs.mjs build/release-pages/docs.html --pages
           fi
           cp web/dist-demo/cc-stand-demo.html build/release-pages/help.html
 
