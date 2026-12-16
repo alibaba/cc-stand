@@ -158,6 +158,16 @@ git push origin "refs/tags/$tag"
 3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
 4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从默认分支构建官网、文档和演示，复用已发布稳定版的文件与清单。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
 
+### 官网搜索收录
+
+Pages 从 `site/` 原样复制 Google Search Console 验证文件。请保留此文件，避免中断站点所有权验证。
+Google 和 Bing 使用同一份 [sitemap.xml](https://alibaba.github.io/cc-stand/sitemap.xml)，其中包含首页、文档、演示和已生成的发布页。
+
+仓库的 Actions secret `CC_STAND_INDEXNOW_KEY` 仅用于 IndexNow。首次部署时，Pages 将验证文件放在
+`/cc-stand/` 下，并在部署成功后提交站点地图中的页面。后续构建对比 `page-digests.json`，只通知有变化的页面。
+没有配置密钥时仍会生成站点地图。通知失败时，检查 Pages 工作流中的 `indexnow` 任务，单独重跑失败任务即可。
+HTTP 202 表示密钥待验证，HTTP 200 表示已收到通知。实际收录情况可在 Bing Webmaster Tools 中查看。
+
 ### 验证和重试
 
 若 GitHub Release 已创建而 `publish-npm` 失败，先检查 npm 绑定、GitHub 环境和注册表可用性，再在原运行中选择 **Re-run failed jobs**。保留已有 Release 和 tag。不要重跑已成功的创建 Release 步骤。
