@@ -7346,7 +7346,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 	w := e.workerFor(sub)
 	e.pollMu.RLock()
 	w.mu.Lock()
-	sub, ok = e.subscriptionWithConfigLockHeld(item.SubscriptionID)
+	sub, ok = e.subscriptionForItemLocked(item)
 	if !ok || !sub.IsEnabled() {
 		w.mu.Unlock()
 		e.pollMu.RUnlock()
@@ -7602,7 +7602,7 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 	if err := w.lockAfterTriggerReactionAdds(waitCtx); err != nil {
 		return nil, fmt.Errorf("wait for trigger reactions: %w", err)
 	}
-	sub, ok = e.subscriptionWithConfigLockHeld(item.SubscriptionID)
+	sub, ok = e.subscriptionForItemLocked(item)
 	if !ok || !sub.IsEnabled() {
 		w.mu.Unlock()
 		return nil, fmt.Errorf("subscription %q is unavailable", item.SubscriptionID)

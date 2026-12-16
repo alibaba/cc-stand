@@ -321,7 +321,7 @@ func (e *Engine) RecallSentAction(ctx context.Context, target RecallTargetReques
 	if targetItem == nil {
 		return nil, fmt.Errorf("target inbox item %q not found", target.ItemID)
 	}
-	sub, ok := e.subscription(targetItem.SubscriptionID)
+	sub, ok := e.subscriptionForItem(targetItem)
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", targetItem.SubscriptionID)
 	}
