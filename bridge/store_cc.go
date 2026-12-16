@@ -164,7 +164,7 @@ func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
 	rule.UpdatedAt = now.UnixMilli()
 	if exists {
 		rule.CreatedAt = old.CreatedAt
-		if old.StandID != rule.StandID || old.Folder != rule.Folder {
+		if old.StandID != rule.StandID || old.Folder != rule.Folder || old.Source != rule.Source {
 			if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id=?", rule.ID); err != nil {
 				return CCRule{}, err
 			}

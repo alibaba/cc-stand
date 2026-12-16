@@ -89,6 +89,16 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 		t.Fatalf("self.md = %q, %v", data, err)
 	}
 
+	// 删 CC：它的实际会话一起丢，同 id 重建也不会接续
+	if err := store.SetSession(ccSessionKey("cc_review"), "sess-old"); err != nil {
+		t.Fatal(err)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/cc/cc_review", "", nil), http.StatusOK)
+	if got := store.Session(ccSessionKey("cc_review")); got != "" {
+		t.Fatalf("deleted cc kept its session %q", got)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_review", ccBody, nil), http.StatusOK)
+
 	// 删对话：它的 CC 一起删
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/subscriptions/sub-1", "", nil), http.StatusOK)
 	left, err := store.ListCC(CCFilter{SourceRef: "sub-1"})

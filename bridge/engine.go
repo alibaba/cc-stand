@@ -1092,6 +1092,7 @@ type agentRuntime struct {
 	agentType       string
 	role            string
 	subID           string
+	ccID            string // 属于某条 CC 的 Proxy runtime；PID 文件按它分开
 	contextFile     string // stable subscription CLI binding, only for Proxy
 	// configHash identifies the effective in-process runtime configuration.
 	// Unlike promptHash, it normalizes bridge-owned policy values only while
@@ -1305,6 +1306,7 @@ func (rt *agentRuntime) endTurn(cancel context.CancelFunc) {
 
 type agentRuntimeSpec struct {
 	key                    string
+	ccID                   string
 	agentCfg               dingconfig.AgentConfig
 	options                map[string]any
 	agentType              string
@@ -2839,7 +2841,12 @@ func (e *Engine) resetProxyRuntimes() {
 	e.runtimeLifecycleMu.Unlock()
 }
 
-func proxyPIDFile(dataDir, subID string) string {
+func proxyPIDFile(dataDir, subID string, ccID ...string) string {
+	if len(ccID) > 0 && ccID[0] != "" {
+		// CC 的会话和对话自己的会话同时存在，各记各的进程，互不清理。
+		sum := sha256.Sum256([]byte(ccID[0]))
+		return filepath.Join(ProxyWorkDir(dataDir, subID), ".proxy-cc-"+hex.EncodeToString(sum[:8])+".pid")
+	}
 	return filepath.Join(ProxyWorkDir(dataDir, subID), ".proxy.pid")
 }
 
@@ -2864,8 +2871,8 @@ func (e *Engine) proxyIdentity(pid int) (string, error) {
 	return agentruntime.ProcessIdentity(pid)
 }
 
-func (e *Engine) cleanupOwnedProxyProcess(subID string) {
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+func (e *Engine) cleanupOwnedProxyProcess(subID string, ccID ...string) {
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
 		return
@@ -2891,7 +2898,7 @@ func (e *Engine) cleanupOwnedProxyProcess(subID string) {
 	_ = os.Remove(pidFile)
 }
 
-func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSession) {
+func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSession, ccID ...string) {
 	pider, ok := sess.(processIDer)
 	if !ok || pider.PID() <= 0 {
 		return
@@ -2902,7 +2909,7 @@ func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSessi
 		slog.Warn("cannot record proxy process identity", "subscription", subID, "pid", pid)
 		return
 	}
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	_ = os.MkdirAll(filepath.Dir(pidFile), 0o755)
 	data, _ := json.Marshal(proxyProcessRecord{PID: pid, Identity: identity})
 	// Rename prevents a restart from observing a partially written identity.
@@ -2927,7 +2934,7 @@ func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSessi
 	}
 }
 
-func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession) {
+func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession, ccID ...string) {
 	pider, ok := sess.(processIDer)
 	if !ok {
 		return
@@ -2936,7 +2943,7 @@ func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession
 	if pid <= 0 {
 		return
 	}
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
 		return
@@ -2963,7 +2970,7 @@ func (e *Engine) closeRuntimeSession(subID, role string, rt *agentRuntime) error
 		return err
 	}
 	if role == "proxy" {
-		e.forgetProxyProcess(subID, sess)
+		e.forgetProxyProcess(subID, sess, rt.ccID)
 	}
 	rt.session = nil
 	rt.sessionTeardown = nil
@@ -2999,7 +3006,7 @@ func (e *Engine) scheduleBlockedRuntimeRecovery(sub dingconfig.SubscriptionConfi
 		}
 		defer lifecycle.Unlock()
 		if role == "proxy" {
-			e.cleanupOwnedProxyProcess(sub.ID)
+			e.cleanupOwnedProxyProcess(sub.ID, rt.ccID)
 		}
 		if err := e.stopAgentRuntime(rt); err != nil {
 			slog.Warn("blocked runtime recovery: stop failed", "subscription", sub.ID, "role", role, "error", err)
@@ -3063,7 +3070,7 @@ func (e *Engine) ResetProxySession(ctx context.Context, subID string) (string, e
 		}
 	}
 
-	if sessionID != "" {
+	if sessionID != "" && !strings.HasPrefix(sKey, "cc:") {
 		if err := e.writeProxySessionSwitchHandoff(subID, sessionID, agentType, "manual reset", "interrupted_by_manual_reset"); err != nil {
 			return "", fmt.Errorf("write proxy session handoff: %w", err)
 		}
@@ -8627,6 +8634,14 @@ func (e *Engine) runExecution(ctx context.Context, sub dingconfig.SubscriptionCo
 	stateDir := executionWorkspaceForSubscription(cfg.Runtime.DataDir, sub)
 	recentMessages := e.store.LoadMessages(sub.ID, 0, 0, executionRecentMessageLimit)
 	prompt := executionPromptForAgent(sub, item, task, agentCfg.WorkDir, stateDir, agentCfg.Type, recentMessages, e.agents())
+	if sub.CCID != "" {
+		// CC 的执行一个任务一个会话：跑完就丢，下一个任务从新会话开始。
+		defer func() {
+			if err := e.discardRuntimeSessionAtBoundary(e.runtimeKey(sub, "execution")); err != nil {
+				slog.Warn("cc: discard execution session", "cc", sub.CCID, "error", err)
+			}
+		}()
+	}
 	return e.runAgentTurn(ctx, sub, itemID, "execution", prompt, imageAttachmentsFromInstructions(item.Instructions))
 }
 
@@ -8905,6 +8920,9 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
+	if item := e.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
+		recent = nil // 叠加 CC 只看命中它的那条消息，不带对话里的其他消息
+	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }
 
@@ -9082,7 +9100,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	// thread。未 opt-in 的 agent (Claude Code 走原生 /compact 事件流 + bridge
 	// 的 !Done 短路续跑; qoder/opencode/iflow 同理) helper 内部会直接返回,
 	// 不越权。阈值语义、失败模式与代价见 docs/session-context-cap.md。
-	if !skipContextRotation {
+	if !skipContextRotation && rt.ccID == "" { // CC 会话不轮换
 		if err := e.maybeRotateForContextLoad(sub.ID, role, sKey, rt); err != nil {
 			return "", fmt.Errorf("%w: rotate session before turn: %v", errNotDelivered, err)
 		}
@@ -9114,7 +9132,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 			}
 		}
 		freshSession = sid == ""
-		if role == "proxy" && freshSession && previousSessionID != "" {
+		if role == "proxy" && rt.ccID == "" && freshSession && previousSessionID != "" {
 			if err := e.writeProxySessionSwitchHandoff(
 				sub.ID,
 				previousSessionID,
@@ -9126,7 +9144,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 			}
 		}
 		if role == "proxy" {
-			e.cleanupOwnedProxyProcess(sub.ID)
+			e.cleanupOwnedProxyProcess(sub.ID, rt.ccID)
 		}
 		// The session is reused across rounds, so it must NOT inherit this
 		// round's ctx — when the round ends and cancels its ctx, the persisted
@@ -9138,7 +9156,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 		if err != nil {
 			// 会话尚未建立，消息未送达；标记为 not-delivered 以保留游标。
 			if isMissingResumeSessionError(err) {
-				if role == "proxy" && sid != "" {
+				if role == "proxy" && rt.ccID == "" && sid != "" {
 					if handoffErr := e.writeProxySessionSwitchHandoff(
 						sub.ID,
 						sid,
@@ -9254,7 +9272,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	// never re-read the field, or a torn/nil read panics the whole process.
 	turnSession := sendSession
 	if role == "proxy" {
-		e.rememberProxyProcess(sub.ID, turnSession)
+		e.rememberProxyProcess(sub.ID, turnSession, rt.ccID)
 	}
 	var final strings.Builder
 	writer := turnEventWriter{
@@ -9669,6 +9687,9 @@ func (e *Engine) clearRuntimeSessionContext(ctx context.Context, key string, rt 
 // proxy 按 subscription 隔离，execution 按 workdir 聚合。
 func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) string {
 	if role == "execution" {
+		if sub.CCID != "" {
+			return "execution:cc:" + sub.CCID
+		}
 		return e.executionKeyForSubscription(sub)
 	}
 	if sub.CCID != "" {
@@ -9688,6 +9709,9 @@ func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) stri
 func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string) (agentRuntimeSpec, error) {
 	sub = e.applyCCTakeover(sub)
 	spec := agentRuntimeSpec{key: e.runtimeKey(sub, role), role: role, subID: sub.ID}
+	if role == "proxy" {
+		spec.ccID = sub.CCID
+	}
 	agentCfg, err := e.effectiveAgentConfig(sub, role)
 	spec.agentCfg = agentCfg
 	if err != nil {
@@ -9828,6 +9852,7 @@ func (e *Engine) newRuntimeFromSpec(spec agentRuntimeSpec) (*agentRuntime, error
 		agentType:             spec.agentType,
 		role:                  spec.role,
 		subID:                 spec.subID,
+		ccID:                  spec.ccID,
 		promptHash:            spec.promptHash,
 		configHash:            spec.configHash,
 	}

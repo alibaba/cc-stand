@@ -13,6 +13,7 @@ import (
 	agentruntime "github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
 	"gopkg.in/yaml.v3"
 )
 
@@ -462,5 +463,47 @@ func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if standAgent.promptCount() != 1 {
 		t.Fatalf("stacked cc fired on a non-matching or duplicate message: %d", standAgent.promptCount())
+	}
+}
+
+// 执行结果和进度回到发起执行的那条 CC；CC 的执行和 PID 都和对话自己的分开。
+func TestCCExecutionAndProcessIsolation(t *testing.T) {
+	engine, sub := newRoundTestEngine(t, &stubAgent{})
+	origin := newRoundItem(sub, []platformapi.Message{testMessage("m1", "评审")}, nil)
+	origin.ID, origin.CCID, origin.StandID, origin.CCStacked = "cc_origin", "cc_review", "stand_x", true
+	if err := engine.store.UpsertItem(origin); err != nil {
+		t.Fatal(err)
+	}
+	w := engine.workerFor(sub)
+	result := w.newExecutionResultRound(sub, ResultRoundInput{Event: ExecResultEvent{ExecID: "exec-1", ItemID: origin.ID}})
+	if result.CCID != "cc_review" || result.StandID != "stand_x" || !result.CCStacked {
+		t.Fatalf("result round lost its cc: %+v", result)
+	}
+	progress := w.newExecutionProgressRound(sub, ExecutionProgressEvent{ExecID: "exec-1", ItemID: origin.ID}, origin)
+	if progress.CCID != "cc_review" || !progress.CCStacked {
+		t.Fatalf("progress round lost its cc: %+v", progress)
+	}
+
+	ccSub := sub
+	ccSub.CCID = "cc_review"
+	if engine.runtimeKey(ccSub, "execution") == engine.runtimeKey(sub, "execution") ||
+		engine.runtimeKey(ccSub, "proxy") == engine.runtimeKey(sub, "proxy") {
+		t.Fatal("cc runtimes must not share keys with the conversation")
+	}
+
+	dataDir := engine.runtimeConfigSnapshot().DataDir
+	mainPID, ccPID := proxyPIDFile(dataDir, sub.ID), proxyPIDFile(dataDir, sub.ID, "cc_review")
+	if mainPID == ccPID {
+		t.Fatal("cc session shares the conversation pid file")
+	}
+	if err := os.MkdirAll(filepath.Dir(mainPID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainPID, []byte(`{"pid":999999,"identity":"x"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine.cleanupOwnedProxyProcess(sub.ID, "cc_review")
+	if _, err := os.Stat(mainPID); err != nil {
+		t.Fatalf("cleaning the cc session touched the conversation pid file: %v", err)
 	}
 }
