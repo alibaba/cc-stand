@@ -2535,11 +2535,14 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		}); err != nil {
 			return nil, err
 		}
-		if n, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
+		doomed, _ := s.engine.store.ListCC(CCFilter{SourceKind: CCSourceConversation, SourceRef: id})
+		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
 			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
-		} else if n > 0 {
+		} else if len(doomed) > 0 {
 			s.reloadCCTakeovers()
-			s.Broadcast("cc_changed", map[string]any{"source_ref": id, "deleted": n})
+			for _, rule := range doomed {
+				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
+			}
 		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
