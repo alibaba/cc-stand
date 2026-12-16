@@ -293,8 +293,9 @@ type InboxItem struct {
 	ExecutionProgressStates []ExecutionProgressState `json:"execution_progress_states,omitempty"`
 
 	// 由 CC 路径处理的轮次记下交给的 Stand 和命中的 CC；旧订阅体系处理的轮次为空。
-	StandID string `json:"stand_id,omitempty"`
-	CCID    string `json:"cc_id,omitempty"`
+	StandID   string `json:"stand_id,omitempty"`
+	CCID      string `json:"cc_id,omitempty"`
+	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方

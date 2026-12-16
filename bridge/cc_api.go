@@ -61,7 +61,7 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		if err := s.engine.store.DeleteCC(id); err != nil {
 			return nil, ccAPIError(err)
 		}
-		s.reloadCCTakeovers()
+		s.reloadCCs()
 		s.Broadcast("cc_changed", map[string]any{"id": id})
 		return map[string]string{"status": "ok"}, nil
 	default:
@@ -111,7 +111,7 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	if err != nil {
 		return nil, ccAPIError(err)
 	}
-	s.reloadCCTakeovers()
+	s.reloadCCs()
 	s.Broadcast("cc_changed", map[string]any{"id": id})
 	return stored, nil
 }

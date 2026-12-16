@@ -312,7 +312,8 @@ func (b *sqliteBackend) persistInboxItem(tx *sql.Tx, id string, item *InboxItem)
 // contract); the UNIQUE constraint also defends against future cross-round
 // identity bugs. Empty message IDs are never indexed.
 func upsertRoundMessageIDsTx(tx *sql.Tx, item *InboxItem) error {
-	if item == nil {
+	if item == nil || item.CCStacked {
+		// 叠加 CC 的轮次和对话自己的轮次共用消息；去重索引只属于对话自己的轮次。
 		return nil
 	}
 	for _, msg := range item.AllMessages() {

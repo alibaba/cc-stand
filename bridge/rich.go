@@ -87,7 +87,7 @@ func (e *Engine) RichReadItem(ctx context.Context, itemID, handle string, opts R
 	handles := richHandlesForMessages(item.AllMessages(), itemID, item.SubscriptionID, false)
 	for _, h := range handles {
 		if h.Handle == handle || h.Ref.ID == handle || h.MessageID+":"+h.Ref.ID == handle {
-			sub, ok := e.subscription(item.SubscriptionID)
+			sub, ok := e.subscriptionForItem(item)
 			if !ok {
 				return nil, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 			}

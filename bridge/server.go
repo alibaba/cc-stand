@@ -2539,7 +2539,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
 			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
 		} else if len(doomed) > 0 {
-			s.reloadCCTakeovers()
+			s.reloadCCs()
 			for _, rule := range doomed {
 				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
 			}
@@ -2621,7 +2621,7 @@ func (s *Server) hasActiveStandardProxyTurn() bool {
 		if item == nil {
 			continue
 		}
-		sub, ok := s.engine.subscription(item.SubscriptionID)
+		sub, ok := s.engine.subscriptionForItem(item)
 		if ok && !sub.IsGlobalAgent() {
 			return true
 		}
@@ -3367,7 +3367,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		if item.LegacyMissionRetired || item.MissionLink != nil {
 			return nil, httpError{status: 409, msg: "旧版事项已停止，请新建内部消息"}
 		}
-		sub, ok := s.engine.subscription(item.SubscriptionID)
+		sub, ok := s.engine.subscriptionForItem(item)
 		if !ok {
 			return nil, httpError{status: http.StatusNotFound, msg: "subscription not found"}
 		}

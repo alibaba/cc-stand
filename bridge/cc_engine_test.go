@@ -169,7 +169,7 @@ func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 	if err := store.DeleteCC(rule.ID); err != nil {
 		t.Fatal(err)
 	}
-	engine.reloadCCTakeovers()
+	engine.reloadCCs()
 	if live, _ := engine.subscription(sub.ID); live.SendPolicy != dingconfig.SendPolicyAuto || live.Proxy.WorkDir != "" {
 		t.Fatalf("after removing takeover = policy %q workdir %q", live.SendPolicy, live.Proxy.WorkDir)
 	}
@@ -238,7 +238,7 @@ func TestCCActionAllowed(t *testing.T) {
 	if err := engine.store.DeleteCC(rule.ID); err != nil {
 		t.Fatal(err)
 	}
-	engine.reloadCCTakeovers()
+	engine.reloadCCs()
 	if err := engine.ccActionAllowed(ccItem, ActionTypeReact); err == nil {
 		t.Fatal("round of a deleted cc must not act externally")
 	}
@@ -312,7 +312,7 @@ func TestCCRoundPinsTakeoverUntilFinished(t *testing.T) {
 	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	engine.reloadCCTakeovers()
+	engine.reloadCCs()
 	if live, _ := engine.subscription(sub.ID); live.Proxy.WorkDir != took.workDir {
 		t.Fatalf("mid-round change leaked into the running round: %q", live.Proxy.WorkDir)
 	}
@@ -347,8 +347,120 @@ func TestTakeoverWhenReplacesSubscriptionTriggers(t *testing.T) {
 	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	engine.reloadCCTakeovers()
+	engine.reloadCCs()
 	if live, _ := engine.subscription(sub.ID); len(live.TriggerKeywords) != 1 || live.ReactionEmoji != "👍" {
 		t.Fatalf("empty when should inherit the subscription triggers: %+v %q", live.TriggerKeywords, live.ReactionEmoji)
+	}
+}
+
+// 叠加 CC：命中的消息另开一个轮次交给 Stand（自己的 Agent、会话、工作子目录和发送策略），
+// 对话自己的轮次照旧由旧 Agent 处理；没命中的消息不开 CC 轮次。
+func TestStackedCCRunsBesideTheConversation(t *testing.T) {
+	var engine *Engine
+	legacy := replyingStubAgent(&engine, "旧体系")
+	standAgent := replyingStubAgent(&engine, "评审记下了")
+	legacyType := fmt.Sprintf("stub-legacy-%d", time.Now().UnixNano())
+	standType := fmt.Sprintf("stub-stand-%d", time.Now().UnixNano())
+	registerTestAgent(t, legacyType, func(map[string]any) (agentruntime.Agent, error) { return legacy, nil })
+	registerTestAgent(t, standType, func(map[string]any) (agentruntime.Agent, error) { return standAgent, nil })
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg := &dingconfig.Config{
+		Runtime: dingconfig.RuntimeConfig{DataDir: dir, ListenInterval: time.Second},
+		Agents: map[string]dingconfig.AgentConfig{
+			"subscription_proxy": {Type: legacyType},
+			"execution":          {Type: legacyType},
+		},
+		Subscriptions: []dingconfig.SubscriptionConfig{{
+			ID: "sub_test", Name: "测试订阅", Platform: "dingtalkdws",
+			Source:     dingconfig.SourceConfig{Type: "user", Target: "u1", TargetOpenID: "open-u1"},
+			Mode:       dingconfig.ModeTranslatePrivate,
+			SendPolicy: dingconfig.SendPolicyApproval,
+			ProxyAgent: "subscription_proxy",
+		}},
+	}
+	cfg.ApplyDefaults()
+	engine = NewEngine(cfg, store)
+	engine.SetBatchWindow(20 * time.Millisecond)
+	t.Cleanup(func() { drainEngine(engine) })
+	sub := cfg.Subscriptions[0]
+
+	ws, err := tree.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := ws.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := yaml.Marshal(map[string]string{"id": stand.ID, "proxy_agent": standType})
+	if err := os.WriteFile(filepath.Join(dir, "workspace", "评审", ".stand", "stand.yaml"), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rule := CCRule{ID: "cc_review", StandID: stand.ID, Folder: "评审请求",
+		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID},
+		When:   CCWhen{TriggerScope: dingconfig.TriggerScopeAll, TriggerKeywords: []string{"评审"}}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutCC(rule, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+
+	// 对话本身没有接管：配置不变
+	if live, _ := engine.subscription(sub.ID); live.CCID != "" || live.Proxy.WorkDir != "" || live.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("stacked cc must not change the conversation: %+v", live)
+	}
+
+	engine.EnqueueMessage(sub, testMessage("m1", "帮我评审一下这个方案"))
+	var ccItem, mainItem *InboxItem
+	waitFor(t, 3*time.Second, func() bool {
+		ccItem, mainItem = nil, nil
+		for _, item := range engine.store.ListInbox() {
+			if item.CCStacked {
+				ccItem = item
+			} else {
+				mainItem = item
+			}
+		}
+		return ccItem != nil && mainItem != nil && ccItem.Status == StatusDraft && mainItem.Status == StatusDraft
+	}, "both the conversation round and the stacked cc round to finish")
+	if ccItem.CCID != rule.ID || ccItem.ReplyDraft != "评审记下了" || len(ccItem.AllMessages()) != 1 {
+		t.Fatalf("stacked round = cc %q draft %q msgs %d", ccItem.CCID, ccItem.ReplyDraft, len(ccItem.AllMessages()))
+	}
+	if mainItem.CCID != "" || mainItem.ReplyDraft != "旧体系" {
+		t.Fatalf("conversation round changed: cc %q draft %q", mainItem.CCID, mainItem.ReplyDraft)
+	}
+	if legacy.promptCount() != 1 || standAgent.promptCount() != 1 {
+		t.Fatalf("prompts: legacy %d stand %d", legacy.promptCount(), standAgent.promptCount())
+	}
+	if !engine.store.MessageInInbox(sub.ID, "m1") {
+		t.Fatal("conversation dedup index lost the message")
+	}
+	engine.mu.Lock()
+	_, ccRuntime := engine.runtimes[ccSessionKey(rule.ID)]
+	_, mainRuntime := engine.runtimes[sessionKey(sub.ID, "proxy")]
+	engine.mu.Unlock()
+	if !ccRuntime || !mainRuntime {
+		t.Fatalf("runtimes: cc %v main %v", ccRuntime, mainRuntime)
+	}
+	realDir, _ := filepath.EvalSymlinks(dir)
+	waitFor(t, time.Second, func() bool {
+		data, _ := os.ReadFile(filepath.Join(realDir, "workspace", "评审", "评审请求", "memory", naturalDate(time.Now())+".md"))
+		return strings.Contains(string(data), "回复：评审记下了")
+	}, "stacked round log in its folder")
+
+	// 没命中的消息只走对话自己的轮次；同一条消息再进来也不重复开 CC 轮次
+	engine.EnqueueMessage(sub, testMessage("m2", "随便聊聊"))
+	engine.EnqueueMessage(sub, testMessage("m1", "帮我评审一下这个方案"))
+	waitFor(t, 3*time.Second, func() bool { return legacy.promptCount() == 2 }, "second conversation round")
+	time.Sleep(100 * time.Millisecond)
+	if standAgent.promptCount() != 1 {
+		t.Fatalf("stacked cc fired on a non-matching or duplicate message: %d", standAgent.promptCount())
 	}
 }

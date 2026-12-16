@@ -711,7 +711,7 @@ func (e *Engine) actionPlanOwnerLocked(item *InboxItem) (dingconfig.Subscription
 		}
 		return e.talkActionOwnerLocked(t)
 	}
-	sub, ok := e.subscriptionWithConfigLockHeld(item.SubscriptionID)
+	sub, ok := e.subscriptionForItemLocked(item)
 	if ok && e.talkOwnsSource(sub) {
 		return sub, false
 	}

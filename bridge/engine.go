@@ -258,8 +258,8 @@ type Engine struct {
 	platformRegistry *platformapi.Registry
 	agentRegistry    *agentruntime.Registry
 
-	// ccTakeovers 缓存各对话的接管 CC（见 cc_engine.go）；独立的叶子锁。
-	ccTakeovers ccTakeoverCache
+	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
+	ccs ccCache
 
 	cfg         *dingconfig.Config
 	store       *Store
@@ -480,7 +480,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 			continue
 		}
 		if item.TalkReturnID != "" && item.Status == StatusQueued {
-			if sub, ok := e.subscription(item.SubscriptionID); ok && sub.IsEnabled() {
+			if sub, ok := e.subscriptionForItem(item); ok && sub.IsEnabled() {
 				e.queueRecoveredExecutionResult(item.ID, false)
 				n++
 			}
@@ -628,7 +628,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 			continue
 		}
 		handled[item.ID] = true
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("recover trigger reaction cleanup skipped: subscription unavailable",
 				"subscription", item.SubscriptionID, "item", item.ID)
@@ -647,7 +647,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		if item.SentAt == nil && item.Status != StatusIgnored {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("recover trigger reaction cleanup skipped: subscription unavailable",
 				"subscription", item.SubscriptionID, "item", item.ID)
@@ -755,7 +755,7 @@ func (e *Engine) activateRecoveredExecutionResultRounds() {
 		if item == nil || item.Status != StatusQueued || (!isDurableExecutionResultRound(item) && item.TalkReturnID == "") {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("activate recovered execution result skipped", "item", itemID, "subscription", item.SubscriptionID)
 			continue
@@ -789,7 +789,7 @@ func (e *Engine) activateRecoveredExecutionProgressRounds() {
 		if item == nil || item.Status != StatusQueued || !isDurableExecutionProgressRound(item) {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("activate recovered execution progress skipped", "item", itemID, "subscription", item.SubscriptionID)
 			continue
@@ -855,7 +855,7 @@ func (e *Engine) recoverInterruptedExecution(item *InboxItem, preservePlanStatus
 	if len(events) == 0 {
 		events = []ExecResultEvent{{ExecID: "recovered-" + item.ID, ItemID: item.ID, Error: recoveryError}}
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -3022,7 +3022,7 @@ func (e *Engine) ResetProxySession(ctx context.Context, subID string) (string, e
 	if _, ok := e.subscription(subID); !ok {
 		return "", fmt.Errorf("subscription %q not found", subID)
 	}
-	sKey := sessionKey(subID, "proxy")
+	sKey := e.proxyRuntimeKey(subID, "")
 	if err := e.runtimeLifecycleMu.RLockContext(ctx); err != nil {
 		return "", err
 	}
@@ -5768,7 +5768,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		}
 
 		turnSub := sub
-		if liveSub, ok := e.subscription(sub.ID); ok {
+		if liveSub, ok := e.subscriptionForItem(item); ok {
 			turnSub = liveSub
 		}
 		promptSub := e.effectiveProxyPromptSubscription(turnSub)
@@ -6188,7 +6188,7 @@ func (e *Engine) AddInstruction(ctx context.Context, itemID, content string) err
 	if item == nil {
 		return fmt.Errorf("inbox item %q not found", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6605,7 +6605,7 @@ func (e *Engine) Reply(ctx context.Context, itemID, content string) error {
 	if item == nil {
 		return fmt.Errorf("inbox item %q not found", itemID)
 	}
-	if _, ok := e.subscription(item.SubscriptionID); !ok {
+	if _, ok := e.subscriptionForItem(item); !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
 	if item.Status == StatusIgnored {
@@ -6688,7 +6688,7 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	if item.Status == StatusPendingReply {
 		return fmt.Errorf("inbox item %q is an agent message and cannot be marked ignored", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6742,7 +6742,7 @@ func (e *Engine) InterruptItem(itemID string) error {
 	if isTerminalStatus(item.Status) {
 		return fmt.Errorf("item %q is not currently running", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6751,8 +6751,9 @@ func (e *Engine) InterruptItem(itemID string) error {
 	// turn mutex is only held long enough to claim the current item-scoped cancel
 	// handle; Interrupt itself runs after unlock so a blocked Send cannot delay
 	// the human operation.
+	rtKey := e.proxyRuntimeKey(sub.ID, itemID)
 	e.mu.Lock()
-	proxyRT := e.runtimes[sessionKey(sub.ID, "proxy")]
+	proxyRT := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if e.interruptBeforeCommit != nil {
 		e.interruptBeforeCommit(itemID)
@@ -6852,7 +6853,7 @@ func (e *Engine) internalReply(ctx context.Context, itemID, content string, forc
 	if isTerminalStatus(item.Status) {
 		return "already_" + string(item.Status), nil
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return "", fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -7114,7 +7115,7 @@ func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || item.CCStacked {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -7328,7 +7329,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 		return "", fmt.Errorf("旧版事项已停止，请新建请求")
 	}
 
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return "", fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -7553,7 +7554,7 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 		return nil, fmt.Errorf("旧版事项已停止，请新建请求")
 	}
 
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -7823,8 +7824,9 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	if deliveredRevision < 1 {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
+	rtKey := e.proxyRuntimeKey(proxySubscriptionID, "")
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(proxySubscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
@@ -7843,8 +7845,9 @@ func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability s
 	if capability == "" {
 		return false
 	}
+	rtKey := e.proxyRuntimeKey(subscriptionID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -7858,8 +7861,9 @@ func (e *Engine) proxyTurnHadGlobalAuthority(subscriptionID, capability string) 
 	if strings.TrimSpace(capability) == "" {
 		return false
 	}
+	rtKey := e.proxyRuntimeKey(subscriptionID, "")
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -8030,7 +8034,7 @@ func (e *Engine) completeExternalExecuteClaimed(itemID, execID, result, errorMes
 	if len(opts) > 0 {
 		e.captureTokenUsage(itemID, item.SubscriptionID, item.Subscription, "execution", opts[0].usageAgentName, opts[0].TokenUsage, execID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -8294,7 +8298,7 @@ func (e *Engine) ConvertToDraft(itemID string) error {
 	if err != nil {
 		return err
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if ok {
 		e.emit("reply_draft_ready", map[string]any{"id": itemID, "draft": item.ReplyDraft, "send_policy": sub.SendPolicy})
 		e.appendSessionSummary(item.SubscriptionID, itemID)
@@ -8371,8 +8375,9 @@ func (e *Engine) supersede(itemID string) {
 // A deferred stale marker blocks steering and the delayed closure remains bound
 // to A even if the adapter has already started B.
 func (e *Engine) steerProxyTurn(subID, itemID, prompt string, images []agentruntime.ImageAttachment, beforeCapture func() error) (steered, deferred bool, err error) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false, false, nil
@@ -8498,8 +8503,12 @@ func dispatchClaimedInterrupt(claimed claimedRuntimeInterrupt, reason string) {
 }
 
 func (e *Engine) interruptTurnForItem(subID, role, itemID string) bool {
+	rtKey := sessionKey(subID, role)
+	if role == "proxy" {
+		rtKey = e.proxyRuntimeKey(subID, itemID)
+	}
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, role)]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	claimed, ok, _ := claimRuntimeInterrupt(rt, itemID, 0, false)
 	if !ok {
@@ -8522,8 +8531,9 @@ func (e *Engine) deferActiveProxyStaleInterrupt(subID, itemID, capability string
 // Protocol I/O happens after releasing turnMu so a human interrupt remains
 // able to persist its marker and cancel a blocked Send promptly.
 func (e *Engine) interruptProxyTurnIfCurrent(subID, itemID, capability string, deferUntilToolResult bool) bool {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -8552,8 +8562,9 @@ func (e *Engine) interruptProxyTurnIfCurrent(subID, itemID, capability string, d
 // interruptProxyTurnForReentry atomically observes the deferred stale fence
 // and claims cancellation. It replaces the former check-then-role-cancel path.
 func (e *Engine) interruptProxyTurnForReentry(subID, itemID string) (interrupted, deferred bool) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false, false
@@ -8769,8 +8780,7 @@ func (e *Engine) runAgentTurnWithAutoRotate(ctx context.Context, sub dingconfig.
 // a config edit cannot move the continuation onto a fresh, context-free
 // session between Done and the bounded retry.
 func (e *Engine) runAgentTurnWithAutoRotateTracked(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, role, prompt string, images []agentruntime.ImageAttachment) (string, *agentRuntime, error) {
-	_, ccRound := e.ccTakeoverFor(sub.ID)
-	if role != "proxy" || ccRound || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
+	if role != "proxy" || sub.CCID != "" || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
 		var rt *agentRuntime
 		result, err := e.runAgentTurnInternalWithRuntime(ctx, sub, itemID, role, prompt, images, false, nil, &rt)
 		return result, rt, err
@@ -8845,9 +8855,9 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	proxyDir := ProxyWorkDir(e.runtimeConfigSnapshot().DataDir, subID)
 	recoveryContext := buildProxySessionRecoveryContext(proxyDir)
 	memorySnapshot := buildSubscriptionMemorySnapshot(proxyDir)
-	if t, ok := e.activeCCTakeover(subID); ok {
-		recoveryContext = buildCCRecoveryContext(proxyDir, t.workDir)
-		memorySnapshot = buildCCMemorySnapshot(proxyDir, t.workDir)
+	if b, ok := e.ccBindingForItem(itemID); ok {
+		recoveryContext = buildCCRecoveryContext(proxyDir, b.workDir)
+		memorySnapshot = buildCCMemorySnapshot(proxyDir, b.workDir)
 	}
 
 	input, err := parseProxyTurnInput(currentPrompt)
@@ -9661,6 +9671,9 @@ func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) stri
 	if role == "execution" {
 		return e.executionKeyForSubscription(sub)
 	}
+	if sub.CCID != "" {
+		return ccSessionKey(sub.CCID)
+	}
 	return sessionKey(sub.ID, role)
 }
 
@@ -9718,7 +9731,7 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
 		actualPrompt := buildSystemMessage(sub, proxyDir, ownerName, promptContext)
-		if standPrompt := e.ccStandPrompt(sub.ID); standPrompt != "" {
+		if standPrompt := e.ccStandPrompt(sub); standPrompt != "" {
 			actualPrompt += "\n" + standPrompt
 		}
 		opts["system_prompt"] = actualPrompt
@@ -10661,9 +10674,18 @@ func (e *Engine) subscription(id string) (dingconfig.SubscriptionConfig, bool) {
 // hold one read lease across the Store transition that authorizes an external
 // action, making a completed config PUT a real policy cutover.
 func (e *Engine) subscriptionWithConfigLockHeld(id string) (dingconfig.SubscriptionConfig, bool) {
+	sub, ok := e.rawSubscriptionLocked(id)
+	if !ok {
+		return sub, false
+	}
+	return e.applyCCTakeover(sub), true
+}
+
+// rawSubscriptionLocked 是 config.yaml 里的对话配置本身，不叠加任何 CC。
+func (e *Engine) rawSubscriptionLocked(id string) (dingconfig.SubscriptionConfig, bool) {
 	for _, sub := range e.cfg.Subscriptions {
 		if sub.ID == id {
-			return e.applyCCTakeover(sub), true
+			return sub, true
 		}
 	}
 	return dingconfig.SubscriptionConfig{}, false

@@ -75,6 +75,9 @@ func (w *subWorker) clearPendingEpisodeLocked() {
 // w.mu. Keeping the lock through the subsequent plan CAS orders message ingest
 // and plan submission without depending on goroutine completion timing.
 func (w *subWorker) adoptPendingForPlanLocked(itemID string) (*InboxItem, bool, error) {
+	if item := w.engine.store.Item(itemID); item != nil && item.CCStacked {
+		return item, false, nil // 叠加 CC 的轮次不接收对话的新输入
+	}
 	if w.pendingReactionAdds > 0 {
 		return w.engine.store.Item(itemID), false, nil
 	}
