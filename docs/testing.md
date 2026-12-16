@@ -50,8 +50,8 @@ npm pack ./npm --dry-run --ignore-scripts
 
 ## 包边界
 
-`scripts/check-cc-stand-boundary.sh` 固化 `cmd/cc-stand` 的 32 个批准本地包（测试集合在其上
-另加 `deploy` 与 `internal/acptest`，共 34 个 Go 包；两个数字以脚本输出为准）。新增包
+`scripts/check-cc-stand-boundary.sh` 固化 `cmd/cc-stand` 的 31 个批准本地包（测试集合在其上
+另加 `deploy` 与 `internal/acptest`，共 33 个 Go 包；两个数字以脚本输出为准）。新增包
 必须先完成 owner 和产品必要性评审，再修改 allowlist。测试集合在此基础上额外包含 `deploy` 的
 launchd shell contract test；`deploy` 没有生产 Go package，因此不进入 build 列表。
 
@@ -97,8 +97,19 @@ DWS 结果冒充真实链路。所有 fixture、日志和回放记录必须合�
 | `npm` | 在 Linux、macOS 和 Windows 上测试启动器并预演打包。仅 Unix 平台执行的脚本测试保留在 Linux 和 macOS。 |
 | `distribution` | 检查各组件版本、六个平台的发布文件、npm 启动器及官网使用的发布清单。离线测试还覆盖发布重试、摘要冲突和版本回退。 |
 | `lint` | 检查公开源码和提交历史、Go 代码及 GitHub Actions 工作流。 |
-| `unit-test` | 校验 Go 模块并运行 build、vet、单元测试、竞态检测和覆盖率统计。 |
+| `go-plan` | 根据合并结果相对目标分支的改动选择 Go 测试。 |
+| `Go / …` | 校验模块，保留 build 和 vet，执行选中的测试。全量模式下 unit、race、coverage 分别在独立机器上并行运行。 |
+| `unit-test` | 保留分支保护要求的检查名。测试选择、Go 测试、web 和 distribution 都成功才通过。 |
 | `ccstand-integration` | 启动真实进程，使用 fake DWS 验证集成路径。 |
+
+只有 PR 全部改动都属于根目录中英文 README、文档 Markdown、官网静态资源或
+`web/src`、`web/public`、`web/scripts` 下指定文件时，Go 测试才缩小到
+`cmd/cc-stand` 和 `bridge` 的 `TestDocs`、`TestWeb` 契约。其他检查照常执行。
+[路径规则](../.github/go-suites.cjs) 同时检查重命名前后的路径。无法确认范围、混合改动和
+所有推送到 `main` 的提交均运行全量测试，覆盖率文件仅在推送时上传。
+
+本地默认按包串行。可用 `make test-race-ci GO_TEST_PACKAGE_PARALLELISM=2`
+复现 CI 的包级并发。运行 `node --test .github/go-suites.test.cjs` 验证分流规则。
 
 在仓库根目录复现分发检查：
 
