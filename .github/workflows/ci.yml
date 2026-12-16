@@ -79,6 +79,7 @@ jobs:
       - run: make check-version
       - run: python3 scripts/check-release-artifacts.test.py
       - run: node --test scripts/prepare-pages.test.mjs
+      - run: node --test scripts/publish-npm-release.test.mjs
 
   lint:
     runs-on: ubuntu-latest

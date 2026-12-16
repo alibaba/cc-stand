@@ -1,6 +1,6 @@
 # cc-stand 版本与发布流程
 
-维护者先通过 PR 合入版本和发布说明，再给已验证的提交打 tag。GitHub Actions 构建并发布 GitHub Release，随后更新官网。npm 和 GitHub Packages 各自单独发布。
+维护者先通过 PR 合入版本和发布说明，再给已验证的主分支提交打 tag。GitHub Actions 创建 GitHub Release 后，正式版会自动发布到公共 npm，随后更新官网。GitHub Packages 保持独立发布。
 
 ## 版本来源
 
@@ -99,6 +99,7 @@ make check-version
 make test-boundary-ci
 make test-unit-ci
 npm --prefix npm test
+node --test scripts/publish-npm-release.test.mjs
 (cd web && pnpm install --frozen-lockfile && pnpm build && pnpm demo:build && pnpm test)
 ```
 
@@ -120,6 +121,14 @@ Windows NSIS/MSI 必须在 Windows host 或 Windows CI runner 上运行：
 ```bash
 make desktop-package-win-x64
 ```
+
+## 首次配置 npm 可信发布
+
+1. 在 GitHub 仓库的 Settings → Environments 创建 `npm`，将部署来源限定为标签 `v*`，不要添加同名分支规则。
+2. 由有发布权限的维护者打开 [cc-stand](https://www.npmjs.com/package/cc-stand) 的 Settings → Trusted publishing，选择 GitHub Actions。组织填 `alibaba`，仓库填 `cc-stand`，工作流文件填 `release.yml`，环境填 `npm`。仅勾选 `npm publish`。
+3. 按 [npm 可信发布说明](https://docs.npmjs.com/trusted-publishers/)，新绑定须在两天内首次发布成功。过期后删除失效配置并重新绑定。预演和跳过已发布版本都不能完成首次验证。
+
+发布任务使用 GitHub 托管的 Linux runner 和短期 OIDC 身份。无需在 GitHub Secrets 中保存 npm Token。
 
 ## 打 tag
 
@@ -146,23 +155,25 @@ git push origin "refs/tags/$tag"
 
 1. [Release](../.github/workflows/release.yml) 先检查 tag、各组件版本和发布说明，记录提交 ID。随后并行构建 Linux、macOS、Windows 的 amd64 和 arm64 二进制。
 2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
-3. [Pages](../.github/workflows/pages.yml) 从默认分支构建官网、文档和演示，复用已发布稳定版的文件与清单。更新文档后，可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
-4. 维护者发布公共 npm 包时，使用已通过校验的 Release 压缩包。下列命令适用于稳定版。在空目录中下载并核验，确认本机 npm 账号有发布权限。首版 `v3.1.0` 的启动器摘要仅记录在 `latest.json`，该版本已经发布，无需重发。
+3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
+4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从默认分支构建官网、文档和演示，复用已发布稳定版的文件与清单。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+
+### 验证和重试
+
+若 GitHub Release 已创建而 `publish-npm` 失败，先检查 npm 绑定、GitHub 环境和注册表可用性，再在原运行中选择 **Re-run failed jobs**。保留已有 Release 和 tag。不要重跑已成功的创建 Release 步骤。
+
+同版本已存在时，只有 npm 的 `dist.integrity` 与安装包的 SHA-512 一致才会跳过。出现摘要冲突要先核对来源。注册表查询异常或版本可能回退时，任务停止。发布后最多轮询 19 次核对摘要，期间不会重复上传。
+
+在空目录中核对正式版，使用上文的 `tag` 变量。首版 `v3.1.0` 的启动器摘要仅记录在 `latest.json`，该版本已发布，无需重发。
 
 ```bash
 version=${tag#v}
 gh release download "$tag" --repo alibaba/cc-stand --dir "$tag" &&
   (cd "$tag" && shasum -a 256 -c checksums.txt)
-npm whoami --registry=https://registry.npmjs.org/
-npm publish "./$tag/cc-stand-$version.tgz" --dry-run --access=public --registry=https://registry.npmjs.org/
-```
-
-校验和预演通过后，由维护者执行正式发布并按提示完成认证：
-
-```bash
-npm publish "./$tag/cc-stand-$version.tgz" --access=public --registry=https://registry.npmjs.org/
-npm view "cc-stand@$version" version --registry=https://registry.npmjs.org/
-CC_STAND_SKIP_BOOTSTRAP=1 npx --yes "cc-stand@$version" --version
+expected=$(npm view "cc-stand@$version" dist.integrity --registry=https://registry.npmjs.org/)
+actual="sha512-$(openssl dgst -sha512 -binary "./$tag/cc-stand-$version.tgz" | openssl base64 -A)"
+test "$expected" = "$actual" &&
+  CC_STAND_SKIP_BOOTSTRAP=1 npx --registry=https://registry.npmjs.org/ --yes "cc-stand@$version" --version
 ```
 
 [GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand) 使用独立包名 `@alibaba/cc-stand` 和 `https://npm.pkg.github.com`。更新该渠道时，单独核对包名、注册表和版本。公共 npm 的发布命令不会同步更新它。

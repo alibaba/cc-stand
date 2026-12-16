@@ -97,6 +97,8 @@ scripts/*
 !scripts/fetch-bundled-dws.sh
 !scripts/build-public-pages.sh
 !scripts/publish-npm.sh
+!scripts/publish-npm-release.mjs
+!scripts/publish-npm-release.test.mjs
 !scripts/sync-version.sh
 # Internal-overlay drop-ins: the internal repository's sync copies these into
 # an internal build tree. They must never be committed to the public tree, so

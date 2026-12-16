@@ -35,9 +35,16 @@ jobs:
           fi
 
           tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
-          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" || "$tag_commit" != "$GITHUB_SHA" ]]; then
             echo "Select the tag itself as the workflow ref when retrying a release." >&2
             exit 1
+          fi
+          if [[ "$GITHUB_REPOSITORY" == "alibaba/cc-stand" ]]; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)
+            if [[ "$base" != "$GITHUB_SHA" ]]; then
+              echo "Release tags must point to a commit on main." >&2
+              exit 1
+            fi
           fi
 
       # Keep all checkouts on the immutable event SHA. Never run a separately
@@ -119,6 +126,8 @@ jobs:
   package:
     needs: [validate, build]
     runs-on: ubuntu-latest
+    outputs:
+      launcher_sha256: ${{ steps.verify.outputs.launcher_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,6 +150,7 @@ jobs:
           merge-multiple: true
 
       - name: Package the npm launcher once and verify release metadata
+        id: verify
         run: |
           set -euo pipefail
           pnpm --dir web install --frozen-lockfile
@@ -149,6 +159,8 @@ jobs:
           assets="build/release-pages/releases/$RELEASE_TAG"
           cp build/release-pages/latest.json "$assets/"
           python3 scripts/check-release-artifacts.py "$RELEASE_TAG" "$assets"
+          digest=$(sha256sum "$assets/cc-stand-${RELEASE_TAG#v}.tgz" | cut -d' ' -f1)
+          echo "launcher_sha256=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -160,6 +172,8 @@ jobs:
   publish:
     needs: package
     runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.release.outputs.stable }}
     permissions:
       contents: write
     steps:
@@ -169,6 +183,7 @@ jobs:
           path: dist
 
       - name: Publish GitHub release
+        id: release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,8 +198,54 @@ jobs:
           flags=()
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             flags+=(--prerelease)
+          else
+            echo "stable=true" >> "$GITHUB_OUTPUT"
           fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}" \
             ./*.tar.gz ./*.zip ./*.tgz checksums.txt latest.json \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --title "cc-stand $RELEASE_TAG" --verify-tag
+
+  publish-npm:
+    needs: [package, publish]
+    if: >-
+      github.repository == 'alibaba/cc-stand' &&
+      github.ref_type == 'tag' &&
+      needs.publish.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    concurrency: npm-cc-stand
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/publish-npm-release.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Verify the public launcher against the build digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.package.outputs.launcher_sha256 }}
+        run: |
+          set -euo pipefail
+          file="cc-stand-${RELEASE_TAG#v}.tgz"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir dist
+          printf '%s  %s\n' "$EXPECTED" "dist/$file" | sha256sum --check --strict
+
+      - name: Publish cc-stand with npm trusted publishing
+        run: |
+          set -euo pipefail
+          npm_version=$(npm --version)
+          if [[ "$(printf '%s\n' 11.5.1 "$npm_version" | sort -V | head -1)" != 11.5.1 ]]; then
+            echo "npm 11.5.1 or newer is required for trusted publishing." >&2
+            exit 1
+          fi
+          node scripts/publish-npm-release.mjs "$RELEASE_TAG" dist
