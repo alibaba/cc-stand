@@ -188,3 +188,28 @@ func TestNormalizeCC(t *testing.T) {
 		t.Fatalf("missing send policy should default to approval, got %q", c.EffectiveSendPolicy())
 	}
 }
+
+func TestRenameCCSource(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	takeover := testCC("cc_1", "sub-old")
+	takeover.Takeover = true
+	for _, c := range []CCRule{takeover, testCC("cc_2", "sub-old"), testCC("cc_3", "sub-other")} {
+		if _, err := s.PutCC(mustNormalize(t, c), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.RenameCCSource(CCSourceConversation, "sub-old", "sub_new"); err != nil || n != 2 {
+		t.Fatalf("rename = %d, %v", n, err)
+	}
+	if left, _ := s.ListCC(CCFilter{SourceRef: "sub-old"}); len(left) != 0 {
+		t.Fatalf("old ref left = %+v", left)
+	}
+	got, ok, err := s.TakeoverCC("sub_new")
+	if err != nil || !ok || got.ID != "cc_1" || got.Source.Ref != "sub_new" {
+		t.Fatalf("takeover after rename = %+v %v %v", got, ok, err)
+	}
+}

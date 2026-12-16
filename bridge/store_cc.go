@@ -255,6 +255,53 @@ func (s *Store) DeleteCCBySource(kind, ref string) (int, error) {
 	return int(n), tx.Commit()
 }
 
+// RenameCCSource 把指向某个来源的 CC 改指新的来源引用（比如订阅 ID 迁移后）。
+func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT data FROM cc WHERE source_kind=? AND source_ref=?", kind, oldRef)
+	if err != nil {
+		return 0, err
+	}
+	var rules []CCRule
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var rule CCRule
+		if err := json.Unmarshal([]byte(data), &rule); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("bridge: decode cc: %w", err)
+		}
+		rules = append(rules, rule)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, rule := range rules {
+		rule.Source.Ref = newRef
+		data, err := json.Marshal(rule)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec("UPDATE cc SET source_ref=?, data=? WHERE id=?", newRef, string(data), rule.ID); err != nil {
+			return 0, err
+		}
+	}
+	return len(rules), tx.Commit()
+}
+
 // TakeoverCC 返回接管这个对话的 CC；没有则 found=false，对话走旧体系。
 func (s *Store) TakeoverCC(subID string) (CCRule, bool, error) {
 	takeover := true

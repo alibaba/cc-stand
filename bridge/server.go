@@ -563,6 +563,14 @@ func (s *Server) migrateSubscriptionIDs() error {
 			return rollback(fmt.Errorf("save config after subscription ID migration: %w", err))
 		}
 		*s.config = *next
+		// 订阅 ID 已经落盘，CC 的来源引用跟着改；失败只记日志，不回滚已完成的迁移。
+		for _, pair := range committed {
+			if n, err := s.engine.Store().RenameCCSource(CCSourceConversation, pair.oldID, pair.newID); err != nil {
+				slog.Error("migrate cc source after subscription ID migration failed", "old", pair.oldID, "new", pair.newID, "error", err)
+			} else if n > 0 {
+				slog.Info("migrated cc source", "old", pair.oldID, "new", pair.newID, "cc", n)
+			}
+		}
 	}
 	return nil
 }
@@ -2527,10 +2535,12 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		}); err != nil {
 			return nil, err
 		}
-		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
+		if n, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
 			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
+		} else if n > 0 {
+			s.reloadCCTakeovers()
+			s.Broadcast("cc_changed", map[string]any{"source_ref": id, "deleted": n})
 		}
-		s.reloadCCTakeovers()
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
 	default:
