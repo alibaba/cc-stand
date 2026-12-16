@@ -104,6 +104,21 @@ func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 	if _, err := store.PutCC(rule, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// 旧订阅目录里的记忆不该带进 Stand；工作子目录里的记忆要读到
+	oldDir := ProxyWorkDir(dir, sub.ID)
+	if err := os.MkdirAll(filepath.Join(oldDir, "memory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "memory.md"), []byte("旧订阅的秘密记忆"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	folderDir := filepath.Join(dir, "workspace", "评审", "默认处理")
+	if err := os.MkdirAll(folderDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folderDir, "MEMORY.md"), []byte("工作子目录里的新记忆"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	engine.SetWorkspace(ws)
 
 	// 接管后：配置覆盖生效（订阅本身是 auto，CC 没写发送策略 → 请求批准）
@@ -125,6 +140,12 @@ func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 	}
 	if legacy.promptCount() != 0 || standAgent.promptCount() != 1 {
 		t.Fatalf("prompts: legacy %d stand %d", legacy.promptCount(), standAgent.promptCount())
+	}
+	if first := standAgent.prompts[0]; !strings.Contains(first, "工作子目录里的新记忆") || strings.Contains(first, "旧订阅的秘密记忆") {
+		t.Fatalf("cold start context should come from the work folder only:\n%s", first)
+	}
+	if _, err := os.Stat(filepath.Join(oldDir, "memory", "session-summary.md")); !os.IsNotExist(err) {
+		t.Fatalf("cc round must not write the old subscription summary: %v", err)
 	}
 	opts := captured.last()
 	if opts["work_dir"] != workDir {
@@ -208,5 +229,126 @@ func TestCCActionAllowed(t *testing.T) {
 	}
 	if err := engine.ccActionAllowed(&InboxItem{SubscriptionID: sub.ID}, ActionTypeReply); err != nil {
 		t.Fatalf("legacy round must not be limited: %v", err)
+	}
+	// 贴表情不在边界内时，触发时也不自动贴
+	if tk, ok := engine.activeCCTakeover(sub.ID); !ok || tk.rule.allows(ActionTypeReactText) {
+		t.Fatal("boundary lookup for trigger reaction")
+	}
+	// CC 删了：属于它的旧轮次不能再对外动作
+	if err := engine.store.DeleteCC(rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	engine.reloadCCTakeovers()
+	if err := engine.ccActionAllowed(ccItem, ActionTypeReact); err == nil {
+		t.Fatal("round of a deleted cc must not act externally")
+	}
+}
+
+// 入队之后接管被暂停：轮次停下，不回退旧 Agent。
+func TestPausedTakeoverStopsRoundInsteadOfFallingBack(t *testing.T) {
+	var engine *Engine
+	legacy := replyingStubAgent(&engine, "旧体系")
+	var sub dingconfig.SubscriptionConfig
+	engine, sub = newRoundTestEngine(t, legacy)
+	ws, err := tree.New(engine.runtimeConfigSnapshot().DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := ws.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := CCRule{ID: "cc_t", StandID: stand.ID, Folder: "默认处理", Takeover: true,
+		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+	// 只改库、不刷新缓存：入队时仍看到可用接管，轮次开始时才发现已暂停
+	rule.State = CCStatePaused
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.EnqueueMessage(sub, testMessage("m1", "hi"))
+	waitFor(t, 3*time.Second, func() bool {
+		items := engine.store.ListInbox()
+		return len(items) == 1 && items[0].Status == StatusIgnored
+	}, "round stopped as ignored")
+	if legacy.promptCount() != 0 {
+		t.Fatalf("paused takeover fell back to the legacy agent (%d prompts)", legacy.promptCount())
+	}
+	if item := engine.store.ListInbox()[0]; !strings.Contains(item.Error, "cc paused") {
+		t.Fatalf("blocked round error = %q", item.Error)
+	}
+}
+
+// 一轮固定一份接管：轮次中途改 CC，不影响这一轮。
+func TestCCRoundPinsTakeoverUntilFinished(t *testing.T) {
+	engine, sub := newRoundTestEngine(t, &stubAgent{})
+	ws, err := tree.New(engine.runtimeConfigSnapshot().DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := ws.CreateStand("", "甲", "")
+	b, _ := ws.CreateStand("", "乙", "")
+	rule := CCRule{ID: "cc_t", StandID: a.ID, Folder: "默认处理", Takeover: true,
+		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+	seedTurnOutputItem(t, engine, "item-pin")
+	took, state, _ := engine.beginCCRound(sub.ID, "item-pin")
+	if state != ccRoundActive {
+		t.Fatalf("state = %v", state)
+	}
+	rule.StandID = b.ID
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.reloadCCTakeovers()
+	if live, _ := engine.subscription(sub.ID); live.Proxy.WorkDir != took.workDir {
+		t.Fatalf("mid-round change leaked into the running round: %q", live.Proxy.WorkDir)
+	}
+	engine.finishCCRound(sub, took, "item-pin")
+	if live, _ := engine.subscription(sub.ID); !strings.Contains(live.Proxy.WorkDir, "乙") {
+		t.Fatalf("next round should use the new stand: %q", live.Proxy.WorkDir)
+	}
+}
+
+// 触发条件整组取 CC 的；CC 一项没写才沿用订阅的。
+func TestTakeoverWhenReplacesSubscriptionTriggers(t *testing.T) {
+	engine, sub := newRoundTestEngine(t, &stubAgent{})
+	engine.cfg.Subscriptions[0].TriggerKeywords = []string{"旧关键词"}
+	engine.cfg.Subscriptions[0].ReactionEmoji = "👍"
+	ws, _ := tree.New(engine.runtimeConfigSnapshot().DataDir)
+	stand, _ := ws.CreateStand("", "评审", "")
+	rule := CCRule{ID: "cc_t", StandID: stand.ID, Folder: "x", Takeover: true,
+		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID},
+		When:   CCWhen{TriggerScope: dingconfig.TriggerScopeAll}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+	live, _ := engine.subscription(sub.ID)
+	if live.TriggerScope != dingconfig.TriggerScopeAll || live.TriggerKeywords != nil || live.ReactionEmoji != "" {
+		t.Fatalf("when should replace triggers as a whole: %+v %q %q", live.TriggerKeywords, live.ReactionEmoji, live.TriggerScope)
+	}
+	rule.When = CCWhen{}
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.reloadCCTakeovers()
+	if live, _ := engine.subscription(sub.ID); len(live.TriggerKeywords) != 1 || live.ReactionEmoji != "👍" {
+		t.Fatalf("empty when should inherit the subscription triggers: %+v %q", live.TriggerKeywords, live.ReactionEmoji)
 	}
 }

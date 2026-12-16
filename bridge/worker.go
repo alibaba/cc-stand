@@ -193,6 +193,9 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 		shouldTrigger = false
 	}
 	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
+	if t, ok := e.activeCCTakeover(sub.ID); ok && !t.rule.allows(ActionTypeReact) {
+		shouldReact = false // 接管 CC 的边界不允许贴表情时，触发时也不自动贴
+	}
 	w := e.workerFor(sub)
 	w.mu.Lock()
 	// MessageInInbox is rechecked while holding the same worker boundary that

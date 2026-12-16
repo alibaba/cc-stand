@@ -530,3 +530,24 @@ func TestStandAgentsAndAgentsChain(t *testing.T) {
 		t.Fatalf("missing stand error = %v", err)
 	}
 }
+
+func TestRepairKeepsStandAgents(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	parent, err := workspace.CreateStand("", "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// id 丢了，但 Agent 配置还在
+	metadata := filepath.Join(dataDir, "workspace", parent.Path, ".stand", "stand.yaml")
+	if err := os.WriteFile(metadata, []byte("proxy_agent: codex\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child, err := workspace.CreateStand(parent.Path, "child", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := workspace.Stand(child.ParentID)
+	if err != nil || !generatedStandID.MatchString(repaired.ID) || repaired.ProxyAgent != "codex" {
+		t.Fatalf("repaired stand = %#v, %v", repaired, err)
+	}
+}
