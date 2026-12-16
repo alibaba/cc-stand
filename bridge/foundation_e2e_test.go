@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 // 底座端到端：真实的 workspace 树 + 真实的 store，经由 HTTP 接口走一遍
@@ -76,5 +79,43 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 	left, err := store.ListCC(CCFilter{SourceRef: "sub-1"})
 	if err != nil || len(left) != 0 {
 		t.Fatalf("cc after deleting conversation = %+v, %v", left, err)
+	}
+}
+
+// 启动时把非规范订阅 ID 迁移成确定性 ID，CC 的来源引用要跟着改。
+func TestSubscriptionIDMigrationMovesCCSource(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := dingconfig.DefaultConfig()
+	cfg.Runtime.DataDir = dir
+	cfg.Subscriptions = []dingconfig.SubscriptionConfig{{
+		ID: "sub-bb-main", Name: "黑盒主群", Platform: "dingtalkdws",
+		Source: dingconfig.SourceConfig{Type: "group", Target: "cid-bb-main"},
+	}}
+	cfg.ApplyDefaults()
+	rule := CCRule{ID: "cc_main", StandID: "stand_x", Folder: "默认处理", Takeover: true,
+		Source: CCSource{Kind: CCSourceConversation, Ref: "sub-bb-main"}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{config: cfg, configPath: filepath.Join(dir, "config.yaml"), engine: &Engine{store: store}}
+	s.configSaver = func(*dingconfig.Config) error { return nil }
+	if err := s.migrateSubscriptionIDs(); err != nil {
+		t.Fatal(err)
+	}
+	newID := cfg.Subscriptions[0].ID
+	if newID == "sub-bb-main" {
+		t.Fatal("subscription id was not migrated")
+	}
+	got, ok, err := store.TakeoverCC(newID)
+	if err != nil || !ok || got.Source.Ref != newID {
+		t.Fatalf("cc after migration = %+v %v %v", got, ok, err)
 	}
 }
