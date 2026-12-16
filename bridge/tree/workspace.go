@@ -1,0 +1,813 @@
+package tree
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/alibaba/cc-stand/dingconfig"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	workspaceDirName = "workspace"
+	standDirName     = ".stand"
+	standFileName    = "stand.yaml"
+)
+
+type workspace struct {
+	mu       sync.Mutex
+	root     string
+	selfPath string
+}
+
+type standMetadata struct {
+	ID string `yaml:"id"`
+}
+
+// New returns a workspace rooted at dataDir/workspace. The directory is initialized on first use.
+func New(dataDir string) (Workspace, error) {
+	dataDirAbs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("tree: resolve data dir: %w", err)
+	}
+	return &workspace{
+		root:     filepath.Join(dataDirAbs, workspaceDirName),
+		selfPath: filepath.Join(dataDirAbs, "self.md"),
+	}, nil
+}
+
+func (w *workspace) List(path string) ([]Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, err
+	}
+	rel, abs, err := w.resolve(path, false)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, pathError(err, path)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, path)
+	}
+	dirEntries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, fmt.Errorf("tree: list %s: %w", path, err)
+	}
+	entries := make([]Entry, 0, len(dirEntries)+1)
+	for _, dirEntry := range dirEntries {
+		name := dirEntry.Name()
+		if strings.HasPrefix(name, ".") || (rel == "" && name == "USER.md") {
+			continue
+		}
+		entryRel := joinRel(rel, name)
+		entryAbs, err := w.resolveExisting(entryRel)
+		if err != nil {
+			return nil, err
+		}
+		entryInfo, err := os.Stat(entryAbs)
+		if err != nil {
+			return nil, pathError(err, entryRel)
+		}
+		switch {
+		case entryInfo.IsDir():
+			entry := Entry{Kind: KindFolder, Name: name, Path: entryRel}
+			id, isStand, err := w.readStandID(entryRel)
+			if err != nil {
+				return nil, err
+			}
+			if isStand {
+				entry.Kind = KindStand
+				entry.ID = id
+			}
+			entries = append(entries, entry)
+		case entryInfo.Mode().IsRegular() && filepath.Ext(name) == ".md":
+			entries = append(entries, Entry{Kind: KindFile, Name: name, Path: entryRel})
+		}
+	}
+	if rel == "" {
+		entries = append(entries, Entry{Kind: KindFile, Name: "USER.md", Path: "USER.md"})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	return entries, nil
+}
+
+func (w *workspace) ReadFile(path string) ([]byte, string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, "", err
+	}
+	abs, err := w.markdownPath(path, false)
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, "", pathError(err, path)
+	}
+	return data, contentETag(data), nil
+}
+
+func (w *workspace) WriteFile(path string, data []byte, ifMatch string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return "", err
+	}
+	abs, err := w.markdownPath(path, true)
+	if err != nil {
+		return "", err
+	}
+	if ifMatch != "" {
+		current, err := os.ReadFile(abs)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %s does not exist", ErrConflict, path)
+		}
+		if err != nil {
+			return "", fmt.Errorf("tree: read %s before write: %w", path, err)
+		}
+		if contentETag(current) != ifMatch {
+			return "", fmt.Errorf("%w: %s", ErrConflict, path)
+		}
+	}
+	if err := dingconfig.WriteFileAtomic(abs, data, 0o644); err != nil {
+		return "", fmt.Errorf("tree: write %s: %w", path, err)
+	}
+	return contentETag(data), nil
+}
+
+func (w *workspace) CreateFolder(parentPath, name string) (Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Entry{}, err
+	}
+	if err := validateName(name); err != nil {
+		return Entry{}, err
+	}
+	parentRel, parentAbs, err := w.resolve(parentPath, false)
+	if err != nil {
+		return Entry{}, err
+	}
+	if info, err := os.Stat(parentAbs); err != nil {
+		return Entry{}, pathError(err, parentPath)
+	} else if !info.IsDir() {
+		return Entry{}, fmt.Errorf("%w: parent is not a directory", ErrInvalidPath)
+	}
+	entryRel := joinRel(parentRel, name)
+	entryAbs, err := w.resolveForCreate(entryRel)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := requireAbsent(entryAbs); err != nil {
+		return Entry{}, err
+	}
+	if err := os.Mkdir(entryAbs, 0o755); err != nil {
+		return Entry{}, fmt.Errorf("tree: create folder %s: %w", entryRel, err)
+	}
+	return Entry{Kind: KindFolder, Name: name, Path: entryRel}, nil
+}
+
+func (w *workspace) CreateStand(parentPath, name, agents string) (Stand, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Stand{}, err
+	}
+	if err := validateName(name); err != nil {
+		return Stand{}, err
+	}
+	parentRel, parentAbs, err := w.resolve(parentPath, false)
+	if err != nil {
+		return Stand{}, err
+	}
+	if info, err := os.Stat(parentAbs); err != nil {
+		return Stand{}, pathError(err, parentPath)
+	} else if !info.IsDir() {
+		return Stand{}, fmt.Errorf("%w: parent is not a directory", ErrInvalidPath)
+	}
+	if err := w.repairStandChain(parentAbs); err != nil {
+		return Stand{}, err
+	}
+	rel := joinRel(parentRel, name)
+	abs, err := w.resolveForCreate(rel)
+	if err != nil {
+		return Stand{}, err
+	}
+	if err := requireAbsent(abs); err != nil {
+		return Stand{}, err
+	}
+	id, err := newStandID()
+	if err != nil {
+		return Stand{}, err
+	}
+	if err := os.MkdirAll(filepath.Join(abs, standDirName), 0o755); err != nil {
+		return Stand{}, fmt.Errorf("tree: create stand %s: %w", rel, err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.RemoveAll(abs)
+		}
+	}()
+	if err := writeStandMetadata(abs, id); err != nil {
+		return Stand{}, err
+	}
+	if agents == "" {
+		agents = defaultAgents(name)
+	}
+	if err := dingconfig.WriteFileAtomic(filepath.Join(abs, "AGENTS.md"), []byte(agents), 0o644); err != nil {
+		return Stand{}, fmt.Errorf("tree: write AGENTS.md: %w", err)
+	}
+	ok = true
+	return Stand{ID: id, Name: name, Path: rel, ParentID: w.nearestParentID(parentAbs)}, nil
+}
+
+func (w *workspace) Rename(path, newName string) (Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Entry{}, err
+	}
+	if err := validateName(newName); err != nil {
+		return Entry{}, err
+	}
+	rel, abs, err := w.itemPath(path)
+	if err != nil {
+		return Entry{}, err
+	}
+	if rel == "" {
+		return Entry{}, fmt.Errorf("%w: cannot rename root", ErrInvalidPath)
+	}
+	if err := w.repairStandID(abs); err != nil {
+		return Entry{}, err
+	}
+	newRel := joinRel(filepath.Dir(rel), newName)
+	if filepath.Dir(rel) == "." {
+		newRel = newName
+	}
+	newAbs, err := w.resolveForCreate(newRel)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := requireAbsent(newAbs); err != nil {
+		return Entry{}, err
+	}
+	if err := os.Rename(abs, newAbs); err != nil {
+		return Entry{}, fmt.Errorf("tree: rename %s: %w", rel, err)
+	}
+	return w.entryAt(newRel)
+}
+
+func (w *workspace) Move(path, newParentPath string) (Entry, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Entry{}, err
+	}
+	rel, abs, err := w.resolve(path, false)
+	if err != nil {
+		return Entry{}, err
+	}
+	if rel == "" {
+		return Entry{}, fmt.Errorf("%w: cannot move root", ErrInvalidPath)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return Entry{}, pathError(err, path)
+	}
+	parentRel, parentAbs, err := w.resolve(newParentPath, false)
+	if err != nil {
+		return Entry{}, err
+	}
+	parentInfo, err := os.Stat(parentAbs)
+	if err != nil {
+		return Entry{}, pathError(err, newParentPath)
+	}
+	if !parentInfo.IsDir() {
+		return Entry{}, fmt.Errorf("%w: destination is not a directory", ErrInvalidPath)
+	}
+	if info.IsDir() && pathInside(abs, parentAbs) {
+		return Entry{}, fmt.Errorf("%w: cannot move a directory into itself", ErrInvalidPath)
+	}
+	if err := w.repairStandID(abs); err != nil {
+		return Entry{}, err
+	}
+	if err := w.repairStandChain(parentAbs); err != nil {
+		return Entry{}, err
+	}
+	newRel := joinRel(parentRel, filepath.Base(rel))
+	newAbs, err := w.resolveForCreate(newRel)
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := requireAbsent(newAbs); err != nil {
+		return Entry{}, err
+	}
+	if err := os.Rename(abs, newAbs); err != nil {
+		return Entry{}, fmt.Errorf("tree: move %s: %w", rel, err)
+	}
+	return w.entryAt(newRel)
+}
+
+func (w *workspace) Stands() ([]Stand, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, err
+	}
+	return w.stands()
+}
+
+func (w *workspace) Stand(id string) (Stand, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Stand{}, err
+	}
+	return w.stand(id)
+}
+
+func (w *workspace) Abs(standID, rel string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return "", err
+	}
+	stand, err := w.stand(standID)
+	if err != nil {
+		return "", err
+	}
+	_, standAbs, err := w.resolve(stand.Path, false)
+	if err != nil {
+		return "", err
+	}
+	clean, err := cleanRel(rel)
+	if err != nil {
+		return "", err
+	}
+	candidateRel := joinRel(stand.Path, clean)
+	_, candidateAbs, err := w.resolve(candidateRel, true)
+	if err != nil {
+		return "", err
+	}
+	resolvedStand, err := filepath.EvalSymlinks(standAbs)
+	if err != nil {
+		return "", fmt.Errorf("tree: resolve stand %s: %w", standID, err)
+	}
+	if !pathInside(resolvedStand, candidateAbs) {
+		return "", fmt.Errorf("%w: path escapes stand %s", ErrInvalidPath, standID)
+	}
+	stands, err := w.stands()
+	if err != nil {
+		return "", err
+	}
+	for _, other := range stands {
+		if other.Path == stand.Path {
+			continue
+		}
+		_, otherAbs, err := w.resolve(other.Path, false)
+		if err != nil {
+			return "", err
+		}
+		resolvedOther, err := filepath.EvalSymlinks(otherAbs)
+		if err != nil {
+			return "", fmt.Errorf("tree: resolve stand %s: %w", other.ID, err)
+		}
+		if pathInside(resolvedStand, resolvedOther) && pathInside(resolvedOther, candidateAbs) {
+			return "", fmt.Errorf("%w: path is inside stand %s", ErrInvalidPath, other.ID)
+		}
+	}
+	return candidateAbs, nil
+}
+
+func (w *workspace) ensureRoot() error {
+	if err := os.MkdirAll(filepath.Join(w.root, standDirName), 0o755); err != nil {
+		return fmt.Errorf("tree: initialize workspace: %w", err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(w.root)
+	if err != nil {
+		return fmt.Errorf("tree: resolve workspace root: %w", err)
+	}
+	w.root = resolvedRoot
+	metadataPath := filepath.Join(w.root, standDirName, standFileName)
+	if _, err := os.Stat(metadataPath); errors.Is(err, os.ErrNotExist) {
+		if err := writeStandMetadata(w.root, RootID); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return fmt.Errorf("tree: stat root stand metadata: %w", err)
+	}
+	return nil
+}
+
+func (w *workspace) markdownPath(path string, allowMissing bool) (string, error) {
+	if filepath.Ext(path) != ".md" {
+		return "", fmt.Errorf("%w: only .md files are supported", ErrInvalidPath)
+	}
+	rel, err := cleanRel(path)
+	if err != nil {
+		return "", err
+	}
+	if rel == "USER.md" {
+		return w.selfPath, nil
+	}
+	_, abs, err := w.resolve(rel, allowMissing)
+	return abs, err
+}
+
+func (w *workspace) itemPath(pathOrID string) (string, string, error) {
+	rel, abs, err := w.resolve(pathOrID, false)
+	if err == nil {
+		if _, statErr := os.Stat(abs); statErr == nil {
+			return rel, abs, nil
+		}
+	}
+	if pathOrID != "" {
+		stand, standErr := w.stand(pathOrID)
+		if standErr == nil {
+			return w.resolve(stand.Path, false)
+		}
+		if !errors.Is(standErr, ErrNotFound) {
+			return "", "", standErr
+		}
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return "", "", fmt.Errorf("%w: %s", ErrNotFound, pathOrID)
+}
+
+func (w *workspace) entryAt(rel string) (Entry, error) {
+	abs, err := w.resolveExisting(rel)
+	if err != nil {
+		return Entry{}, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return Entry{}, pathError(err, rel)
+	}
+	entry := Entry{Name: filepath.Base(rel), Path: rel, Kind: KindFile}
+	if info.IsDir() {
+		entry.Kind = KindFolder
+		id, isStand, err := w.readStandID(rel)
+		if err != nil {
+			return Entry{}, err
+		}
+		if isStand {
+			entry.Kind = KindStand
+			entry.ID = id
+		}
+	}
+	return entry, nil
+}
+
+func (w *workspace) stands() ([]Stand, error) {
+	stands := make([]Stand, 0)
+	byPath := make(map[string]Stand)
+	ids := make(map[string]string)
+	err := filepath.WalkDir(w.root, func(abs string, dirEntry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !dirEntry.IsDir() {
+			return nil
+		}
+		if abs != w.root && strings.HasPrefix(dirEntry.Name(), ".") {
+			return filepath.SkipDir
+		}
+		rel, err := filepath.Rel(w.root, abs)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			rel = ""
+		}
+		id, isStand, err := w.readStandID(rel)
+		if err != nil {
+			return err
+		}
+		if !isStand {
+			return nil
+		}
+		name := dirEntry.Name()
+		parentID := ""
+		if rel == "" {
+			name = "root"
+			id = RootID
+		} else {
+			for parent := filepath.Dir(rel); ; parent = filepath.Dir(parent) {
+				if parent == "." {
+					parent = ""
+				}
+				if parentStand, ok := byPath[parent]; ok {
+					parentID = parentStand.ID
+					break
+				}
+				if parent == "" {
+					break
+				}
+			}
+		}
+		stand := Stand{ID: id, Name: name, Path: rel, ParentID: parentID}
+		if id != "" {
+			if previous, exists := ids[id]; exists {
+				return fmt.Errorf("tree: duplicate stand id %q at %s and %s", id, previous, rel)
+			}
+			ids[id] = rel
+		}
+		stands = append(stands, stand)
+		byPath[rel] = stand
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tree: list stands: %w", err)
+	}
+	sort.Slice(stands, func(i, j int) bool { return stands[i].Path < stands[j].Path })
+	return stands, nil
+}
+
+func (w *workspace) stand(id string) (Stand, error) {
+	stands, err := w.stands()
+	if err != nil {
+		return Stand{}, err
+	}
+	for _, stand := range stands {
+		if stand.ID == id && id != "" {
+			return stand, nil
+		}
+	}
+	return Stand{}, fmt.Errorf("%w: stand %q", ErrNotFound, id)
+}
+
+func (w *workspace) readStandID(rel string) (string, bool, error) {
+	standDirRel := joinRel(rel, standDirName)
+	standDirAbs, err := w.resolveExisting(standDirRel)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	info, err := os.Stat(standDirAbs)
+	if err != nil || !info.IsDir() {
+		return "", false, nil
+	}
+	id, err := w.readStoredStandID(standDirRel)
+	if err != nil {
+		return "", true, err
+	}
+	if rel == "" {
+		return RootID, true, nil
+	}
+	return id, true, nil
+}
+
+func (w *workspace) readStoredStandID(standDirRel string) (string, error) {
+	metadataAbs, err := w.resolveExisting(joinRel(standDirRel, standFileName))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(metadataAbs)
+	if err != nil {
+		return "", nil
+	}
+	var metadata standMetadata
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		return "", nil
+	}
+	return metadata.ID, nil
+}
+
+func (w *workspace) repairStandChain(abs string) error {
+	for {
+		if err := w.repairStandID(abs); err != nil {
+			return err
+		}
+		if abs == w.root {
+			return nil
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs || !pathInside(w.root, parent) {
+			return nil
+		}
+		abs = parent
+	}
+}
+
+func (w *workspace) repairStandID(abs string) error {
+	rel, err := filepath.Rel(w.root, abs)
+	if err != nil {
+		return fmt.Errorf("tree: locate stand: %w", err)
+	}
+	if rel == "." {
+		rel = ""
+	}
+	id, isStand, err := w.readStandID(rel)
+	if err != nil || !isStand {
+		return err
+	}
+	if rel == "" {
+		storedID, err := w.readStoredStandID(standDirName)
+		if err != nil {
+			return err
+		}
+		if storedID == RootID {
+			return nil
+		}
+		return writeStandMetadata(abs, RootID)
+	}
+	if id != "" {
+		return nil
+	}
+	id, err = newStandID()
+	if err != nil {
+		return err
+	}
+	return writeStandMetadata(abs, id)
+}
+
+func (w *workspace) nearestParentID(parentAbs string) string {
+	for abs := parentAbs; pathInside(w.root, abs); abs = filepath.Dir(abs) {
+		rel, err := filepath.Rel(w.root, abs)
+		if err != nil {
+			return ""
+		}
+		if rel == "." {
+			rel = ""
+		}
+		id, isStand, err := w.readStandID(rel)
+		if err == nil && isStand {
+			return id
+		}
+		if abs == w.root {
+			break
+		}
+	}
+	return ""
+}
+
+func (w *workspace) resolve(path string, allowMissing bool) (string, string, error) {
+	rel, err := cleanRel(path)
+	if err != nil {
+		return "", "", err
+	}
+	abs, err := w.resolveRel(rel, allowMissing)
+	if errors.Is(err, os.ErrNotExist) {
+		return rel, "", pathError(err, rel)
+	}
+	return rel, abs, err
+}
+
+func (w *workspace) resolveExisting(rel string) (string, error) {
+	_, abs, err := w.resolve(rel, false)
+	return abs, err
+}
+
+func (w *workspace) resolveForCreate(rel string) (string, error) {
+	_, abs, err := w.resolve(rel, true)
+	return abs, err
+}
+
+func (w *workspace) resolveRel(rel string, allowMissing bool) (string, error) {
+	abs := filepath.Join(w.root, rel)
+	if !pathInside(w.root, abs) {
+		return "", fmt.Errorf("%w: %s", ErrInvalidPath, rel)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(w.root)
+	if err != nil {
+		return "", fmt.Errorf("tree: resolve workspace root: %w", err)
+	}
+	if !allowMissing {
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", err
+		}
+		if !pathInside(resolvedRoot, resolved) {
+			return "", fmt.Errorf("%w: symlink escapes workspace", ErrInvalidPath)
+		}
+		return resolved, nil
+	}
+	ancestor := abs
+	missing := make([]string, 0)
+	for {
+		if _, err := os.Lstat(ancestor); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", fmt.Errorf("%w: no existing ancestor", ErrInvalidPath)
+		}
+		missing = append(missing, filepath.Base(ancestor))
+		ancestor = parent
+	}
+	resolved, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return "", err
+	}
+	if !pathInside(resolvedRoot, resolved) {
+		return "", fmt.Errorf("%w: symlink escapes workspace", ErrInvalidPath)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, missing[i])
+	}
+	return resolved, nil
+}
+
+func cleanRel(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return "", fmt.Errorf("%w: absolute path %q", ErrInvalidPath, path)
+	}
+	clean := filepath.Clean(path)
+	if clean == "." {
+		return "", nil
+	}
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: path escapes workspace", ErrInvalidPath)
+	}
+	return clean, nil
+}
+
+func validateName(name string) error {
+	if name == "" || strings.Contains(name, "/") || strings.HasPrefix(name, ".") || name == ".." {
+		return fmt.Errorf("%w: invalid name %q", ErrInvalidPath, name)
+	}
+	return nil
+}
+
+func requireAbsent(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%w: %s", ErrExists, path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("tree: check destination: %w", err)
+	}
+	return nil
+}
+
+func writeStandMetadata(standAbs, id string) error {
+	data, err := yaml.Marshal(standMetadata{ID: id})
+	if err != nil {
+		return fmt.Errorf("tree: encode stand metadata: %w", err)
+	}
+	if err := dingconfig.WriteFileAtomic(filepath.Join(standAbs, standDirName, standFileName), data, 0o644); err != nil {
+		return fmt.Errorf("tree: write stand metadata: %w", err)
+	}
+	return nil
+}
+
+func newStandID() (string, error) {
+	var random [6]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("tree: generate stand id: %w", err)
+	}
+	return "stand_" + hex.EncodeToString(random[:]), nil
+}
+
+func defaultAgents(name string) string {
+	return "# " + name + "\n\n## 它是谁\n\n待补充。\n\n## 怎么做事\n\n待补充。\n\n## 边界（不能放宽上层边界）\n\n待补充。\n"
+}
+
+func contentETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func joinRel(parent, name string) string {
+	if parent == "" || parent == "." {
+		return name
+	}
+	if name == "" {
+		return parent
+	}
+	return filepath.Join(parent, name)
+}
+
+func pathInside(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func pathError(err error, path string) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
+	return fmt.Errorf("tree: %s: %w", path, err)
+}

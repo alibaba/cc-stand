@@ -1,0 +1,484 @@
+package tree
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var generatedStandID = regexp.MustCompile(`^stand_[0-9a-f]{12}$`)
+
+func TestRootInitializedOnFirstUse(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	root := filepath.Join(dataDir, "workspace")
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("New initialized root early: %v", err)
+	}
+
+	stands, err := workspace.Stands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stands) != 1 || stands[0] != (Stand{ID: RootID, Name: "root", Path: "", ParentID: ""}) {
+		t.Fatalf("unexpected root stand: %#v", stands)
+	}
+	assertStoredStandID(t, root, RootID)
+
+	rootStand, err := workspace.Stand(RootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootStand.ID != RootID {
+		t.Fatalf("Stand(RootID) = %#v", rootStand)
+	}
+	if _, err := workspace.Stand("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Stand(missing) error = %v", err)
+	}
+}
+
+func TestCreateFolderAndStand(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	folder, err := workspace.CreateFolder("", "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folder != (Entry{Kind: KindFolder, Name: "notes", Path: "notes"}) {
+		t.Fatalf("folder = %#v", folder)
+	}
+	stand, err := workspace.CreateStand("notes", "research", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !generatedStandID.MatchString(stand.ID) {
+		t.Fatalf("invalid stand id %q", stand.ID)
+	}
+	if stand.Name != "research" || stand.Path != filepath.Join("notes", "research") || stand.ParentID != RootID {
+		t.Fatalf("stand = %#v", stand)
+	}
+	agents, err := os.ReadFile(filepath.Join(dataDir, "workspace", "notes", "research", "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"# research", "## 它是谁", "## 怎么做事", "## 边界（不能放宽上层边界）"} {
+		if !strings.Contains(string(agents), part) {
+			t.Errorf("default AGENTS.md missing %q:\n%s", part, agents)
+		}
+	}
+
+	custom, err := workspace.CreateStand("", "custom", "custom instructions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customAgents, _, err := workspace.ReadFile(filepath.Join(custom.Path, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(customAgents) != "custom instructions" {
+		t.Fatalf("custom AGENTS.md = %q", customAgents)
+	}
+
+	entries, err := workspace.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasEntry(entries, KindFolder, "notes") || !hasEntry(entries, KindStand, "custom") || !hasEntry(entries, KindFile, "USER.md") {
+		t.Fatalf("root entries = %#v", entries)
+	}
+}
+
+func TestRenameAndMoveKeepStandID(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	stand, err := workspace.CreateStand("", "before", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := workspace.Rename(stand.ID, "after")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Kind != KindStand || renamed.Path != "after" || renamed.ID != stand.ID {
+		t.Fatalf("renamed = %#v", renamed)
+	}
+	if _, err := workspace.CreateFolder("", "archive"); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := workspace.Move("after", "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join("archive", "after")
+	if moved.Path != wantPath || moved.ID != stand.ID {
+		t.Fatalf("moved = %#v", moved)
+	}
+	got, err := workspace.Stand(stand.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != wantPath || got.Name != "after" || got.ParentID != RootID {
+		t.Fatalf("Stand after move = %#v", got)
+	}
+}
+
+func TestStandsParentIDAndSorting(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	parent, err := workspace.CreateStand("", "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder(parent.Path, "folder"); err != nil {
+		t.Fatal(err)
+	}
+	child, err := workspace.CreateStand(filepath.Join(parent.Path, "folder"), "child", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentID != parent.ID {
+		t.Fatalf("child ParentID = %q, want %q", child.ParentID, parent.ID)
+	}
+	stands, err := workspace.Stands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make([]string, len(stands))
+	for i, stand := range stands {
+		paths[i] = stand.Path
+	}
+	wantPaths := []string{"", parent.Path, child.Path}
+	if !reflect.DeepEqual(paths, wantPaths) {
+		t.Fatalf("paths = %v, want %v", paths, wantPaths)
+	}
+	byID := make(map[string]Stand)
+	for _, stand := range stands {
+		byID[stand.ID] = stand
+	}
+	if byID[parent.ID].ParentID != RootID || byID[child.ID].ParentID != parent.ID || byID[RootID].ParentID != "" {
+		t.Fatalf("unexpected parents: %#v", stands)
+	}
+}
+
+func TestUserFileMapsToSelfMD(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	entries, err := workspace.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countEntry(entries, "USER.md") != 1 {
+		t.Fatalf("empty root does not list USER.md exactly once: %#v", entries)
+	}
+
+	etag, err := workspace.WriteFile("USER.md", []byte("about me"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfPath := filepath.Join(dataDir, "self.md")
+	self, err := os.ReadFile(selfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(self) != "about me" {
+		t.Fatalf("self.md = %q", self)
+	}
+	if _, err := os.Lstat(filepath.Join(dataDir, "workspace", "USER.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace USER.md was created: %v", err)
+	}
+	data, readETag, err := workspace.ReadFile("USER.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "about me" || readETag != etag || etag != sha256Hex(data) {
+		t.Fatalf("ReadFile = %q, %q; write etag %q", data, readETag, etag)
+	}
+	entries, err = workspace.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countEntry(entries, "USER.md") != 1 {
+		t.Fatalf("USER.md listed more than once: %#v", entries)
+	}
+}
+
+func TestPathTraversalAndEscapingSymlinkRejected(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	if _, err := workspace.CreateStand("", "safe", ""); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.md"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dataDir, "workspace", "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"../outside.md", "safe/../../outside.md", filepath.Join(string(filepath.Separator), "tmp", "outside.md")} {
+		if _, _, err := workspace.ReadFile(path); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ReadFile(%q) error = %v", path, err)
+		}
+		if _, err := workspace.WriteFile(path, []byte("bad"), ""); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("WriteFile(%q) error = %v", path, err)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		call func() error
+	}{
+		{"read symlink", func() error { _, _, err := workspace.ReadFile("escape/secret.md"); return err }},
+		{"write symlink", func() error { _, err := workspace.WriteFile("escape/new.md", []byte("bad"), ""); return err }},
+		{"list symlink", func() error { _, err := workspace.List("escape"); return err }},
+		{"create through symlink", func() error { _, err := workspace.CreateFolder("escape", "new"); return err }},
+	} {
+		if err := test.call(); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("%s error = %v", test.name, err)
+		}
+	}
+}
+
+func TestWriteFileETagAndMarkdownOnly(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	first, err := workspace.WriteFile("doc.md", []byte("first"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != sha256Hex([]byte("first")) {
+		t.Fatalf("etag = %q", first)
+	}
+	if _, err := workspace.WriteFile("doc.md", []byte("bad"), "stale"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale write error = %v", err)
+	}
+	data, _, err := workspace.ReadFile("doc.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "first" {
+		t.Fatalf("conflicting write changed data to %q", data)
+	}
+	second, err := workspace.WriteFile("doc.md", []byte("second"), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != sha256Hex([]byte("second")) {
+		t.Fatalf("second etag = %q", second)
+	}
+	if _, err := workspace.WriteFile("missing.md", []byte("data"), first); !errors.Is(err, ErrConflict) {
+		t.Fatalf("missing file with If-Match error = %v", err)
+	}
+	if _, _, err := workspace.ReadFile("doc.txt"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("ReadFile(.txt) error = %v", err)
+	}
+	if _, err := workspace.WriteFile("doc.txt", []byte("data"), ""); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("WriteFile(.txt) error = %v", err)
+	}
+}
+
+func TestDirectoryValidation(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	stand, err := workspace.CreateStand("", "stand", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder(stand.Path, "child"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Move(stand.Path, filepath.Join(stand.Path, "child")); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Move into own child error = %v", err)
+	}
+	if _, err := workspace.CreateFolder("", "stand"); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateFolder existing error = %v", err)
+	}
+	for _, name := range []string{"", ".hidden", "a/b", ".."} {
+		if _, err := workspace.CreateFolder("", name); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("CreateFolder name %q error = %v", name, err)
+		}
+	}
+}
+
+func TestAbsBoundaries(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	parent, err := workspace.CreateStand("", "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := workspace.CreateStand(parent.Path, "child", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs, err := workspace.Abs(parent.ID, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dataDir, "workspace", "parent", "docs")
+	if resolvedWant, err := filepath.EvalSymlinks(filepath.Dir(want)); err == nil {
+		want = filepath.Join(resolvedWant, "docs")
+	}
+	if abs != want {
+		t.Fatalf("Abs = %q, want %q", abs, want)
+	}
+	if _, err := workspace.Abs(parent.ID, "../outside"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Abs escaping stand error = %v", err)
+	}
+	if _, err := workspace.Abs(parent.ID, child.Name); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Abs into nested stand error = %v", err)
+	}
+	if _, err := workspace.Abs(RootID, parent.Path); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Abs root into child stand error = %v", err)
+	}
+}
+
+func TestDuplicateStandIDFails(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	first, err := workspace.CreateStand("", "first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := workspace.CreateStand("", "second", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestStandID(t, filepath.Join(dataDir, "workspace", second.Path), first.ID)
+	if _, err := workspace.Stands(); err == nil || !strings.Contains(err.Error(), "duplicate stand id") {
+		t.Fatalf("Stands duplicate error = %v", err)
+	}
+	if _, err := workspace.Stand(first.ID); err == nil || !strings.Contains(err.Error(), "duplicate stand id") {
+		t.Fatalf("Stand duplicate error = %v", err)
+	}
+}
+
+func TestBrokenStandMetadataReadAndRepair(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	parent, err := workspace.CreateStand("", "parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentMetadata := filepath.Join(dataDir, "workspace", parent.Path, ".stand", "stand.yaml")
+	if err := os.WriteFile(parentMetadata, []byte("id: [broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stands, err := workspace.Stands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := standAtPath(stands, parent.Path).ID; got != "" {
+		t.Fatalf("broken stand id = %q, want empty", got)
+	}
+	if _, err := workspace.Stand(parent.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("old broken id lookup error = %v", err)
+	}
+	child, err := workspace.CreateStand(parent.Path, "child", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairedID := child.ParentID
+	if !generatedStandID.MatchString(repairedID) || repairedID == parent.ID {
+		t.Fatalf("repaired parent id = %q", repairedID)
+	}
+
+	if err := os.WriteFile(parentMetadata, []byte("not: [valid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := workspace.Rename(parent.Path, "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !generatedStandID.MatchString(renamed.ID) {
+		t.Fatalf("Rename did not repair id: %#v", renamed)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "workspace", renamed.Path, ".stand", "stand.yaml"), []byte("id: [broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "destination"); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := workspace.Move(renamed.Path, "destination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !generatedStandID.MatchString(moved.ID) {
+		t.Fatalf("Move did not repair id: %#v", moved)
+	}
+
+	rootMetadata := filepath.Join(dataDir, "workspace", ".stand", "stand.yaml")
+	if err := os.WriteFile(rootMetadata, []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateStand("", "root-repair", ""); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredStandID(t, filepath.Join(dataDir, "workspace"), RootID)
+}
+
+func newTestWorkspace(t *testing.T) (Workspace, string) {
+	t.Helper()
+	dataDir := t.TempDir()
+	workspace, err := New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return workspace, dataDir
+}
+
+func hasEntry(entries []Entry, kind Kind, name string) bool {
+	for _, entry := range entries {
+		if entry.Kind == kind && entry.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func countEntry(entries []Entry, name string) int {
+	count := 0
+	for _, entry := range entries {
+		if entry.Name == name {
+			count++
+		}
+	}
+	return count
+}
+
+func standAtPath(stands []Stand, path string) Stand {
+	for _, stand := range stands {
+		if stand.Path == path {
+			return stand
+		}
+	}
+	return Stand{}
+}
+
+func assertStoredStandID(t *testing.T, standPath, want string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(standPath, ".stand", "stand.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata standMetadata
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.ID != want {
+		t.Fatalf("stored id = %q, want %q", metadata.ID, want)
+	}
+}
+
+func writeTestStandID(t *testing.T, standPath, id string) {
+	t.Helper()
+	data, err := yaml.Marshal(standMetadata{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(standPath, ".stand", "stand.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
