@@ -30,7 +30,9 @@ type workspace struct {
 }
 
 type standMetadata struct {
-	ID string `yaml:"id"`
+	ID             string `yaml:"id"`
+	ProxyAgent     string `yaml:"proxy_agent,omitempty"`
+	ExecutionAgent string `yaml:"execution_agent,omitempty"`
 }
 
 // New returns a workspace rooted at dataDir/workspace. The directory is initialized on first use.
@@ -523,6 +525,7 @@ func (w *workspace) stands() ([]Stand, error) {
 			}
 		}
 		stand := Stand{ID: id, Name: name, Path: rel, ParentID: parentID}
+		stand.ProxyAgent, stand.ExecutionAgent = w.readStandAgents(rel)
 		if id != "" {
 			if previous, exists := ids[id]; exists {
 				return fmt.Errorf("tree: duplicate stand id %q at %s and %s", id, previous, rel)
@@ -810,4 +813,70 @@ func pathError(err error, path string) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
 	return fmt.Errorf("tree: %s: %w", path, err)
+}
+
+func (w *workspace) AgentsChain(standID string) ([]Doc, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, err
+	}
+	stands, err := w.stands()
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]Stand, len(stands))
+	for _, stand := range stands {
+		byID[stand.ID] = stand
+	}
+	current, ok := byID[standID]
+	if !ok || standID == "" {
+		return nil, fmt.Errorf("%w: stand %q", ErrNotFound, standID)
+	}
+	var chain []Stand
+	for seen := 0; seen <= len(stands); seen++ {
+		chain = append(chain, current)
+		parent, ok := byID[current.ParentID]
+		if current.ParentID == "" || !ok {
+			break
+		}
+		current = parent
+	}
+	docs := make([]Doc, 0, len(chain))
+	for i := len(chain) - 1; i >= 0; i-- {
+		rel := joinRel(chain[i].Path, "AGENTS.md")
+		abs, err := w.resolveExisting(rel)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(abs)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tree: read %s: %w", rel, err)
+		}
+		docs = append(docs, Doc{Path: rel, Content: string(data)})
+	}
+	return docs, nil
+}
+
+// readStandAgents 读 .stand/stand.yaml 里的 Agent 配置；读不到按默认处理。
+func (w *workspace) readStandAgents(rel string) (proxyAgent, executionAgent string) {
+	metadataAbs, err := w.resolveExisting(joinRel(joinRel(rel, standDirName), standFileName))
+	if err != nil {
+		return "", ""
+	}
+	data, err := os.ReadFile(metadataAbs)
+	if err != nil {
+		return "", ""
+	}
+	var metadata standMetadata
+	if yaml.Unmarshal(data, &metadata) != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(metadata.ProxyAgent), strings.TrimSpace(metadata.ExecutionAgent)
 }

@@ -107,6 +107,7 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	if e.talkOwnsSource(sub) {
 		return
 	}
+	sub = e.applyCCTakeover(sub)
 	isSelf, identityErr := e.classifySelfMessage(msg)
 	msg.IsSelf = isSelf
 

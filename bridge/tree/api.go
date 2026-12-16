@@ -46,6 +46,16 @@ type Stand struct {
 	Name     string `json:"name"`      // 目录名；根为 "root"
 	Path     string `json:"path"`      // 相对 workspace/，根为 ""
 	ParentID string `json:"parent_id"` // 最近的祖先 Stand；根为 ""
+
+	// 来自 .stand/stand.yaml，空表示用默认 Agent。
+	ProxyAgent     string `json:"proxy_agent,omitempty"`
+	ExecutionAgent string `json:"execution_agent,omitempty"`
+}
+
+// Doc 是读出来的一份文件。
+type Doc struct {
+	Path    string `json:"path"` // 相对 workspace/
+	Content string `json:"content"`
 }
 
 // Workspace 是对 workspace/ 的操作入口，并发安全。
@@ -68,6 +78,8 @@ type Workspace interface {
 	Stands() ([]Stand, error)
 	// Stand 按 id 查；不存在返回 ErrNotFound。
 	Stand(id string) (Stand, error)
+	// AgentsChain 按从根到这个 Stand 的顺序，返回沿途每个 Stand 的 AGENTS.md（没有的跳过）。
+	AgentsChain(standID string) ([]Doc, error)
 	// Abs 把一个 Stand 底下的相对目录换成绝对路径（给 Agent 当工作目录用），会校验不越出该 Stand。
 	Abs(standID, rel string) (string, error)
 }

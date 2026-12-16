@@ -2530,6 +2530,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
 			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
 		}
+		s.reloadCCTakeovers()
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
 	default:
