@@ -366,7 +366,7 @@ Response: `Subscription`
 
 ### DELETE `/api/subscriptions/{id}`
 
-删除订阅。
+删除订阅，同时删除 `source.kind=conversation` 且 `source.ref` 指向该订阅的全部 CC。
 
 Response:
 
@@ -420,6 +420,162 @@ Request:
 ```
 
 Response: `InboxItem`
+
+### GET `/api/tree?path=`
+
+列出 workspace 中指定目录的一层内容；`path` 为相对 workspace 根目录的路径，省略或为空表示根目录。
+
+Response:
+
+```json
+{"entries":[{"kind":"folder","name":"资料","path":"资料"},{"kind":"stand","name":"评审","path":"评审","id":"stand-1"}]}
+```
+
+### GET `/api/tree/file?path=`
+
+读取 workspace 中的 Markdown 文件。响应同时携带 `ETag` 响应头。
+
+Response:
+
+```json
+{"path":"README.md","content":"# 文档","etag":"etag-1"}
+```
+
+### PUT `/api/tree/file?path=`
+
+写入 Markdown 文件。`If-Match` 请求头可空；非空时按读取所得 ETag 做乐观并发检查。
+
+Request:
+
+```json
+{"content":"# 新内容"}
+```
+
+Response:
+
+```json
+{"path":"README.md","etag":"etag-2"}
+```
+
+路径非法返回 400，文件不存在返回 404，ETag 冲突返回 409。
+
+### POST `/api/tree/nodes`
+
+在 `parent` 目录下新建普通目录或 Stand。`agents` 是 Stand 的 `AGENTS.md` 初稿，仅 `kind=stand` 使用。
+
+Request:
+
+```json
+{"parent":"","name":"评审","kind":"stand","agents":"处理评审请求"}
+```
+
+Response: 新建普通目录时返回 `Entry`；新建 Stand 时返回：
+
+```json
+{"id":"stand-1","name":"评审","path":"评审","parent_id":"root"}
+```
+
+目标已存在返回 409，父目录不存在返回 404，路径或 `kind` 非法返回 400。
+
+### POST `/api/tree/move`
+
+移动树中一项，Stand 的稳定 `id` 不变。
+
+Request:
+
+```json
+{"path":"评审","new_parent":"工作"}
+```
+
+Response: `Entry`，其中 `path` 为移动后的路径。
+
+### POST `/api/tree/rename`
+
+重命名树中一项，Stand 的稳定 `id` 不变。
+
+Request:
+
+```json
+{"path":"评审","new_name":"代码评审"}
+```
+
+Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法返回 400，目标不存在返回 404，名称冲突返回 409。
+
+### GET `/api/stands`
+
+列出全部 Stand（含根 Stand），并统计指向各 Stand 的 CC 数量。
+
+Response:
+
+```json
+{"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","cc_count":2}]}
+```
+
+### POST `/api/stands/{id}/chat`
+
+Stand 对话入口预留；当前固定返回 501。
+
+Response:
+
+```json
+{"error":"not implemented"}
+```
+
+### GET `/api/plugins`
+
+返回插件列表；当前尚未开放插件，固定为空数组。
+
+Response:
+
+```json
+{"plugins":[]}
+```
+
+### GET `/api/cc?source_kind=&source_ref=&stand_id=&takeover=true`
+
+按来源类型、来源订阅、Stand 和是否接管筛选 CC；空筛选字段不参与过滤，`takeover` 只接受 `true` 或 `false`。
+
+Response: `{"cc":[CCRule]}`。
+
+### GET `/api/cc/{id}`
+
+读取一条 CC。
+
+Response: `CCRule`。不存在时返回 404。
+
+### PUT `/api/cc/{id}`
+
+新增或整体替换一条 CC；路径中的 `id` 覆盖请求体中的 `id`。写入前校验字段、来源订阅和 Stand 均存在。
+
+Request: `CCRule`，例如：
+
+```json
+{"id":"cc-1","stand_id":"stand-1","folder":"评审请求","takeover":true,"state":"active","source":{"kind":"conversation","ref":"sub-1"}}
+```
+
+Response: 写入后的 `CCRule`。字段、来源订阅或 Stand 非法返回 400；同一来源已有其他接管 CC 返回 409。写操作要求本人或具备全局权限的 Agent 控制权限。
+
+### DELETE `/api/cc/{id}`
+
+删除一条 CC 及其缓存会话。不存在时返回 404；写操作权限与 PUT 相同。
+
+Response:
+
+```json
+{"status":"ok"}
+```
+
+### GET `/api/activity?subscription_id=&stand_id=&limit=100`
+
+从现有 inbox 处理记录生成动态，按 `updated_at` 倒序返回。可按订阅和 Stand 过滤；`limit` 默认 100，最大 500。`title` 优先取回复草稿，否则取首条消息，最多保留前 80 个字符。
+
+Response:
+
+```json
+{"entries":[{"id":"round-1","item_id":"round-1","subscription_id":"sub-1","stand_id":"stand-1","cc_id":"cc-1","status":"sent","title":"已处理","at":"2026-12-16T10:00:00Z"}]}
+```
+
+树接口、`GET /api/stands` 和 `PUT /api/cc/{id}` 在未接入 workspace 时返回 503 `{"error":"workspace unavailable"}`。
 
 ### GET `/api/inbox`
 
@@ -859,6 +1015,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | event | payload | 语义 |
 | --- | --- | --- |
 | `subscriptions_changed` | `Subscription[]` | 订阅增删改 |
+| `tree_changed` | `{paths:string[]}` | workspace 树或文件变化，包含受影响的旧路径、新路径及父目录 |
+| `cc_changed` | `{id:string}` | CC 新增、更新或删除 |
 | `inbox_created` | `InboxItem` | 新消息进入处理 |
 | `inbox_updated` | `InboxItem` | 状态或字段更新 |
 | `proxy_decision` | `InboxItem` | Subscription Proxy 已给出决策 |
@@ -881,6 +1039,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-16 | 新增 workspace 树、Stand、CC、插件占位和动态接口；树与 CC 变化新增 `tree_changed`、`cc_changed` SSE 事件；删除订阅时连带删除其 CC |
 | 2026-09-01 | 修复面板一键到底：`/api/dws/fix` 接受可选 body `{"one_click": true}`，同轮直接落盘存量固化（歧义订阅归入当前主组织），`unified_repair` 新增 `org_bound`（本轮固化条数）与 `cross_org_applied`（解除隔离的订阅数）；新增 `GET /api/dws/repair-preview` 只读两分类计数（`org_unclear_*` / `cross_org_unauthorized`，不触发修复、不发 DWS 命令）供右上角徽标面板渲染；`/api/dws/stock-migration/confirm` 保留为兜底入口。契约见 `docs/unified-subscription-repair-design.md` |
 | 2026-09-01 | `/api/dws/fix` 的 `unified_repair` 新增 `stock_migration` 存量固化预览（`entries`：每条空 profile 单聊将钉的组织与依据 default/evidence；`manual`：主组织无法判定项，证据冲突归入默认主组织并标注）；空 profile 单聊不再折进 `manual_required`。新增 `POST /api/dws/stock-migration/confirm`：消费最近一轮预览做保 ID 窄增量改绑，逐条返回 confirmed/skipped；无待确认预览时 400。契约见 `docs/stock-blank-subscription-migration-design.md` |
 | 2026-09-01 | 新建单聊订阅显式组织门禁（空 profile 物化主组织 / 无法确认 400）；新增 `GET /api/dws/active-profiles` |
