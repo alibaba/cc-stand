@@ -1,6 +1,7 @@
 # Match MAINTAINERS.md. Later, more specific rules take precedence.
 *                              @XinhhD
 /web/                          @dark2momo
+/roadmap-web/                  @dark2momo
 /site/                         @dark2momo
 /desktop/                      @dark2momo
 /docs/user-guide/              @dark2momo

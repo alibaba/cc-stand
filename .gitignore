@@ -79,6 +79,9 @@ test/
 web/src/test/*
 !web/src/test/setup.ts
 !web/src/test/jsdom-storage.ts
+!roadmap-web/src/test/
+roadmap-web/src/test/*
+!roadmap-web/src/test/jsdom-storage.ts
 scripts/
 !scripts/
 scripts/*
@@ -92,8 +95,6 @@ scripts/*
 !scripts/check-release-artifacts.test.py
 !scripts/prepare-pages.mjs
 !scripts/prepare-pages.test.mjs
-!scripts/pages-search.py
-!scripts/pages-search.test.py
 !scripts/test-cc-stand-isolated.sh
 !scripts/test-shims/
 !scripts/fetch-bundled-dws.sh
