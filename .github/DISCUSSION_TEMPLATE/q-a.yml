@@ -1,0 +1,19 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        可用中文或英文提问。请用虚构示例，删除账号、密钥、私聊和群聊原文。
+        功能建议和新 Agent 请到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 发起提案。
+        Use sample data only. [Report security issues privately](https://github.com/alibaba/cc-stand/security/advisories/new).
+  - type: textarea
+    id: question
+    attributes:
+      label: 想完成什么，卡在哪一步？ · What are you trying to do?
+      placeholder: 我想只订阅一个单聊。关闭默认订阅后，之前的会话还会继续跟进吗？
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 已尝试的步骤和环境 · What have you tried?
+      description: Include the OS, cc-stand version, installation method, and Agent if relevant.

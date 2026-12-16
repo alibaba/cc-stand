@@ -1,0 +1,36 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        在这里讨论功能改动和新 Agent。缺陷和文档勘误请用 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose)。讨论和投票不会授予提交 PR 的资格。
+        Share the problem and desired outcome. Discussions and votes do not authorize PRs. Read the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
+        请用虚构示例。Never post credentials or private messages. [Report security issues privately](https://github.com/alibaba/cc-stand/security/advisories/new).
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 遇到的问题 · What are you trying to do?
+      description: 请描述具体场景和目前的困难。Describe the task and what makes it difficult.
+      placeholder: 我订阅了多个会话，每次都要逐个打开才能知道哪些草稿在等我审批。
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: 期望的变化 · What should change?
+      placeholder: 希望能在会话列表里筛选待审批的草稿。
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 谁会受益，为什么？ · Who would benefit and how?
+      placeholder: 同时跟进十几个会话的人可以一次找到所有待处理的消息。
+    validations:
+      required: true
+  - type: textarea
+    id: adapter
+    attributes:
+      label: 接入新 Agent 时填写 · Agent adapters only
+      description: |
+        请先阅读 [Agent 接入指南](https://github.com/alibaba/cc-stand/blob/main/docs/agent-adapter-integration.md)。列出命令、版本、官方文档和稳定 ACP 支持情况。
+        Include the CLI version, available transports, session resume and cancellation support, and authentication method. Do not paste credentials.

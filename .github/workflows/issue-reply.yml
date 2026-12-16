@@ -1,51 +1,34 @@
-name: Issue Reply
+name: Welcome first-time issue authors
 
 on:
   issues:
     types: [opened]
 
+permissions:
+  issues: write
+
 jobs:
   greet:
+    if: github.event.issue.user.type == 'User'
     runs-on: ubuntu-latest
-    permissions:
-      issues: write
+    timeout-minutes: 5
     steps:
-      - name: Greet new issue
-        uses: actions/github-script@v7
+      - uses: actions/github-script@v7
         with:
           script: |
-            const issue = context.payload.issue;
-            const author = issue.user.login;
-
-            // 检查是否是首次提 issue
-            const { data: issues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              creator: author,
-              state: 'all'
-            });
-
-            const isFirstIssue = issues.length === 1;
-
-            let comment;
-            if (isFirstIssue) {
-              comment = [
-                `👋 Hi @${author}! Thanks for opening your first issue here!`,
-                ``,
-                `We'll review it as soon as possible. While waiting, please make sure:`,
-                `- You've provided enough details about the issue`,
-                `- Any error messages are included in full`,
-                `- For feature requests, describe your use case`,
-                ``,
-                `Thanks for your feedback!`,
-              ].join('\n');
-            } else {
-              comment = `👋 Thanks @${author} for opening this issue! We'll take a look soon.`;
+            const issue = context.payload.issue
+            const author = issue.user.login
+            for await (const { data } of github.paginate.iterator(github.rest.issues.listForRepo, {
+              ...context.repo, creator: author, state: 'all', per_page: 100
+            })) {
+              if (data.some(item => !item.pull_request && item.number < issue.number)) return
             }
-
             await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              ...context.repo,
               issue_number: issue.number,
-              body: comment
-            });
+              body: [
+                '感谢第一次提交 Issue！维护者通常会在三个工作日内初步分类。请只保留复现所需的脱敏信息。',
+                'Thanks for your first issue! Please remove credentials and private messages from logs and screenshots.',
+                '[使用求助 · Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a) · [私密报告漏洞 · Report privately](https://github.com/alibaba/cc-stand/security/advisories/new)'
+              ].join('\n\n')
+            })

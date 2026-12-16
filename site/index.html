@@ -4,8 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0d0e10">
-  <title>cc-stand · 个人 AI 工作替身</title>
-  <meta name="description" content="让本机 AI Agent 跟进钉钉消息、处理任务，按你的口吻起草回复。体验六个交互演示，了解默认审批与本地安装。">
+  <title>cc-stand · 钉钉个人 AI 工作替身｜Claude Code、Codex、Qoder</title>
+  <meta name="description" content="cc-stand 是开源的钉钉个人数字替身工作台。通过官方 DWS CLI 接入个人账号，让本机 AI Agent 跟进单聊和群聊、处理任务，用你的口吻起草回复。无需添加群机器人，默认由你确认后发送。">
+  <link rel="canonical" href="https://alibaba.github.io/cc-stand/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="cc-stand">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:url" content="https://alibaba.github.io/cc-stand/">
+  <meta property="og:title" content="cc-stand · 钉钉个人 AI 工作替身">
+  <meta property="og:description" content="让 Claude Code、Codex、Qoder 等本机 Agent 跟进钉钉会话，用你的口吻起草回复。默认由你确认后发送。">
+  <meta property="og:image" content="https://alibaba.github.io/cc-stand/showcase/draft-approval-light.webp">
+  <meta property="og:image:width" content="1440">
+  <meta property="og:image:height" content="900">
+  <meta property="og:image:alt" content="cc-stand 控制台中等待审批的钉钉回复草稿（示例会话）">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareSourceCode",
+      "name": "cc-stand",
+      "url": "https://alibaba.github.io/cc-stand/",
+      "description": "通过钉钉 DWS 接入个人账号，由本机 AI Agent 跟进会话并起草回复，默认由你审批后发送。",
+      "codeRepository": "https://github.com/alibaba/cc-stand",
+      "programmingLanguage": ["Go", "TypeScript"],
+      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "sameAs": "https://www.npmjs.com/package/cc-stand"
+    }
+  </script>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <script>
     // 先选定背景和插图，避免浅色用户首屏先闪过深色版本。
@@ -282,7 +307,7 @@ platforms:
                 <p>daemon 已启动，等待登录 DWS</p>
               </div>
             </div>
-            <p class="install-note">npx 会自动下载对应平台的预编译程序，并打开本机控制台。首版发布前，请用「Go 工具链」。</p>
+            <p class="install-note">npx 会自动下载当前平台的预编译程序，并打开本机控制台。</p>
           </div>
           <div id="panel-npm" role="tabpanel" aria-labelledby="tab-npm" hidden>
             <div class="terminal">
@@ -297,7 +322,7 @@ cc-stand</code>
                 <p>控制台和 daemon 已启动</p>
               </div>
             </div>
-            <p class="install-note">全局安装后，运行 cc-stand 即可启动。首版发布前，请用「Go 工具链」。</p>
+            <p class="install-note">全局安装后，在任意目录运行 cc-stand 即可启动。</p>
           </div>
           <div id="panel-go" role="tabpanel" aria-labelledby="tab-go" hidden>
             <div class="terminal">
@@ -316,7 +341,7 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
             </div>
             <p class="install-note">适用于 macOS 和 Linux。需要 Git、GNU Make、Go 1.25+ 和 Node.js 24（含 npm）。</p>
           </div>
-          <a class="install-releases" href="https://github.com/alibaba/cc-stand/releases">查看 GitHub Releases <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="install-releases" href="https://github.com/alibaba/cc-stand/releases/latest">下载预编译二进制 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
         <div>
           <ol class="steps">
@@ -403,6 +428,7 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
     <nav aria-label="开源社区">
       <strong>社区</strong>
       <a href="https://github.com/alibaba/cc-stand">GitHub ↗</a>
+      <a href="https://www.npmjs.com/package/cc-stand">npm ↗</a>
       <a href="https://github.com/alibaba/cc-stand/releases">版本发布 ↗</a>
       <a href="https://github.com/alibaba/cc-stand/discussions">讨论区 ↗</a>
     </nav>

@@ -1,11 +1,14 @@
 blank_issues_enabled: false
 contact_links:
-  - name: GitHub Discussions (Q&A & Ideas)
-    url: https://github.com/alibaba/cc-stand/discussions
-    about: Ask questions, share subscription workflows, or discuss ideas before filing an issue.
+  - name: 功能建议与 Agent 接入 · Ideas
+    url: https://github.com/alibaba/cc-stand/discussions/new?category=ideas
+    about: Discuss feature changes and new Agent integrations. Discussions do not authorize pull requests.
+  - name: 使用求助 · Q&A
+    url: https://github.com/alibaba/cc-stand/discussions/categories/q-a
+    about: Ask about installation, authentication, configuration, or subscriptions.
   - name: Security Vulnerability Reporting
     url: https://github.com/alibaba/cc-stand/security/advisories/new
-    about: Privately report security vulnerabilities (never disclose tokens, credentials, or bugs publicly).
+    about: Report vulnerabilities privately. Never include tokens, credentials, or private messages.
   - name: DingTalk Community Group (191365014294)
     url: https://github.com/alibaba/cc-stand#参与贡献与交流渠道
     about: Join DingTalk external group 191365014294 (cc-stand交流群) for user support and community discussion.

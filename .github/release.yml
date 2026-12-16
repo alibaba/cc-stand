@@ -1,0 +1,13 @@
+# Use "Generate release notes" as a starting point for docs/releases/<tag>.md.
+changelog:
+  categories:
+    - title: Agent adapters
+      labels: [agent-adapter]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Features
+      labels: [enhancement]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ['*']

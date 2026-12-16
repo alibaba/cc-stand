@@ -1,30 +1,41 @@
-## Summary
+<!--
+仅经核验的维护者和已列入 .github/APPROVED_CONTRIBUTORS 的贡献者可提交 PR。
+未列名的外部 PR 会自动关闭。Issue 和讨论无法授予提交资格，名单不接受申请。
+功能改动和新 Agent 请先在 Ideas 讨论。
 
-<!-- Describe what this PR changes and why. Link related issues (`Closes #...`) if any. -->
+Only verified maintainers and contributors listed in .github/APPROVED_CONTRIBUTORS may open PRs.
+PRs from unlisted contributors close automatically. Issues and discussions cannot authorize a PR.
+The list is invitation-only. Discuss feature changes and new Agent integrations in Ideas first.
+https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy
+-->
 
-## Affected Packages / Surfaces
+<!-- 中文或英文均可。Use Chinese or English. Remove sections that do not apply. -->
 
-- [ ] `cmd/cc-stand` (CLI / entrypoint)
-- [ ] `dingconfig` (YAML config / defaults / validation)
-- [ ] `bridge` (state machine / polling / approval / send policy / HTTP API)
-- [ ] `agent/*` (agent runtime / ACP / CLI adapters)
-- [ ] `platform/*` (messaging platform contract / DWS adapter)
-- [ ] `web` (React Web console)
-- [ ] `desktop` / `deploy` (Tauri shell / launchd)
-- [ ] `docs` / `.github` (documentation / workflows)
+## 改动目的 · Summary
 
-## Verification
+<!-- What problem does this solve? Describe the before and after behavior.
+     Link related issues or discussions, if any. Use “Closes #123” only if fully resolved. -->
 
-<!-- List the exact commands you ran locally and their outcomes. Note any skipped checks and why. -->
+## 影响范围 · Scope and risk
 
-- [ ] `make test-boundary-ci test-public-boundary test-release-placeholders`
-- [ ] `make test-unit-ci`
-- [ ] `make test-integration-ci`
-- [ ] `cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test` (if `web/` or cross-language status changed)
-- [ ] `gofmt` applied
+<!-- Which packages or user flows changed? Mention any configuration migration,
+     approval or send-policy changes, compatibility concerns, and how to undo them. -->
 
-## Safety & Hygiene Checklist
+## 验证结果 · Verification
 
-- [ ] No DWS tokens, cookies, private message payloads, API keys, or internal corp URLs/identities are included in code, fixtures, screenshots, or logs.
-- [ ] Execution paths still cannot send IM messages directly without passing through `bridge` approval and `send_policy`.
-- [ ] User-facing docs (`README.md`, `README.en.md`, `docs/user-guide/*`) and design docs (`docs/*-design.md`) are updated if behavior or configuration changed.
+<!-- List commands and observed results. Include reproduction steps or sanitized
+     screenshots for visible changes. Note skipped checks and remaining risks.
+     See CONTRIBUTING.md for the full list. Examples from the repository root:
+     make test-boundary-ci test-public-boundary test-release-placeholders
+     make test-unit-ci test-integration-ci
+     (cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test)
+     npm --prefix npm test
+-->
+
+## 提交前检查 · Checklist
+
+- [ ] I removed secrets, private messages, identities, and internal URLs from code, fixtures, screenshots, and logs.
+- [ ] All outgoing messages still pass through `bridge` approval and `send_policy`.
+- [ ] I updated relevant tests and documentation for behavior or configuration changes.
+
+<!-- After opening this PR, check CLA Assistant's comment and the status of license/cla. -->

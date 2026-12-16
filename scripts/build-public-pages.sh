@@ -2,9 +2,9 @@
 # Build the static release site: per-tag artifacts, latest.json, releases.json,
 # the release history page and the user-guide SPA.
 #
-# Inputs are the locally built artifacts (make release-all) plus docs/releases/
-# and docs/user-guide/. The global site design is maintained outside this repo;
-# when GLOBAL_SITE_DIR is set its files are copied in first as the base layer.
+# Release builds consume local dist/ archives and curated notes. Pages sets
+# PUBLISHED_RELEASE_DIR to mirror the uploaded artifacts and metadata verbatim.
+# GLOBAL_SITE_DIR supplies the homepage independently of the release source.
 set -euo pipefail
 
 TAG="${RELEASE_TAG:-${GITHUB_REF_NAME:-}}"
@@ -21,7 +21,7 @@ if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
   exit 2
 fi
 CURATED_RELEASE_NOTES="docs/releases/$TAG.md"
-if [ ! -s "$CURATED_RELEASE_NOTES" ]; then
+if [ -z "${PUBLISHED_RELEASE_DIR:-}" ] && [ ! -s "$CURATED_RELEASE_NOTES" ]; then
   echo "missing curated release notes: $CURATED_RELEASE_NOTES" >&2
   echo "write user-facing release notes before publishing; git commit messages are not a release note" >&2
   exit 2
@@ -34,13 +34,10 @@ REPO_SLUG="${GITHUB_REPOSITORY:-alibaba/cc-stand}"
 SITE_URL="${RELEASE_PAGES_SITE_URL:-https://github.com/${REPO_SLUG}}"
 DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE_URL:-https://github.com/${REPO_SLUG}/releases/download}"
 OUT_DIR="${RELEASE_PAGES_OUT:-build/release-pages}"
-COMMIT_SHA="$(git rev-parse --short HEAD)"
-WORK_DIR="$(mktemp -d)"
-
-cleanup() {
-  rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT
+COMMIT_SHA=""
+if [ -z "${PUBLISHED_RELEASE_DIR:-}" ]; then
+  COMMIT_SHA="$(git rev-parse --short HEAD)"
+fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
@@ -59,10 +56,14 @@ node web/scripts/render-docs.mjs "$OUT_DIR/docs.html"
 RELEASE_DIR="$OUT_DIR/releases/$TAG"
 rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
-cp dist/cc-stand-*.tar.gz dist/cc-stand-*.zip "$RELEASE_DIR"/
-awk '$2 ~ /\.(tar\.gz|zip)$/ { print }' dist/checksums.txt > "$RELEASE_DIR/checksums.txt"
-npm pack ./npm --pack-destination "$RELEASE_DIR"
-(cd "$RELEASE_DIR" && shasum -a 256 *.tgz >> checksums.txt)
+if [ -n "${PUBLISHED_RELEASE_DIR:-}" ]; then
+  node scripts/prepare-pages.mjs "$PUBLISHED_RELEASE_DIR" "$OUT_DIR" "$TAG" "$DOWNLOAD_BASE"
+else
+  cp dist/cc-stand-*.tar.gz dist/cc-stand-*.zip "$RELEASE_DIR"/
+  awk '$2 ~ /\.(tar\.gz|zip)$/ { print }' dist/checksums.txt > "$RELEASE_DIR/checksums.txt"
+  npm pack ./npm --pack-destination "$RELEASE_DIR"
+  (cd "$RELEASE_DIR" && shasum -a 256 -- *.tgz >> checksums.txt)
+fi
 
 export TAG OUT_DIR SITE_URL DOWNLOAD_BASE COMMIT_SHA
 
@@ -72,7 +73,8 @@ const path = require("path");
 
 const { TAG, OUT_DIR, SITE_URL, DOWNLOAD_BASE, COMMIT_SHA } = process.env;
 const outDir = OUT_DIR;
-const siteUrl = SITE_URL.replace(/\/+$/, "");
+const published = Boolean(process.env.PUBLISHED_RELEASE_DIR);
+const siteUrl = published ? ".." : SITE_URL.replace(/\/+$/, "");
 const downloadBase = DOWNLOAD_BASE.replace(/\/+$/, "");
 const now = new Date().toISOString();
 
@@ -113,35 +115,40 @@ function platformKey(name, version) {
   return null;
 }
 
-const releasesFile = path.join(outDir, "releases.json");
-const oldReleases = readJson(releasesFile, []);
-const releaseDir = path.join(outDir, "releases", TAG);
-const sums = checksumMap(releaseDir);
-const names = fs.readdirSync(releaseDir)
-  .filter((name) => fs.statSync(path.join(releaseDir, name)).isFile())
-  .sort();
+function buildManifest() {
+  const releaseDir = path.join(outDir, "releases", TAG);
+  const sums = checksumMap(releaseDir);
+  const names = fs.readdirSync(releaseDir)
+    .filter((name) => fs.statSync(path.join(releaseDir, name)).isFile())
+    .sort();
 
-const files = names.map((name) => ({
-  name,
-  size: fileSize(path.join(releaseDir, name)),
-  sha256: sums.get(name) || null,
-  url: `${downloadBase}/${TAG}/${encodeURIComponent(name)}`,
-}));
+  const files = names.map((name) => ({
+    name,
+    size: fileSize(path.join(releaseDir, name)),
+    sha256: sums.get(name) || null,
+    url: `${downloadBase}/${TAG}/${encodeURIComponent(name)}`,
+  }));
 
-const downloads = {};
-for (const file of files) {
-  const key = platformKey(file.name, TAG);
-  if (key) downloads[key] = file.url;
+  const downloads = {};
+  for (const file of files) {
+    const key = platformKey(file.name, TAG);
+    if (key) downloads[key] = file.url;
+  }
+
+  return {
+    version: TAG,
+    commit: COMMIT_SHA,
+    pub_date: now,
+    notes: readNotes(TAG) || `cc-stand ${TAG}`,
+    downloads,
+    files,
+  };
 }
 
-const current = {
-  version: TAG,
-  commit: COMMIT_SHA,
-  pub_date: now,
-  notes: readNotes(TAG) || `cc-stand ${TAG}`,
-  downloads,
-  files,
-};
+const releasesFile = path.join(outDir, "releases.json");
+const oldReleases = readJson(releasesFile, []);
+const manifest = path.join(outDir, "latest.json");
+const current = published ? JSON.parse(fs.readFileSync(manifest, "utf8")) : buildManifest();
 
 const releases = [current, ...oldReleases.filter((release) => release.version !== TAG)];
 for (const release of releases) {
@@ -153,7 +160,7 @@ for (const release of releases) {
   }
 }
 fs.writeFileSync(releasesFile, `${JSON.stringify(releases, null, 2)}\n`);
-fs.writeFileSync(path.join(outDir, "latest.json"), `${JSON.stringify(current, null, 2)}\n`);
+if (!published) fs.writeFileSync(manifest, `${JSON.stringify(current, null, 2)}\n`);
 
 function escapeHtml(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -178,9 +185,10 @@ const rows = releases.map((release) => {
     .filter((file) => file.name.endsWith(".tar.gz") || file.name.endsWith(".zip") || file.name.endsWith(".tgz") || file.name === "checksums.txt")
     .map((file) => `<a href="${file.url}">${file.name}</a>`)
     .join("");
-  return `<section class="release"><h2>${release.version}</h2><p>${release.pub_date || ""} · ${release.commit || ""}</p>${notesHtml(release)}<div class="files">${links}</div></section>`;
+  return `<section class="release"><h2>${release.version}</h2><p>${escapeHtml(release.pub_date || "")} · ${escapeHtml(release.commit || "")}</p>${notesHtml(release)}<div class="files">${links}</div></section>`;
 }).join("\n");
 
+const tagURL = published ? `${downloadBase.replace(/\/download$/, "/tag")}/${TAG}` : `${siteUrl}/releases/${TAG}/`;
 const releaseIndexHtml = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -207,7 +215,7 @@ const releaseIndexHtml = `<!doctype html>
 <body>
   <main>
     <h1>cc-stand Releases</h1>
-    <p class="lead">Latest: <a href="${siteUrl}/releases/${TAG}/">${TAG}</a> · <a href="${siteUrl}/latest.json">latest.json</a> · <a href="${siteUrl}/releases.json">releases.json</a></p>
+    <p class="lead">Latest: <a href="${tagURL}">${TAG}</a> · <a href="${siteUrl}/latest.json">latest.json</a> · <a href="${siteUrl}/releases.json">releases.json</a></p>
     ${rows}
   </main>
 </body>

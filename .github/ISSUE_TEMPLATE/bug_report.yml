@@ -1,5 +1,5 @@
-name: Bug Report
-description: Report a cc-stand defect
+name: 缺陷反馈 · Bug Report
+description: 报告可复现的缺陷 · Report a reproducible cc-stand bug.
 title: "[Bug] "
 labels: ["bug"]
 
@@ -7,14 +7,20 @@ body:
   - type: markdown
     attributes:
       value: |
+        先搜索已有 Issue，再描述你亲自复现的问题和影响。功能建议和新 Agent 请到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 讨论。
+        Search open and closed issues first. Share the shortest reproduction and only the relevant logs.
+
+        报告缺陷不会取得提交 PR 的资格。Filing an issue does not authorize a PR. See the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
+
         请勿提交 DWS token、cookie、私聊原文、API key 或其他敏感数据。日志和配置请先脱敏。
-        For security vulnerabilities, please report privately via Security Advisories instead of opening a public issue.
+        For security vulnerabilities, please [report privately](https://github.com/alibaba/cc-stand/security/advisories/new).
+        For setup and usage questions, try [Q&A](https://github.com/alibaba/cc-stand/discussions/categories/q-a).
 
   - type: input
     id: version
     attributes:
       label: cc-stand version
-      description: Run `cc-stand --version`.
+      description: Run `cc-stand --version`. If installation failed, provide the requested version or "unknown".
       placeholder: "e.g. v3.1.0"
     validations:
       required: true
@@ -67,6 +73,8 @@ body:
         - Desktop app
         - launchd deployment
         - Configuration
+        - Installation / updates
+        - Website / demo
         - Other
     validations:
       required: true
@@ -76,9 +84,9 @@ body:
     attributes:
       label: Installation method
       options:
-        - npx / npm package
+        - npx / npm (cc-stand)
+        - GitHub Packages (@alibaba/cc-stand)
         - GitHub Releases binary
-        - go install
         - Build from source
         - macOS launchd
         - Desktop package
@@ -87,8 +95,8 @@ body:
   - type: textarea
     id: description
     attributes:
-      label: Description
-      description: What happened, and what did you expect instead?
+      label: Expected and actual behavior
+      description: What did you expect? What happened, and how did it affect your work? Remove sensitive data from any error message.
     validations:
       required: true
 
@@ -97,9 +105,9 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Configure ~/.cc-stand/config.yaml ...
-        2. Run `cc-stand ...`
-        3. Observe ...
+        1. Start the console and open a sample conversation.
+        2. Edit a pending draft and select Cancel.
+        3. Open the same draft again.
     validations:
       required: true
 

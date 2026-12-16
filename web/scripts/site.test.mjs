@@ -45,6 +45,28 @@ function openSite(t, reduced = false) {
   return { document, navigate, requests, themes, player: () => new URL(current) }
 }
 
+test("首页分享、源码元数据和双语 README 指向同一套公开入口", t => {
+  const { document } = openSite(t)
+  const homepage = "https://alibaba.github.io/cc-stand/"
+  const npm = "https://www.npmjs.com/package/cc-stand"
+  const metadata = JSON.parse(document.querySelector('script[type="application/ld+json"]').textContent)
+  assert.equal(document.querySelector('link[rel="canonical"]').href, homepage)
+  assert.equal(document.querySelector('meta[property="og:url"]').content, homepage)
+  assert.equal(metadata.url, homepage)
+  assert.equal(metadata.codeRepository, document.querySelector("header .github").href)
+  assert.equal(metadata.sameAs, npm)
+  assert.ok(document.querySelector(`a[href="${npm}"]`))
+  const image = document.querySelector('meta[property="og:image"]').content
+  assert.ok(image.startsWith(homepage + "showcase/"))
+  assert.ok(readFileSync(resolve(site, image.slice(homepage.length))).length > 0)
+  for (const file of ["README.md", "README.en.md"]) {
+    const source = readFileSync(resolve(site, "..", file), "utf8")
+    for (const href of [homepage, homepage + "#demo", homepage + "help.html?doc=README", npm]) {
+      assert.ok(source.includes(`href="${href}"`), file + " 缺少 " + href)
+    }
+  }
+})
+
 test("首页与文档同步偏好，不重启播放中的演示，也不修改真实控制台主题", t => {
   const { document, player, themes } = openSite(t)
   const win = document.defaultView

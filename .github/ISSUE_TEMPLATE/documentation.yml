@@ -1,0 +1,31 @@
+name: 文档勘误 · Documentation
+description: Report a broken link, unclear step, outdated command, or missing example.
+title: "[Docs] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请提供具体页面和出错位置。报告文档问题不会取得提交 PR 的资格。
+        Include the page and heading. Filing an issue does not authorize a PR. See the [PR policy](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy).
+
+  - type: input
+    id: page
+    attributes:
+      label: 页面位置 · Page or file
+      description: Share a public URL or repository path and the relevant heading.
+      placeholder: "README.md / 快速开始"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的问题 · What went wrong?
+      description: Point out the unclear step or incorrect result. Remove credentials, private links, and real messages.
+    validations:
+      required: true
+  - type: textarea
+    id: correction
+    attributes:
+      label: 建议改法 · Suggested correction
+      description: A corrected link, replacement text, or a tested command is welcome.
