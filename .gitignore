@@ -92,6 +92,8 @@ scripts/*
 !scripts/check-release-artifacts.test.py
 !scripts/prepare-pages.mjs
 !scripts/prepare-pages.test.mjs
+!scripts/pages-search.py
+!scripts/pages-search.test.py
 !scripts/test-cc-stand-isolated.sh
 !scripts/test-shims/
 !scripts/fetch-bundled-dws.sh
