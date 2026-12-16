@@ -38,7 +38,7 @@ func (e *Engine) SteerQueuedConsoleInstruction(itemID, targetID string) error {
 	if source == nil || targetID == "" || itemID == targetID {
 		return errQueuedInstructionChanged
 	}
-	sub, ok := e.subscription(source.SubscriptionID)
+	sub, ok := e.subscriptionForItem(source)
 	if !ok {
 		return errQueuedInstructionChanged
 	}

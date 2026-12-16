@@ -507,3 +507,44 @@ func TestCCExecutionAndProcessIsolation(t *testing.T) {
 		t.Fatalf("cleaning the cc session touched the conversation pid file: %v", err)
 	}
 }
+
+// 叠加 CC 的轮次发起执行：用 Stand 的 Execution Agent，且是一次性会话。
+func TestStackedCCExternalExecuteUsesStandExecutionAgent(t *testing.T) {
+	engine, sub, itemID := newInternalTestEngine(t, dingconfig.SendPolicyApproval)
+	base := engine.cfg.Agents["execution"]
+	standExec := base
+	standExec.Model = "stand-exec-model"
+	engine.cfg.Agents["stand_exec"] = standExec
+	ws, err := tree.New(engine.runtimeConfigSnapshot().DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := ws.CreateStand("", "执行", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := yaml.Marshal(map[string]string{"id": stand.ID, "execution_agent": "stand_exec"})
+	if err := os.WriteFile(filepath.Join(engine.runtimeConfigSnapshot().DataDir, "workspace", "执行", ".stand", "stand.yaml"), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rule := CCRule{ID: "cc_exec", StandID: stand.ID, Folder: "任务", Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+	if _, err := engine.store.MutateItem(itemID, func(i *InboxItem) {
+		i.CCID, i.StandID, i.CCStacked = rule.ID, stand.ID, true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start, err := engine.BeginExternalExecute(itemID, "跑一下")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Agent.Model != "stand-exec-model" || !start.Ephemeral {
+		t.Fatalf("stacked cc execution = model %q ephemeral %v", start.Agent.Model, start.Ephemeral)
+	}
+}
