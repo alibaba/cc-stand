@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,124 +15,161 @@ import (
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-// 接管 CC 的处理路径。
+// CC 的处理路径。
 //
-// 对话有接管 CC 时，这个对话的轮次改按 CC 指向的 Stand 去跑：读订阅配置的唯一入口
-// （subscriptionWithConfigLockHeld）在原配置上叠一层覆盖——触发条件用 CC 的、
-// Agent 用 Stand 的、工作目录是 Stand 底下的工作子目录、发送策略用 CC 的——
-// 其余流程（worker、轮次、CLI 回调、草稿与批准）原样复用。没有接管 CC 的对话不受影响。
+// 每条 CC 解析成一份 ccBinding（Stand、工作子目录、AGENTS.md 链、边界）。一个 CC 轮次按
+// 「对话配置 + 这条 CC 的覆盖」跑：触发条件用 CC 的、Agent 用 Stand 的、工作目录是 Stand
+// 底下的工作子目录、发送策略和允许动作用 CC 的；覆盖后的配置带着 CCID，会话 key 是
+// cc:<id>:proxy，所以每条 CC 有自己的缓存会话，和对话原来的会话互不相干。
+// worker、轮次、CLI 回调、草稿与批准、执行回投都原样复用。
 //
-// 有接管 CC 但用不了（暂停、Stand 找不到、工作子目录或规则读不到）时，这个对话停止处理，
-// 不回退旧体系，也不回退根 Stand。
+//   - 接管 CC：对话的消息整体改由它处理。读订阅配置的唯一入口（subscriptionWithConfigLockHeld）
+//     直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
+//   - 叠加 CC：每条消息单独按它的触发条件判断，命中就为这条 CC 建一个独立轮次（CCStacked），
+//     在对话的 worker 里排队；它不进对话的消息去重索引，也不接收对话的新消息。
+//   - 没有接管 CC 的对话，主路径完全走旧体系；叠加 CC 只是另开轮次，不改主路径。
 //
-// 会话只是缓存：Stand 的说明、交办说明和工作目录都进 system prompt 和 runtime 指纹，
-// 换 Stand、换工作子目录、接管或撤销接管都会让旧会话失配，下一轮自然开新会话，不继承状态；
-// 冷启动只读对话资料和工作子目录，不读旧订阅的记忆。CC 轮次不做会话轮换，执行一个任务一个会话。
+// 用不了（暂停、Stand 找不到、工作子目录或规则读不到、库读失败）的 CC 不处理：接管 CC 让整个
+// 对话停下，不回退旧体系或根 Stand；叠加 CC 只是不触发。
+//
+// 会话只是缓存：Stand 说明、交办说明和工作目录都进 system prompt 和 runtime 指纹，换 Stand、
+// 换工作子目录、改说明都会让旧会话失配，下一轮自然开新会话；冷启动只读对话资料和工作子目录。
+// CC 轮次不做会话轮换，执行一个任务一个会话。
 
-// ccTakeover 是一条接管 CC 解析好的结果；引擎在锁内只读它，不碰文件系统。
-type ccTakeover struct {
+// ccBinding 是一条 CC 解析好的结果；引擎在锁内只读它，不碰文件系统。
+type ccBinding struct {
 	rule    CCRule
 	stand   tree.Stand
 	workDir string     // 工作子目录的绝对路径
 	agents  []tree.Doc // 从根到这个 Stand 的 AGENTS.md
-	broken  string     // 用不了的原因；非空时这个对话停止处理
+	broken  string     // 用不了的原因；非空时不处理
 }
 
-type ccTakeoverCache struct {
+type ccCache struct {
 	// reloadMu 串行化重读（读库、读树都在它里面做），较慢的旧快照不会盖掉较新的。
-	// 锁顺序：reloadMu → mu；两者都不在持有 pollMu 时获取 reloadMu。
+	// 锁顺序：reloadMu → mu；不在持有 pollMu 时获取 reloadMu。
 	reloadMu  sync.Mutex
 	mu        sync.RWMutex
 	workspace tree.Workspace
-	bySub     map[string]ccTakeover
-	// pinned 是正在跑的 CC 轮次固定下来的快照：一轮从开始到结束只按一份配置跑，
-	// 中途改 CC 只影响下一轮。一个对话同一时间只有一个轮次在跑（每个对话一个 worker）。
-	pinned map[string]ccTakeover
+	byCC      map[string]ccBinding // 全部对话来源的 CC
+	takeover  map[string]string    // 对话 → 接管 CC
+	stacked   map[string][]string  // 对话 → 叠加 CC（只含 active）
+	// pinned 是正在跑的 CC 轮次固定下来的那份解析：一轮从开始到结束只按一份配置跑，
+	// 中途改 CC 只影响下一轮。running 记每个对话此刻在跑哪条 CC 的轮次（每个对话一个 worker，
+	// 同一时间只跑一个轮次）。
+	pinned  map[string]ccBinding
+	running map[string]string
 }
 
-// SetWorkspace 接上 Stand 树，并载入全部接管 CC。
+func ccSessionKey(ccID string) string {
+	return "cc:" + ccID + ":proxy"
+}
+
+// SetWorkspace 接上 Stand 树，并载入全部 CC。
 func (e *Engine) SetWorkspace(ws tree.Workspace) {
-	e.ccTakeovers.mu.Lock()
-	e.ccTakeovers.workspace = ws
-	e.ccTakeovers.mu.Unlock()
-	e.reloadCCTakeovers()
+	e.ccs.mu.Lock()
+	e.ccs.workspace = ws
+	e.ccs.mu.Unlock()
+	e.reloadCCs()
 }
 
 func (e *Engine) ccWorkspace() tree.Workspace {
-	e.ccTakeovers.mu.RLock()
-	defer e.ccTakeovers.mu.RUnlock()
-	return e.ccTakeovers.workspace
+	e.ccs.mu.RLock()
+	defer e.ccs.mu.RUnlock()
+	return e.ccs.workspace
 }
 
-// reloadCCTakeovers 重新读全部接管 CC 并解析 Stand；CC 或树变化后调用。
-func (e *Engine) reloadCCTakeovers() {
-	e.ccTakeovers.reloadMu.Lock()
-	defer e.ccTakeovers.reloadMu.Unlock()
+// reloadCCs 重新读全部 CC 并解析 Stand；CC 或树变化后调用。
+func (e *Engine) reloadCCs() {
+	e.ccs.reloadMu.Lock()
+	defer e.ccs.reloadMu.Unlock()
 	ws := e.ccWorkspace()
-	next := map[string]ccTakeover{}
+	byCC := map[string]ccBinding{}
+	takeover := map[string]string{}
+	stacked := map[string][]string{}
 	if ws != nil && e.store != nil {
-		takeover := true
-		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation, Takeover: &takeover})
+		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
 		if err != nil {
-			// 读不到就让已知的接管全部停下，不能当成「没有接管」放回旧体系。
-			slog.Warn("cc: load takeover rules", "error", err)
-			e.ccTakeovers.mu.Lock()
-			for subID, t := range e.ccTakeovers.bySub {
-				t.broken = "load takeover rules: " + err.Error()
-				e.ccTakeovers.bySub[subID] = t
+			// 读不到就让已知的 CC 全部停下，不能当成「没有 CC」放回旧体系。
+			slog.Warn("cc: load rules", "error", err)
+			e.ccs.mu.Lock()
+			for id, b := range e.ccs.byCC {
+				b.broken = "load cc rules: " + err.Error()
+				e.ccs.byCC[id] = b
 			}
-			e.ccTakeovers.mu.Unlock()
+			e.ccs.mu.Unlock()
 			return
 		}
 		for _, rule := range rules {
-			next[rule.Source.Ref] = resolveCCTakeover(ws, rule)
+			byCC[rule.ID] = resolveCC(ws, rule)
+			if rule.Takeover {
+				takeover[rule.Source.Ref] = rule.ID
+			} else if rule.State == CCStateActive {
+				stacked[rule.Source.Ref] = append(stacked[rule.Source.Ref], rule.ID)
+			}
 		}
 	}
-	e.ccTakeovers.mu.Lock()
-	e.ccTakeovers.bySub = next
-	e.ccTakeovers.mu.Unlock()
+	e.ccs.mu.Lock()
+	e.ccs.byCC, e.ccs.takeover, e.ccs.stacked = byCC, takeover, stacked
+	e.ccs.mu.Unlock()
 }
 
-// ccTakeoverFor 返回这个对话当前的接管（正在跑的轮次优先用固定下来的那份）。
-func (e *Engine) ccTakeoverFor(subID string) (ccTakeover, bool) {
-	e.ccTakeovers.mu.RLock()
-	defer e.ccTakeovers.mu.RUnlock()
-	if t, ok := e.ccTakeovers.pinned[subID]; ok {
-		return t, true
+// ccBinding 返回一条 CC 的解析（正在跑的轮次优先用固定下来的那份）。
+func (e *Engine) ccBinding(ccID string) (ccBinding, bool) {
+	e.ccs.mu.RLock()
+	defer e.ccs.mu.RUnlock()
+	if b, ok := e.ccs.pinned[ccID]; ok {
+		return b, true
 	}
-	t, ok := e.ccTakeovers.bySub[subID]
-	return t, ok
+	b, ok := e.ccs.byCC[ccID]
+	return b, ok
 }
 
-// activeCCTakeover 只返回可用的接管。
-func (e *Engine) activeCCTakeover(subID string) (ccTakeover, bool) {
-	t, ok := e.ccTakeoverFor(subID)
-	if !ok || t.broken != "" {
-		return ccTakeover{}, false
+// ccTakeoverFor 返回这个对话的接管 CC（可能用不了）。
+func (e *Engine) ccTakeoverFor(subID string) (ccBinding, bool) {
+	e.ccs.mu.RLock()
+	id, ok := e.ccs.takeover[subID]
+	e.ccs.mu.RUnlock()
+	if !ok {
+		return ccBinding{}, false
 	}
-	return t, true
+	b, found := e.ccBinding(id)
+	if !found {
+		return ccBinding{rule: CCRule{ID: id}, broken: "cc not loaded"}, true
+	}
+	return b, true
 }
 
-// resolveCCTakeover 找到 Stand、算出工作子目录（不存在就建好，并放一份 MEMORY.md）、读 AGENTS.md 链。
-// 任何一步失败都记成 broken：宁可停下，也不在缺规则或缺目录的情况下处理。
-func resolveCCTakeover(ws tree.Workspace, rule CCRule) ccTakeover {
-	t := ccTakeover{rule: rule}
+// activeCCTakeover 只返回可用的接管 CC。
+func (e *Engine) activeCCTakeover(subID string) (ccBinding, bool) {
+	b, ok := e.ccTakeoverFor(subID)
+	if !ok || b.broken != "" {
+		return ccBinding{}, false
+	}
+	return b, true
+}
+
+// resolveCC 找到 Stand、算出工作子目录（不存在就建好，并放一份 MEMORY.md）、读 AGENTS.md 链。
+// 任何一步失败都记成 broken：宁可不处理，也不在缺规则或缺目录的情况下处理。
+func resolveCC(ws tree.Workspace, rule CCRule) ccBinding {
+	b := ccBinding{rule: rule}
 	if rule.State != CCStateActive {
-		t.broken = "cc paused"
-		return t
+		b.broken = "cc paused"
+		return b
 	}
-	fail := func(format string, args ...any) ccTakeover {
-		t.broken = fmt.Sprintf(format, args...)
-		slog.Warn("cc: takeover unusable; conversation stops processing", "cc", rule.ID, "reason", t.broken)
-		return t
+	fail := func(format string, args ...any) ccBinding {
+		b.broken = fmt.Sprintf(format, args...)
+		slog.Warn("cc: unusable; it will not process", "cc", rule.ID, "takeover", rule.Takeover, "reason", b.broken)
+		return b
 	}
 	stand, err := ws.Stand(rule.StandID)
 	if err != nil {
 		return fail("stand %s: %v", rule.StandID, err)
 	}
-	t.stand = stand
+	b.stand = stand
 	workDir, err := ws.Abs(rule.StandID, rule.Folder)
 	if err == nil && !filepath.IsAbs(workDir) {
 		err = fmt.Errorf("work dir %q is not absolute", workDir)
@@ -141,11 +180,11 @@ func resolveCCTakeover(ws tree.Workspace, rule CCRule) ccTakeover {
 	if err != nil {
 		return fail("folder %s: %v", rule.Folder, err)
 	}
-	t.workDir = workDir
-	if t.agents, err = ws.AgentsChain(rule.StandID); err != nil {
+	b.workDir = workDir
+	if b.agents, err = ws.AgentsChain(rule.StandID); err != nil {
 		return fail("AGENTS.md chain: %v", err)
 	}
-	return t
+	return b
 }
 
 // initCCFolder 第一次用到工作子目录时建好它，并放一份空的 MEMORY.md 和 memory/。
@@ -163,72 +202,152 @@ func initCCFolder(workDir, folder string) error {
 	return nil
 }
 
-// applyCCTakeover 在订阅配置上叠加接管 CC 的覆盖；没有接管 CC 时原样返回。可重复调用。
-func (e *Engine) applyCCTakeover(sub dingconfig.SubscriptionConfig) dingconfig.SubscriptionConfig {
-	t, ok := e.ccTakeoverFor(sub.ID)
-	if !ok {
-		return sub
-	}
-	if t.broken != "" {
+// deriveCCSub 在对话配置上叠加一条 CC 的覆盖，结果带着 CCID。
+func deriveCCSub(base dingconfig.SubscriptionConfig, b ccBinding) dingconfig.SubscriptionConfig {
+	sub := base
+	sub.CCID = b.rule.ID
+	if b.broken != "" {
 		sub.TriggerScope = dingconfig.TriggerScopeNone
+		sub.SendPolicy = dingconfig.SendPolicyApproval
 		return sub
 	}
-	// 触发条件整组取 CC 的；CC 一项都没写才沿用订阅原来的。
-	if when := t.rule.When; !when.isZero() {
+	// 触发条件整组取 CC 的；CC 一项都没写才沿用对话原来的。
+	if when := b.rule.When; !when.isZero() {
 		sub.TriggerScope = when.TriggerScope
 		sub.TriggerKeywords = when.TriggerKeywords
 		sub.TriggerMatch = when.TriggerMatch
 		sub.ReactionEmoji = when.ReactionEmoji
 	}
-	if t.stand.ProxyAgent != "" {
-		sub.ProxyAgent = t.stand.ProxyAgent
+	if b.stand.ProxyAgent != "" {
+		sub.ProxyAgent = b.stand.ProxyAgent
 	}
-	if t.stand.ExecutionAgent != "" {
-		sub.ExecutionAgent = t.stand.ExecutionAgent
+	if b.stand.ExecutionAgent != "" {
+		sub.ExecutionAgent = b.stand.ExecutionAgent
 	}
-	sub.Proxy.WorkDir = t.workDir
-	sub.SendPolicy = t.rule.EffectiveSendPolicy()
+	sub.Proxy.WorkDir = b.workDir
+	sub.SendPolicy = b.rule.EffectiveSendPolicy()
 	return sub
 }
 
-// ccStandPrompt 是接到 system prompt 末尾的 Stand 说明；没有可用的接管 CC 时为空。
-func (e *Engine) ccStandPrompt(subID string) string {
-	t, ok := e.activeCCTakeover(subID)
-	if !ok {
-		return ""
+// applyCCTakeover 在对话配置上叠加接管 CC 的覆盖；没有接管 CC 或已经是某条 CC 的配置时原样返回。
+func (e *Engine) applyCCTakeover(sub dingconfig.SubscriptionConfig) dingconfig.SubscriptionConfig {
+	if sub.CCID != "" {
+		return sub
 	}
-	return buildCCStandPrompt(t)
+	b, ok := e.ccTakeoverFor(sub.ID)
+	if !ok {
+		return sub
+	}
+	return deriveCCSub(sub, b)
 }
 
-func buildCCStandPrompt(t ccTakeover) string {
+// subscriptionForItem 返回处理某个轮次时用的配置：属于某条 CC 的轮次按那条 CC 叠加，
+// 其余按对话（有接管就叠加接管）。
+func (e *Engine) subscriptionForItem(item *InboxItem) (dingconfig.SubscriptionConfig, bool) {
+	e.pollMu.RLock()
+	defer e.pollMu.RUnlock()
+	return e.subscriptionForItemLocked(item)
+}
+
+func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.SubscriptionConfig, bool) {
+	if item == nil {
+		return dingconfig.SubscriptionConfig{}, false
+	}
+	base, ok := e.rawSubscriptionLocked(item.SubscriptionID)
+	if !ok {
+		return base, false
+	}
+	if item.CCID == "" {
+		return e.applyCCTakeover(base), true
+	}
+	b, found := e.ccBinding(item.CCID)
+	if !found {
+		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
+	}
+	return deriveCCSub(base, b), true
+}
+
+// proxyRuntimeKey 找某个对话（某个轮次）此刻对应的 Proxy runtime：轮次属于 CC 就是 CC 的会话；
+// 不知道轮次时，看这个对话正在跑的 CC 轮次，再看接管 CC，最后是对话原来的会话。
+func (e *Engine) proxyRuntimeKey(subID, itemID string) string {
+	if itemID != "" {
+		if item := e.store.ItemSnapshot(itemID); item != nil && item.SubscriptionID == subID {
+			if item.CCID != "" {
+				return ccSessionKey(item.CCID)
+			}
+			return sessionKey(subID, "proxy")
+		}
+	}
+	e.ccs.mu.RLock()
+	running, takeover := e.ccs.running[subID], e.ccs.takeover[subID]
+	e.ccs.mu.RUnlock()
+	if running != "" {
+		return ccSessionKey(running)
+	}
+	if takeover != "" {
+		return ccSessionKey(takeover)
+	}
+	return sessionKey(subID, "proxy")
+}
+
+// ccStandPrompt 是接到 system prompt 末尾的 Stand 说明；不是 CC 的配置或 CC 用不了时为空。
+func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
+	if sub.CCID == "" {
+		return ""
+	}
+	b, ok := e.ccBinding(sub.CCID)
+	if !ok || b.broken != "" {
+		return ""
+	}
+	return buildCCStandPrompt(b)
+}
+
+func buildCCStandPrompt(b ccBinding) string {
 	var sb strings.Builder
-	writePromptHeading(&sb, 2, "Stand："+t.stand.Name)
-	sb.WriteString(fmt.Sprintf("这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", t.stand.Name, t.rule.ID))
-	writePromptBullet(&sb, fmt.Sprintf("工作目录是 `%s`，这一类事情的状态都放在这里。", t.workDir))
+	writePromptHeading(&sb, 2, "Stand："+b.stand.Name)
+	if b.rule.Takeover {
+		sb.WriteString(fmt.Sprintf("这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID))
+	} else {
+		sb.WriteString(fmt.Sprintf("这个对话里命中 CC `%s` 的消息交给 Stand「%s」处理；对话本身另有处理方，你只管这条 CC 交办的事。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.rule.ID, b.stand.Name))
+	}
+	writePromptBullet(&sb, fmt.Sprintf("工作目录是 `%s`，这一类事情的状态都放在这里。", b.workDir))
 	writePromptBullet(&sb, "开工前先读工作目录里的 MEMORY.md 和 memory/ 下最近两天的记录；形成的结论、约定和待跟进写回 MEMORY.md，过程追加到 memory/YYYY-MM-DD.md。")
 	writePromptBullet(&sb, "上文提到的订阅状态目录只用来读对话资料（profile.md、style.md）；这件事的记忆不要写到那里，也不要从那里的旧记忆接续。")
 	writePromptBullet(&sb, "会话随时可能换新，没写进文件的东西下次就没了；不要依赖会话里的记忆。")
-	if allowed := t.rule.Boundary; allowed != nil && allowed.AllowedActions != nil {
+	if allowed := b.rule.Boundary; allowed != nil && allowed.AllowedActions != nil {
 		if len(allowed.AllowedActions) == 0 {
 			writePromptBullet(&sb, "这条 CC 只整理信息，不对外做任何动作：用 ignore 收尾。")
 		} else {
 			writePromptBullet(&sb, "这条 CC 只允许这些对外动作："+strings.Join(allowed.AllowedActions, "、")+"。")
 		}
 	}
-	if prompt := strings.TrimSpace(t.rule.Prompt); prompt != "" {
+	if prompt := strings.TrimSpace(b.rule.Prompt); prompt != "" {
 		writePromptHeading(&sb, 3, "交办说明")
 		sb.WriteString(prompt)
 		sb.WriteString("\n")
 	}
-	if len(t.agents) > 0 {
+	if len(b.agents) > 0 {
 		writePromptHeading(&sb, 3, "AGENTS.md（从根到这个 Stand，下层更具体）")
-		for _, doc := range t.agents {
+		for _, doc := range b.agents {
 			writePromptHeading(&sb, 4, doc.Path)
 			sb.WriteString(strings.TrimSpace(doc.Content))
 			sb.WriteString("\n")
 		}
 	}
 	return sb.String()
+}
+
+// ccBindingForItem 返回轮次所属 CC 的可用解析。
+func (e *Engine) ccBindingForItem(itemID string) (ccBinding, bool) {
+	item := e.store.ItemSnapshot(itemID)
+	if item == nil || item.CCID == "" {
+		return ccBinding{}, false
+	}
+	b, ok := e.ccBinding(item.CCID)
+	if !ok || b.broken != "" {
+		return ccBinding{}, false
+	}
+	return b, true
 }
 
 // buildCCRecoveryContext / buildCCMemorySnapshot 是 CC 会话冷启动时的上下文：
@@ -284,10 +403,11 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	if item == nil || item.CCID == "" {
 		return nil
 	}
-	var rule CCRule
-	if t, ok := e.ccTakeoverFor(item.SubscriptionID); ok && t.rule.ID == item.CCID {
-		rule = t.rule
-	} else {
+	rule, ok := CCRule{}, false
+	if b, found := e.ccBinding(item.CCID); found && b.rule.Source.Ref != "" {
+		rule, ok = b.rule, true
+	}
+	if !ok {
 		stored, found, err := e.store.GetCC(item.CCID)
 		if err != nil {
 			return fmt.Errorf("cc %s: %w", item.CCID, err)
@@ -305,87 +425,156 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	return nil
 }
 
+// dispatchStackedCCs 对一条新消息逐条判断这个对话的叠加 CC，命中的各开一个独立轮次。
+func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) {
+	e.ccs.mu.RLock()
+	ids := append([]string(nil), e.ccs.stacked[base.ID]...)
+	e.ccs.mu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+	msgKey := firstNonEmpty(msg.ID, msg.OpenMessageID)
+	if msgKey == "" {
+		return
+	}
+	for _, id := range ids {
+		b, ok := e.ccBinding(id)
+		if !ok || b.broken != "" {
+			continue
+		}
+		// 只看 CC 建立之后的消息：历史同步重放的旧消息不补触发。
+		if msg.CreateTimeUnixMilli > 0 && msg.CreateTimeUnixMilli < b.rule.CreatedAt {
+			continue
+		}
+		ccSub := deriveCCSub(base, b)
+		if ccSub.EffectiveTriggerScope() == dingconfig.TriggerScopeNone || !e.messageTriggers(ccSub, msg, verifiedMention, isSelf, identityErr) {
+			continue
+		}
+		e.startStackedCCRound(base, b, msg, msgKey)
+	}
+}
+
+func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBinding, msg platformapi.Message, msgKey string) {
+	sum := sha256.Sum256([]byte(b.rule.ID + "\x00" + msgKey))
+	item := newRoundItem(base, []platformapi.Message{msg}, nil)
+	item.ID = "cc_" + hex.EncodeToString(sum[:12])
+	item.CCID, item.StandID, item.CCStacked = b.rule.ID, b.rule.StandID, true
+	item.SendPolicy = b.rule.EffectiveSendPolicy()
+	if msg.ID != "" {
+		item.TriggeredMessageIDs = []string{msg.ID}
+	}
+	created, err := e.store.InsertItem(item)
+	if err != nil {
+		slog.Error("cc: create stacked round", "cc", b.rule.ID, "subscription", base.ID, "error", err)
+		return
+	}
+	if !created {
+		return // 同一条消息已经为这条 CC 开过轮次
+	}
+	e.emit("inbox_created", item)
+	w := e.workerFor(e.applyCCTakeover(base))
+	if w.beginRound(item.ID) {
+		w.launchClaimedRound(w.subscriptionSnapshot(), item.ID)
+	}
+}
+
 type ccRoundState int
 
 const (
-	ccRoundLegacy  ccRoundState = iota // 没有接管 CC：走旧体系
-	ccRoundActive                      // 有可用的接管 CC：按 Stand 跑
-	ccRoundBlocked                     // 有接管 CC 但用不了：停下
+	ccRoundLegacy  ccRoundState = iota // 不属于任何 CC：走旧体系
+	ccRoundActive                      // 属于一条可用的 CC：按 Stand 跑
+	ccRoundBlocked                     // 属于一条 CC 但用不了：停下
 )
 
-// beginCCRound 在轮次开始时判断这个对话此刻是否被接管；可用就给轮次打上 Stand 和 CC，
-// 并把这份接管固定到轮次结束。
-func (e *Engine) beginCCRound(subID, itemID string) (ccTakeover, ccRoundState, string) {
+// beginCCRound 在轮次开始时决定它归谁：叠加 CC 的轮次归它自己的 CC；其余看对话此刻有没有接管 CC，
+// 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
+func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
+	item := e.store.ItemSnapshot(itemID)
+	stacked := item != nil && item.CCStacked
 	ws := e.ccWorkspace()
 	if ws == nil || e.store == nil {
-		return ccTakeover{}, ccRoundLegacy, ""
+		if stacked {
+			return ccBinding{}, ccRoundBlocked, "workspace unavailable"
+		}
+		return ccBinding{}, ccRoundLegacy, ""
 	}
-	e.ccTakeovers.reloadMu.Lock()
-	rule, found, err := e.store.TakeoverCC(subID)
-	var t ccTakeover
+	e.ccs.reloadMu.Lock()
+	var (
+		rule  CCRule
+		found bool
+		err   error
+	)
+	if stacked {
+		rule, found, err = e.store.GetCC(item.CCID)
+	} else {
+		rule, found, err = e.store.TakeoverCC(subID)
+	}
+	var b ccBinding
 	if err == nil && found {
-		t = resolveCCTakeover(ws, rule)
+		b = resolveCC(ws, rule)
+		e.ccs.mu.Lock()
+		if e.ccs.byCC == nil {
+			e.ccs.byCC = map[string]ccBinding{}
+		}
+		e.ccs.byCC[rule.ID] = b
+		e.ccs.mu.Unlock()
 	}
-	e.ccTakeovers.mu.Lock()
-	if e.ccTakeovers.bySub == nil {
-		e.ccTakeovers.bySub = map[string]ccTakeover{}
-	}
+	e.ccs.reloadMu.Unlock()
 	switch {
 	case err != nil:
-		// 读不到接管 CC 时不知道该谁处理：停下，不当成「没有接管」。
-		e.ccTakeovers.mu.Unlock()
-		e.ccTakeovers.reloadMu.Unlock()
-		return ccTakeover{}, ccRoundBlocked, "load takeover cc: " + err.Error()
+		// 读不到 CC 时不知道该谁处理：停下，不当成「没有 CC」。
+		return ccBinding{}, ccRoundBlocked, "load cc: " + err.Error()
+	case !found && stacked:
+		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
-		delete(e.ccTakeovers.bySub, subID)
-	default:
-		e.ccTakeovers.bySub[subID] = t
+		return ccBinding{}, ccRoundLegacy, ""
+	case b.broken != "":
+		return b, ccRoundBlocked, b.broken
 	}
-	e.ccTakeovers.mu.Unlock()
-	e.ccTakeovers.reloadMu.Unlock()
-	if !found {
-		return ccTakeover{}, ccRoundLegacy, ""
+	if !stacked {
+		if _, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+			i.StandID, i.CCID = b.rule.StandID, b.rule.ID
+		}); err != nil {
+			return b, ccRoundBlocked, "record cc attribution: " + err.Error()
+		}
 	}
-	if t.broken != "" {
-		return t, ccRoundBlocked, t.broken
+	e.ccs.mu.Lock()
+	if e.ccs.pinned == nil {
+		e.ccs.pinned = map[string]ccBinding{}
+		e.ccs.running = map[string]string{}
 	}
-	if _, err := e.store.MutateItem(itemID, func(i *InboxItem) {
-		i.StandID, i.CCID = t.rule.StandID, t.rule.ID
-	}); err != nil {
-		return t, ccRoundBlocked, "record cc attribution: " + err.Error()
-	}
-	e.ccTakeovers.mu.Lock()
-	if e.ccTakeovers.pinned == nil {
-		e.ccTakeovers.pinned = map[string]ccTakeover{}
-	}
-	e.ccTakeovers.pinned[subID] = t
-	e.ccTakeovers.mu.Unlock()
-	return t, ccRoundActive, ""
+	e.ccs.pinned[b.rule.ID] = b
+	e.ccs.running[subID] = b.rule.ID
+	e.ccs.mu.Unlock()
+	return b, ccRoundActive, ""
 }
 
-// blockCCRound 把用不了接管 CC 的轮次收成 ignored，并写明原因。
+// blockCCRound 把用不了 CC 的轮次收成 ignored，并写明原因。
 func (e *Engine) blockCCRound(itemID, reason string) {
-	slog.Warn("cc: round stopped because takeover cc is unusable", "item", itemID, "reason", reason)
+	slog.Warn("cc: round stopped because its cc is unusable", "item", itemID, "reason", reason)
 	e.updateItem(itemID, func(i *InboxItem) {
 		if !isTerminalStatus(i.Status) {
 			i.Status = StatusIgnored
-			i.Error = "接管 CC 不可用：" + reason
+			i.Error = "CC 不可用：" + reason
 			i.UpdatedAt = time.Now()
 		}
 	})
 }
 
 // finishCCRound 在 CC 轮次结束后解除固定、记下缓存会话，并往工作子目录的当天记录追加一行。
-func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, t ccTakeover, itemID string) {
-	e.ccTakeovers.mu.Lock()
-	delete(e.ccTakeovers.pinned, sub.ID)
-	e.ccTakeovers.mu.Unlock()
+func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, itemID string) {
+	e.ccs.mu.Lock()
+	delete(e.ccs.pinned, b.rule.ID)
+	if e.ccs.running[sub.ID] == b.rule.ID {
+		delete(e.ccs.running, sub.ID)
+	}
+	e.ccs.mu.Unlock()
 
 	now := time.Now()
-	key := sessionKey(sub.ID, "proxy")
+	key := ccSessionKey(b.rule.ID)
 	if sid := e.store.Session(key); sid != "" {
-		if err := e.store.PutCCSession(CCSession{CCID: t.rule.ID, Agent: e.store.SessionAgent(key), SessionID: sid, LastActiveAt: now.UnixMilli()}); err != nil {
-			slog.Warn("cc: record session", "cc", t.rule.ID, "error", err)
+		if err := e.store.PutCCSession(CCSession{CCID: b.rule.ID, Agent: e.store.SessionAgent(key), SessionID: sid, LastActiveAt: now.UnixMilli()}); err != nil {
+			slog.Warn("cc: record session", "cc", b.rule.ID, "error", err)
 		}
 	}
 	item := e.store.ItemSnapshot(itemID)
@@ -393,9 +582,9 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, t ccTakeover, 
 		return
 	}
 	line := ccRoundLogLine(sub, item, now)
-	path := filepath.Join(t.workDir, "memory", naturalDate(now)+".md")
+	path := filepath.Join(b.workDir, "memory", naturalDate(now)+".md")
 	if err := appendFile(path, line); err != nil {
-		slog.Warn("cc: append round log", "cc", t.rule.ID, "path", path, "error", err)
+		slog.Warn("cc: append round log", "cc", b.rule.ID, "path", path, "error", err)
 	}
 }
 

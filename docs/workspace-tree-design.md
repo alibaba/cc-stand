@@ -63,22 +63,29 @@ CC 是通用的事件订阅。一条 CC 表达：
 
 这条边界避免了「双轨但每处都合并」的第三套路由：路由只先回答有没有接管 CC，没有就完全照旧，有才进入新路径。根 Stand 不会因为存在旧订阅而自动接管它。
 
-### 接管 CC 的处理路径
+### CC 的处理路径
 
-接管 CC 不另起一套 worker 和轮次，而是在引擎读订阅配置的唯一入口上叠一层覆盖，其余流程（worker、轮次批处理、CLI 回调、草稿与批准、执行回投）原样复用：
+CC 不另起一套 worker 和轮次。一个 CC 轮次按「对话配置 + 这条 CC 的覆盖」跑，其余流程（worker、轮次批处理、CLI 回调、草稿与批准、执行回投）原样复用：
 
-| 项 | 接管后取自 |
+| 项 | CC 轮次取自 |
 | --- | --- |
-| 触发条件 | CC 的 `when`；未写的字段沿用订阅 |
-| Proxy / Execution Agent | `.stand/stand.yaml` 的 `proxy_agent` / `execution_agent`；未写沿用订阅 |
+| 触发条件 | CC 的 `when`，整组替换；`when` 一项都没写才沿用对话原来的 |
+| Proxy / Execution Agent | `.stand/stand.yaml` 的 `proxy_agent` / `execution_agent`；未写沿用对话 |
 | 工作目录 | Stand 底下的工作子目录，首次用到时建好并放一份 `MEMORY.md` 和 `memory/` |
-| 发送策略 | CC 的 `boundary.send_policy`，缺省请求批准；订阅上的发送策略不再生效 |
-| 允许的动作 | CC 的 `boundary.allowed_actions`，在提交 Action Plan 和直接回复时检查 |
+| 发送策略 | CC 的 `boundary.send_policy`，缺省请求批准；对话上的发送策略不用于 CC 轮次 |
+| 允许的动作 | CC 的 `boundary.allowed_actions`，提交 Action Plan、直接回复和触发时自动贴表情都检查；轮次所属的 CC 已查不到时一律拒绝 |
+| 会话 | 每条 CC 一个缓存会话（`cc:<id>:proxy`），和对话原来的会话分开；不做会话轮换；执行一个任务一个会话 |
 | Prompt | 原 system prompt 后接一段 Stand 说明：工作目录与记忆约定、交办说明、从根到该 Stand 的 `AGENTS.md` |
+| 冷启动上下文 | 对话资料（`profile.md`、`style.md`、关于你）加工作子目录的 `MEMORY.md` 和近几天记录；不带旧订阅的记忆和会话交接 |
 
-轮次开始时重读这个对话的接管 CC（跟上 Stand 改名、移动和 `AGENTS.md` 修改），在处理记录上写下 `stand_id` 和 `cc_id`；结束时把当前会话记到 `cc_sessions`，并往工作子目录的 `memory/YYYY-MM-DD.md` 追加一行处理摘要。
+两类 CC 进入处理的方式不同：
 
-会话复用的条件里本来就包含 system prompt 和工作目录，所以接管、撤销接管、换 Stand、换工作子目录、改交办说明或 `AGENTS.md`，都会让旧会话失配，下一轮自然开新会话。CC 轮次不做会话轮换。Stand 找不到、工作子目录不可用或 CC 已暂停时，这个对话不再触发，也不回退到旧体系或根 Stand。
+- **接管 CC**：引擎读订阅配置的唯一入口直接叠上它的覆盖，对话的消息整体由它处理。轮次开始时重读接管 CC（跟上 Stand 改名、移动和 `AGENTS.md` 修改），在处理记录上写下 `stand_id` 和 `cc_id`。
+- **叠加 CC**：每条新消息单独按它的触发条件判断（只看 CC 建立之后的消息），命中就为这条 CC 建一个独立轮次（`cc_stacked`），在对话的 worker 里排队。它只处理命中的那条消息：不进对话的消息去重索引，对话的新消息不会插进、续接或打断它；对话自己的轮次照常进行，没有接管时完全走旧体系。
+
+一轮从开始到结束固定用开始时的那份 CC 解析，中途改 CC 只影响下一轮。轮次结束时把会话记到 `cc_sessions`，并往工作子目录的 `memory/YYYY-MM-DD.md` 追加一行处理摘要。
+
+会话复用的条件里本来就包含 system prompt 和工作目录，所以换 Stand、换工作子目录、改交办说明或 `AGENTS.md`，都会让旧会话失配，下一轮自然开新会话。CC 用不了（暂停、Stand 找不到、工作子目录或规则读不到、库读失败）时不处理：接管 CC 让这个对话的轮次落为 ignored 并写明原因，不回退旧体系或根 Stand；叠加 CC 只是不触发。写 CC 时就校验工作子目录，不能落进另一个 Stand。
 
 ## 状态归属
 
@@ -86,7 +93,7 @@ CC 是通用的事件订阅。一条 CC 表达：
 | --- | --- | --- |
 | `config.yaml` | 平台账号、Agent 定义、轮询等环境类配置，以及全部旧订阅和新对话默认规则 | CC、Stand 文件、缓存会话 |
 | `state.db` | `cc` 中的事件订阅；处理记录中的 `stand_id`、`cc_id` 等归属证据 | 对话表；可丢失会话中的业务状态 |
-| `cc_sessions` | 一条 CC 最近用过的 Agent 会话及活跃时间（会话本身仍按对话缓存，见上文） | CC 定义、长期记忆、待审批结果 | CC 定义、长期记忆、待审批结果 |
+| `cc_sessions` | 一条 CC 的缓存会话（`cc:<id>:proxy`）及最近活跃时间 | CC 定义、长期记忆、待审批结果 |
 | Stand 文件夹 | `.stand/stand.yaml`、规则、记忆、工作子目录和资料 | 对话身份、发送策略、跨 Stand 的共享会话 |
 
 处理记录中的 Stand 和 CC 是发生时的归属。后续改派不能回写历史，否则动态里就看不出何时、由谁处理过。旧订阅路径产生的记录不伪造 Stand 或 CC 身份。

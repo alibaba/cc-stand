@@ -834,6 +834,10 @@ type SubscriptionConfig struct {
 	CreatedBy                  string `yaml:"created_by,omitempty" json:"created_by,omitempty"`
 	DefaultSubscriptionKind    string `yaml:"default_subscription_kind,omitempty" json:"default_subscription_kind,omitempty"`
 	allowExtendedSendSet       bool
+
+	// CCID 只在运行时出现：这份配置是按某条 CC 叠加出来的（见 bridge/cc_engine.go），
+	// 不落盘、不出接口。
+	CCID string `yaml:"-" json:"-"`
 }
 
 func (s *SubscriptionConfig) UnmarshalYAML(value *yaml.Node) error {

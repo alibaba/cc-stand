@@ -107,16 +107,76 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	if e.talkOwnsSource(sub) {
 		return
 	}
+	base := sub
 	sub = e.applyCCTakeover(sub)
 	isSelf, identityErr := e.classifySelfMessage(msg)
 	msg.IsSelf = isSelf
+	// 叠加 CC 各自判断，命中就另开轮次；不影响下面对话自己的处理。
+	e.dispatchStackedCCs(base, msg, verifiedMention, isSelf, identityErr)
 
 	// 触发判断：决定是否唤醒 agent，不影响消息入库。
-	shouldTrigger := true
 	scope := sub.EffectiveTriggerScope()
 	if scope == "none" {
 		return
 	}
+	shouldTrigger := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
+	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
+	if t, ok := e.activeCCTakeover(sub.ID); ok && !t.rule.allows(ActionTypeReact) {
+		shouldReact = false // 接管 CC 的边界不允许贴表情时，触发时也不自动贴
+	}
+	w := e.workerFor(sub)
+	w.mu.Lock()
+	// MessageInInbox is rechecked while holding the same worker boundary that
+	// transfers pending inputs to Store. This closes the gap between PollOnce's
+	// optimistic precheck and a concurrent durable handoff.
+	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || e.store.MessageInInbox(sub.ID, msg.ID) {
+		w.mu.Unlock()
+		return
+	}
+	pendingIndex := -1
+	if msg.ID != "" {
+		for i := range w.pendingMsgs {
+			if w.pendingMsgs[i].ID == msg.ID {
+				pendingIndex = i
+				break
+			}
+		}
+	}
+	if pendingIndex >= 0 {
+		// A later pass over the same message (verified-mention re-ingest, refresh)
+		// carries the raw platform payload. Merge instead of replacing so it cannot
+		// erase attachment downloads an earlier pass already resolved.
+		w.pendingMsgs[pendingIndex] = mergeAttachmentDownloads(msg, w.pendingMsgs[pendingIndex])
+	} else {
+		w.pendingMsgs = append(w.pendingMsgs, msg)
+	}
+	if shouldTrigger {
+		if msg.ID != "" {
+			w.pendingTriggerIDs = appendUniqueStrings(w.pendingTriggerIDs, msg.ID)
+		}
+		if shouldReact && !hasPendingTriggerReaction(w.pendingReactions, msg) {
+			if w.beginTriggerReactionAddLocked(msg) {
+				opCtx, lifecycleCtx, finishOperation, active := e.beginTriggerReactionOperation()
+				if active {
+					go w.addTriggerReaction(sub, msg, opCtx, lifecycleCtx, finishOperation)
+				} else {
+					w.deferredReactionAdds = append(w.deferredReactionAdds, deferredTriggerReactionAdd{sub: sub, msg: msg})
+				}
+			}
+		}
+	}
+	if shouldTrigger {
+		w.hasTrigger = true
+		w.resetTimerLocked()
+	}
+	w.mu.Unlock()
+}
+
+// messageTriggers 判断一条消息是否唤醒这份配置（对话本身或某条 CC）的 agent；
+// trigger_scope=none 由调用方先处理。
+func (e *Engine) messageTriggers(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) bool {
+	shouldTrigger := true
+	scope := sub.EffectiveTriggerScope()
 	// DWS has already verified that this message addresses the account. A
 	// missing contact identity must not suppress that explicit request. This
 	// exception cannot prove that the sender is self (scope=me), and known
@@ -192,56 +252,7 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	if shouldTrigger && !e.matchesTrigger(sub, msg, verifiedMention) {
 		shouldTrigger = false
 	}
-	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
-	if t, ok := e.activeCCTakeover(sub.ID); ok && !t.rule.allows(ActionTypeReact) {
-		shouldReact = false // 接管 CC 的边界不允许贴表情时，触发时也不自动贴
-	}
-	w := e.workerFor(sub)
-	w.mu.Lock()
-	// MessageInInbox is rechecked while holding the same worker boundary that
-	// transfers pending inputs to Store. This closes the gap between PollOnce's
-	// optimistic precheck and a concurrent durable handoff.
-	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || e.store.MessageInInbox(sub.ID, msg.ID) {
-		w.mu.Unlock()
-		return
-	}
-	pendingIndex := -1
-	if msg.ID != "" {
-		for i := range w.pendingMsgs {
-			if w.pendingMsgs[i].ID == msg.ID {
-				pendingIndex = i
-				break
-			}
-		}
-	}
-	if pendingIndex >= 0 {
-		// A later pass over the same message (verified-mention re-ingest, refresh)
-		// carries the raw platform payload. Merge instead of replacing so it cannot
-		// erase attachment downloads an earlier pass already resolved.
-		w.pendingMsgs[pendingIndex] = mergeAttachmentDownloads(msg, w.pendingMsgs[pendingIndex])
-	} else {
-		w.pendingMsgs = append(w.pendingMsgs, msg)
-	}
-	if shouldTrigger {
-		if msg.ID != "" {
-			w.pendingTriggerIDs = appendUniqueStrings(w.pendingTriggerIDs, msg.ID)
-		}
-		if shouldReact && !hasPendingTriggerReaction(w.pendingReactions, msg) {
-			if w.beginTriggerReactionAddLocked(msg) {
-				opCtx, lifecycleCtx, finishOperation, active := e.beginTriggerReactionOperation()
-				if active {
-					go w.addTriggerReaction(sub, msg, opCtx, lifecycleCtx, finishOperation)
-				} else {
-					w.deferredReactionAdds = append(w.deferredReactionAdds, deferredTriggerReactionAdd{sub: sub, msg: msg})
-				}
-			}
-		}
-	}
-	if shouldTrigger {
-		w.hasTrigger = true
-		w.resetTimerLocked()
-	}
-	w.mu.Unlock()
+	return shouldTrigger
 }
 
 func (w *subWorker) beginTriggerReactionAddLocked(msg platformapi.Message) bool {
@@ -470,7 +481,7 @@ func (w *subWorker) flush() {
 		w.mu.Unlock()
 		return
 	}
-	if len(w.running) > 0 {
+	if len(w.running) > 0 && !w.onlyStackedCCRunningLocked() {
 		// Codex app-server 可把普通新消息/引导追加到同一个 active turn。
 		// Execution result 永远保留为独立结果 Round，不能为了尽快投递而
 		// 打断或污染当前正在处理的 conversation episode。
@@ -542,6 +553,17 @@ func (w *subWorker) flush() {
 		input := w.resultRoundInput(event)
 		w.dispatchRound(sub, nil, nil, nil, nil, &input, false)
 	}
+}
+
+// onlyStackedCCRunningLocked：正在跑的都是叠加 CC 的轮次。这时对话自己的新输入不插进去、
+// 也不打断它们，照常建对话自己的轮次，排在后面。
+func (w *subWorker) onlyStackedCCRunningLocked() bool {
+	for id := range w.running {
+		if item := w.engine.store.ItemSnapshot(id); item == nil || !item.CCStacked {
+			return false
+		}
+	}
+	return true
 }
 
 // ResultRoundInput binds one asynchronous execution result to the exact
@@ -924,6 +946,9 @@ func (w *subWorker) restorePending(msgs []platformapi.Message, reactions []Trigg
 // 在每次 proxy 尝试前调用，保证被打断后重入时上下文完整。
 // Execution result 始终留在 pending，由 flush 创建独立结果 round。
 func (w *subWorker) adoptPending(itemID string) bool {
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
+		return false // 叠加 CC 的轮次只处理命中它的那条消息，不接收对话的新消息
+	}
 	w.mu.Lock()
 	if w.pendingReactionAdds > 0 {
 		w.mu.Unlock()
@@ -1075,6 +1100,9 @@ func (w *subWorker) activeDeliveryEnds(itemID string) (msgEnd, instrEnd, execRes
 // 同一个 agent turn。失败时消息已经保存在 item 中，随后 interrupt/re-enter
 // 会从未推进的投递游标继续处理，不会丢失。
 func (w *subWorker) steerPending(itemID string) bool {
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
+		return false // 对话的新消息不插进叠加 CC 的轮次，等它跑完另开对话自己的轮次
+	}
 	adopted := w.adoptPending(itemID)
 	if !adopted {
 		item := w.engine.store.ItemSnapshot(itemID)

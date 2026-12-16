@@ -15,8 +15,9 @@ func (e *Engine) lockMissionTurnCapability(subscriptionID, itemID, capability st
 	if strings.TrimSpace(capability) == "" {
 		return func() {}, false, "", false
 	}
+	rtKey := e.proxyRuntimeKey(subscriptionID, itemID)
 	e.mu.Lock()
-	runtime := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	runtime := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if runtime == nil {
 		return func() {}, false, "", false
@@ -38,8 +39,9 @@ type missionActor struct {
 // Called after the Store commit lock is released; the inverse lock order would
 // deadlock with a message lease (runtime -> Store). Manual writes cannot grant it.
 func (e *Engine) rememberFinalPlanForReport(subID, itemID, capability, planHash string) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil || capability == "" {
 		return
@@ -338,7 +340,7 @@ func (e *Engine) activateSubscriptionMessage(itemID string) {
 	if e.skipProactiveProcessingForTest {
 		return
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return
 	}

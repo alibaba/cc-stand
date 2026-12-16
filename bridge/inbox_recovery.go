@@ -51,7 +51,7 @@ func (e *Engine) BlockedInboxItems(now time.Time) []BlockedInboxEntry {
 		if isMemoryRunItemID(item.ID) {
 			continue
 		}
-		if _, ok := e.subscription(item.SubscriptionID); !ok {
+		if _, ok := e.subscriptionForItem(item); !ok {
 			continue
 		}
 		state, ok := blockedDeliveryState(item)

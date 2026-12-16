@@ -463,7 +463,7 @@ func (e *Engine) ListTodosForItem(ctx context.Context, itemID string, done *bool
 	if item == nil {
 		return nil, fmt.Errorf("inbox item %q not found", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -479,7 +479,7 @@ func (e *Engine) GetTodoForItem(ctx context.Context, itemID, taskID string) (pla
 	if item == nil {
 		return platformapi.TodoTask{}, fmt.Errorf("inbox item %q not found", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return platformapi.TodoTask{}, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
