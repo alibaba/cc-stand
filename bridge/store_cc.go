@@ -1,0 +1,311 @@
+package bridge
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// CC 存在 state.db：数量可能很大（Stand 也能建）、要按来源和 Stand 查、触发时要和处理记录在同一个事务里。
+// 查询用的字段单独成列，其余整条放 JSON，和 inbox 的行内 JSON 一致。
+// cc_sessions 只是缓存：一条 CC 最多一个缓存会话，整张清空不影响任何 CC。
+
+func createCCSchemaTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS cc (
+ id TEXT PRIMARY KEY, stand_id TEXT NOT NULL, folder TEXT NOT NULL, takeover INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL, created_by TEXT NOT NULL,
+ data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS idx_cc_source ON cc(source_kind, source_ref);
+ CREATE INDEX IF NOT EXISTS idx_cc_stand ON cc(stand_id);
+ CREATE UNIQUE INDEX IF NOT EXISTS idx_cc_one_takeover ON cc(source_kind, source_ref) WHERE takeover = 1;
+ CREATE TABLE IF NOT EXISTS cc_sessions (
+ cc_id TEXT PRIMARY KEY, agent TEXT NOT NULL, session_id TEXT NOT NULL, last_active_at INTEGER NOT NULL);`)
+	return err
+}
+
+func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
+	tx, err := b.beginTx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = createCCSchemaTx(tx); err != nil {
+		return err
+	}
+	result, err := tx.Exec("UPDATE meta SET value='8' WHERE key=? AND value='7'", metaSchemaVersion)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("bridge: cc migration lost schema version fence")
+	}
+	return tx.Commit()
+}
+
+// ErrCCTakeoverExists：一个来源只能有一条接管 CC。
+var ErrCCTakeoverExists = errors.New("source already has a takeover cc")
+
+// ErrCCNotFound：没有这条 CC。
+var ErrCCNotFound = errors.New("cc not found")
+
+func (s *Store) lockDB() (*sqliteBackend, func(), error) {
+	s.mu.Lock()
+	if s.db == nil {
+		s.mu.Unlock()
+		return nil, nil, ErrStoreClosed
+	}
+	return s.db, s.mu.Unlock, nil
+}
+
+// ListCC 按条件列 CC，按创建时间排序。
+func (s *Store) ListCC(f CCFilter) ([]CCRule, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var where []string
+	var args []any
+	if f.SourceKind != "" {
+		where, args = append(where, "source_kind=?"), append(args, f.SourceKind)
+	}
+	if f.SourceRef != "" {
+		where, args = append(where, "source_ref=?"), append(args, f.SourceRef)
+	}
+	if f.StandID != "" {
+		where, args = append(where, "stand_id=?"), append(args, f.StandID)
+	}
+	if f.Takeover != nil {
+		v := 0
+		if *f.Takeover {
+			v = 1
+		}
+		where, args = append(where, "takeover=?"), append(args, v)
+	}
+	query := "SELECT data FROM cc"
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY created_at, id"
+	rows, err := db.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CCRule{}
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var rule CCRule
+		if err := json.Unmarshal([]byte(data), &rule); err != nil {
+			return nil, fmt.Errorf("bridge: decode cc: %w", err)
+		}
+		out = append(out, rule)
+	}
+	return out, rows.Err()
+}
+
+// GetCC 读一条 CC。
+func (s *Store) GetCC(id string) (CCRule, bool, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return CCRule{}, false, err
+	}
+	defer unlock()
+	return getCCTx(db.db, id)
+}
+
+type queryRower interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func getCCTx(q queryRower, id string) (CCRule, bool, error) {
+	var data string
+	err := q.QueryRow("SELECT data FROM cc WHERE id=?", id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CCRule{}, false, nil
+	}
+	if err != nil {
+		return CCRule{}, false, err
+	}
+	var rule CCRule
+	if err := json.Unmarshal([]byte(data), &rule); err != nil {
+		return CCRule{}, false, fmt.Errorf("bridge: decode cc: %w", err)
+	}
+	return rule, true, nil
+}
+
+// PutCC 新增或替换一条 CC（已做过 normalizeCC）。替换时保留创建时间；
+// 换了 Stand 或工作子目录时，丢掉它的缓存会话（换 Stand 不继承状态）。
+func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return CCRule{}, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return CCRule{}, err
+	}
+	defer tx.Rollback()
+	old, exists, err := getCCTx(tx, rule.ID)
+	if err != nil {
+		return CCRule{}, err
+	}
+	rule.UpdatedAt = now.UnixMilli()
+	if exists {
+		rule.CreatedAt = old.CreatedAt
+		if old.StandID != rule.StandID || old.Folder != rule.Folder {
+			if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id=?", rule.ID); err != nil {
+				return CCRule{}, err
+			}
+		}
+	} else {
+		rule.CreatedAt = rule.UpdatedAt
+	}
+	if rule.Takeover {
+		var other string
+		err := tx.QueryRow("SELECT id FROM cc WHERE source_kind=? AND source_ref=? AND takeover=1 AND id<>?",
+			rule.Source.Kind, rule.Source.Ref, rule.ID).Scan(&other)
+		if err == nil {
+			return CCRule{}, fmt.Errorf("%w: %s", ErrCCTakeoverExists, other)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return CCRule{}, err
+		}
+	}
+	data, err := json.Marshal(rule)
+	if err != nil {
+		return CCRule{}, err
+	}
+	takeover := 0
+	if rule.Takeover {
+		takeover = 1
+	}
+	_, err = tx.Exec(`INSERT INTO cc(id,stand_id,folder,takeover,state,source_kind,source_ref,created_by,data,created_at,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET stand_id=excluded.stand_id, folder=excluded.folder, takeover=excluded.takeover,
+ state=excluded.state, source_kind=excluded.source_kind, source_ref=excluded.source_ref, created_by=excluded.created_by,
+ data=excluded.data, updated_at=excluded.updated_at`,
+		rule.ID, rule.StandID, rule.Folder, takeover, rule.State, rule.Source.Kind, rule.Source.Ref, rule.CreatedBy,
+		string(data), rule.CreatedAt, rule.UpdatedAt)
+	if err != nil {
+		return CCRule{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CCRule{}, err
+	}
+	return rule, nil
+}
+
+// DeleteCC 删除一条 CC 和它的缓存会话。
+func (s *Store) DeleteCC(id string) error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("DELETE FROM cc WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrCCNotFound
+	}
+	if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteCCBySource 删除指向某个来源的全部 CC（比如对话被删除时）。
+func (s *Store) DeleteCCBySource(kind, ref string) (int, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id IN (SELECT id FROM cc WHERE source_kind=? AND source_ref=?)", kind, ref); err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec("DELETE FROM cc WHERE source_kind=? AND source_ref=?", kind, ref)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := result.RowsAffected()
+	return int(n), tx.Commit()
+}
+
+// TakeoverCC 返回接管这个对话的 CC；没有则 found=false，对话走旧体系。
+func (s *Store) TakeoverCC(subID string) (CCRule, bool, error) {
+	takeover := true
+	rules, err := s.ListCC(CCFilter{SourceKind: CCSourceConversation, SourceRef: subID, Takeover: &takeover})
+	if err != nil || len(rules) == 0 {
+		return CCRule{}, false, err
+	}
+	return rules[0], true, nil
+}
+
+// CCSession 是一条 CC 的缓存会话。
+type CCSession struct {
+	CCID         string `json:"cc_id"`
+	Agent        string `json:"agent"`
+	SessionID    string `json:"session_id"`
+	LastActiveAt int64  `json:"last_active_at"`
+}
+
+func (s *Store) GetCCSession(ccID string) (CCSession, bool, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return CCSession{}, false, err
+	}
+	defer unlock()
+	var out CCSession
+	err = db.db.QueryRow("SELECT cc_id,agent,session_id,last_active_at FROM cc_sessions WHERE cc_id=?", ccID).
+		Scan(&out.CCID, &out.Agent, &out.SessionID, &out.LastActiveAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CCSession{}, false, nil
+	}
+	return out, err == nil, err
+}
+
+func (s *Store) PutCCSession(sess CCSession) error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec(`INSERT INTO cc_sessions(cc_id,agent,session_id,last_active_at) VALUES(?,?,?,?)
+ ON CONFLICT(cc_id) DO UPDATE SET agent=excluded.agent, session_id=excluded.session_id, last_active_at=excluded.last_active_at`,
+		sess.CCID, sess.Agent, sess.SessionID, sess.LastActiveAt)
+	return err
+}
+
+func (s *Store) DeleteCCSession(ccID string) error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec("DELETE FROM cc_sessions WHERE cc_id=?", ccID)
+	return err
+}

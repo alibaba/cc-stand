@@ -245,6 +245,8 @@ func (s *Store) loadLocked(retention time.Duration) error {
 		switch version {
 		case sqliteSchemaVersion:
 			// Current schema.
+		case sqliteV7SchemaVersion:
+			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
 		case sqliteV5SchemaVersion:
@@ -303,7 +305,12 @@ func (s *Store) loadLocked(retention time.Duration) error {
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
 		if version != sqliteSchemaVersion {
-			if err := s.db.migrateSQLiteV6ToV7(); err != nil {
+			if version != sqliteV7SchemaVersion {
+				if err := s.db.migrateSQLiteV6ToV7(); err != nil {
+					return err
+				}
+			}
+			if err := s.db.migrateSQLiteV7ToV8(); err != nil {
 				return err
 			}
 		}

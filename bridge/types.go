@@ -291,6 +291,10 @@ type InboxItem struct {
 	// ExecutionProgressStates 只保存在 origin round，持久化每个 exec 的
 	// sequence、可见轮次和 input_required 等待状态。
 	ExecutionProgressStates []ExecutionProgressState `json:"execution_progress_states,omitempty"`
+
+	// 由 CC 路径处理的轮次记下交给的 Stand 和命中的 CC；旧订阅体系处理的轮次为空。
+	StandID string `json:"stand_id,omitempty"`
+	CCID    string `json:"cc_id,omitempty"`
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方
