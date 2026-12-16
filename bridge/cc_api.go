@@ -101,6 +101,12 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 		}
 		return nil, err
 	}
+	if _, err := workspace.Abs(rule.StandID, rule.Folder); err != nil {
+		if errors.Is(err, tree.ErrInvalidPath) || errors.Is(err, tree.ErrNotFound) {
+			return nil, httpError{status: http.StatusBadRequest, msg: "cc folder is not usable: " + err.Error()}
+		}
+		return nil, err
+	}
 	stored, err := s.engine.store.PutCC(rule, time.Now())
 	if err != nil {
 		return nil, ccAPIError(err)

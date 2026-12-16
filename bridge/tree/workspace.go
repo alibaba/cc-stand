@@ -643,7 +643,9 @@ func (w *workspace) repairStandID(abs string) error {
 	if err != nil {
 		return err
 	}
-	return writeStandMetadata(abs, id)
+	// 补 id 时保留原来写着的 Agent 配置。
+	proxyAgent, executionAgent := w.readStandAgents(rel)
+	return writeStandMetadataFull(abs, standMetadata{ID: id, ProxyAgent: proxyAgent, ExecutionAgent: executionAgent})
 }
 
 func (w *workspace) nearestParentID(parentAbs string) string {
@@ -766,7 +768,11 @@ func requireAbsent(path string) error {
 }
 
 func writeStandMetadata(standAbs, id string) error {
-	data, err := yaml.Marshal(standMetadata{ID: id})
+	return writeStandMetadataFull(standAbs, standMetadata{ID: id})
+}
+
+func writeStandMetadataFull(standAbs string, metadata standMetadata) error {
+	data, err := yaml.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("tree: encode stand metadata: %w", err)
 	}

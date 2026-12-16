@@ -68,6 +68,21 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 		t.Fatalf("takeover cc = %+v %v", rule, ok)
 	}
 
+	// 工作子目录不能落进另一个 Stand
+	if _, err := os.Stat(filepath.Join(dataDir, "workspace", "评审")); err != nil {
+		t.Fatal(err)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"parent":"评审","name":"子","kind":"stand"}`, nil), http.StatusOK)
+	intoChild := `{"stand_id":"` + stand.ID + `","folder":"子","source":{"kind":"conversation","ref":"sub-1"}}`
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_child", intoChild, nil), http.StatusBadRequest)
+
+	// 普通订阅的 Agent 不能改树
+	agentHeaders := map[string]string{ProxySubscriptionHeader: "sub-1"}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=AGENTS.md", `{"content":"改根规则"}`, agentHeaders), http.StatusForbidden)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"parent":"","name":"偷建","kind":"folder"}`, agentHeaders), http.StatusForbidden)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/rename", `{"path":"评审","new_name":"改名"}`, agentHeaders), http.StatusForbidden)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/move", `{"path":"评审","new_parent":"x"}`, agentHeaders), http.StatusForbidden)
+
 	// USER.md 落到 self.md
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=USER.md", `{"content":"关于我"}`, nil), http.StatusOK)
 	if data, err := os.ReadFile(filepath.Join(dataDir, "self.md")); err != nil || string(data) != "关于我" {

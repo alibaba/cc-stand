@@ -5700,7 +5700,11 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		})
 		return policyErr
 	}
-	if takeover, ok := e.beginCCRound(sub.ID, itemID); ok {
+	switch takeover, state, reason := e.beginCCRound(sub.ID, itemID); state {
+	case ccRoundBlocked:
+		e.blockCCRound(itemID, reason)
+		return nil
+	case ccRoundActive:
 		defer e.finishCCRound(sub, takeover, itemID)
 	}
 	e.emit("inbox_updated", item)
@@ -7556,6 +7560,12 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 	if err := ensureExecutionEnabled(sub); err != nil {
 		return nil, err
 	}
+	// CC 轮次的执行一个任务一个会话、用完即丢；要续上已有会话时照常续。
+	if item.CCID != "" {
+		if m := normalizeExecutionStartMode(opt); m == ExecutionStartAuto || m == ExecutionStartNew {
+			opt.Mode, opt.Ephemeral = "", true
+		}
+	}
 	mode := normalizeExecutionStartMode(opt)
 	if mode == ExecutionStartExternal || (mode == ExecutionStartFork && strings.HasPrefix(strings.TrimSpace(opt.ForkSessionID), "external:")) {
 		providerKey := opt.ExternalSessionID
@@ -8835,6 +8845,10 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	proxyDir := ProxyWorkDir(e.runtimeConfigSnapshot().DataDir, subID)
 	recoveryContext := buildProxySessionRecoveryContext(proxyDir)
 	memorySnapshot := buildSubscriptionMemorySnapshot(proxyDir)
+	if t, ok := e.activeCCTakeover(subID); ok {
+		recoveryContext = buildCCRecoveryContext(proxyDir, t.workDir)
+		memorySnapshot = buildCCMemorySnapshot(proxyDir, t.workDir)
+	}
 
 	input, err := parseProxyTurnInput(currentPrompt)
 	if err != nil {
@@ -10433,7 +10447,7 @@ func (e *Engine) appendSessionSummary(subID, itemID string) {
 	e.sessionSummaryMu.Lock()
 	defer e.sessionSummaryMu.Unlock()
 	item := e.store.ItemSnapshot(itemID)
-	if item == nil {
+	if item == nil || item.CCID != "" { // CC 轮次的记录写在工作子目录（finishCCRound）
 		return
 	}
 

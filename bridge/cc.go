@@ -68,6 +68,23 @@ func (c CCRule) EffectiveSendPolicy() string {
 	return c.Boundary.SendPolicy
 }
 
+func (w CCWhen) isZero() bool {
+	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == ""
+}
+
+// allows 判断这条 CC 是否允许某个对外动作；没写 allowed_actions 就是全部允许。
+func (c CCRule) allows(a ActionType) bool {
+	if c.Boundary == nil || c.Boundary.AllowedActions == nil {
+		return true
+	}
+	for _, allowed := range c.Boundary.AllowedActions {
+		if ActionType(allowed) == a {
+			return true
+		}
+	}
+	return false
+}
+
 var ccActionTypes = map[ActionType]bool{
 	ActionTypeReply: true, ActionTypeReact: true, ActionTypeReactText: true, ActionTypeUnreact: true,
 	ActionTypeTodoCreate: true, ActionTypeTodoUpdate: true, ActionTypeTodoDone: true,

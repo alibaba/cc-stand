@@ -82,6 +82,9 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 		w.Header().Set("ETag", etag)
 		return map[string]any{"path": path, "content": string(content), "etag": etag}, nil
 	case http.MethodPut:
+		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+			return nil, err
+		}
 		var body struct {
 			Content string `json:"content"`
 		}
@@ -104,6 +107,9 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 func (s *Server) handleTreeCreateNode(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
+	}
+	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		return nil, err
 	}
 	workspace, err := s.workspaceOrError()
 	if err != nil {
@@ -145,6 +151,9 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
 	}
+	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		return nil, err
+	}
 	workspace, err := s.workspaceOrError()
 	if err != nil {
 		return nil, err
@@ -168,6 +177,9 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
+	}
+	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		return nil, err
 	}
 	workspace, err := s.workspaceOrError()
 	if err != nil {
