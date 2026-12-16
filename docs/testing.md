@@ -95,7 +95,7 @@ DWS 结果冒充真实链路。所有 fixture、日志和回放记录必须合�
 | --- | --- |
 | `web` | 用 pnpm 10 和锁文件安装依赖，构建控制台和交互演示，运行 Vitest 及跨语言测试。 |
 | `npm` | 在 Linux、macOS 和 Windows 上测试启动器并预演打包。仅 Unix 平台执行的脚本测试保留在 Linux 和 macOS。 |
-| `distribution` | 检查各组件版本、六个平台的发布文件、npm 启动器及官网使用的发布清单。测试使用本地样本。 |
+| `distribution` | 检查各组件版本、六个平台的发布文件、npm 启动器及官网使用的发布清单。离线测试还覆盖发布重试、摘要冲突和版本回退。 |
 | `lint` | 检查公开源码和提交历史、Go 代码及 GitHub Actions 工作流。 |
 | `unit-test` | 校验 Go 模块并运行 build、vet、单元测试、竞态检测和覆盖率统计。 |
 | `ccstand-integration` | 启动真实进程，使用 fake DWS 验证集成路径。 |
@@ -106,6 +106,7 @@ DWS 结果冒充真实链路。所有 fixture、日志和回放记录必须合�
 make check-version
 python3 scripts/check-release-artifacts.test.py
 node --test scripts/prepare-pages.test.mjs
+node --test scripts/publish-npm-release.test.mjs
 ```
 
-[发布流程](./release-versioning.md) 说明版本、产物校验、官网更新及人工发布 npm 的步骤。
+[发布流程](./release-versioning.md) 说明版本、产物校验、npm 可信发布和官网更新的步骤。
