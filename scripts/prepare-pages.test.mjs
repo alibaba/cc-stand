@@ -20,8 +20,17 @@ function fixture(t, tag = "v3.1.1") {
   // No git checkout, npm package, web dependencies or local dist/ in this fixture.
   writeFileSync(join(cwd, "site/index.html"), "current homepage")
   writeFileSync(join(cwd, "docs/user-guide/README.md"), "current docs")
-  writeFileSync(join(cwd, "web/scripts/render-docs.mjs"),
-    'import { copyFileSync } from "node:fs"; copyFileSync("docs/user-guide/README.md", process.argv[2])')
+  writeFileSync(join(cwd, "web/scripts/render-docs.mjs"), `
+    import { copyFileSync, mkdirSync } from "node:fs"
+    import { dirname, join } from "node:path"
+    const [output, flag] = process.argv.slice(2)
+    copyFileSync("docs/user-guide/README.md", output)
+    if (flag === "--pages") {
+      const guide = join(dirname(output), "docs/getting-started")
+      mkdirSync(guide, { recursive: true })
+      copyFileSync(output, join(guide, "index.html"))
+    }
+  `)
   const src = name => join(cwd, "assets", name)
   const read = name => readFileSync(join(cwd, "public", name), "utf8")
   const manifest = { version: tag, commit: "1234abc", pub_date: "2026-11-11T00:00:00Z", notes: "old notes", downloads: {}, files: [] }
@@ -61,6 +70,7 @@ test("Pages keeps the current docs and the published release's exact bytes, comm
   assert.equal(read(`releases/v3.1.1/${launcher}`), "launcher")
   assert.equal(read("index.html"), "current homepage")
   assert.equal(read("docs.html"), "current docs")
+  assert.equal(read("docs/getting-started/index.html"), "current docs")
   assert.ok(read("releases/index.html").includes(manifest.downloads["windows-arm64"]))
 })
 

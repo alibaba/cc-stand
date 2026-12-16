@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import test from "node:test"
@@ -114,6 +114,111 @@ test("Docs SPA opens linked headings and resolves standalone Markdown under the 
     dom?.window.close()
     rmSync(output, { force: true })
   }
+})
+
+test("Pages publishes one readable article at each canonical URL and preserves the offline edition", (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "cc-stand-pages-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const output = resolve(root, "docs.html")
+  execFileSync(process.execPath, [renderer, output])
+  assert.ok(!existsSync(resolve(root, "docs")))
+  const offline = readFileSync(output, "utf8")
+  assert.equal(offline.match(/<article>/g).length, 8)
+  assert.doesNotMatch(offline, /cc-stand-docs-theme/)
+  execFileSync(process.execPath, [renderer, output, "--pages"])
+  assert.ok(readFileSync(output, "utf8") === offline, "--pages changed the offline edition")
+
+  const pages = JSON.parse(readFileSync(resolve(import.meta.dirname, "docs-pages.json"), "utf8"))
+  const urls = pages.map(({ slug }) => `https://alibaba.github.io/cc-stand/docs/${slug}/`)
+  const documents = new Map()
+  pages.forEach(({ slug, navTitle, description, source }, index) => {
+    const page = readFileSync(resolve(root, "docs", slug, "index.html"), "utf8")
+    // JS stays disabled. Metadata, content and navigation must already be in the HTML.
+    const { window } = new JSDOM(page, { url: urls[index] })
+    t.after(() => window.close())
+    const { document } = window
+    documents.set(urls[index], document)
+    assert.equal(document.documentElement.dataset.theme, "dark")
+    assert.equal(document.querySelector("details[open]"), null, "long navigation must start collapsed without JS")
+    assert.equal(window.getComputedStyle(document.querySelector(".tools")).display, "none")
+    assert.equal(window.getComputedStyle(document.querySelector(".doc.active")).display, "block")
+    const heading = readFileSync(resolve(repoRoot, source), "utf8").split("\n", 1)[0].replace(/^# /, "")
+    assert.equal(document.querySelectorAll("article").length, 1)
+    assert.equal(document.querySelectorAll("h1").length, 1)
+    assert.equal(document.querySelector(".doc.active article h1").textContent, heading)
+    assert.equal(document.title, `${heading} · cc-stand`)
+    assert.equal(document.querySelector('link[rel="canonical"]').href, urls[index])
+    assert.ok(description.trim())
+    assert.equal(document.querySelector('meta[name="description"]').content, description)
+    assert.equal(document.querySelector('[aria-current="page"]').textContent, navTitle)
+    assert.deepEqual([...document.querySelectorAll(".doc-nav")].map(link => link.href), urls)
+    assert.equal(document.querySelector('a[rel="prev"]')?.href, urls[index - 1])
+    assert.equal(document.querySelector('a[rel="next"]')?.href, urls[index + 1])
+    const headings = [...document.querySelectorAll("article h2")]
+    assert.ok(headings.length, slug)
+    assert.deepEqual([...document.querySelectorAll(".toc a")].map(link => decodeURIComponent(link.hash)),
+      headings.map(heading => "#" + heading.id))
+    const ids = [...document.querySelectorAll("[id]")].map(node => node.id)
+    assert.equal(new Set(ids).size, ids.length, slug)
+  })
+
+  for (const document of documents.values()) {
+    for (const link of document.querySelectorAll("article a, .toc a")) {
+      const url = new URL(link.href)
+      if (url.origin !== document.location.origin) continue
+      const anchor = decodeURIComponent(url.hash.slice(1))
+      url.hash = ""
+      const target = documents.get(url.href)
+      assert.ok(target, link.href)
+      if (anchor) assert.ok(target.getElementById(anchor), link.href)
+    }
+  }
+})
+
+test("mobile readers can open navigation and copy code from a standalone guide", async (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "cc-stand-mobile-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync(process.execPath, [renderer, resolve(root, "docs.html"), "--pages"])
+  let copied
+  const { window } = new JSDOM(readFileSync(resolve(root, "docs/getting-started/index.html"), "utf8"), {
+    url: "https://example.org/cc-stand/docs/getting-started/",
+    runScripts: "dangerously",
+    beforeParse(window) {
+      window.localStorage.setItem("cc-stand-docs-theme", "light")
+      window.matchMedia = () => ({ matches: true, addEventListener() {} })
+      window.isSecureContext = true
+      window.navigator.clipboard = { writeText: async (text) => { copied = text } }
+    },
+  })
+  t.after(() => window.close())
+  const { document } = window
+  assert.equal(document.documentElement.dataset.theme, "light")
+  assert.equal(window.getComputedStyle(document.querySelector(".tools")).display, "flex")
+  const theme = document.querySelector("#theme")
+  assert.equal(theme.getAttribute("aria-label"), "切换为暗色")
+  theme.click()
+  assert.equal(window.localStorage.getItem("cc-stand-docs-theme"), "dark")
+  assert.equal(document.documentElement.dataset.theme, "dark")
+  assert.equal(theme.getAttribute("aria-label"), "切换为亮色")
+  window.localStorage.setItem("cc-stand-docs-theme", "light")
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "cc-stand-docs-theme" }))
+  assert.equal(document.documentElement.dataset.theme, "light")
+  assert.equal(document.querySelector('meta[name="theme-color"]').content, "#ffffff")
+  for (const selector of [".sidebar", ".toc"]) {
+    const panel = document.querySelector(selector)
+    assert.equal(panel.open, false)
+    panel.querySelector("summary").click()
+    assert.equal(panel.open, true)
+  }
+  assert.equal(document.querySelector(".brand").href, "https://example.org/cc-stand/")
+  assert.deepEqual([...document.querySelectorAll(".tools a")].map(link => link.href), [
+    "https://example.org/cc-stand/help.html?doc=README#search-input",
+    "https://example.org/cc-stand/help.html?doc=routine-reply#demo",
+  ])
+  document.querySelector("[data-copy-prompt]").click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(copied, "npx cc-stand")
+  assert.equal(document.querySelector("#copy-status").textContent, "已复制")
 })
 
 test("handoff guide documents both CLI flows and migration", () => {

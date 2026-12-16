@@ -21,8 +21,15 @@ class SearchTest(unittest.TestCase):
             root = Path(directory)
             for name in ['index.html', 'help.html', 'docs.html', 'google-test.html', 'contributors.json']:
                 (root / name).write_text('first')
+            guides = [route for route in search.pages() if route.startswith('docs/')]
+            documents = json.loads(search.DOCS.read_text(encoding='utf-8'))
+            self.assertEqual(guides, ['docs/' + item['slug'] + '/' for item in documents])
+            self.assertIn('docs/getting-started/', guides)
+            for route in [*guides, 'docs/unlisted/']:
+                (root / route).mkdir(parents=True)
+                (root / route / 'index.html').write_text('first')
             initial = search.build(root)
-            self.assertEqual(search.changed({}, initial), ['', 'docs.html', 'help.html'])
+            self.assertEqual(search.changed({}, initial), ['', 'docs.html', 'help.html', *guides])
             self.assertEqual(search.changed(initial, search.build(root)), [])
             (root / 'releases').mkdir()
             (root / 'releases/index.html').write_text('v1')
@@ -33,10 +40,29 @@ class SearchTest(unittest.TestCase):
             xml = ET.parse(root / 'sitemap.xml')
             self.assertEqual(xml.findall('.//{*}loc')[0].tag, '{http://www.sitemaps.org/schemas/sitemap/0.9}loc')
             self.assertEqual([node.text for node in xml.findall('.//{*}loc')],
-                             [BASE, BASE + 'docs.html', BASE + 'help.html', BASE + 'releases/'])
+                             [BASE + route for route in ['', 'docs.html', 'help.html', 'releases/', *guides]])
+            (root / guides[0] / 'index.html').write_text('second')
+            updated = search.build(root)
+            self.assertEqual(search.changed(current, updated), [guides[0]])
             (root / 'contributors.json').write_text('second')
             (root / 'releases/index.html').unlink()
-            self.assertEqual(search.changed(current, search.build(root)), ['', 'releases/'])
+            self.assertEqual(search.changed(updated, search.build(root)), ['', 'releases/'])
+            (root / guides[0] / 'index.html').unlink()
+            with self.assertRaises(FileNotFoundError):
+                search.build(root)
+
+    def test_document_registry_rejects_invalid_and_duplicate_slugs(self):
+        with patch.object(search, 'DOCS') as registry:
+            for entries in [[], {}, [{}], [{'slug': 1}], [{'slug': '../help.html'}],
+                            [{'slug': 'user-guide'}], [{'slug': 'guide'}, {'slug': 'guide'}]]:
+                registry.read_text.return_value = json.dumps(entries)
+                with self.subTest(entries=entries), self.assertRaises(ValueError):
+                    search.pages()
+
+    def test_only_well_formed_removed_pages_are_notified(self):
+        before = {'docs/old-guide/': 'a' * 64, 'docs/../': 'b' * 64, 'unrelated/': 'c' * 64}
+        self.assertEqual(search.changed(before, {'docs/new-guide/': 'd' * 64}),
+                         ['docs/new-guide/', 'docs/old-guide/'])
 
     def test_manifest_errors_do_not_resubmit_every_page(self):
         for code, expected in [(404, {}), (503, None)]:
@@ -52,20 +78,24 @@ class SearchTest(unittest.TestCase):
             response.read.return_value = key.encode()
             response.geturl.return_value = location
             result.__enter__.return_value.status = status
-            with patch.object(search, 'urlopen', side_effect=[verification, result]) as send:
-                search.submit(['', 'docs.html'], key)
+            # The post-deployment checkout does not include the document registry.
+            responses = [verification, result]
+            with patch.object(search, 'DOCS', None), patch.object(search, 'urlopen', side_effect=responses) as send:
+                search.submit(['', 'docs.html', 'docs/getting-started/', 'docs/old-guide/'], key)
                 check, post = send.call_args_list
                 self.assertEqual(check.args[0], location)
                 request = post.args[0]
                 self.assertEqual(request.full_url, 'https://api.indexnow.org/indexnow')
                 self.assertEqual(json.loads(request.data), {
                     'host': 'alibaba.github.io', 'key': key, 'keyLocation': location,
-                    'urlList': [BASE, BASE + 'docs.html'],
+                    'urlList': [BASE, BASE + 'docs.html', BASE + 'docs/getting-started/', BASE + 'docs/old-guide/'],
                 })
 
     def test_rejects_wrong_keys_and_out_of_scope_urls(self):
         with patch.object(search, 'urlopen') as send, patch.object(search.time, 'sleep'):
-            for routes in ([], ['../'], ['https://example.org'], ['#demo'], ['help.html?doc=a']):
+            for routes in ([], ['../'], ['https://example.org'], ['#demo'], ['help.html?doc=a'],
+                           ['docs/../'], ['docs/%2e%2e/'], ['docs/x/#demo'], ['docs/slug/index.html'],
+                           ['docs/user-guide/'], ['docs/x?query/'], ['docs/a/b/'], [{}]):
                 with self.assertRaises(ValueError):
                     search.submit(routes, 'test-key')
             send.assert_not_called()

@@ -72,13 +72,14 @@
         <a href="#showcase">控制台</a>
         <a href="#demo">使用场景</a>
         <a href="#flow">工作方式</a>
-        <a href="./help.html?doc=README">文档</a>
+        <a href="./docs/getting-started/">文档</a>
         <a href="#faq">常见问题</a>
       </nav>
       <div class="resources">
         <a class="github" href="https://github.com/alibaba/cc-stand" aria-label="GitHub 仓库"><svg aria-hidden="true"><use href="#i-git"/></svg><span>GitHub <svg aria-hidden="true"><use href="#i-up"/></svg></span></a>
         <button id="theme" aria-label="切换为亮色"><svg aria-hidden="true"><use href="#i-sun"/></svg><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
         <a class="pill" href="#download">快速开始</a>
+        <noscript><a href="./docs/getting-started/">文档</a></noscript>
         <button class="toggle" aria-controls="navigation" aria-expanded="false" aria-label="切换导航"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
       </div>
     </div>
@@ -113,6 +114,7 @@
         <p>在一个窗口里查看订阅、任务进度和待审批的回复。点开一条消息，就能追溯 Agent 调用了哪些工具。</p>
       </div>
       <div class="showcase-wall"></div>
+      <noscript><img class="wrap" src="./showcase/draft-approval-dark.webp" width="1440" height="900" loading="lazy" alt="控制台显示一条待审批的钉钉回复草稿"></noscript>
       <div class="wrap showcase-tools">
         <span>点击截图可放大查看</span>
         <a class="link" href="./help.html?design=all">浏览全部界面状态 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
@@ -147,7 +149,7 @@
         </div>
         <div class="player">
           <iframe title="单聊回复 · 交互演示" data-src="./help.html?player=routine-reply&amp;tab=scene"></iframe>
-          <noscript>交互演示需要启用 JavaScript。<a href="./docs.html">阅读静态文档</a></noscript>
+          <noscript>交互演示需要启用 JavaScript。<a class="link" href="./docs/dingtalk-personal-assistant/">阅读钉钉接入指南</a></noscript>
         </div>
         <div class="scene-info">
           <p id="intro" aria-live="polite">同事来问评审时间，看看 Agent 如何拟好回复，等你确认后再发。</p>
@@ -211,6 +213,11 @@
           </div>
         </figure>
       </div>
+      <div class="related">
+        <a class="link" href="./docs/architecture/">了解工作原理 ↗</a>
+        <a href="./docs/peer-handoff/">交接外部任务 ↗</a>
+        <a href="./docs/codex-usage/">查看 Codex 用量 ↗</a>
+      </div>
     </section>
 
     <section class="wrap block" id="ecosystem" aria-labelledby="ecosystem-title">
@@ -227,12 +234,12 @@
           <li><span aria-hidden="true">O<img src="https://opencode.ai/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>OpenCode</li>
           <li><span aria-hidden="true">H<img src="https://web-assets.nousresearch.com/marketing/a936e0efdf9c094a32e6bc92544b7fef3f074717/assets/hermes-agent/icon.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Hermes</li>
           <li><span aria-hidden="true">O<img src="https://openclaw.ai/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>OpenClaw</li>
-          <li><span aria-hidden="true">千<img src="https://img.alicdn.com/imgextra/i4/O1CN01OXv3EM1FN8t9W4P79_!!6000000000474-2-tps-80-80.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>千问办公</li>
+          <li><a href="./docs/qwenwork/"><span aria-hidden="true">千<img src="https://img.alicdn.com/imgextra/i4/O1CN01OXv3EM1FN8t9W4P79_!!6000000000474-2-tps-80-80.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>千问办公</a></li>
           <li><span aria-hidden="true">Q<img src="https://qoder.cn/favIcon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Qoder CN</li>
           <li><span aria-hidden="true">Q<img src="https://qwenlm.github.io/qwen-code-docs/favicon.png?v=2" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Qwen Code</li>
           <li><span aria-hidden="true">K<img src="https://moonshotai.github.io/kimi-code/assets/Kimi.CThWxdLR.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Kimi CLI</li>
           <li><span aria-hidden="true">T<img src="https://lf-static.traecdn.us/obj/trae-ai-tx/trae_website/favicon.png" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Trae CLI</li>
-          <li><a href="./help.html?doc=pi" title="Pi Coding Agent"><span class="pi-mark" aria-hidden="true">Pi</span>Pi Coding Agent</a></li>
+          <li><a href="./docs/pi/" title="Pi Coding Agent"><span class="pi-mark" aria-hidden="true">Pi</span>Pi Coding Agent</a></li>
           <li><span aria-hidden="true">A<img src="https://antigravity.google/favicon.svg" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>Antigravity</li>
           <li><span aria-hidden="true">D<img src="https://www.deepseek.com/favicon.ico" width="22" height="22" loading="lazy" referrerpolicy="no-referrer" alt=""></span>DeepSeek Harness</li>
         </ul>
@@ -250,8 +257,9 @@ platforms:
         </figure>
       </div>
       <div class="related">
-        <a class="link" href="./help.html?doc=configuration#最小-agent-与平台配置">配置 Agent ↗</a>
-        <a href="./help.html?doc=plugins">开发 Agent 或消息平台插件 ↗</a>
+        <a class="link" href="./docs/configuration/#最小-agent-与平台配置">配置 Agent ↗</a>
+        <a href="./docs/agent-initiated-conversation/">从 Codex Desktop 发起钉钉单聊 ↗</a>
+        <a href="./docs/plugins/">开发 Agent 或消息平台插件 ↗</a>
       </div>
     </section>
 
@@ -278,8 +286,8 @@ platforms:
         </article>
       </div>
       <div class="related">
-        <a class="link" href="./help.html?doc=configuration#发送策略">查看策略对照表 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
-        <a href="./help.html?doc=architecture">了解工作原理 ↗</a>
+        <a class="link" href="./docs/configuration/#发送策略">查看策略对照表 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+        <a href="./docs/configuration/#订阅配置">配置消息订阅 ↗</a>
       </div>
     </section>
 
@@ -350,8 +358,8 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
             <li><strong>检查第一条草稿</strong>请同事给你发一条私聊。打开订阅会话，查看待审批的回复。你可以修改、批准或放弃。</li>
           </ol>
           <div class="related">
-            <a href="./help.html?doc=getting-started" class="link">安装与首次使用 ↗</a>
-            <a href="./help.html?doc=deployment">后台部署与桌面 App ↗</a>
+            <a href="./docs/getting-started/" class="link">安装与首次使用 ↗</a>
+            <a href="./docs/deployment/">后台部署与桌面 App ↗</a>
           </div>
         </div>
       </div>
@@ -360,16 +368,22 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
     <section class="wrap block columns" id="faq" aria-labelledby="faq-title">
       <div>
         <h2 id="faq-title">常见问题</h2>
-        <a class="link" href="./help.html?doc=troubleshooting">查看故障排查 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <nav class="faq-guides" aria-label="场景问答">
+          <a href="./docs/dingtalk-personal-assistant/">如何让 Claude Code 或 Codex 帮我回钉钉？<svg aria-hidden="true"><use href="#i-up"/></svg></a>
+          <a href="./docs/group-mentions/">怎么只处理指定群里 @ 我的消息？<svg aria-hidden="true"><use href="#i-up"/></svg></a>
+          <a href="./docs/dws-diagnostics/">DWS 已登录，群里 @ 我却没生成草稿？<svg aria-hidden="true"><use href="#i-up"/></svg></a>
+          <a href="./docs/agent-comparison/">个人助手、群机器人和 OpenClaw 怎么选？<svg aria-hidden="true"><use href="#i-up"/></svg></a>
+        </nav>
+        <a class="link" href="./docs/troubleshooting/">查看故障排查 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </div>
       <div>
         <details>
           <summary>哪些消息会交给 Agent？</summary>
-          <p>默认订阅新私聊和群里 @ 你的消息。你可以在设置中关闭这两项，再为特定联系人或群聊创建订阅。已有订阅仍按各自的规则运行。<a href="./help.html?doc=configuration#订阅配置">查看触发条件</a></p>
+          <p>默认订阅新私聊和群里 @ 你的消息。你可以在设置中关闭这两项，再为特定联系人或群聊创建订阅。已有订阅仍按各自的规则运行。<a href="./docs/configuration/#订阅配置">查看触发条件</a></p>
         </details>
         <details>
           <summary>Agent 会直接用我的账号回复吗？</summary>
-          <p>默认发送策略是「请求批准」。你可以查看 Agent 的处理过程，修改或放弃回复。选用自动发送策略前，请先核对每个订阅的触发范围。<a href="./help.html?doc=configuration#发送策略">了解发送策略</a></p>
+          <p>默认发送策略是「请求批准」。你可以查看 Agent 的处理过程，修改或放弃回复。选用自动发送策略前，请先核对每个订阅的触发范围。<a href="./docs/configuration/#发送策略">了解发送策略</a></p>
         </details>
         <details>
           <summary>运行在本机，消息也只留在本机吗？</summary>
@@ -377,11 +391,11 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
         </details>
         <details>
           <summary>需要往群里添加机器人吗？</summary>
-          <p>不需要。登录你自己的钉钉账号后，cc-stand 通过 DWS 在授权范围内收发消息。首次连接遇到问题，可以从 <a href="./help.html?doc=troubleshooting">故障排查</a> 开始。</p>
+          <p>不需要。登录你自己的钉钉账号后，cc-stand 通过 DWS 在授权范围内收发消息。首次连接遇到问题，可以从 <a href="./docs/troubleshooting/">故障排查</a> 开始。</p>
         </details>
         <details>
           <summary>关闭终端后，替身还能继续工作吗？</summary>
-          <p>在终端前台运行时，关闭终端会中断服务。需要长期运行时，可以使用桌面 App，或在 macOS 上配置 launchd 后台服务。<a href="./help.html?doc=deployment">查看部署指南</a></p>
+          <p>在终端前台运行时，关闭终端会中断服务。需要长期运行时，可以使用桌面 App，或在 macOS 上配置 launchd 后台服务。<a href="./docs/deployment/">查看部署指南</a></p>
         </details>
       </div>
     </section>
@@ -393,7 +407,7 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
           <p>从一个会话开始，看看替身为你写的第一条回复。</p>
           <div class="actions">
             <a class="pill" href="#download">快速开始 <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
-            <a href="./help.html?doc=README">阅读文档 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
+            <a href="./docs/getting-started/">阅读文档 <svg aria-hidden="true"><use href="#i-up"/></svg></a>
           </div>
         </div>
         <div>
@@ -418,12 +432,14 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
       <a href="#showcase">控制台</a>
       <a href="#demo">交互演示</a>
       <a href="#ecosystem">接入生态</a>
+      <a href="./help.html?doc=README">帮助中心</a>
     </nav>
     <nav aria-label="文档">
       <strong>文档</strong>
-      <a href="./help.html?doc=getting-started">入门指南</a>
-      <a href="./help.html?doc=configuration">配置指南</a>
-      <a href="./help.html?doc=deployment">后台与桌面部署</a>
+      <a href="./docs/getting-started/">入门指南</a>
+      <a href="./docs/configuration/">配置指南</a>
+      <a href="./docs/deployment/">后台与桌面部署</a>
+      <a href="./docs/troubleshooting/">故障排查</a>
     </nav>
     <nav aria-label="开源社区">
       <strong>社区</strong>
