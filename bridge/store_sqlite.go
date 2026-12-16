@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "7"
+	sqliteSchemaVersion         = "8"
+	sqliteV7SchemaVersion       = "7"
 	sqliteV6SchemaVersion       = "6"
 	sqliteV5SchemaVersion       = "5"
 	sqliteV4SchemaVersion       = "4"
@@ -561,6 +562,9 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	if err := createProgramNotificationSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db program notification schema: %w", err)
 	}
+	if err := createCCSchemaTx(tx); err != nil {
+		return fmt.Errorf("bridge: create state.db cc schema: %w", err)
+	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",
 		migrationMarkerFresh, metaSchemaVersion, sqliteSchemaVersion,
@@ -1026,6 +1030,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 		return err
 	}
 	if err := createProgramNotificationSchemaTx(tx); err != nil {
+		return err
+	}
+	if err := createCCSchemaTx(tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM kv"); err != nil {

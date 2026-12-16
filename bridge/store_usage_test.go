@@ -175,7 +175,7 @@ func TestUsageMigrationAndAPIValidation(t *testing.T) {
 	}
 	defer s.Close()
 	v, _, err := s.db.metaGet(metaSchemaVersion)
-	if err != nil || v != "7" {
+	if err != nil || v != sqliteSchemaVersion {
 		t.Fatal("migration failed", v, err)
 	}
 	srv := &Server{engine: &Engine{store: s}}
