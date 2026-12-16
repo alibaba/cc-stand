@@ -1,0 +1,80 @@
+package bridge
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// 底座端到端：真实的 workspace 树 + 真实的 store，经由 HTTP 接口走一遍
+// 建 Stand → 给对话加 CC → 列 Stand 与 CC → 接管只能一条 → 删对话连带删 CC → USER.md 落到 self.md。
+func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
+	server, store, _ := newStandAPIFixture(t, false) // NewServer 已经接上真实的 workspace
+	handler := server.Handler()
+	dataDir := server.configSnapshot().Runtime.DataDir
+
+	// 建 Stand
+	rec := standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"parent":"","name":"评审","kind":"stand"}`, nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	var stand struct {
+		ID   string `json:"id"`
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stand); err != nil || stand.ID == "" || stand.Path != "评审" {
+		t.Fatalf("create stand = %s (%v)", rec.Body.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "workspace", "评审", ".stand", "stand.yaml")); err != nil {
+		t.Fatalf("stand marker missing: %v", err)
+	}
+
+	// 给对话加一条 CC，再加一条接管 CC
+	ccBody := `{"stand_id":"` + stand.ID + `","folder":"评审请求","source":{"kind":"conversation","ref":"sub-1"},"when":{"trigger_keywords":["{me}"]},"prompt":"先判断是不是评审相关的"}`
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_review", ccBody, nil), http.StatusOK)
+	takeover := `{"stand_id":"` + stand.ID + `","folder":"默认处理","takeover":true,"source":{"kind":"conversation","ref":"sub-1"}}`
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_takeover", takeover, nil), http.StatusOK)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_takeover_2", takeover, nil), http.StatusConflict)
+
+	// 指向不存在的 Stand、不存在的对话都被拒绝
+	badStand := `{"stand_id":"stand_nope","folder":"x","source":{"kind":"conversation","ref":"sub-1"}}`
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_bad", badStand, nil), http.StatusBadRequest)
+	badSource := `{"stand_id":"` + stand.ID + `","folder":"x","source":{"kind":"conversation","ref":"sub-nope"}}`
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_bad", badSource, nil), http.StatusBadRequest)
+
+	// 列 Stand：带 CC 数；不写发送策略时按请求批准
+	rec = standAPIRequest(handler, http.MethodGet, "/api/stands", "", nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	var stands struct {
+		Stands []struct {
+			ID      string `json:"id"`
+			CCCount int    `json:"cc_count"`
+		} `json:"stands"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &stands)
+	found := false
+	for _, s := range stands.Stands {
+		if s.ID == stand.ID {
+			found = s.CCCount == 2
+		}
+	}
+	if !found {
+		t.Fatalf("stands = %s", rec.Body.String())
+	}
+	if rule, ok, _ := store.TakeoverCC("sub-1"); !ok || rule.EffectiveSendPolicy() != "approval" {
+		t.Fatalf("takeover cc = %+v %v", rule, ok)
+	}
+
+	// USER.md 落到 self.md
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=USER.md", `{"content":"关于我"}`, nil), http.StatusOK)
+	if data, err := os.ReadFile(filepath.Join(dataDir, "self.md")); err != nil || string(data) != "关于我" {
+		t.Fatalf("self.md = %q, %v", data, err)
+	}
+
+	// 删对话：它的 CC 一起删
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/subscriptions/sub-1", "", nil), http.StatusOK)
+	left, err := store.ListCC(CCFilter{SourceRef: "sub-1"})
+	if err != nil || len(left) != 0 {
+		t.Fatalf("cc after deleting conversation = %+v, %v", left, err)
+	}
+}

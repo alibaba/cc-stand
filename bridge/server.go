@@ -229,6 +229,12 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
 	}
+	// Stand 和资料的树（<data_dir>/workspace/）；打不开时相关接口返回 503，其余照常。
+	if ws, err := tree.New(cfg.Runtime.DataDir); err != nil {
+		slog.Warn("workspace tree unavailable", "error", err)
+	} else {
+		s.SetWorkspace(ws)
+	}
 	if scheduleStore, err := NewScheduleStore(cfg.Runtime.DataDir); err != nil {
 		slog.Warn("schedule store unavailable", "error", err)
 	} else {
