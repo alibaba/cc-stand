@@ -53,6 +53,7 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
 dingconfig
@@ -142,6 +143,7 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
 deploy
