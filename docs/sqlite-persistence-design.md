@@ -1,5 +1,31 @@
 # SQLite 持久化层设计
 
+## CC 与缓存会话（schema 8）
+
+schema 8 新增 `cc` 和 `cc_sessions`，不新增对话表。没有接管 CC 的对话仍完全由 `config.yaml`
+中的旧订阅处理；CC 只保存事件订阅本身。模型、路由边界和失效规则见
+[Workspace 树与 CC 设计](workspace-tree-design.md)。
+
+`cc` 以 id 为主键，把来源、Stand、工作子目录、接管标记和状态等查询字段单独成列，其余定义放在
+行内 JSON。来源与 Stand 各有索引；同一来源的接管 CC 由部分唯一索引限制为最多一条。CC 可以按
+来源、Stand 和是否接管筛选，更新 CC 时保留创建时间。删除一条 CC 或删除某个来源的全部 CC 时，
+对应缓存会话在同一事务中删除，不能把已删除委托的会话留给后续处理。
+
+三条建表路径都必须得到完整的两张表及索引：
+
+- **全新安装**：`initializeFreshSchema` 与其他当前版本对象一起建表，再在同一事务写入
+  `migrated=fresh` 和 `schema_version=8`。
+- **旧 `state.json` 导入**：全量写入事务调用当前 schema 建表逻辑；CC 初始为空，旧订阅不从
+  JSON 猜建接管 CC。导入校验、权威标记和失败回滚规则不变。
+- **schema 7 升级**：`migrateSQLiteV7ToV8` 在一个事务内执行幂等 DDL，并以
+  `UPDATE ... WHERE schema_version='7'` 的 CAS 推进到 8。DDL 或版本围栏失败就整体回滚，
+  不能留下「版本已是 8、表却未建全」的状态。更早版本先逐级升到 7，再走同一升级。
+
+`cc_sessions` 以 `cc_id` 为主键，保存 Agent、Agent 会话 id 和最近活跃时间，因此一条 CC 最多
+一个缓存会话。它不是业务状态权威：整张表清空不影响 CC、文件、处理记录或审批状态；换 Stand 或
+工作子目录时删除旧行，闲置或过长时也可回收。恢复所需上下文只能重新读取文件和处理记录，不能
+依赖这张表一定存在。普通 full-state Save 不用删除或重写这两张表来表达内存状态。
+
 ## Codex 用量账本（schema 7）
 
 `token_usage` 是独立的追加/更新计量账本，以采集源、provider thread、turn 为唯一键。
