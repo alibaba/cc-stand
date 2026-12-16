@@ -129,8 +129,12 @@ func TestQwenWorkSessionTerminalAPIIsReadOnlyAndFailsClosed(t *testing.T) {
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = t.TempDir()
 	cwd := t.TempDir()
+	nativeBin := filepath.Join(t.TempDir(), "qoderclicn.exe")
+	if err := os.WriteFile(nativeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Subscriptions = []dingconfig.SubscriptionConfig{{ID: "qwen", Name: "Synthetic QwenWork", Proxy: dingconfig.AgentConfig{Type: "qwenwork", WorkDir: cwd,
-		Options: map[string]any{"qoderclicn_bin": os.Args[0], "synthetic_secret": "must-not-serialize"}}}}
+		Options: map[string]any{"qoderclicn_bin": nativeBin, "synthetic_secret": "must-not-serialize"}}}}
 	store, err := NewStore(cfg.Runtime.DataDir)
 	if err != nil {
 		t.Fatal(err)
@@ -141,10 +145,11 @@ func TestQwenWorkSessionTerminalAPIIsReadOnlyAndFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := mustNewServer(t, "", cfg, NewEngine(cfg, store))
+	defer server.Close()
 	calls := 0
 	server.openSessionTerminal = func(_ context.Context, cmd string) error {
 		calls++
-		if !strings.Contains(cmd, "'qwenwork' 'resume'") || !strings.Contains(cmd, quoteTerminalArg(os.Args[0])) {
+		if !strings.Contains(cmd, "'qwenwork' 'resume'") || !strings.Contains(cmd, quoteTerminalArg(nativeBin)) {
 			t.Fatalf("did not use the original configured CLI: %q", cmd)
 		}
 		return nil
@@ -172,7 +177,10 @@ func TestQwenWorkSessionTerminalAPIIsReadOnlyAndFailsClosed(t *testing.T) {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 		}
 	}
-	cfg.Subscriptions[0].Proxy.Options["qoderclicn_bin"] = filepath.Join(t.TempDir(), "missing-native")
+	// Remove the CLI without mutating the config shared with usage maintenance.
+	if err := os.Remove(nativeBin); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest("POST", "http://localhost/api/session-shortcuts/open", strings.NewReader(fmt.Sprintf("{\"key\":%q,\"session_id\":\"existing-session\"}", key)))
 	req.RemoteAddr = "127.0.0.1:1234"
 	rec := httptest.NewRecorder()
@@ -222,6 +230,7 @@ func TestSessionTerminalAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := mustNewServer(t, "", cfg, NewEngine(cfg, store))
+	defer server.Close()
 	calls := 0
 	server.openSessionTerminal = func(_ context.Context, cmd string) error {
 		calls++
@@ -259,7 +268,9 @@ func TestSessionTerminalAPI(t *testing.T) {
 		t.Fatalf("configuration leaked")
 	}
 	// A disappeared project must never fall back to the state directory.
-	server.engine.cfg.Subscriptions[0].Proxy.WorkDir = filepath.Join(cwd, "missing")
+	if err := os.Remove(cwd); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/session-shortcuts/open", strings.NewReader(fmt.Sprintf(`{"key":%q,"session_id":"native-id"}`, key)))
 	req.RemoteAddr = "127.0.0.1:1234"
 	rec := httptest.NewRecorder()
