@@ -886,3 +886,31 @@ func (w *workspace) readStandAgents(rel string) (proxyAgent, executionAgent stri
 	}
 	return strings.TrimSpace(metadata.ProxyAgent), strings.TrimSpace(metadata.ExecutionAgent)
 }
+
+func (w *workspace) UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (Stand, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return Stand{}, err
+	}
+	stand, err := w.stand(standID)
+	if err != nil {
+		return Stand{}, err
+	}
+	_, abs, err := w.resolve(stand.Path, false)
+	if err != nil {
+		return Stand{}, err
+	}
+	metadata := standMetadata{ID: stand.ID, ProxyAgent: stand.ProxyAgent, ExecutionAgent: stand.ExecutionAgent}
+	if proxyAgent != nil {
+		metadata.ProxyAgent = strings.TrimSpace(*proxyAgent)
+	}
+	if executionAgent != nil {
+		metadata.ExecutionAgent = strings.TrimSpace(*executionAgent)
+	}
+	if err := writeStandMetadataFull(abs, metadata); err != nil {
+		return Stand{}, err
+	}
+	stand.ProxyAgent, stand.ExecutionAgent = metadata.ProxyAgent, metadata.ExecutionAgent
+	return stand, nil
+}

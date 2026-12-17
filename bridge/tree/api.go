@@ -78,6 +78,8 @@ type Workspace interface {
 	Stands() ([]Stand, error)
 	// Stand 按 id 查；不存在返回 ErrNotFound。
 	Stand(id string) (Stand, error)
+	// UpdateStandAgents 改 Stand 用的 Agent（写 .stand/stand.yaml）；nil 表示不改，空串表示用默认。
+	UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (Stand, error)
 	// AgentsChain 按从根到这个 Stand 的顺序，返回沿途每个 Stand 的 AGENTS.md（没有的跳过）。
 	AgentsChain(standID string) ([]Doc, error)
 	// Abs 把一个 Stand 底下的相对目录换成绝对路径（给 Agent 当工作目录用），会校验不越出该 Stand。

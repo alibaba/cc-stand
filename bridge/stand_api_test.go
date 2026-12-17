@@ -98,6 +98,10 @@ func (f *apiFakeWorkspace) AgentsChain(standID string) ([]tree.Doc, error) {
 	return nil, nil
 }
 
+func (f *apiFakeWorkspace) UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (tree.Stand, error) {
+	return tree.Stand{}, tree.ErrNotFound
+}
+
 func newStandAPIFixture(t *testing.T, withWorkspace bool) (*Server, *Store, *apiFakeWorkspace) {
 	t.Helper()
 	dir := t.TempDir()
