@@ -28,10 +28,6 @@ const (
 	ExecutionPolicyAuto     = "auto"
 	ExecutionPolicyDisabled = "disabled"
 
-	FirstMatchCreateAndProcess = "create_and_process"
-	FirstMatchCreatePassive    = "create_passive"
-	FirstMatchCreateOnly       = "create_only"
-
 	ReplyModeFull       = "full"
 	ReplyModeResultOnly = "result_only"
 
@@ -126,6 +122,8 @@ func (c *Config) Clone() *Config {
 	out := *c
 	out.Runtime.AutoSubscribeTypes = append([]string(nil), c.Runtime.AutoSubscribeTypes...)
 	out.Runtime.SessionRotate.Enabled = cloneBool(c.Runtime.SessionRotate.Enabled)
+	out.Runtime.DefaultSubscriptions.Direct = c.Runtime.DefaultSubscriptions.Direct.Clone()
+	out.Runtime.DefaultSubscriptions.GroupMentions = c.Runtime.DefaultSubscriptions.GroupMentions.Clone()
 	out.Agents = make(map[string]AgentConfig, len(c.Agents))
 	for name, agent := range c.Agents {
 		agent.Options = cloneStringAnyMap(agent.Options)
@@ -371,46 +369,6 @@ type RuntimeConfig struct {
 type DefaultSubscriptionsConfig struct {
 	Direct        DefaultSubscriptionRule `yaml:"direct" json:"direct"`
 	GroupMentions DefaultSubscriptionRule `yaml:"group_mentions" json:"group_mentions"`
-}
-
-type DefaultSubscriptionRule struct {
-	Enabled    bool   `yaml:"enabled" json:"enabled"`
-	FirstMatch string `yaml:"first_match" json:"first_match"`
-	SendPolicy string `yaml:"send_policy" json:"send_policy"`
-	// ReplyRules 只在默认发现创建订阅时快照进新订阅的 reply_rules，之后不回写。
-	ReplyRules string `yaml:"reply_rules,omitempty" json:"reply_rules"`
-
-	enabledSet bool
-}
-
-func (r *DefaultSubscriptionRule) UnmarshalYAML(value *yaml.Node) error {
-	type rawRule struct {
-		Enabled    bool   `yaml:"enabled"`
-		FirstMatch string `yaml:"first_match"`
-		SendPolicy string `yaml:"send_policy"`
-		ReplyRules string `yaml:"reply_rules"`
-	}
-	var raw rawRule
-	if err := value.Decode(&raw); err != nil {
-		return err
-	}
-	r.Enabled = raw.Enabled
-	r.FirstMatch = raw.FirstMatch
-	r.SendPolicy = raw.SendPolicy
-	r.ReplyRules = raw.ReplyRules
-	r.enabledSet = yamlHasKey(value, "enabled")
-	return nil
-}
-
-func (r *DefaultSubscriptionRule) UnmarshalJSON(data []byte) error {
-	type rawRule DefaultSubscriptionRule
-	var raw rawRule
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*r = DefaultSubscriptionRule(raw)
-	r.enabledSet = jsonHasKey(data, "enabled")
-	return nil
 }
 
 // SessionRotateConfig 控制 proxy session 因累积上下文过大而自动轮转的行为。
@@ -1120,21 +1078,6 @@ func (c *Config) SetDefaultAgentType(agentType string) {
 	}
 }
 
-func DefaultDefaultSubscriptionsConfig() DefaultSubscriptionsConfig {
-	return DefaultSubscriptionsConfig{
-		Direct:        defaultDefaultSubscriptionRule(),
-		GroupMentions: defaultDefaultSubscriptionRule(),
-	}
-}
-
-func defaultDefaultSubscriptionRule() DefaultSubscriptionRule {
-	return DefaultSubscriptionRule{
-		Enabled:    true,
-		FirstMatch: FirstMatchCreateAndProcess,
-		SendPolicy: SendPolicyApproval,
-	}
-}
-
 func (c *Config) ApplyDefaults() {
 	if c.PromptProfile.Role == "" {
 		c.PromptProfile.Role = PromptRoleGeneral
@@ -1252,49 +1195,24 @@ func (r *RuntimeConfig) applyDefaultSubscriptionsDefaults() {
 		r.DefaultSubscriptions = disabledDefaultSubscriptionsConfig()
 		return
 	}
-	r.DefaultSubscriptions.Direct.applyDefaults()
-	r.DefaultSubscriptions.GroupMentions.applyDefaults()
-}
-
-func (r *DefaultSubscriptionRule) applyDefaults() {
-	if !r.enabledSet {
-		r.Enabled = true
-	}
-	r.FirstMatch = normalizeDefaultSubscriptionFirstMatch(r.FirstMatch)
-	if r.FirstMatch == "" {
-		r.FirstMatch = FirstMatchCreateAndProcess
-	}
-	if r.SendPolicy == "" {
-		r.SendPolicy = SendPolicyApproval
-	}
-	r.ReplyRules = strings.TrimSpace(r.ReplyRules)
+	r.DefaultSubscriptions.Direct.applyDefaults(DefaultSubscriptionKindDirect)
+	r.DefaultSubscriptions.GroupMentions.applyDefaults(DefaultSubscriptionKindGroupMentions)
 }
 
 func migrateLegacyDefaultSubscriptions(active bool, activeSet bool, types []string, triggerUnread bool, triggerUnreadSet bool) DefaultSubscriptionsConfig {
 	cfg := DefaultDefaultSubscriptionsConfig()
+	// 旧的 auto_subscribe_trigger_unread=false：建立但先不处理。
+	if triggerUnreadSet && !triggerUnread {
+		cfg.Direct.When.TriggerScope = TriggerScopeNone
+		cfg.GroupMentions.When.TriggerScope = TriggerScopeNone
+	}
 	if !activeSet || !active {
 		cfg.Direct.Enabled = false
 		cfg.GroupMentions.Enabled = false
-		firstMatch := FirstMatchCreateAndProcess
-		if triggerUnreadSet && !triggerUnread {
-			firstMatch = FirstMatchCreatePassive
-		}
-		cfg.Direct.FirstMatch = firstMatch
-		cfg.GroupMentions.FirstMatch = firstMatch
 		return cfg
 	}
-	direct := legacyAutoSubscribeTypeAllowed(types, "user")
-	group := legacyAutoSubscribeTypeAllowed(types, "group")
-	cfg.Direct.Enabled = direct
-	cfg.GroupMentions.Enabled = group
-	firstMatch := FirstMatchCreateAndProcess
-	if triggerUnreadSet && !triggerUnread {
-		firstMatch = FirstMatchCreatePassive
-	}
-	cfg.Direct.FirstMatch = firstMatch
-	cfg.GroupMentions.FirstMatch = firstMatch
-	cfg.Direct.SendPolicy = SendPolicyApproval
-	cfg.GroupMentions.SendPolicy = SendPolicyApproval
+	cfg.Direct.Enabled = legacyAutoSubscribeTypeAllowed(types, "user")
+	cfg.GroupMentions.Enabled = legacyAutoSubscribeTypeAllowed(types, "group")
 	return cfg
 }
 
@@ -1544,29 +1462,6 @@ func validatePromptProfile(name string, profile PromptProfileConfig) error {
 		return fmt.Errorf("%s.source exceeds %d bytes", name, PromptSourceMaxBytes)
 	}
 	return nil
-}
-
-func validateDefaultSubscriptionRule(name string, rule DefaultSubscriptionRule) error {
-	switch normalizeDefaultSubscriptionFirstMatch(rule.FirstMatch) {
-	case FirstMatchCreateAndProcess, FirstMatchCreatePassive:
-		// valid
-	default:
-		return fmt.Errorf("%s.first_match must be create_and_process or create_passive", name)
-	}
-	switch rule.SendPolicy {
-	case SendPolicyApproval, SendPolicyAuto, SendPolicyAlways:
-		// valid
-	default:
-		return fmt.Errorf("%s.send_policy must be approval, auto, or always", name)
-	}
-	return nil
-}
-
-func normalizeDefaultSubscriptionFirstMatch(firstMatch string) string {
-	if firstMatch == FirstMatchCreateOnly {
-		return FirstMatchCreatePassive
-	}
-	return firstMatch
 }
 
 func (s SubscriptionConfig) IsEnabled() bool {

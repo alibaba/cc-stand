@@ -107,8 +107,39 @@ func (f *apiFakeWorkspace) AgentsChain(standID string) ([]tree.Doc, error) {
 	return nil, nil
 }
 
+func (f *apiFakeWorkspace) View() (tree.View, error) {
+	return f, nil
+}
+
 func (f *apiFakeWorkspace) UpdateStand(standID string, patch tree.StandPatch) (tree.Stand, error) {
 	return tree.Stand{}, tree.ErrNotFound
+}
+
+func (f *apiFakeWorkspace) EnsureConversationStand(conversationID, name string) (tree.Stand, bool, error) {
+	for _, stand := range f.stands {
+		if stand.ConversationID == conversationID {
+			return stand, false, nil
+		}
+	}
+	stand := tree.Stand{ID: "stand-own-" + conversationID, Name: name, Path: tree.ConversationsDir + "/" + name, ParentID: tree.RootID, ConversationID: conversationID, Placeholder: true}
+	f.stands = append(f.stands, stand)
+	return stand, true, nil
+}
+
+func (f *apiFakeWorkspace) EnsureConversationStands(conversations []tree.ConversationRef) ([]tree.Stand, []bool, error) {
+	stands, created := make([]tree.Stand, len(conversations)), make([]bool, len(conversations))
+	for i, conversation := range conversations {
+		stands[i], created[i], _ = f.EnsureConversationStand(conversation.ID, conversation.Name)
+	}
+	return stands, created, nil
+}
+
+func (f *apiFakeWorkspace) RenameConversation(oldID, newID string) (int, error) {
+	return 0, nil
+}
+
+func (f *apiFakeWorkspace) RemovePlaceholderStand(standID string) error {
+	return nil
 }
 
 func newStandAPIFixture(t *testing.T, withWorkspace bool) (*Server, *Store, *apiFakeWorkspace) {
@@ -142,6 +173,10 @@ func newStandAPIFixture(t *testing.T, withWorkspace bool) (*Server, *Store, *api
 		renamed:       tree.Entry{Kind: tree.KindFolder, Name: "新名字", Path: "新名字"},
 	}
 	if withWorkspace {
+		// 换成假的树：启动时在真实的树上给对话补的接管 CC 先删掉，这些用例只看接口本身。
+		if _, err := store.DeleteCCBySource(CCSourceConversation, "sub-1"); err != nil {
+			t.Fatal(err)
+		}
 		server.SetWorkspace(workspace)
 	}
 	return server, store, workspace
@@ -360,12 +395,9 @@ func TestStandAndPluginAPIs(t *testing.T) {
 		t.Fatalf("unexpected stands: %#v", response.Stands)
 	}
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/stands", "", nil), http.StatusMethodNotAllowed)
-	recorder = standAPIRequest(handler, http.MethodPost, "/api/stands/stand-1/chat", `{}`, nil)
-	requireStandAPIStatus(t, recorder, http.StatusNotImplemented)
-	if decodeStandAPIResponse[map[string]string](t, recorder)["error"] != "not implemented" {
-		t.Fatalf("unexpected chat response: %s", recorder.Body.String())
-	}
-	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/stands/stand-1/chat", "", nil), http.StatusMethodNotAllowed)
+	// Stand 对话的行为见 stand_chat_test.go；这里只看路由
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/stands/stand-1/chat", "", nil), http.StatusOK)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/stands/stand-1/chat", "", nil), http.StatusMethodNotAllowed)
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/stands/stand-1/other", `{}`, nil), http.StatusNotFound)
 	recorder = standAPIRequest(handler, http.MethodGet, "/api/plugins", "", nil)
 	requireStandAPIStatus(t, recorder, http.StatusOK)
@@ -426,7 +458,8 @@ func TestStandsAPIDescription(t *testing.T) {
 		}
 		descriptions[stand["path"].(string)] = description
 	}
-	want := map[string]any{"": nil, "评审": "负责代码评审，只提意见不改代码。", "评审/子": nil, "长": strings.Repeat("界", 120)}
+	want := map[string]any{"": nil, "评审": "负责代码评审，只提意见不改代码。", "评审/子": nil, "长": strings.Repeat("界", 120),
+		"conversations/订阅一": "负责处理「订阅一」这个对话。"}
 	if !reflect.DeepEqual(descriptions, want) {
 		t.Fatalf("descriptions = %#v, want %#v", descriptions, want)
 	}
@@ -594,6 +627,10 @@ func TestCCAPI(t *testing.T) {
 	}
 	if _, found, err := store.GetCC("cc-1"); err != nil || found {
 		t.Fatalf("deleted cc: found=%v err=%v", found, err)
+	}
+	// 删的是接管 CC：对话立刻得到一条系统建的，回到它自己的 Stand
+	if fresh, found, err := store.TakeoverCC("sub-1"); err != nil || !found || fresh.CreatedBy != CCCreatedBySystem || fresh.StandID != "stand-own-sub-1" {
+		t.Fatalf("takeover after delete = %#v found=%v err=%v", fresh, found, err)
 	}
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/cc/missing", "", nil), http.StatusNotFound)
 }

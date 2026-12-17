@@ -1401,13 +1401,14 @@ func installTestProxyTurnCapability(t *testing.T, engine *Engine, subID, itemID 
 	t.Helper()
 	rt := &agentRuntime{subID: subID, role: "proxy"}
 	_, cancel := rt.beginTurn(context.Background(), itemID)
+	key := testProxyRuntimeKey(t, engine, subID, itemID)
 	engine.mu.Lock()
-	engine.runtimes[sessionKey(subID, "proxy")] = rt
+	engine.runtimes[key] = rt
 	engine.mu.Unlock()
 	t.Cleanup(func() {
 		rt.endTurn(cancel)
 		engine.mu.Lock()
-		delete(engine.runtimes, sessionKey(subID, "proxy"))
+		delete(engine.runtimes, key)
 		engine.mu.Unlock()
 	})
 }

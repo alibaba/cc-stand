@@ -13,7 +13,7 @@ import (
 )
 
 // 底座端到端：真实的 workspace 树 + 真实的 store，经由 HTTP 接口走一遍
-// 建 Stand → 给对话加 CC → 列 Stand 与 CC → 接管只能一条 → 删对话连带删 CC → USER.md 落到 self.md。
+// 建 Stand → 给对话加 CC → 把对话交给 Stand → 列 Stand 与 CC → 接管只能一条 → 删对话连带删 CC → USER.md 落到 self.md。
 func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 	server, store, _ := newStandAPIFixture(t, false) // NewServer 已经接上真实的 workspace
 	handler := server.Handler()
@@ -33,11 +33,20 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 		t.Fatalf("stand marker missing: %v", err)
 	}
 
-	// 给对话加一条 CC，再加一条接管 CC
+	// 给对话加一条 CC；对话一开始就有一条接管 CC（在它自己的 Stand 上），交给评审就是改它的 stand_id；
+	// 另建第二条接管 CC 被拒绝
 	ccBody := `{"stand_id":"` + stand.ID + `","folder":"评审请求","source":{"kind":"conversation","ref":"sub-1"},"when":{"trigger_keywords":["{me}"]},"prompt":"先判断是不是评审相关的"}`
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_review", ccBody, nil), http.StatusOK)
+	rec = standAPIRequest(handler, http.MethodGet, "/api/cc?source_ref=sub-1&takeover=true", "", nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	own := decodeStandAPIResponse[struct {
+		CC []CCRule `json:"cc"`
+	}](t, rec).CC
+	if len(own) != 1 || own[0].CreatedBy != CCCreatedBySystem || own[0].StandID == stand.ID {
+		t.Fatalf("takeover cc of a fresh conversation = %+v", own)
+	}
 	takeover := `{"stand_id":"` + stand.ID + `","folder":"默认处理","takeover":true,"source":{"kind":"conversation","ref":"sub-1"}}`
-	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_takeover", takeover, nil), http.StatusOK)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/"+own[0].ID, takeover, nil), http.StatusOK)
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/cc/cc_takeover_2", takeover, nil), http.StatusConflict)
 
 	// 指向不存在的 Stand、不存在的对话都被拒绝

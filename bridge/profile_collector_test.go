@@ -1058,7 +1058,7 @@ esac
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
 	cfg.Runtime.DefaultSubscriptions.Direct.Enabled = false
-	cfg.Runtime.DefaultSubscriptions.GroupMentions.FirstMatch = dingconfig.FirstMatchCreatePassive
+	cfg.Runtime.DefaultSubscriptions.GroupMentions.When.TriggerScope = dingconfig.TriggerScopeNone
 	cfg.Platforms["dingtalkdws"] = dingconfig.PlatformConfig{Type: "dingtalkdws", Options: singleProfileTestOptions(bin)}
 	cfg.ApplyDefaults()
 	store, err := NewStore(dir)
@@ -1114,7 +1114,6 @@ esac
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
 	cfg.Runtime.DefaultSubscriptions.Direct.Enabled = false
-	cfg.Runtime.DefaultSubscriptions.GroupMentions.FirstMatch = dingconfig.FirstMatchCreateAndProcess
 	cfg.Platforms["dingtalkdws"] = dingconfig.PlatformConfig{Type: "dingtalkdws", Options: singleProfileTestOptions(bin)}
 	cfg.ApplyDefaults()
 	store, err := NewStore(dir)

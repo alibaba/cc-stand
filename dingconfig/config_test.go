@@ -1,8 +1,8 @@
 package dingconfig
 
 import (
-	"github.com/alibaba/cc-stand/internal/distribution"
 	"encoding/json"
+	"github.com/alibaba/cc-stand/internal/distribution"
 
 	"gopkg.in/yaml.v3"
 	"os"
@@ -401,14 +401,16 @@ func TestDefaultSubscriptionsDefaultToEnabledApproval(t *testing.T) {
 	if !direct.Enabled || !group.Enabled {
 		t.Fatalf("default subscriptions should be enabled: direct=%v group=%v", direct.Enabled, group.Enabled)
 	}
-	if direct.FirstMatch != FirstMatchCreateAndProcess || group.FirstMatch != FirstMatchCreateAndProcess {
-		t.Fatalf("first_match defaults = %q/%q, want create_and_process", direct.FirstMatch, group.FirstMatch)
+	if !reflect.DeepEqual(direct.When, CCWhen{TriggerScope: TriggerScopeOthers}) {
+		t.Fatalf("direct when = %#v, want others", direct.When)
 	}
-	if direct.SendPolicy != SendPolicyApproval || group.SendPolicy != SendPolicyApproval {
-		t.Fatalf("send_policy defaults = %q/%q, want approval", direct.SendPolicy, group.SendPolicy)
+	if !reflect.DeepEqual(group.When, CCWhen{TriggerScope: TriggerScopeOthers, TriggerKeywords: []string{"{me}"}}) {
+		t.Fatalf("group_mentions when = %#v, want others + {me}", group.When)
 	}
-	if direct.ReplyRules != "" || group.ReplyRules != "" {
-		t.Fatalf("reply_rules defaults = %q/%q, want empty", direct.ReplyRules, group.ReplyRules)
+	for name, rule := range map[string]DefaultSubscriptionRule{"direct": direct, "group_mentions": group} {
+		if rule.StandID != "" || rule.Prompt != "" || rule.Boundary.SendPolicy != "" || rule.Boundary.AllowedActions != nil {
+			t.Fatalf("%s factory rule = %#v, want own stand / no prompt / approval / all actions", name, rule)
+		}
 	}
 }
 
@@ -470,14 +472,14 @@ platforms: {}
 	if !group.Enabled {
 		t.Fatal("legacy group type should enable group_mentions default subscription")
 	}
-	if group.FirstMatch != FirstMatchCreatePassive {
-		t.Fatalf("group first_match = %q, want create_passive", group.FirstMatch)
+	if !reflect.DeepEqual(group.When, CCWhen{TriggerScope: TriggerScopeNone, TriggerKeywords: []string{"{me}"}}) {
+		t.Fatalf("group when = %#v, want none + {me} (建立但先不处理)", group.When)
 	}
-	if group.SendPolicy != SendPolicyApproval {
-		t.Fatalf("group send_policy = %q, want approval", group.SendPolicy)
+	if group.Boundary.SendPolicy != "" {
+		t.Fatalf("group boundary.send_policy = %q, want empty (approval)", group.Boundary.SendPolicy)
 	}
-	if group.ReplyRules != "" || cfg.Runtime.DefaultSubscriptions.Direct.ReplyRules != "" {
-		t.Fatalf("legacy migration must not invent reply_rules: %#v", cfg.Runtime.DefaultSubscriptions)
+	if group.Prompt != "" || cfg.Runtime.DefaultSubscriptions.Direct.Prompt != "" {
+		t.Fatalf("legacy migration must not invent prompt: %#v", cfg.Runtime.DefaultSubscriptions)
 	}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
@@ -494,7 +496,8 @@ platforms: {}
 	}
 }
 
-func TestLoadExplicitDefaultSubscriptionsFromYAML(t *testing.T) {
+// 旧键 first_match / send_policy / reply_rules 只读：读到时映射到新字段，保存后只剩新键。
+func TestLoadLegacyDefaultSubscriptionKeysMapToCCShape(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(`runtime:
   data_dir: /tmp/cc-stand-test
@@ -503,10 +506,11 @@ func TestLoadExplicitDefaultSubscriptionsFromYAML(t *testing.T) {
       enabled: true
       first_match: create_only
       send_policy: always
+      reply_rules: "  私聊回复简短，先给结论  "
     group_mentions:
       enabled: false
       first_match: create_and_process
-      send_policy: auto
+      send_policy: approval
 agents: {}
 platforms: {}
 `), 0o644); err != nil {
@@ -521,18 +525,18 @@ platforms: {}
 	if !direct.Enabled {
 		t.Fatal("direct default subscription should be enabled")
 	}
-	if direct.FirstMatch != FirstMatchCreatePassive {
-		t.Fatalf("direct first_match = %q, want canonical create_passive", direct.FirstMatch)
+	if !reflect.DeepEqual(direct.When, CCWhen{TriggerScope: TriggerScopeNone}) {
+		t.Fatalf("direct when = %#v, want none (create_only)", direct.When)
 	}
-	if direct.SendPolicy != SendPolicyAlways {
-		t.Fatalf("direct send_policy = %q, want always", direct.SendPolicy)
+	if direct.Boundary.SendPolicy != SendPolicyAlways || direct.Prompt != "私聊回复简短，先给结论" {
+		t.Fatalf("direct rule = %#v, want always + trimmed prompt", direct)
 	}
 	group := cfg.Runtime.DefaultSubscriptions.GroupMentions
 	if group.Enabled {
 		t.Fatal("group_mentions default subscription should be disabled")
 	}
-	if group.FirstMatch != FirstMatchCreateAndProcess || group.SendPolicy != SendPolicyAuto {
-		t.Fatalf("group_mentions rule = %#v, want create_and_process/auto", group)
+	if !reflect.DeepEqual(group.When, DefaultSubscriptionWhen(DefaultSubscriptionKindGroupMentions)) || group.Boundary.SendPolicy != "" || group.Prompt != "" {
+		t.Fatalf("group_mentions rule = %#v, want factory when / approval / no prompt", group)
 	}
 
 	if err := Save(path, cfg); err != nil {
@@ -542,11 +546,17 @@ platforms: {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "create_only") {
-		t.Fatalf("saved config should canonicalize create_only to create_passive:\n%s", string(data))
+	for _, legacy := range []string{"first_match", "reply_rules", "create_only"} {
+		if strings.Contains(string(data), legacy) {
+			t.Fatalf("saved config should not keep legacy key %q:\n%s", legacy, string(data))
+		}
 	}
-	if !strings.Contains(string(data), "first_match: create_passive") {
-		t.Fatalf("saved config should contain canonical create_passive:\n%s", string(data))
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reloaded.Runtime.DefaultSubscriptions.Direct.Clone(), direct.Clone()) {
+		t.Fatalf("direct rule after save+load = %#v, want %#v", reloaded.Runtime.DefaultSubscriptions.Direct, direct)
 	}
 }
 
@@ -555,7 +565,7 @@ func TestDefaultSubscriptionsJSONSurvivesDefaults(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
   "default_subscriptions": {
     "direct": {"enabled": false, "first_match": "create_and_process", "send_policy": "approval"},
-    "group_mentions": {"enabled": true, "first_match": "create_only", "send_policy": "auto"}
+    "group_mentions": {"enabled": true, "first_match": "create_only", "send_policy": "auto", "reply_rules": "  保持简短  "}
   }
 }`), &rt); err != nil {
 		t.Fatal(err)
@@ -569,77 +579,103 @@ func TestDefaultSubscriptionsJSONSurvivesDefaults(t *testing.T) {
 	if !group.Enabled {
 		t.Fatal("JSON group_mentions enabled=true should be preserved")
 	}
-	if group.FirstMatch != FirstMatchCreatePassive {
-		t.Fatalf("group_mentions first_match = %q, want canonical create_passive", group.FirstMatch)
+	if !reflect.DeepEqual(group.When, CCWhen{TriggerScope: TriggerScopeNone, TriggerKeywords: []string{"{me}"}}) {
+		t.Fatalf("group_mentions when = %#v, want none + {me}", group.When)
 	}
-	if group.SendPolicy != SendPolicyAuto {
-		t.Fatalf("group_mentions send_policy = %q, want auto", group.SendPolicy)
-	}
-}
-
-func TestDefaultSubscriptionReplyRulesYAMLRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(`runtime:
-  data_dir: /tmp/cc-stand-test
-  default_subscriptions:
-    direct:
-      enabled: true
-      first_match: create_and_process
-      send_policy: approval
-      reply_rules: "  私聊回复简短，先给结论  "
-    group_mentions:
-      enabled: true
-      first_match: create_and_process
-      send_policy: approval
-agents: {}
-platforms: {}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Runtime.DefaultSubscriptions.Direct.ReplyRules; got != "私聊回复简短，先给结论" {
-		t.Fatalf("direct reply_rules = %q, want trimmed text", got)
-	}
-	if got := cfg.Runtime.DefaultSubscriptions.GroupMentions.ReplyRules; got != "" {
-		t.Fatalf("group_mentions reply_rules = %q, want empty", got)
-	}
-
-	if err := Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "reply_rules: 私聊回复简短，先给结论") {
-		t.Fatalf("saved config should keep direct reply_rules:\n%s", string(data))
-	}
-	if n := strings.Count(string(data), "reply_rules:"); n != 1 {
-		t.Fatalf("saved config has %d reply_rules keys, want 1 (empty value omitted):\n%s", n, string(data))
+	if group.Boundary.SendPolicy != SendPolicyAuto || group.Prompt != "保持简短" {
+		t.Fatalf("group_mentions rule = %#v, want auto + trimmed prompt", group)
 	}
 }
 
-func TestDefaultSubscriptionReplyRulesJSONTrimmed(t *testing.T) {
+// 新键和旧键同时出现时以新键为准。
+func TestDefaultSubscriptionNewKeysWinOverLegacyKeys(t *testing.T) {
 	var rt RuntimeConfig
 	if err := json.Unmarshal([]byte(`{
   "default_subscriptions": {
-    "direct": {"enabled": true, "first_match": "create_and_process", "send_policy": "approval", "reply_rules": "  保持简短  "},
-    "group_mentions": {"enabled": true, "first_match": "create_and_process", "send_policy": "approval", "reply_rules": " \n\t "}
+    "direct": {"enabled": true, "first_match": "create_passive", "send_policy": "always", "reply_rules": "旧",
+      "when": {"trigger_scope": "all"}, "prompt": "新", "boundary": {"allowed_actions": null, "send_policy": "auto"}},
+    "group_mentions": {"enabled": true}
   }
 }`), &rt); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{Runtime: rt}
 	cfg.ApplyDefaults()
-	if got := cfg.Runtime.DefaultSubscriptions.Direct.ReplyRules; got != "保持简短" {
-		t.Fatalf("direct reply_rules = %q, want 保持简短", got)
+	direct := cfg.Runtime.DefaultSubscriptions.Direct
+	if direct.When.TriggerScope != TriggerScopeAll || direct.Prompt != "新" || direct.Boundary.SendPolicy != SendPolicyAuto {
+		t.Fatalf("direct rule = %#v, want the new keys", direct)
 	}
-	if got := cfg.Runtime.DefaultSubscriptions.GroupMentions.ReplyRules; got != "" {
-		t.Fatalf("whitespace-only reply_rules = %q, want empty", got)
+}
+
+// CC 形状的默认规则存进 YAML 再读回来不走样：allowed_actions 的空列表和没写意思相反。
+func TestDefaultSubscriptionRuleYAMLRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := DefaultConfig()
+	cfg.Runtime.DataDir = "/tmp/cc-stand-test"
+	if cfg.Runtime.SetDefaultSubscriptionRule("no_such_kind", DefaultSubscriptionRule{}) {
+		t.Fatal("unknown kind accepted")
+	}
+	if !cfg.Runtime.SetDefaultSubscriptionRule(DefaultSubscriptionKindDirect, DefaultSubscriptionRule{
+		Enabled: false, StandID: "stand_1", Prompt: "先给结论",
+		When: CCWhen{TriggerScope: TriggerScopeAll, TriggerKeywords: []string{"紧急"}, ReactionEmoji: "收到",
+			TriggerMatch: &TriggerMatch{Contains: "发布"}},
+		Boundary: DefaultSubscriptionBoundary{AllowedActions: []string{}, SendPolicy: SendPolicyAuto},
+	}) {
+		t.Fatal("direct kind rejected")
+	}
+	// 明确写的 enabled=false 不被 ApplyDefaults 改回去
+	cfg.ApplyDefaults()
+	if cfg.Runtime.DefaultSubscriptions.Direct.Enabled {
+		t.Fatal("ApplyDefaults re-enabled an explicitly disabled rule")
+	}
+	cfg.Runtime.DefaultSubscriptions.GroupMentions.Boundary.AllowedActions = []string{"reply"}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v\n%s", err, mustReadFile(t, path))
+	}
+	// 只整理信息、请求批准：边界里只有一个空列表，也不能被当成没写而省掉
+	infoOnly := cfg.Clone()
+	infoOnly.Runtime.DefaultSubscriptions.Direct.Boundary = DefaultSubscriptionBoundary{AllowedActions: []string{}}
+	if err := Save(path, infoOnly); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(path); err != nil || got.Runtime.DefaultSubscriptions.Direct.Boundary.AllowedActions == nil {
+		t.Fatalf("empty allowed_actions without send_policy came back as nil (%v):\n%s", err, mustReadFile(t, path))
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := cfg.Runtime.DefaultSubscriptions
+	got := reloaded.Runtime.DefaultSubscriptions
+	if !reflect.DeepEqual(got.Direct.Clone(), want.Direct.Clone()) {
+		t.Fatalf("direct = %#v, want %#v\n%s", got.Direct, want.Direct, mustReadFile(t, path))
+	}
+	if got.Direct.Boundary.AllowedActions == nil {
+		t.Fatalf("empty allowed_actions came back as nil:\n%s", mustReadFile(t, path))
+	}
+	if !reflect.DeepEqual(got.GroupMentions.Boundary.AllowedActions, []string{"reply"}) || !got.GroupMentions.Enabled {
+		t.Fatalf("group_mentions = %#v", got.GroupMentions)
+	}
+	// 出厂规则不写 allowed_actions：读回来仍是 nil（全部允许）
+	reloaded.Runtime.DefaultSubscriptions.GroupMentions.Boundary.AllowedActions = nil
+	if err := Save(path, reloaded); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Runtime.DefaultSubscriptions.GroupMentions.Boundary.AllowedActions != nil {
+		t.Fatalf("nil allowed_actions came back as %#v", again.Runtime.DefaultSubscriptions.GroupMentions.Boundary.AllowedActions)
+	}
+	// Clone 不共享切片，也不把空列表变成 nil
+	clone := reloaded.Clone()
+	clone.Runtime.DefaultSubscriptions.Direct.When.TriggerKeywords[0] = "改了"
+	if reloaded.Runtime.DefaultSubscriptions.Direct.When.TriggerKeywords[0] != "紧急" || clone.Runtime.DefaultSubscriptions.Direct.Boundary.AllowedActions == nil {
+		t.Fatalf("clone shares or loses default rule slices: %#v", clone.Runtime.DefaultSubscriptions.Direct)
 	}
 }
 
@@ -684,11 +720,11 @@ func TestLegacyAutoSubscribeJSONTriggerUnreadFalseDoesNotEnableDefaults(t *testi
 	if cfg.Runtime.DefaultSubscriptions.Direct.Enabled || cfg.Runtime.DefaultSubscriptions.GroupMentions.Enabled {
 		t.Fatalf("legacy trigger_unread=false alone should not enable default subscriptions: %#v", cfg.Runtime.DefaultSubscriptions)
 	}
-	if got := cfg.Runtime.DefaultSubscriptions.Direct.FirstMatch; got != FirstMatchCreatePassive {
-		t.Fatalf("direct first_match = %q, want create_passive", got)
+	if got := cfg.Runtime.DefaultSubscriptions.Direct.When.TriggerScope; got != TriggerScopeNone {
+		t.Fatalf("direct when.trigger_scope = %q, want none", got)
 	}
-	if got := cfg.Runtime.DefaultSubscriptions.GroupMentions.FirstMatch; got != FirstMatchCreatePassive {
-		t.Fatalf("group first_match = %q, want create_passive", got)
+	if got := cfg.Runtime.DefaultSubscriptions.GroupMentions.When.TriggerScope; got != TriggerScopeNone {
+		t.Fatalf("group when.trigger_scope = %q, want none", got)
 	}
 }
 

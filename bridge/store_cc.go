@@ -75,6 +75,8 @@ func (s *Store) ListCC(f CCFilter) ([]CCRule, error) {
 	var args []any
 	if f.SourceKind != "" {
 		where, args = append(where, "source_kind=?"), append(args, f.SourceKind)
+	} else {
+		where, args = append(where, "source_kind<>?"), append(args, CCSourceChat)
 	}
 	if f.SourceRef != "" {
 		where, args = append(where, "source_ref=?"), append(args, f.SourceRef)

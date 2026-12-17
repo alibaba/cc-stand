@@ -26,14 +26,18 @@ import (
 // cc:<id>:proxy，所以每条 CC 有自己的缓存会话，和对话原来的会话互不相干。
 // worker、轮次、CLI 回调、草稿与批准、执行回投都原样复用。
 //
-//   - 接管 CC：对话的消息整体改由它处理。读订阅配置的唯一入口（subscriptionWithConfigLockHeld）
-//     直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
+//   - 接管 CC：每个对话始终有一条（见 cc_ensure.go），对话的消息整体由它处理。读订阅配置的唯一
+//     入口（subscriptionWithConfigLockHeld）直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
 //   - 叠加 CC：每条消息单独按它的触发条件判断，命中就为这条 CC 建一个独立轮次（CCStacked），
 //     在对话的 worker 里排队；它不进对话的消息去重索引，也不接收对话的新消息。
-//   - 没有接管 CC 的对话，主路径完全走旧体系；叠加 CC 只是另开轮次，不改主路径。
+//   - 旧的订阅路径只剩没接 Stand 树（workspace 打不开、只起引擎）时还会走到；它同时是 CC 轮次
+//     叠加覆盖的底子。
 //
-// 用不了（暂停、Stand 找不到、工作子目录或规则读不到、库读失败）的 CC 不处理：接管 CC 让整个
-// 对话停下，不回退旧体系或根 Stand；叠加 CC 只是不触发。
+// 用不了（暂停、工作子目录或规则读不到、库读失败）的 CC 不处理：接管 CC 让整个对话停下，不回退
+// 旧体系或根 Stand；叠加 CC 只是不触发。接管 CC 指向的 Stand 没了是例外：对话回到它自己的 Stand。
+//
+//   - Stand 对话的 CC（来源 kind 为 chat，见 stand_chat.go）：不由消息触发，本人在控制台里对 Stand
+//     说一句就建一个轮次，照叠加 CC 的轮次跑；它不进 takeover 和 stacked 两张表。
 //
 // 会话只是缓存：Stand 说明、交办说明和工作目录都进 system prompt 和 runtime 指纹，换 Stand、
 // 换工作子目录、改说明都会让旧会话失配，下一轮自然开新会话；冷启动只读对话资料和工作子目录。
@@ -46,15 +50,24 @@ type ccBinding struct {
 	workDir string     // 工作子目录的绝对路径
 	agents  []tree.Doc // 从根到这个 Stand 的 AGENTS.md
 	broken  string     // 用不了的原因；非空时不处理
+	// standMissing：用不了是因为 Stand 找不到了。接管 CC 遇到这种情况会回到对话自己的 Stand。
+	standMissing bool
 }
 
 type ccCache struct {
+	// ensureMu 串行化「给对话补接管 CC」（见 cc_ensure.go）。
+	// 锁顺序：ensureMu → reloadMu → mu；持有 pollMu 时不获取 ensureMu 和 reloadMu。
+	ensureMu sync.Mutex
+	// ensureErrs 记每个对话上一次补失败的原因，同一个原因只报一次。由 ensureMu 保护。
+	ensureErrs map[string]string
 	// reloadMu 串行化重读（读库、读树都在它里面做），较慢的旧快照不会盖掉较新的。
-	// 锁顺序：reloadMu → mu；不在持有 pollMu 时获取 reloadMu。
-	reloadMu  sync.Mutex
+	reloadMu sync.Mutex
+	// chatMu 串行化 Stand 对话的「建轮次」和「新开会话」，轮次不会落到刚换掉的会话上。
+	// 它在最外层：持有 pollMu、ensureMu 或 reloadMu 时不获取。
+	chatMu    sync.Mutex
 	mu        sync.RWMutex
 	workspace tree.Workspace
-	byCC      map[string]ccBinding // 全部对话来源的 CC
+	byCC      map[string]ccBinding // 全部对话来源的 CC，加上各 Stand 对话的 CC
 	takeover  map[string]string    // 对话 → 接管 CC
 	stacked   map[string][]string  // 对话 → 叠加 CC（只含 active）
 	// pinned 是正在跑的 CC 轮次固定下来的那份解析：一轮从开始到结束只按一份配置跑，
@@ -83,7 +96,43 @@ func (e *Engine) ccWorkspace() tree.Workspace {
 }
 
 // reloadCCs 重新读全部 CC 并解析 Stand；CC 或树变化后调用。
+// 接管 CC 指向的 Stand 已经不在的对话，顺手回到它自己的 Stand。调用方不能持有 pollMu。
 func (e *Engine) reloadCCs() {
+	e.ccs.ensureMu.Lock()
+	defer e.ccs.ensureMu.Unlock()
+	e.reloadCCsEnsureLocked()
+}
+
+// reloadCCsEnsureLocked 是 reloadCCs 的本体，调用方持有 ensureMu。
+func (e *Engine) reloadCCsEnsureLocked() {
+	// 回落之后要再读一遍才生效；回落建的 CC 指向对话自己的 Stand，第二遍不会再有要回落的。
+	for range 2 {
+		var gone []dingconfig.SubscriptionConfig
+		standGone, chatGone := e.loadCCs()
+		e.dropStandChats(chatGone)
+		for _, subID := range standGone {
+			if sub, ok := e.rawSubscription(subID); ok {
+				gone = append(gone, sub)
+			}
+		}
+		if len(gone) == 0 {
+			return
+		}
+		repaired, errs := e.ensureConversationCCsLocked(gone, ccSeedOwnStand)
+		for i, err := range errs {
+			if err != nil {
+				slog.Warn("cc: takeover stand is gone and the conversation could not fall back to its own stand", "subscription", gone[i].ID, "error", err)
+			}
+		}
+		if !repaired {
+			return
+		}
+	}
+}
+
+// loadCCs 是重读里读库、读树的那一步；返回接管 CC 指向的 Stand 已经不在的对话，
+// 以及有对话记录但已经不在的 Stand。
+func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	e.ccs.reloadMu.Lock()
 	defer e.ccs.reloadMu.Unlock()
 	ws := e.ccWorkspace()
@@ -101,12 +150,19 @@ func (e *Engine) reloadCCs() {
 				e.ccs.byCC[id] = b
 			}
 			e.ccs.mu.Unlock()
-			return
+			return nil, nil
 		}
+		// 整批 CC 对着同一份 Stand 快照解析，树只扫一遍。
+		view := ccTreeView(ws)
+		chatGone = e.loadStandChatCCs(view, byCC)
 		for _, rule := range rules {
-			byCC[rule.ID] = resolveCC(ws, rule)
+			b := resolveCC(view, rule)
+			byCC[rule.ID] = b
 			if rule.Takeover {
 				takeover[rule.Source.Ref] = rule.ID
+				if b.standMissing {
+					standGone = append(standGone, rule.Source.Ref)
+				}
 			} else if rule.State == CCStateActive {
 				stacked[rule.Source.Ref] = append(stacked[rule.Source.Ref], rule.ID)
 			}
@@ -115,6 +171,7 @@ func (e *Engine) reloadCCs() {
 	e.ccs.mu.Lock()
 	e.ccs.byCC, e.ccs.takeover, e.ccs.stacked = byCC, takeover, stacked
 	e.ccs.mu.Unlock()
+	return standGone, chatGone
 }
 
 // ccBinding 返回一条 CC 的解析（正在跑的轮次优先用固定下来的那份）。
@@ -152,14 +209,20 @@ func (e *Engine) activeCCTakeover(subID string) (ccBinding, bool) {
 	return b, true
 }
 
+// ccTreeView 取一份 Stand 快照来解析 CC；快照取不到（比如树里有重复的 Stand id）时直接对着树解析，
+// 每条 CC 各自得到同样的错误。
+func ccTreeView(ws tree.Workspace) tree.View {
+	view, err := ws.View()
+	if err != nil {
+		return ws
+	}
+	return view
+}
+
 // resolveCC 找到 Stand、算出工作子目录（不存在就建好，并放一份 MEMORY.md）、读 AGENTS.md 链。
 // 任何一步失败都记成 broken：宁可不处理，也不在缺规则或缺目录的情况下处理。
-func resolveCC(ws tree.Workspace, rule CCRule) ccBinding {
+func resolveCC(ws tree.View, rule CCRule) ccBinding {
 	b := ccBinding{rule: rule}
-	if rule.State != CCStateActive {
-		b.broken = "cc paused"
-		return b
-	}
 	fail := func(format string, args ...any) ccBinding {
 		b.broken = fmt.Sprintf(format, args...)
 		slog.Warn("cc: unusable; it will not process", "cc", rule.ID, "takeover", rule.Takeover, "reason", b.broken)
@@ -167,7 +230,16 @@ func resolveCC(ws tree.Workspace, rule CCRule) ccBinding {
 	}
 	stand, err := ws.Stand(rule.StandID)
 	if err != nil {
+		b.standMissing = errors.Is(err, tree.ErrNotFound)
+		if rule.State != CCStateActive {
+			b.broken = "cc paused"
+			return b
+		}
 		return fail("stand %s: %v", rule.StandID, err)
+	}
+	if rule.State != CCStateActive {
+		b.broken = "cc paused"
+		return b
 	}
 	b.stand = stand
 	workDir, err := ws.Abs(rule.StandID, rule.Folder)
@@ -206,13 +278,18 @@ func initCCFolder(workDir, folder string) error {
 func deriveCCSub(base dingconfig.SubscriptionConfig, b ccBinding) dingconfig.SubscriptionConfig {
 	sub := base
 	sub.CCID = b.rule.ID
+	if b.rule.Source.Kind == CCSourceChat {
+		// Stand 对话借「我自己」对话的账号和平台设置，但不带它的全局管理身份：
+		// 对话里的 Agent 不能替本人批准草稿、改对话和 CC。
+		sub.OwnerName, sub.AgentRole = "", dingconfig.AgentRoleStandard
+	}
 	if b.broken != "" {
 		sub.TriggerScope = dingconfig.TriggerScopeNone
 		sub.SendPolicy = dingconfig.SendPolicyApproval
 		return sub
 	}
 	// 触发条件整组取 CC 的；CC 一项都没写才沿用对话原来的。
-	if when := b.rule.When; !when.isZero() {
+	if when := b.rule.When; !when.IsZero() {
 		sub.TriggerScope = when.TriggerScope
 		sub.TriggerKeywords = when.TriggerKeywords
 		sub.TriggerMatch = when.TriggerMatch
@@ -315,7 +392,9 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 func buildCCStandPrompt(b ccBinding) string {
 	var sb strings.Builder
 	writePromptHeading(&sb, 2, "Stand："+b.stand.Name)
-	if b.rule.Takeover {
+	if b.rule.Source.Kind == CCSourceChat {
+		sb.WriteString(fmt.Sprintf("这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID))
+	} else if b.rule.Takeover {
 		sb.WriteString(fmt.Sprintf("这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID))
 	} else {
 		sb.WriteString(fmt.Sprintf("这个对话里命中 CC `%s` 的消息交给 Stand「%s」处理；对话本身另有处理方，你只管这条 CC 交办的事。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.rule.ID, b.stand.Name))
@@ -515,28 +594,37 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		}
 		return ccBinding{}, ccRoundLegacy, ""
 	}
-	e.ccs.reloadMu.Lock()
-	var (
-		rule  CCRule
-		found bool
-		err   error
-	)
-	if stacked {
-		rule, found, err = e.store.GetCC(item.CCID)
-	} else {
-		rule, found, err = e.store.TakeoverCC(subID)
-	}
-	var b ccBinding
-	if err == nil && found {
-		b = resolveCC(ws, rule)
-		e.ccs.mu.Lock()
-		if e.ccs.byCC == nil {
-			e.ccs.byCC = map[string]ccBinding{}
+	// lookup 重读这个轮次归属的 CC 并解析（跟上 Stand 改名、移动和 AGENTS.md 修改）。
+	lookup := func() (b ccBinding, found bool, err error) {
+		e.ccs.reloadMu.Lock()
+		defer e.ccs.reloadMu.Unlock()
+		var rule CCRule
+		if stacked {
+			rule, found, err = e.store.GetCC(item.CCID)
+		} else {
+			rule, found, err = e.store.TakeoverCC(subID)
 		}
-		e.ccs.byCC[rule.ID] = b
-		e.ccs.mu.Unlock()
+		if err == nil && found {
+			b = resolveCC(ccTreeView(ws), rule)
+			e.ccs.mu.Lock()
+			if e.ccs.byCC == nil {
+				e.ccs.byCC = map[string]ccBinding{}
+			}
+			e.ccs.byCC[rule.ID] = b
+			e.ccs.mu.Unlock()
+		}
+		return b, found, err
 	}
-	e.ccs.reloadMu.Unlock()
+	b, found, err := lookup()
+	if err == nil && !stacked && (!found || b.standMissing) {
+		// 对话还没有接管 CC（别的入口刚建的），或它指向的 Stand 没了：补齐再开始，不走旧体系。
+		if sub, ok := e.rawSubscription(subID); ok {
+			if _, ensureErr := e.ensureConversationCC(sub, ccSeedSubscription); ensureErr != nil {
+				return ccBinding{}, ccRoundBlocked, "ensure takeover cc: " + ensureErr.Error()
+			}
+			b, found, err = lookup()
+		}
+	}
 	switch {
 	case err != nil:
 		// 读不到 CC 时不知道该谁处理：停下，不当成「没有 CC」。
@@ -608,6 +696,13 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
 	name := firstNonEmpty(sub.Name, sub.ID)
 	line := fmt.Sprintf("- %s 「%s」%d 条消息 → %s", now.Format("15:04"), name, len(item.AllMessages()), item.Status)
+	if item.ChatSession != "" {
+		said := ""
+		if n := len(item.Instructions); n > 0 {
+			said = oneLine(item.Instructions[n-1].Content, 80)
+		}
+		line = fmt.Sprintf("- %s 本人：%s → %s", now.Format("15:04"), said, item.Status)
+	}
 	if reply := oneLine(item.ReplyDraft, 80); reply != "" {
 		line += "；回复：" + reply
 	}

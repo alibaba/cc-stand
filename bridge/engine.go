@@ -3140,6 +3140,9 @@ func (e *Engine) pollOnce(ctx context.Context, bootstraps *[]subscriptionCommand
 		e.pollProgress.Store(&p)
 	}()
 	cycle := e.beginPollCycle()
+	// 每个对话都要有接管 CC：别的入口新建的对话（Fork、群命令、整份配置保存）在这里补上，
+	// 赶在这一轮把它们的消息送进去之前。
+	e.ensureConversationCCs(cycle.cfg.Subscriptions, ccSeedSubscription, false)
 	commandBootstraps := make([]subscriptionCommandBootstrap, 0)
 	defer func() {
 		e.lastPollUnix.Store(time.Now().Unix())
@@ -5081,9 +5084,8 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 			}
 			if ingestCandidates && isRetryableDefaultSubscription(existingSub, kind) && !e.store.Seen(existingSub.ID, conv.LastMessage.ID) {
 				candidates = append(candidates, defaultSubscriptionCandidate{
-					sub:  existingSub,
-					rule: defaultSubscriptionRuleForExisting(existingSub, rule),
-					msg:  conv.LastMessage,
+					sub: existingSub,
+					msg: conv.LastMessage,
 				})
 			}
 			continue
@@ -5100,16 +5102,14 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 			Platform:                "dingtalkdws",
 			Source:                  conv.Source,
 			Mode:                    dingconfig.ModeTranslatePrivate,
-			SendPolicy:              rule.SendPolicy,
 			ExecutionPolicy:         dingconfig.ExecutionPolicyAuto,
 			ProxyAgent:              cycle.cfg.DefaultAgentName("proxy"),
 			ExecutionAgent:          cycle.cfg.DefaultAgentName("execution"),
 			ReplyMode:               dingconfig.ReplyModeResultOnly,
-			TriggerScope:            defaultSubscriptionTriggerScope(rule),
-			TriggerKeywords:         defaultSubscriptionTriggerKeywords(kind),
 			CreatedBy:               dingconfig.DefaultSubscriptionCreatedBy,
 			DefaultSubscriptionKind: kind,
 		}
+		applyDefaultRuleToSubscription(&sub, rule)
 		existing[id] = sub
 		if identity != "" {
 			existingConversations[identity] = struct{}{}
@@ -5117,9 +5117,8 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 		added = append(added, sub)
 		if ingestCandidates {
 			candidates = append(candidates, defaultSubscriptionCandidate{
-				sub:  sub,
-				rule: rule,
-				msg:  conv.LastMessage,
+				sub: sub,
+				msg: conv.LastMessage,
 			})
 		}
 	}
@@ -5418,9 +5417,8 @@ func (e *Engine) defaultUnreadGroupMention(ctx context.Context, adapter *dingtal
 }
 
 type defaultSubscriptionCandidate struct {
-	sub  dingconfig.SubscriptionConfig
-	rule dingconfig.DefaultSubscriptionRule
-	msg  platformapi.Message
+	sub dingconfig.SubscriptionConfig
+	msg platformapi.Message
 }
 
 func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, candidates []defaultSubscriptionCandidate) error {
@@ -5453,7 +5451,9 @@ func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, cand
 			return err
 		}
 		e.emit("message_received", map[string]any{"subscription_id": liveSub.ID, "message": msg})
-		if !talkOwned && c.rule.FirstMatch == dingconfig.FirstMatchCreateAndProcess {
+		// 处不处理由对话的触发条件决定：默认规则写「建立但先不处理」（trigger_scope: none）时，
+		// 这里进队也不会开轮次。
+		if !talkOwned {
 			e.EnqueueMessage(liveSub, msg)
 		}
 	}
@@ -5464,19 +5464,6 @@ func isRetryableDefaultSubscription(sub dingconfig.SubscriptionConfig, kind stri
 	return sub.CreatedBy == dingconfig.DefaultSubscriptionCreatedBy &&
 		sub.DefaultSubscriptionKind == kind &&
 		sub.IsEnabled()
-}
-
-func defaultSubscriptionRuleForExisting(sub dingconfig.SubscriptionConfig, fallback dingconfig.DefaultSubscriptionRule) dingconfig.DefaultSubscriptionRule {
-	rule := fallback
-	if sub.SendPolicy != "" {
-		rule.SendPolicy = sub.SendPolicy
-	}
-	if sub.EffectiveTriggerScope() == "none" {
-		rule.FirstMatch = dingconfig.FirstMatchCreatePassive
-	} else {
-		rule.FirstMatch = dingconfig.FirstMatchCreateAndProcess
-	}
-	return rule
 }
 
 func (e *Engine) defaultSubscriptionRuleForConversation(cycle *pollCycle, conv platformapi.ActiveConversation) (dingconfig.DefaultSubscriptionRule, string, bool) {
@@ -5513,18 +5500,16 @@ func (e *Engine) defaultGroupMentionMatches(conv platformapi.ActiveConversation)
 	return e.matchesTriggerKeyword(dingconfig.SubscriptionConfig{TriggerKeywords: []string{"{me}"}}, msg)
 }
 
-func defaultSubscriptionTriggerScope(rule dingconfig.DefaultSubscriptionRule) string {
-	if rule.FirstMatch == dingconfig.FirstMatchCreatePassive || rule.FirstMatch == dingconfig.FirstMatchCreateOnly {
-		return "none"
-	}
-	return ""
-}
-
-func defaultSubscriptionTriggerKeywords(kind string) []string {
-	if kind == dingconfig.DefaultSubscriptionKindGroupMentions {
-		return []string{"{me}"}
-	}
-	return nil
+// applyDefaultRuleToSubscription 把默认规则的触发条件和发送策略记到新建的对话配置上。
+// 对话的消息实际按接管 CC 处理（它同样照默认规则建，见 ensureConversationCC）；这里记一份，
+// 是让只读对话配置本身的地方（发现、Talk、没接 Stand 树的运行方式）看到一致的值。
+func applyDefaultRuleToSubscription(sub *dingconfig.SubscriptionConfig, rule dingconfig.DefaultSubscriptionRule) {
+	when := rule.When.Clone()
+	sub.TriggerScope = when.TriggerScope
+	sub.TriggerKeywords = when.TriggerKeywords
+	sub.TriggerMatch = when.TriggerMatch
+	sub.ReactionEmoji = when.ReactionEmoji
+	sub.SendPolicy = firstNonEmpty(rule.Boundary.SendPolicy, dingconfig.SendPolicyApproval)
 }
 
 func autoSubscriptionName(conv platformapi.ActiveConversation) string {
@@ -5818,11 +5803,15 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			missionContext := e.missionTurnContext(sub.ID, item)
 
 			item = e.store.ItemSnapshot(item.ID)
+			recentOutbound := e.recentOutbound(sub.ID, recentOutboundPromptLimit)
+			if item != nil && item.ChatSession != "" {
+				recentOutbound = nil // Stand 对话不带「我自己」对话里发过的消息
+			}
 			prompt = buildIncomingUserMessageWithMission(
 				promptSub,
 				item,
 				missionContext,
-				e.recentOutbound(sub.ID, recentOutboundPromptLimit),
+				recentOutbound,
 			)
 			if prompt == "" {
 				// 没有未投递的消息或引导。上面已把状态翻成 processing，这里必须
@@ -6256,6 +6245,7 @@ func (e *Engine) AddInstruction(ctx context.Context, itemID, content string) err
 		// plain result is private, but an explicit publish instruction may still
 		// produce a Turn decision under the subscription send policy.
 		newItem.ConsoleOrigin = true
+		e.continueStandChat(newItem, item)
 		if err := e.store.UpsertItem(newItem); err != nil {
 			w.mu.Unlock()
 			return err
@@ -6308,10 +6298,14 @@ func (e *Engine) routeInstruction(w *subWorker, requestedItemID string) (string,
 }
 
 func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (string, bool) {
+	// Stand 对话的轮次和「我自己」对话的轮次共用这个 worker：正在跑的那一轮不是同一路的，
+	// 引导不往它里面插（见 sameStandChat）。
+	requested := e.store.Item(requestedItemID)
+
 	// 1. proxy 在跑的 → 注入到 activeProxy
 	if w.activeProxy != "" {
 		item := e.store.Item(w.activeProxy)
-		if item == nil || canAdoptPendingInputs(item) {
+		if (item == nil || canAdoptPendingInputs(item)) && sameStandChat(requested, item) {
 			return w.activeProxy, false
 		}
 	}
@@ -6319,7 +6313,7 @@ func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (s
 	// 2. execution 在跑的 → 注入到 execItem
 	if w.execItem != "" {
 		item := e.store.Item(w.execItem)
-		if item == nil || canAdoptPendingInputs(item) {
+		if (item == nil || canAdoptPendingInputs(item)) && sameStandChat(requested, item) {
 			return w.execItem, false
 		}
 	}
@@ -6366,9 +6360,18 @@ func (e *Engine) StartConsoleInstruction(_ context.Context, subscriptionID, cont
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
 	}
+	return e.startConsoleRound(sub, content, attachments, nil)
+}
+
+// startConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
+// （Stand 对话用，见 stand_chat.go），不需要时传 nil。
+func (e *Engine) startConsoleRound(sub dingconfig.SubscriptionConfig, content string, attachments []platformapi.Attachment, mark func(*InboxItem)) (*InboxItem, error) {
 	now := time.Now()
 	item := newRoundItem(sub, nil, []UserInstruction{{At: now, Content: content, OwnerAuthored: true, Attachments: append([]platformapi.Attachment(nil), attachments...)}})
 	item.ConsoleOrigin = true
+	if mark != nil {
+		mark(item)
+	}
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
 	}
@@ -8328,8 +8331,8 @@ func (e *Engine) DismissAllContext(ctx context.Context, subscriptionID string) i
 	now := time.Now()
 	dismissedBySub := map[string]int{}
 	for _, item := range items {
-		if subscriptionID != "" && item.SubscriptionID != subscriptionID {
-			continue
+		if subscriptionID != "" && (item.SubscriptionID != subscriptionID || item.ChatSession != "") {
+			continue // 按对话清理时不带上记在它名下的 Stand 对话轮次
 		}
 		if !isBulkDismissibleStatus(item.Status) {
 			continue
@@ -10704,6 +10707,13 @@ func (e *Engine) subscriptionWithConfigLockHeld(id string) (dingconfig.Subscript
 		return sub, false
 	}
 	return e.applyCCTakeover(sub), true
+}
+
+// rawSubscription 取对话配置本身（不叠加任何 CC）；调用方不能已经持有 pollMu。
+func (e *Engine) rawSubscription(id string) (dingconfig.SubscriptionConfig, bool) {
+	e.pollMu.RLock()
+	defer e.pollMu.RUnlock()
+	return e.rawSubscriptionLocked(id)
 }
 
 // rawSubscriptionLocked 是 config.yaml 里的对话配置本身，不叠加任何 CC。

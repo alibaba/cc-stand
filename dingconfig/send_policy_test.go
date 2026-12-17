@@ -38,16 +38,16 @@ func TestValidateRejectsUnknownSendPolicy(t *testing.T) {
 
 func TestValidateRejectsUnknownDefaultSubscriptionSendPolicy(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Runtime.DefaultSubscriptions.Direct.SendPolicy = "draft_only"
+	cfg.Runtime.DefaultSubscriptions.Direct.Boundary.SendPolicy = "draft_only"
 
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate() succeeded, want error")
 	}
 }
 
-func TestValidateRejectsUnknownDefaultSubscriptionFirstMatch(t *testing.T) {
+func TestValidateRejectsUnknownDefaultSubscriptionTriggerScope(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Runtime.DefaultSubscriptions.GroupMentions.FirstMatch = "observe"
+	cfg.Runtime.DefaultSubscriptions.GroupMentions.When.TriggerScope = "observe"
 
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate() succeeded, want error")

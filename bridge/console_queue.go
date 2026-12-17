@@ -61,7 +61,7 @@ func (e *Engine) SteerQueuedConsoleInstruction(itemID, targetID string) error {
 		if queued.Status != StatusQueued || len(instructions) == 0 || queued.Direct || queued.UserInterrupted ||
 			queued.SteeredTo != "" ||
 			queued.DeliveredInstrCount != 0 || len(queued.Events) != 0 || queued.ActionPlan != nil ||
-			target == nil || target.SubscriptionID != queued.SubscriptionID || target.Status != StatusProcessing ||
+			target == nil || target.SubscriptionID != queued.SubscriptionID || !sameStandChat(queued, target) || target.Status != StatusProcessing ||
 			target.UserInterrupted || !canAdoptPendingInputs(target) {
 			return false
 		}

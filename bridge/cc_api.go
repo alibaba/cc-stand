@@ -3,11 +3,15 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
+
+// errStandChatCCReadOnly：Stand 对话的内部 CC 由系统管，不能经 /api/cc 改或删。
+var errStandChatCCReadOnly = httpError{status: http.StatusConflict, msg: "这是 Stand 对话的内部 CC，由系统管理，不能修改或删除"}
 
 func (s *Server) handleCC(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if r.Method != http.MethodGet {
@@ -58,12 +62,19 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
 			return nil, err
 		}
+		old, _, _ := s.engine.store.GetCC(id)
+		if old.Source.Kind == CCSourceChat {
+			return nil, errStandChatCCReadOnly
+		}
 		if err := s.engine.store.DeleteCC(id); err != nil {
 			return nil, ccAPIError(err)
 		}
 		s.engine.discardCCSession(id)
-		s.reloadCCs()
 		s.Broadcast("cc_changed", map[string]any{"id": id})
+		if old.Takeover {
+			s.fallBackToOwnStand(old.Source)
+		}
+		s.reloadCCs()
 		return map[string]string{"status": "ok"}, nil
 	default:
 		return nil, methodNotAllowed()
@@ -73,6 +84,9 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
 		return nil, err
+	}
+	if current, _, _ := s.engine.store.GetCC(id); current.Source.Kind == CCSourceChat {
+		return nil, errStandChatCCReadOnly
 	}
 	var rule CCRule
 	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
@@ -117,9 +131,28 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 		// 换了来源、Stand 或工作子目录：旧会话不再接续。
 		s.engine.discardCCSession(rule.ID)
 	}
+	if existed && old.Takeover && (!rule.Takeover || old.Source != rule.Source) {
+		// 这条 CC 不再接管原来的对话了
+		s.fallBackToOwnStand(old.Source)
+	}
 	s.reloadCCs()
 	s.Broadcast("cc_changed", map[string]any{"id": id})
 	return stored, nil
+}
+
+// fallBackToOwnStand 在一个对话的接管 CC 没了之后立刻补一条：对话不能没有接管 CC，
+// 回到它自己的 Stand，触发条件和边界照默认规则。
+func (s *Server) fallBackToOwnStand(source CCSource) {
+	if source.Kind != CCSourceConversation {
+		return
+	}
+	sub, ok := s.engine.rawSubscription(source.Ref)
+	if !ok {
+		return
+	}
+	if _, err := s.engine.ensureConversationCC(sub, ccSeedOwnStand); err != nil && !errors.Is(err, errCCWorkspaceUnavailable) {
+		slog.Warn("fall back to the conversation's own stand failed", "subscription_id", sub.ID, "error", err)
+	}
 }
 
 func ccAPIError(err error) error {

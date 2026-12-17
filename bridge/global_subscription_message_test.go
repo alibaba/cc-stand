@@ -144,11 +144,13 @@ func TestGlobalSubscriptionMessageRejectsChangedRoutesAndRevokedClaims(t *testin
 }
 
 func TestGlobalProxyConversationControlsRequireOwner(t *testing.T) {
-	e, a, _, _, origin, capability := globalMessageFixture(t)
+	e, a, _, _, origin, _ := globalMessageFixture(t)
 	server, err := NewServer("", e.cfg, e)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// server 启动时给对话补接管 CC；在途轮次的归属要在那之后摆
+	capability := installMissionTestTurn(t, e, a.ID, origin)
 	server.ownerControlToken = strings.Repeat("o", 32)
 	paths := []string{
 		"/api/subscriptions/" + a.ID + "/proactive",

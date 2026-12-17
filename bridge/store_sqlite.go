@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "8"
+	sqliteSchemaVersion         = "9"
+	sqliteV8SchemaVersion       = "8"
 	sqliteV7SchemaVersion       = "7"
 	sqliteV6SchemaVersion       = "6"
 	sqliteV5SchemaVersion       = "5"
@@ -417,14 +418,19 @@ func (b *sqliteBackend) loadInboxItems(subID string) (map[string]*InboxItem, err
 }
 
 func (b *sqliteBackend) loadInboxItemsContext(ctx context.Context, subID string) (map[string]*InboxItem, error) {
-	if b == nil || b.readDB == nil {
-		return nil, ErrStoreClosed
-	}
 	query := "SELECT id, data FROM inbox"
 	var args []any
 	if subID != "" {
 		query += " WHERE json_extract(data, '$.subscription_id') = ?"
 		args = append(args, subID)
+	}
+	return b.queryInboxItemsContext(ctx, query, args...)
+}
+
+// queryInboxItemsContext decodes the rows of one "SELECT id, data FROM inbox ..." query.
+func (b *sqliteBackend) queryInboxItemsContext(ctx context.Context, query string, args ...any) (map[string]*InboxItem, error) {
+	if b == nil || b.readDB == nil {
+		return nil, ErrStoreClosed
 	}
 	rows, err := b.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -565,6 +571,9 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	}
 	if err := createCCSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db cc schema: %w", err)
+	}
+	if err := createStandChatSchemaTx(tx); err != nil {
+		return fmt.Errorf("bridge: create state.db stand chat schema: %w", err)
 	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",
@@ -1034,6 +1043,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 		return err
 	}
 	if err := createCCSchemaTx(tx); err != nil {
+		return err
+	}
+	if err := createStandChatSchemaTx(tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM kv"); err != nil {
