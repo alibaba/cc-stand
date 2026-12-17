@@ -50,7 +50,7 @@ export function EventInspector({ event }: { event: RuntimeEvent | null }) {
   if (!event) {
     return (
       <aside
-        className="hidden w-[420px] shrink-0 flex-col border-l border-border bg-surface xl:flex"
+        className="hidden w-[420px] shrink-0 flex-col bg-surface-muted/35 xl:flex"
         aria-label="事件详情"
       >
         <EmptyState
@@ -81,10 +81,10 @@ export function EventInspector({ event }: { event: RuntimeEvent | null }) {
 
   return (
     <aside
-      className="hidden w-[420px] shrink-0 flex-col overflow-y-auto border-l border-border bg-surface xl:flex"
+      className="hidden w-[420px] shrink-0 flex-col overflow-y-auto bg-surface-muted/35 xl:flex"
       aria-label="事件详情"
     >
-      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+      <div className="flex items-center justify-between px-4 py-2.5">
         <div className="min-w-0">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
             Event Inspector
@@ -118,7 +118,7 @@ export function EventInspector({ event }: { event: RuntimeEvent | null }) {
       <div className="space-y-3 p-4">
         {/* 发送者（消息事件） */}
         {event.sender && (
-          <div className="rounded-md border border-border bg-surface-muted/60 px-3 py-2 font-mono text-xs text-text-secondary">
+          <div className="rounded-md bg-surface-muted/60 px-3 py-2 font-mono text-xs text-text-secondary">
             <span className="text-text-muted">发送者：</span>
             {event.sender}
           </div>
@@ -165,8 +165,8 @@ export function EventInspector({ event }: { event: RuntimeEvent | null }) {
         )}
 
         {/* Raw JSON */}
-        <div className="overflow-hidden rounded-lg border border-border">
-          <div className="flex h-7 items-center border-b border-border bg-surface px-2">
+        <div className="overflow-hidden rounded-lg bg-surface-muted/60">
+          <div className="flex h-7 items-center px-2">
             <span className="font-mono text-[11px] text-text-muted">
               raw JSON
             </span>

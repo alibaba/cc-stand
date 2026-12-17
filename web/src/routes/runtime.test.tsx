@@ -32,6 +32,9 @@ vi.mock("@/api/queries", () => ({
   useNewExecutionCommand: () => ({ isPending: false }),
   useOpenCodexProject: () => ({ isPending: false }),
 }))
+vi.mock("@/components/sidebar/sidebar", () => ({
+  Sidebar: ({ runtimeSessions }: { runtimeSessions: ReactNode }) => runtimeSessions,
+}))
 
 import { RuntimePage } from "./runtime"
 

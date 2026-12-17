@@ -1,0 +1,103 @@
+import type { CCActionType, CCRule, CCWhen } from "@/api/stands"
+import type { Subscription } from "@/types/api"
+import type { ConversationTrigger, DelegationAction } from "./stands"
+
+// 界面上的 CC（ConversationTrigger）和后端的 CC（CCRule）互转。
+// 后端的触发条件沿用订阅的字段：「有人 @ 我」就是触发词 {me}；CC 一项触发条件都没写时沿用对话自己的。
+
+const meToken = "{me}"
+
+const actionGroups: Record<DelegationAction, CCActionType[]> = {
+  reply: ["reply"],
+  react: ["react", "react_text", "unreact"],
+  todo: ["todo_create", "todo_update", "todo_done"],
+  recall: ["recall"],
+  attachment: ["attachment"],
+}
+
+function actionGroupsOf(actions: CCActionType[] | null | undefined): DelegationAction[] | undefined {
+  if (actions == null) return undefined
+  return (Object.keys(actionGroups) as DelegationAction[]).filter(group => actionGroups[group].some(action => actions.includes(action)))
+}
+
+type ConversationSource = Pick<Subscription, "name" | "trigger_scope" | "trigger_keywords" | "reaction_emoji">
+type TriggerFields = Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction">
+
+function isEmptyWhen(when: CCWhen | undefined) {
+  return !when || (!when.trigger_scope && !when.trigger_keywords?.length && when.trigger_match == null && !when.reaction_emoji)
+}
+
+function triggerFields(when: Pick<CCWhen, "trigger_scope" | "trigger_keywords" | "reaction_emoji">): TriggerFields {
+  const keywords = when.trigger_keywords ?? []
+  const mention = keywords.length === 1 && keywords[0] === meToken
+  return {
+    condition: mention ? "mention" : keywords.length ? "keywords" : "all",
+    keywords: mention ? [] : keywords,
+    senderScope: when.trigger_scope && when.trigger_scope !== "others" ? when.trigger_scope : undefined,
+    reaction: when.reaction_emoji || undefined,
+  }
+}
+
+const sameList = (a: readonly string[] = [], b: readonly string[] = []) => a.length === b.length && a.every((item, index) => item === b[index])
+
+export function ruleToTrigger(rule: CCRule, conversation?: ConversationSource): ConversationTrigger {
+  const when = isEmptyWhen(rule.when)
+    ? { trigger_scope: conversation?.trigger_scope, trigger_keywords: conversation?.trigger_keywords ?? undefined, reaction_emoji: conversation?.reaction_emoji }
+    : rule.when!
+  return {
+    id: rule.id,
+    standIds: [rule.stand_id],
+    enabled: rule.state !== "paused",
+    ...triggerFields(when),
+    instruction: rule.prompt || undefined,
+    allowedActions: actionGroupsOf(rule.boundary?.allowed_actions),
+    sendPolicy: rule.boundary?.send_policy || undefined,
+    takeover: rule.takeover || undefined,
+    folder: rule.folder,
+    raw: rule,
+  }
+}
+
+/** 由对话名得到一个可用的工作子目录名 */
+export function folderFromName(name: string, fallback = "对话"): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/^[.\-]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 40)
+  return cleaned || fallback
+}
+
+/** 保存时界面没改的部分（触发条件、允许的动作）照后端原样写回，免得把界面上显示不出的细节（结构化条件、单个动作）抹掉 */
+export function triggerToRule(trigger: ConversationTrigger, subscriptionId: string, conversation?: ConversationSource): CCRule {
+  const raw = trigger.raw
+  const shown = raw ? ruleToTrigger(raw, conversation) : undefined
+  const sameWhen = shown && shown.condition === trigger.condition && sameList(shown.keywords, trigger.keywords)
+    && (shown.senderScope ?? "others") === (trigger.senderScope ?? "others") && (shown.reaction ?? "") === (trigger.reaction ?? "")
+  const keywords = trigger.condition === "mention" ? [meToken] : trigger.condition === "keywords" ? trigger.keywords : []
+  const when: CCWhen = sameWhen ? raw!.when ?? {} : {
+    trigger_scope: trigger.senderScope ?? "others",
+    ...(keywords.length ? { trigger_keywords: keywords } : {}),
+    ...(raw?.when?.trigger_match != null ? { trigger_match: raw.when.trigger_match } : {}),
+    ...(trigger.reaction ? { reaction_emoji: trigger.reaction } : {}),
+  }
+  // 界面上五组都勾着和「全部允许」是一回事：存着的清单每组只沾一点时也是五组全勾，不能当成改过
+  const groups = (actions: DelegationAction[] | undefined) => [...(actions ?? Object.keys(actionGroups))].sort()
+  const sameActions = shown && sameList(groups(shown.allowedActions), groups(trigger.allowedActions))
+  const allowedActions = sameActions ? raw!.boundary?.allowed_actions ?? null
+    : trigger.allowedActions ? trigger.allowedActions.flatMap(group => actionGroups[group]) : null
+  return {
+    ...raw,
+    id: trigger.id,
+    stand_id: trigger.standIds[0],
+    folder: trigger.folder || raw?.folder || folderFromName(conversation?.name ?? ""),
+    takeover: trigger.takeover || undefined,
+    state: trigger.enabled ? "active" : "paused",
+    source: { kind: "conversation", ref: subscriptionId },
+    when,
+    prompt: trigger.instruction?.trim() || undefined,
+    boundary: allowedActions == null && !trigger.sendPolicy ? null
+      : { allowed_actions: allowedActions, ...(trigger.sendPolicy ? { send_policy: trigger.sendPolicy } : {}) },
+  }
+}

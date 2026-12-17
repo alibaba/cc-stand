@@ -7,9 +7,9 @@ import type { SendPolicyFilter as Policy } from "@/lib/labels"
 
 afterEach(cleanup)
 
-function Filter({ compact = false, disabled = false }: { compact?: boolean; disabled?: boolean }) {
+function Filter({ disabled = false }: { disabled?: boolean }) {
   const [value, setValue] = useState<Policy>("all")
-  return <SendPolicyFilter value={value} onChange={setValue} compact={compact} disabled={disabled} counts={{ all: 3, approval: 2, auto: 1 }} />
+  return <SendPolicyFilter value={value} onChange={setValue} disabled={disabled} counts={{ all: 3, approval: 2, auto: 1 }} />
 }
 
 describe("SendPolicyFilter", () => {
@@ -25,13 +25,16 @@ describe("SendPolicyFilter", () => {
     expect(screen.getByRole("radio", { name: /请求批准/ })).not.toBeChecked()
   })
 
-  it("provides the same choices in the compact subscription control", async () => {
+  it("offers all policy choices and lets the user clear their selection", async () => {
     const user = userEvent.setup()
-    render(<Filter compact />)
-    const select = screen.getByRole("combobox", { name: "发送策略筛选" })
-    await user.selectOptions(select, "always")
-    expect(select).toHaveValue("always")
-    expect(screen.getAllByRole("option")).toHaveLength(4)
+    render(<Filter />)
+    expect(screen.getAllByRole("radio")).toHaveLength(4)
+    const automatic = screen.getByRole("radio", { name: /完全自动/ })
+    await user.click(automatic)
+    expect(automatic).toBeChecked()
+    const all = screen.getByRole("radio", { name: /全部策略/ })
+    await user.click(all)
+    expect(all).toBeChecked()
   })
 
   it("does not change filters while disabled", async () => {

@@ -17,11 +17,11 @@ const currentRound = (state: DemoState) => state.inbox.find((entry) => entry.id 
 const currentSubscription = (state: DemoState) => state.subscriptions.find((entry) => entry.id === "sub-zhou")!
 
 export const demoDesignCases: DemoDesignCase[] = [
-  { id: "workspace-empty", title: "空工作台", group: "消息状态", description: "没有待处理消息时的空状态与订阅侧栏。", step: 0 },
+  { id: "workspace-empty", title: "全局动态", group: "消息状态", description: "没有待处理回复时的动态页，左侧是 Stand 和对话列表。", step: 0 },
   { id: "message-queued", title: "消息排队", group: "消息状态", description: "消息已接收，等待 Agent 受理。", step: 2, patch(state) { currentRound(state).status = "queued" } },
   { id: "agent-processing", title: "Agent 处理中", group: "消息状态", description: "进行中的 Agent 气泡、决策与输入区状态。", step: 3 },
   { id: "draft-approval", title: "草稿待审批", group: "消息状态", description: "回复草稿、审核依据和发送操作。", step: 4 },
-  { id: "sent-success", title: "发送成功", group: "消息状态", description: "已发送状态、回执和可撤回操作。", step: 5 },
+  { id: "sent-success", title: "发送成功", group: "消息状态", description: "已发出的回复与「已发送」标记。", step: 5 },
   { id: "failed-retry", title: "失败与重试", group: "消息状态", description: "发送失败、完整错误和重试入口。", step: 4, patch(state) {
     const round = currentRound(state)
     round.status = "failed"
@@ -67,15 +67,15 @@ export const demoDesignCases: DemoDesignCase[] = [
   } },
   { id: "sse-disconnected", title: "事件流断开", group: "异常与反馈", description: "SSE 断开时顶部的全局重连提示。", step: 4, action: "disconnected" },
   { id: "toast-feedback", title: "操作反馈 Toast", group: "异常与反馈", description: "拉取消息完成后的真实操作反馈。", step: 5, action: "toast" },
-  { id: "add-subscription", title: "添加订阅窗口", group: "窗口与编辑", description: "平台、搜人、搜群与置顶入口。", step: 0, action: "add-subscription" },
-  { id: "connection-repair", title: "刷新连接窗口", group: "窗口与编辑", description: "连接检查与修复反馈窗口。", step: 0, action: "connection" },
-  { id: "reply-editing", title: "回复内容编辑", group: "窗口与编辑", description: "Action Plan 中的真实回复编辑状态。", step: 4, action: "edit-reply" },
-  { id: "fullscreen-rule", title: "全屏规则编辑", group: "窗口与编辑", description: "订阅规则的全屏源码与预览编辑器。", step: 4, action: "fullscreen-rule" },
+  { id: "add-subscription", title: "添加对话窗口", group: "窗口与编辑", description: "找人、找群与我置顶的入口。", step: 0, action: "add-subscription" },
+  { id: "connection-repair", title: "全局设置窗口", group: "窗口与编辑", description: "从左下角打开的全局设置，首页是 Daemon 与钉钉连接状态。", step: 0, action: "connection" },
+  { id: "reply-editing", title: "回复内容编辑", group: "窗口与编辑", description: "点草稿正文后的回复编辑状态。", step: 4, action: "edit-reply" },
+  { id: "fullscreen-rule", title: "全屏规则编辑", group: "窗口与编辑", description: "对话规则的全屏源码与预览编辑器。", step: 4, action: "fullscreen-rule" },
   { id: "delete-confirmation", title: "删除订阅确认", group: "窗口与编辑", description: "高级配置中的危险操作确认。", step: 5, action: "delete" },
   { id: "memory-panel", title: "Agent 知识与 Memory", group: "配置与环境", description: "AGENTS.md、Memory 与 Dream 配置面板。", step: 5, action: "memory" },
-  { id: "inspector-open", title: "订阅 Inspector", group: "配置与环境", description: "三栏布局下的完整订阅配置面板。", step: 4, action: "inspector" },
-  { id: "settings-overview", title: "设置与诊断", group: "配置与环境", description: "服务、Daemon、DWS、Prompt 与 Agent 配置。", step: 0, route: "/settings" },
-  { id: "paused-subscription", title: "订阅已暂停", group: "配置与环境", description: "暂停订阅的标签与侧栏状态。", step: 0, route: "/subscriptions/sub-zhou", patch(state) { currentSubscription(state).enabled = false } },
+  { id: "inspector-open", title: "对话设置", group: "配置与环境", description: "对话侧栏「设置」页里的完整对话配置。", step: 4, action: "inspector" },
+  { id: "settings-overview", title: "设置与诊断", group: "配置与环境", description: "服务与连接、Agent、新对话、提示词等设置分类。", step: 0, route: "/settings" },
+  { id: "paused-subscription", title: "对话已暂停", group: "配置与环境", description: "暂停对话的标签与对话列表状态。", step: 0, route: "/subscriptions/sub-zhou", patch(state) { currentSubscription(state).enabled = false } },
   { id: "external-org", title: "外部组织提醒", group: "配置与环境", description: "跨组织对话的数据安全提示。", step: 2, patch(state) { currentSubscription(state).external_org = true } },
   { id: "dark-mode", title: "暗色主题", group: "配置与环境", description: "同一草稿审批状态的暗色视觉样板。", step: 4, action: "dark" },
 ]

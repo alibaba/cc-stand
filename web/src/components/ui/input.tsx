@@ -1,4 +1,5 @@
 import * as React from "react"
+import { formControlClass } from "./styles"
 import { cn } from "@/lib/utils"
 
 const Input = React.forwardRef<
@@ -8,7 +9,8 @@ const Input = React.forwardRef<
   <input
     ref={ref}
     className={cn(
-      "h-8 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text-primary placeholder:text-text-subtle transition-colors focus:border-primary disabled:cursor-not-allowed disabled:opacity-50",
+      formControlClass,
+      "w-full placeholder:text-text-subtle",
       className,
     )}
     {...props}

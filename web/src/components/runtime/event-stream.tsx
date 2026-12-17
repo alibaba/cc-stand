@@ -36,7 +36,11 @@ function tryPretty(text: string): string {
   }
 }
 
-export function AgentWindow({ blocks }: { blocks: Block[] }) {
+export function AgentWindow({ blocks, compact = false, fullWidth = false }: {
+  blocks: Block[]
+  compact?: boolean
+  fullWidth?: boolean
+}) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const userScrolledUpRef = React.useRef(false)
 
@@ -72,11 +76,12 @@ export function AgentWindow({ blocks }: { blocks: Block[] }) {
   return (
     <div
       ref={scrollRef}
-      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-background"
+      className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", !compact && "bg-background 2xl:pr-[400px]")}
       role="log"
       aria-label="Agent Window"
     >
-      <div className="mx-auto flex w-full max-w-[980px] min-w-0 flex-col px-5 pb-14 pt-6 sm:px-8 2xl:ml-[96px] 2xl:mr-[440px]">
+      <div className={cn("mx-auto flex w-full min-w-0 flex-col", !fullWidth && "max-w-conversation",
+        compact ? "px-2.5" : "px-6 py-4")}>
         {blocks.map((block) => (
           <BlockRenderer key={block.key} block={block} />
         ))}
@@ -225,7 +230,7 @@ function ToolGroupBlock({ tools }: { tools: RuntimeEvent[] }) {
   const SummaryIcon = displays[0]?.icon ?? Wrench
 
   return (
-    <section className="border-t border-border py-2">
+    <section className="py-2">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
@@ -357,7 +362,7 @@ function UserBubble({ event, kind }: { event: RuntimeEvent; kind: NarrativeKind 
 
 function DecisionBlock({ event }: { event: RuntimeEvent }) {
   return (
-    <section className="my-5 border-t border-border pt-4">
+    <section className="my-5 pt-4">
       <div className="mb-3 flex items-center gap-2 text-[13px] font-medium text-text-muted">
         <span>已处理</span>
         {event.decisionAction && (

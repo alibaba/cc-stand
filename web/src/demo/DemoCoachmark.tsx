@@ -1,19 +1,18 @@
 import * as React from "react"
 import { X } from "lucide-react"
-import { demoPlayer, inspectorTargets } from "./controller"
+import { demoPlayer, settingsPanel, settingsTargets, showConversationSettings } from "./controller"
 
 const styles = `
 @media (max-width: 1099px) {
-  body:has(.demo-coachmark) main > div:has([aria-label="订阅配置面板"].flex) > aside:first-child { display:none }
-  body:has(.demo-coachmark) [aria-label="订阅配置面板"] { max-width:100vw }
+  body:has(.demo-coachmark) main > div:has(aside[aria-label="对话侧栏"]) > aside:first-child { display:none }
 }
-.shrink-0:has(#unified-composer) { margin-bottom: var(--demo-controls-space, 0px); }
+main .shrink-0:has(button[aria-label="直发对方"]) { margin-bottom: var(--demo-controls-space, 0px); }
 .demo-focus-outline {
   position: fixed; z-index: 8500; pointer-events: none; border: 2px solid #60a5fa;
   border-radius: 10px; box-shadow: 0 0 0 4px #bfdbfe45, 0 0 0 150vmax rgb(15 23 42 / 32%);
 }
 .demo-coachmark {
-  position: fixed; z-index: 8501; width: max-content; max-width: min(304px, calc(100vw - 24px)); padding: 12px 15px;
+  position: fixed; z-index: 8501; width: max-content; max-width: min(304px, calc(100vw - 24px)); padding: 12px 15px; pointer-events: auto;
   background: #fff; color: #0f172a; border-radius: 14px; box-shadow: 0 8px 36px #0f172a26,0 1px 4px #0f172a14;
 }
 .demo-coachmark::before {
@@ -50,7 +49,7 @@ function positionTip(box: DOMRect, card: HTMLElement) {
     arrowY = clamp(centerY - top, height - 20, 20)
   } else {
     const below = bottom - box.bottom > box.top - edge
-    const input = card.hasAttribute("data-compose") && document.querySelector("#unified-composer")
+    const input = card.hasAttribute("data-compose") && findComposer()
     left = clamp(centerX - width / 2, innerWidth - edge - width)
     top = clamp(below ? box.bottom + gap : (input ? input.getBoundingClientRect().top : box.top) - gap - height, bottom - height)
     arrowX = clamp(centerX - left, width - 20, 20)
@@ -62,43 +61,55 @@ function positionTip(box: DOMRect, card: HTMLElement) {
   card.style.setProperty("--arrow-y", arrowY + "px")
 }
 
+// 只有一条回复的轮次是精简气泡：正文点一下就能改，旁边是「发送」。
+const bubble = 'article[aria-label="Agent 处理气泡"]'
 const targets: Record<string, string> = {
   subscription: 'aside [data-subscription-id="sub-zhou"]',
-  sendPolicy: '[aria-label="订阅配置面板"] [aria-label="发送策略"]',
+  sendPolicy: `${settingsPanel} [aria-label="发送策略"]`,
   incoming: "[data-message-id]",
-  agentButton: 'button[aria-label="给 Agent"]',
-  directButton: 'button[aria-label="直发对方"]',
-  pencil: 'button[aria-label="编辑回复内容"]',
-  send: 'button[aria-label="发送"]',
-  receipt: '[aria-label="Agent 状态：已发送"]',
+  agentButton: 'main button[aria-label="交给 Stand"]',
+  directButton: 'main button[aria-label="直发对方"]',
+  reply: `${bubble} button[title="点击修改"]`,
+  send: `${bubble} button`,
+  receipt: bubble,
   todoCreate: '[aria-label="整组行动方案"] ol > li:first-child',
   todoDone: '[aria-label="整组行动方案"] ol > li:first-child',
-  agent: 'article[aria-label="Agent 处理气泡"], article[aria-label="Agent 对你说"]',
+  agent: `${bubble}, article[aria-label="Agent 对你说"]`,
   instruction: '[aria-label="给 Agent 的消息"]',
-  edit: 'textarea[aria-label="回复内容"]',
+  edit: `${bubble} textarea[aria-label="草稿"]`,
   mine: '[aria-label="对话时间线"] li > .items-end > .bg-primary-soft',
-  plan: '[aria-label="回复草稿"], [aria-label="整组行动方案"]',
-  scope: '[aria-label="触发范围"]',
-  keywords: 'input[placeholder*="{me}"]',
-  rules: '#sub-execution-rules-edit',
-  role: '[aria-label="Agent 角色"]',
+  plan: `${bubble}, [aria-label="整组行动方案"]`,
+  scope: `${settingsPanel} [aria-label="触发范围"]`,
+  keywords: `${settingsPanel} input[placeholder*="{me}"]`,
+  rules: `${settingsPanel} #sub-execution-rules-edit`,
+  role: `${settingsPanel} [aria-label="Agent 角色"]`,
+}
+
+function findTarget(focus: string) {
+  const found = Array.from(document.querySelectorAll(targets[focus]))
+  // 「发送」没有单独的标签，按按钮文字找。
+  return (focus === "send" ? found.filter(button => button.textContent === "发送") : found).at(-1)
+}
+
+// 输入框没有固定的 id，按它的标签「交给 Stand 或直发」找。
+function findComposer() {
+  return Array.from(document.querySelectorAll<HTMLTextAreaElement>("main textarea"))
+    .find(input => input.labels[0]?.textContent?.includes("直发")) ?? null
 }
 
 function currentTarget(route: string, focus?: string): Element | null {
   if (focus) {
-    const target = Array.from(document.querySelectorAll(targets[focus])).at(-1)
+    const target = findTarget(focus)
     if (target?.getClientRects().length) return target
-    if (inspectorTargets.has(focus)) {
-      return document.querySelector('[aria-label="展开订阅配置"], [aria-label="收起订阅配置"]')
-    }
+    if (settingsTargets.has(focus)) return document.querySelector('main button[aria-label="会话菜单"]')
     return Array.from(document.querySelectorAll(targets.agent)).at(-1) ?? null
   }
   if (route === "/") return document.querySelector('aside [data-subscription-id="sub-zhou"]')
   if (route.startsWith("/runtime")) return document.querySelector('main [role="log"]')
-  return document.querySelector('article[aria-label="Agent 处理气泡"]')
+  return document.querySelector(bubble)
 }
 
-function fillComposer(input: HTMLTextAreaElement, value: string) {
+function fillText(input: HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!
   setter.call(input, value)
   input.dispatchEvent(new Event("input", { bubbles: true }))
@@ -159,15 +170,19 @@ export function DemoCoachmark() {
     const controlResize = controls ? new ResizeObserver(reserveSpace) : null
     if (controls) controlResize?.observe(controls)
     const resize = new ResizeObserver(measure)
+    let settingsReady = false
     let openedAdvanced: HTMLButtonElement | undefined
     let editorOpened = false
+    let editor: HTMLTextAreaElement | undefined
     let composer: HTMLTextAreaElement | null = null
     const update = () => {
+      // 每一步只摆好一次「设置」页，之后不再反复打开：窄屏下它是浮层，点播放栏会把它收起。
+      if (!settingsReady) settingsReady = showConversationSettings(settingsTargets.has(step.focus ?? ""))
       if (step.focus === "subscription") {
         document.querySelector<HTMLButtonElement>('button[aria-controls="workbench-subscriptions"][aria-expanded="false"]')?.click()
       }
       if (step.focus === "role" && !openedAdvanced?.isConnected) {
-        const advanced = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="订阅配置面板"] button[aria-expanded="false"]'))
+        const advanced = Array.from(document.querySelectorAll<HTMLButtonElement>(`${settingsPanel} button[aria-expanded="false"]`))
           .find(button => button.textContent?.trim() === "高级配置" && button.offsetWidth)
         if (advanced) {
           openedAdvanced = advanced
@@ -175,16 +190,20 @@ export function DemoCoachmark() {
         }
       }
       if (step.focus === "edit" && !editorOpened) {
-        const button = document.querySelector<HTMLButtonElement>('[aria-label="编辑回复内容"]')
-        const plan = button?.closest(targets.plan)
-        if (button && plan?.textContent?.includes(step.draft!)) {
+        const reply = findTarget("reply") as HTMLButtonElement | undefined
+        if (reply && reply.textContent === step.draft) {
           editorOpened = true
-          button.click()
+          reply.click()
         }
       }
+      // 气泡记着打开前的草稿，这一步补充的内容由引导填进编辑框。
+      if (editorOpened && !editor?.isConnected) {
+        editor = findTarget("edit") as HTMLTextAreaElement | undefined
+        if (editor) fillText(editor, step.draft!)
+      }
       if (step.compose && !composer?.isConnected) {
-        composer = document.querySelector<HTMLTextAreaElement>("#unified-composer")
-        if (composer) fillComposer(composer, step.compose)
+        composer = findComposer()
+        if (composer) fillText(composer, step.compose)
       }
       const next = currentTarget(step.route, step.focus)
       if (target !== next) {
@@ -197,9 +216,9 @@ export function DemoCoachmark() {
       }
       measure()
     }
+    // 窄屏下对话侧栏是挂在 body 上的浮层，不在 main 里。
     const observer = new MutationObserver(update)
-    const main = document.querySelector("main")
-    if (main) observer.observe(main, { childList: true, subtree: true })
+    observer.observe(document.body, { childList: true, subtree: true })
     const timer = setTimeout(update, 300)
     window.addEventListener("resize", update)
     window.addEventListener("scroll", measure, true)
@@ -208,10 +227,10 @@ export function DemoCoachmark() {
       resize.disconnect()
       controlResize?.disconnect()
       document.body.style.removeProperty("--demo-controls-space")
-      if (composer?.isConnected && composer.value === step.compose) fillComposer(composer, "")
+      if (composer?.isConnected && composer.value === step.compose) fillText(composer, "")
       if (editorOpened && !demoPlayer.getSnapshot().exploring) {
-        const plan = document.querySelector(targets.edit)?.closest(targets.plan)
-        Array.from(plan?.querySelectorAll("button") ?? []).find(button => button.textContent === "取消")?.click()
+        const form = document.querySelector(targets.edit)?.closest("form")
+        Array.from(form?.querySelectorAll("button") ?? []).find(button => button.textContent === "取消")?.click()
       }
       clearTimeout(timer)
       cancelAnimationFrame(frame)
@@ -232,8 +251,8 @@ export function DemoCoachmark() {
       demoPlayer.explore()
     }
     const onClick = (event: MouseEvent) => {
-      if (!step.compose && step.focus !== "pencil" && step.focus !== "send") return
-      const button = step.focus && document.querySelector(targets[step.focus])
+      if (!step.compose && step.focus !== "reply" && step.focus !== "send") return
+      const button = step.focus && findTarget(step.focus)
       if (!button || !event.composedPath().includes(button)) return
       event.preventDefault()
       event.stopPropagation()

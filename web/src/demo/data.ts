@@ -209,7 +209,7 @@ export function createDemoState(): DemoState {
     queue_max_depth: 50,
     reply_disclaimer_enabled: true,
     reply_disclaimer_text: "由 cc-stand 辅助生成",
-    global_execution_rules: "不得执行破坏性操作；外发前遵循订阅的发送策略。",
+    global_execution_rules: "不得执行破坏性操作；外发前遵循对话的发送策略。",
     global_reply_rules: "使用中文，结论先行，不编造事实。",
     prompt_profile: { role: "general", risk: "balanced" },
   }
@@ -263,5 +263,14 @@ export function createDemoState(): DemoState {
     daemon: { running: true, pid: 8420 },
     memory: { [product.id]: { "MEMORY.md": "# 产品共创群记忆\n\n- 当前重点：新版登录页评审。\n- 回复偏好：先给结论，再列风险。" }, [direct.id]: {} },
     dreams: { [product.id]: [], [direct.id]: [] },
+    // 只有根 Stand，没有 CC：每个对话都按自己的设置直接处理。
+    stands: [{ id: "root", name: "root", path: "", parent_id: "" }],
+    cc: [],
+    folders: [],
+    files: {
+      "AGENTS.md": { content: "# 工作指南\n\n- 先核对事实，再起草回复；没有依据的事不承诺。\n- 外发前遵循对话的发送策略，不执行破坏性操作。", modified_at: demoAgo(60 * 24) },
+      "MEMORY.md": { content: "# 长期记忆\n\n- 回复偏好：先给结论，再列风险。", modified_at: demoAgo(90) },
+      "USER.md": { content: "# 关于你\n\n林岚，在示例科技负责产品评审。", modified_at: demoAgo(60 * 48) },
+    },
   }
 }

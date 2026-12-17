@@ -232,6 +232,9 @@ describe("AgentBubble sent reply recall", () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "recalled" })
 
     renderBubble(item)
+    expect(screen.getByText("报价是 95")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "撤回" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Agent 处理记录" }))
     fireEvent.click(screen.getByRole("button", { name: "撤回" }))
 
     expect(confirm).toHaveBeenCalledWith("确定撤回这条已发送的钉钉消息吗？撤回后无法恢复。")

@@ -7,7 +7,6 @@ import { ApiError, api } from "@/api/client"
 import { queryKeys } from "@/api/queries"
 import type { CleanupJob, Config, Subscription, SubscriptionCleanupPreview } from "@/types/api"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { useAppStore } from "@/stores/app-store"
 import { SubscriptionInspector } from "./subscription-inspector"
 import { SubscriptionCleanupDialog } from "./subscription-cleanup-dialog"
 
@@ -97,7 +96,6 @@ describe("SubscriptionCleanupDialog", () => {
     } as Subscription
     vi.spyOn(api, "getWithMeta").mockResolvedValue({ body: { runtime: {}, agents: {}, platforms: {}, subscriptions: [] } as unknown as Config, etag: null })
     Element.prototype.scrollIntoView = vi.fn()
-    useAppStore.setState({ inspectorOpen: true })
     const element = (value: Subscription) => <QueryClientProvider client={client}><TooltipProvider>
       <SubscriptionInspector subscription={value} />
     </TooltipProvider></QueryClientProvider>

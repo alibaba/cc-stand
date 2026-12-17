@@ -64,6 +64,7 @@ import {
   type RuntimeThreadItem,
 } from "@/components/runtime/session-list"
 import { AgentWindow } from "@/components/runtime/event-stream"
+import { Sidebar } from "@/components/sidebar/sidebar"
 
 export function RuntimePage() {
   const [showNewExecution, setShowNewExecution] = React.useState(false)
@@ -145,10 +146,10 @@ export function RuntimePage() {
   const isLoading = inbox.isLoading || execSessionsQuery.isLoading
 
   return (
-    <div className="flex min-h-0 flex-1 bg-background text-text-primary">
-      <SessionList groups={threadGroups} activeKey={activeKey} />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-text-primary sm:flex-row">
+      <Sidebar stackedOnMobile runtimeSessions={<SessionList groups={threadGroups} activeKey={activeKey} />} />
 
-      <section className="flex min-w-0 flex-1 flex-col bg-background">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <RuntimeTitleBar
           activeThread={activeThread}
           session={session}
@@ -276,7 +277,7 @@ function RuntimeTitleBar({
             : "bg-surface-muted text-text-muted"
 
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-4 backdrop-blur">
+    <div className="flex h-11 shrink-0 items-center gap-2 bg-surface px-4">
       <Icon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
@@ -368,13 +369,13 @@ function ExecutionComposer({ execSession }: { execSession: ExecutionRuntimeSessi
 
   return (
     <>
-      <div className="flex items-center gap-2 border-t border-border bg-surface px-4 py-2 text-xs">
+      <div className="flex items-center gap-2 bg-surface-muted/45 px-4 py-2 text-xs">
         <button type="button" onClick={() => setMode("continue")} className={cn("rounded-md px-2 py-1", mode === "continue" ? "bg-primary-soft text-primary" : "text-text-muted")}>继续</button>
         <button type="button" onClick={() => setMode("fork")} className={cn("rounded-md px-2 py-1", mode === "fork" ? "bg-primary-soft text-primary" : "text-text-muted")}>分叉</button>
         {mode === "fork" && <input aria-label="分叉会话名称" value={forkName} onChange={(event) => setForkName(event.target.value)} placeholder="新会话名称" className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-text-primary" />}
       </div>
       {execSession.subscriptions.length > 1 && (
-        <div className="border-t border-border bg-surface px-4 py-2 text-xs text-text-muted">
+        <div className="bg-surface-muted/45 px-4 py-2 text-xs text-text-muted">
           <label className="flex items-center gap-2">
             <span>结果回投 Proxy</span>
             <select
@@ -447,7 +448,7 @@ function NewExecutionPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <form
-      className="grid gap-2 border-b border-border bg-surface px-4 py-3 text-xs sm:grid-cols-[1fr_1fr_1fr_auto]"
+      className="grid gap-2 bg-surface-muted/45 px-4 py-3 text-xs sm:grid-cols-[1fr_1fr_1fr_auto]"
       onSubmit={(event) => {
         event.preventDefault()
         if (!selectedAgent || !selectedSubscription || !name.trim() || !content.trim()) return
@@ -510,8 +511,8 @@ function AgentComposer({
   }
 
   return (
-    <div className="min-w-0 shrink-0 overflow-hidden bg-background px-4 pb-4 pt-2 sm:px-5 sm:pb-5">
-      <div className="relative mx-auto min-w-0 max-w-full rounded-[22px] border border-border bg-surface shadow-[0_16px_45px_rgba(15,23,42,0.08)] dark:shadow-[0_16px_45px_rgba(0,0,0,0.4)] sm:w-full sm:max-w-[980px] 2xl:ml-[96px] 2xl:mr-[440px]">
+    <div className="min-w-0 shrink-0 bg-background px-4 pb-3 pt-2 max-[1140px]:pb-16 sm:px-6 2xl:pr-[424px]">
+      <div className="relative mx-auto min-w-0 max-w-conversation-input rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50">
         <textarea
           rows={2}
           value={content}
@@ -525,7 +526,7 @@ function AgentComposer({
           }}
           disabled={disabled}
           placeholder={placeholder}
-          className="min-h-[76px] max-h-[170px] w-full resize-none rounded-t-[22px] border-0 bg-transparent px-5 py-4 text-[15px] leading-relaxed text-text-primary placeholder:text-text-subtle focus:outline-none disabled:cursor-not-allowed"
+          className="min-h-[76px] max-h-[170px] w-full resize-none rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 text-sm leading-relaxed text-text-primary placeholder:text-text-subtle focus:outline-none disabled:cursor-not-allowed"
         />
         <div className="flex h-11 min-w-0 items-center gap-2 px-4 pb-3 pr-14">
           {isProcessing && onInterrupt && (
@@ -552,7 +553,7 @@ function AgentComposer({
           type="button"
           onClick={submit}
           disabled={!canSend || loading}
-          className="fixed bottom-7 right-7 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/20 transition-colors hover:bg-primary/90 disabled:bg-border-strong md:absolute md:bottom-3 md:right-4 md:z-auto md:shadow-none"
+          className="absolute bottom-3 right-4 inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-border-strong"
           aria-label="发送"
         >
           {loading ? (
@@ -653,7 +654,7 @@ function EnvironmentPanel({
   }
 
   return (
-    <aside className="absolute right-5 top-5 z-10 hidden w-[360px] rounded-[22px] border border-border bg-surface/95 p-5 shadow-[0_18px_55px_rgba(15,23,42,0.12)] dark:shadow-[0_18px_55px_rgba(0,0,0,0.45)] backdrop-blur 2xl:block">
+    <aside className="absolute right-5 top-5 z-10 hidden w-[360px] rounded-[22px] bg-surface/95 p-5 ring-1 ring-border/40 shadow-[0_18px_55px_rgba(15,23,42,0.12)] dark:shadow-[0_18px_55px_rgba(0,0,0,0.45)] backdrop-blur 2xl:block">
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-[16px] font-semibold text-text-muted">环境信息</h2>
         <button
@@ -686,7 +687,7 @@ function EnvironmentPanel({
         <EnvRow icon={MessageSquare} label="来源" value={source} muted={!subscription} />
       </div>
 
-      <div className="my-4 border-t border-border" />
+      <div className="h-4" aria-hidden />
 
       <div className="space-y-3">
         <PanelSectionTitle>会话上下文</PanelSectionTitle>
@@ -702,7 +703,7 @@ function EnvironmentPanel({
         {linkedExecutionLabel && <PanelDetailRow label="Execution" value={linkedExecutionLabel} />}
       </div>
 
-      <div className="my-4 border-t border-border" />
+      <div className="h-4" aria-hidden />
 
       <div>
         <h3 className="mb-2 text-[13px] font-semibold text-text-muted">终端命令</h3>

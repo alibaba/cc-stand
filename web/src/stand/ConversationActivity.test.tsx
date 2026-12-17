@@ -1,0 +1,205 @@
+import type { ComponentProps } from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { api } from "@/api/client"
+import type { StandInfo } from "@/api/stands"
+import type { InboxItem } from "@/types/api"
+import { useAppStore } from "@/stores/app-store"
+import type { ActivityEntry } from "./activity"
+import { ActivityList, ConversationActivity } from "./ConversationActivity"
+
+const stands: StandInfo[] = [
+  { id: "root", name: "root", path: "", parent_id: "", cc_count: 0 },
+  { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", cc_count: 1 },
+]
+
+function reply(id: string, patch: Partial<ActivityEntry> = {}): ActivityEntry {
+  return { id: `reply-${id}`, kind: "reply", status: "done", title: `回复 ${id}`, at: "2026-12-16T08:00:00Z", subscriptionId: "sub-a", standIds: [], target: { inboxId: id }, ...patch }
+}
+function mission(id: string, patch: Partial<ActivityEntry> = {}): ActivityEntry {
+  return { id: `mission-${id}`, kind: "mission", status: "active", title: `事项 ${id}`, at: "2026-12-16T07:00:00Z", subscriptionId: "sub-a", standIds: [], target: { missionId: id }, ...patch }
+}
+
+function mount(props: Partial<ComponentProps<typeof ActivityList>> & { entries: ActivityEntry[] }) {
+  const onOpenReply = vi.fn()
+  const onOpenMission = vi.fn()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(<QueryClientProvider client={client}><ActivityList onOpenReply={onOpenReply} onOpenMission={onOpenMission} {...props} /></QueryClientProvider>)
+  return { onOpenReply, onOpenMission }
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path === "/api/stands") return { stands }
+    throw new Error(`Unexpected GET ${path}`)
+  })
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+describe("ActivityList", () => {
+  it("groups what is waiting for the user under 待你处理 and the rest under 最近", () => {
+    mount({ entries: [reply("p1", { status: "pending" }), reply("p2", { status: "pending" }), reply("done"), reply("failed", { status: "failed" }), mission("m1")] })
+
+    const pending = screen.getByRole("region", { name: "待你处理" })
+    expect(within(pending).getByRole("heading", { name: "待你处理 · 2" })).toBeInTheDocument()
+    expect(within(pending).getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("回复 p1"), expect.stringContaining("回复 p2")])
+    // 分组已经说明是待处理：行里不再重复写状态，也没有处理按钮（卡片才有）
+    expect(within(pending).queryByText("待你处理", { selector: "span" })).not.toBeInTheDocument()
+    expect(within(pending).queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
+
+    const rest = screen.getByRole("region", { name: "最近" })
+    const rows = within(rest).getAllByRole("listitem")
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent("完成")
+    expect(rows[1]).toHaveTextContent("失败")
+    expect(rows[2]).toHaveTextContent("进行中")
+  })
+
+  it("leaves out the 待你处理 section and the 最近 heading when nothing is pending", () => {
+    mount({ entries: [reply("done")] })
+    expect(screen.queryByRole("region", { name: "待你处理" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "最近" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /回复 done/ })).toBeInTheDocument()
+  })
+
+  it("says so when there is no activity", () => {
+    mount({ entries: [] })
+    expect(screen.getByText("还没有动态。")).toBeInTheDocument()
+  })
+
+  it("sends a pending reply card through the approve endpoint with its plan id", async () => {
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
+    const user = userEvent.setup()
+    const { onOpenReply } = mount({ pendingCards: true, entries: [reply("r/1", { status: "pending", planId: "plan-9", title: "周五前给结论" }), reply("done")] })
+
+    const card = within(screen.getByRole("region", { name: "待你处理" })).getByRole("listitem")
+    expect(card).toHaveTextContent("周五前给结论")
+    await user.click(within(card).getByRole("button", { name: "发送" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/r%2F1/approve", { plan_id: "plan-9" }))
+    expect(post).toHaveBeenCalledTimes(1)
+    // 处理按钮不算打开这一轮
+    expect(onOpenReply).not.toHaveBeenCalled()
+  })
+
+  it("dismisses a pending reply card through the ignore endpoint", async () => {
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
+    const user = userEvent.setup()
+    mount({ pendingCards: true, entries: [reply("r1", { status: "pending", planId: "plan-9" })] })
+
+    await user.click(screen.getByRole("button", { name: "无需回复" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/r1/ignore", undefined))
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it("only offers the card actions on pending cards, not on the recent rows", () => {
+    mount({ pendingCards: true, entries: [reply("p", { status: "pending" }), reply("done"), mission("m1")] })
+    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1)
+    expect(within(screen.getByRole("region", { name: "最近" })).queryByRole("button", { name: /发送|无需回复/ })).not.toBeInTheDocument()
+  })
+
+  it("shows the type filter only when more than one kind is present", () => {
+    mount({ entries: [reply("a"), reply("b")] })
+    expect(screen.queryByRole("group", { name: "按类型筛选" })).not.toBeInTheDocument()
+  })
+
+  it("filters the list by type and back", async () => {
+    const user = userEvent.setup()
+    mount({ entries: [reply("a", { status: "pending" }), reply("b"), mission("m1")] })
+    const filter = screen.getByRole("group", { name: "按类型筛选" })
+    expect(within(filter).getAllByRole("button").map(button => button.textContent)).toEqual(["全部", "回复", "事项"])
+    expect(within(filter).getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true")
+
+    await user.click(within(filter).getByRole("button", { name: "事项" }))
+    expect(screen.getByRole("button", { name: /事项 m1/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /回复 [ab]/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "待你处理" })).not.toBeInTheDocument()
+    expect(within(filter).getByRole("button", { name: "事项" })).toHaveAttribute("aria-pressed", "true")
+
+    await user.click(within(filter).getByRole("button", { name: "回复" }))
+    expect(screen.queryByRole("button", { name: /事项 m1/ })).not.toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
+
+    await user.click(within(filter).getByRole("button", { name: "全部" }))
+    expect(screen.getAllByRole("listitem")).toHaveLength(3)
+  })
+
+  it("starts on the requested type", () => {
+    mount({ initialKind: "mission", entries: [reply("a"), mission("m1")] })
+    expect(screen.getByRole("button", { name: /事项 m1/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /回复 a/ })).not.toBeInTheDocument()
+  })
+
+  it("opens a reply or a mission with its own id and conversation", async () => {
+    const user = userEvent.setup()
+    const { onOpenReply, onOpenMission } = mount({ pendingCards: true, entries: [
+      reply("card", { status: "pending", subscriptionId: "sub-b" }), reply("row"), mission("m1", { subscriptionId: "sub-b" }),
+    ] })
+
+    await user.click(screen.getByRole("button", { name: /回复 row/ }))
+    expect(onOpenReply).toHaveBeenLastCalledWith({ inboxId: "row", subscriptionId: "sub-a" })
+    await user.click(screen.getByRole("button", { name: /回复 card/ }))
+    expect(onOpenReply).toHaveBeenLastCalledWith({ inboxId: "card", subscriptionId: "sub-b" })
+    await user.click(screen.getByRole("button", { name: /事项 m1/ }))
+    expect(onOpenMission).toHaveBeenCalledWith({ missionId: "m1", subscriptionId: "sub-b" })
+    expect(onOpenReply).toHaveBeenCalledTimes(2)
+    expect(onOpenMission).toHaveBeenCalledTimes(1)
+  })
+
+  it("names the Stand that handled a round, and says when the conversation handled it itself", async () => {
+    mount({ entries: [
+      reply("by-stand", { standIds: ["review"] }), reply("by-global", { standIds: ["root"] }), reply("direct"), mission("m1", { detail: "已对齐排期" }),
+    ] })
+    expect(await screen.findByRole("button", { name: /回复 by-stand.*评审助手/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /回复 by-global.*全局 Stand/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /回复 direct.*这个对话直接处理/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /回复 by-stand/ })).not.toHaveTextContent("这个对话直接处理")
+    // 事项没有处理它的 Stand：不说成「对话直接处理」
+    const missionRow = screen.getByRole("button", { name: /事项 m1/ })
+    expect(missionRow).toHaveTextContent("已对齐排期")
+    expect(missionRow).toHaveTextContent(/事项 · /)
+    expect(missionRow).not.toHaveTextContent("这个对话直接处理")
+  })
+
+  it("says which conversation an entry came from when given a name lookup", () => {
+    mount({ conversationName: id => ({ "sub-a": "产品评审群" })[id] ?? id, entries: [reply("a"), reply("b", { subscriptionId: "sub-x" })] })
+    expect(screen.getByRole("button", { name: /回复 a.*产品评审群 · 这个对话直接处理/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /回复 b.*sub-x · 这个对话直接处理/ })).toBeInTheDocument()
+  })
+})
+
+describe("ConversationActivity", () => {
+  it("lists that conversation's rounds and focuses the round when one is opened", async () => {
+    const item = {
+      id: "round-1", subscription_id: "sub-a", status: "draft", stand_id: "review", reply_draft: "周五前给结论",
+      created_at: "2026-12-16T08:00:00Z", updated_at: "2026-12-16T08:01:00Z", message: { content: "什么时候给结论？" },
+    } as InboxItem
+    vi.spyOn(api, "get").mockImplementation(async (path) => {
+      if (path === "/api/stands") return { stands }
+      if (path === "/api/cc") return { cc: [] }
+      if (path === "/api/subscriptions") return []
+      if (path === "/api/inbox") return [item, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" }]
+      if (path.startsWith("/api/missions?subscription_id=sub-a&")) return { records: [{ id: "m1", origin_subscription_id: "sub-a", participants: ["sub-a"], goal: "协调发布", created_at: "2026-12-16T07:00:00Z", updated_at: "2026-12-16T07:00:00Z" }] }
+      throw new Error(`Unexpected GET ${path}`)
+    })
+    useAppStore.setState({ focusedInboxId: null })
+    const onOpenMission = vi.fn()
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><ConversationActivity subscriptionId="sub-a" onOpenMission={onOpenMission} /></QueryClientProvider>)
+
+    const row = await screen.findByRole("button", { name: /周五前给结论.*评审助手/ })
+    expect(screen.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
+    expect(screen.queryByText("别的对话")).not.toBeInTheDocument()
+    // 对话侧栏里是单列的行，不是卡片
+    expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
+
+    await user.click(row)
+    expect(useAppStore.getState().focusedInboxId).toBe("round-1")
+    await user.click(await screen.findByRole("button", { name: /协调发布/ }))
+    expect(onOpenMission).toHaveBeenCalledWith("m1")
+  })
+})

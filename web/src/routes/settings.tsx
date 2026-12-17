@@ -6,8 +6,6 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   ArrowUpCircle,
-  Bell,
-  BellOff,
   BriefcaseBusiness,
   CheckCircle2,
   ChevronDown,
@@ -19,13 +17,11 @@ import {
   ExternalLink,
   FolderOpen,
   Plus,
-  Play,
   RefreshCw,
   RotateCcw,
   Pencil,
   Save,
   ShieldCheck,
-  Square,
   Trash2,
   Terminal,
   Wrench,
@@ -36,11 +32,13 @@ import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
 import { dwsRepairLabel, isDwsCoreHealthy } from "@/lib/dws-health"
+import { useStands } from "@/stand/api"
+import { useDebugMode, useNavLayout } from "@/stand/stands"
 import { DwsRepairProgress } from "@/components/dws-repair-progress"
 import {
   useApplyVersionUpdate,
   useConfig,
-  useCheckVersion,
+  useVersionStatus,
   useDaemonControl,
   useDaemonStatus,
   useDeleteDwsProfile,
@@ -49,9 +47,9 @@ import {
   useDwsStatus,
   useFixDws,
   useGrantDwsAuthorization,
-  usePollOnce,
   usePromptPreview,
   usePromptProfiles,
+  useRepairPreview,
   useSessionShortcuts,
   useOpenSessionTerminal,
   useStatus,
@@ -61,21 +59,15 @@ import {
   useUpdateGlobalSettings,
 } from "@/api/queries"
 import { desktopBridge } from "@/lib/desktop-bridge"
-import { isCallHistoryCollapseEnabled, setCallHistoryCollapseEnabled } from "@/lib/agent-bubble-ux"
 import { agentTypeLabel, SEND_POLICY_OPTIONS } from "@/lib/labels"
-import {
-  getNotificationPermission,
-  isNotificationSupported,
-  requestNotificationPermission,
-  setNotificationEnabled,
-} from "@/lib/notifications"
 import { cn } from "@/lib/utils"
 import { copyToClipboard } from "@/lib/clipboard"
 import { buildPromptProfileSource } from "@/lib/prompt-profile"
 import { DEFAULT_REPLY_DISCLAIMER_TEXT } from "@/lib/reply-disclaimer"
-import { useAppStore } from "@/stores/app-store"
 import { AgentModelSelect } from "@/components/agent-model-select"
 import { AgentTemplateSelect } from "@/components/agent-template-select"
+import { ComboboxSelect } from "@/components/combobox-select"
+import { NotificationSettings } from "@/components/notification-settings"
 import { ConfigConflictBanner } from "@/components/config-conflict-banner"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -104,25 +96,90 @@ import type {
 } from "@/types/api"
 
 type AgentForm = AgentConfig
+export type SettingsSection = "daemon" | "connectors" | "notifications" | "about"
+const SETTINGS_TABS = [
+  { id: "connectors", label: "服务与连接" },
+  { id: "agents", label: "Agent" },
+  { id: "defaults", label: "新对话" },
+  { id: "prompt", label: "提示词" },
+  { id: "notifications", label: "通知" },
+  { id: "signature", label: "署名" },
+  { id: "debug", label: "调试" },
+  { id: "about", label: "关于" },
+] as const
+type SettingsTab = (typeof SETTINGS_TABS)[number]["id"]
 
-export function SettingsPage() {
+export function SettingsPage({ embedded = false, initialSection }: { embedded?: boolean; initialSection?: SettingsSection } = {}) {
+  const version = useVersionStatus()
+  const tabId = React.useId()
+  const [activeTab, setActiveTab] = React.useState<SettingsTab>(initialSection === "daemon" ? "connectors" : initialSection ?? "connectors")
+  const content = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (initialSection) setActiveTab(initialSection === "daemon" ? "connectors" : initialSection)
+  }, [initialSection])
+
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-background">
-      <div className="mx-auto max-w-6xl space-y-4 p-6">
-        <h1 className="text-lg font-semibold text-text-primary">设置与诊断</h1>
-        <ConfigConflictBanner />
-        <ServiceInfoCard />
-        <DaemonCard />
-        <DwsCard />
-        <DefaultSubscriptionsCard />
-        <CrossSubscriptionCoordinationCard />
-        <ReplyDisclaimerCard />
-        <AgentBubbleUXCard />
-        {/* inline events 已作为唯一模式，不再需要开关 */}
-        <NotificationCard />
-        <PromptProfileCard />
-        <AgentsConfigCard />
-        <SessionsCard />
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <div className={cn("flex shrink-0 items-center gap-2 px-5 py-4 sm:px-6", embedded && "pr-14 sm:pr-14")}>
+        <h1 className="text-xl font-medium leading-7">全局设置</h1>
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <nav aria-label="全局设置分类" className="w-28 shrink-0 overflow-y-auto px-3 pb-6 pt-2 sm:w-36 sm:px-4">
+          <div role="tablist" aria-label="设置分类" aria-orientation="vertical" className="space-y-1">
+            {SETTINGS_TABS.map(({ id, label }, index) => (
+              <button key={id} id={`${tabId}-${id}`} role="tab" type="button"
+                aria-selected={activeTab === id} aria-controls={`${tabId}-${id}-panel`} tabIndex={activeTab === id ? 0 : -1}
+                onClick={() => { setActiveTab(id); content.current?.scrollTo(0, 0) }}
+                onKeyDown={(event) => {
+                  let next: number
+                  if (event.key === "ArrowDown") next = (index + 1) % SETTINGS_TABS.length
+                  else if (event.key === "ArrowUp") next = (index + SETTINGS_TABS.length - 1) % SETTINGS_TABS.length
+                  else if (event.key === "Home") next = 0
+                  else if (event.key === "End") next = SETTINGS_TABS.length - 1
+                  else return
+                  event.preventDefault()
+                  const nextId = SETTINGS_TABS[next].id
+                  setActiveTab(nextId)
+                  document.getElementById(`${tabId}-${nextId}`)?.focus()
+                  content.current?.scrollTo(0, 0)
+                }}
+                className={cn("flex min-h-9 w-full items-center rounded-md px-3 text-left text-sm transition-colors",
+                  activeTab === id ? "bg-primary-soft font-medium text-primary" : "text-text-secondary hover:bg-surface-muted hover:text-text-primary")}>
+                {label}
+                {id === "about" && version.data?.has_update && <ArrowUpCircle className="ml-auto size-3.5 text-primary" aria-label="有新版本" />}
+              </button>
+            ))}
+          </div>
+        </nav>
+        <div ref={content} className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto px-4 pb-8 pt-2 sm:px-6">
+          <ConfigConflictBanner />
+          {SETTINGS_TABS.map(({ id }) => (
+            <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden={activeTab !== id}>
+              {id === "connectors" && <div className="space-y-6">
+                <DaemonCard />
+                <DwsCard />
+                <MessagePollingInterval />
+              </div>}
+              {id === "agents" && <div className="space-y-6">
+                <AgentsConfigCard />
+                <SessionsCard />
+              </div>}
+              {/* 没交给 Stand 的对话仍按这里的设置处理：自动建立对话的规则、跨会话协作 */}
+              {id === "defaults" && <div className="space-y-8">
+                <DefaultSubscriptionRules />
+                <CrossSubscriptionCoordinationCard />
+              </div>}
+              {id === "prompt" && <PromptProfileCard />}
+              {id === "notifications" && <NotificationSettings />}
+              {id === "signature" && <ReplyDisclaimerCard />}
+              {id === "debug" && <DebugCard />}
+              {id === "about" && <div className="space-y-4">
+                <h2 className="text-sm font-medium text-text-primary">关于 cc-stand</h2>
+                <ServiceInfoCard />
+              </div>}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -140,12 +197,12 @@ function Card({
   children: React.ReactNode
 }) {
   return (
-    <section id={id} className="scroll-mt-4 rounded-lg border border-border bg-surface p-4">
-      <h2 className="text-sm font-semibold text-text-primary">{title}</h2>
+    <section id={id} className="scroll-mt-6">
+      {title && <h2 className="text-sm font-medium text-text-primary">{title}</h2>}
       {description && (
-        <p className="mt-0.5 text-xs text-text-muted">{description}</p>
+        <p className="mt-1 text-xs leading-5 text-text-muted">{description}</p>
       )}
-      <div className="mt-3">{children}</div>
+      <div className={title ? "mt-4" : undefined}>{children}</div>
     </section>
   )
 }
@@ -173,16 +230,23 @@ function parseDurationToNs(s: string): number | null {
 
 export function ServiceInfoCard() {
   const status = useStatus()
-  const versionCheck = useCheckVersion()
+  const versionCheck = useVersionStatus()
   const versionUpdate = useApplyVersionUpdate()
   const [restartWaiting, setRestartWaiting] = React.useState(false)
   const [desktopAvailable, setDesktopAvailable] = React.useState(false)
   const [desktopBusy, setDesktopBusy] = React.useState("")
   const [desktopUrl, setDesktopUrl] = React.useState("")
+  const serverAddress = status.data?.server_addr || window.location.origin
+  const serverUrl = /^https?:\/\//.test(serverAddress)
+    ? serverAddress
+    : `http://${serverAddress.startsWith(":") ? window.location.hostname : ""}${serverAddress}`
+  const serviceUrl = new URL(serverUrl)
+  if (serviceUrl.hostname === "0.0.0.0" || serviceUrl.hostname === "[::]") {
+    serviceUrl.hostname = window.location.hostname
+  }
   const rows = [
     ["版本", status.data?.version || "dev"],
-    ["进程", status.data?.pid ? String(status.data.pid) : "-"],
-    ["地址", status.data?.server_addr || "-"],
+    ["地址", serviceUrl.origin],
     ["数据目录", status.data?.data_dir || "-"],
   ]
 
@@ -206,20 +270,6 @@ export function ServiceInfoCard() {
     } finally {
       setDesktopBusy("")
     }
-  }
-
-  const checkLatestVersion = () => {
-    versionCheck.mutate(undefined, {
-      onSuccess: (result) => {
-        if (result.has_update) {
-          toast.success(`发现新版本 ${result.latest_version}`)
-        } else {
-          toast.success(`当前已是最新版本 ${result.latest_version}`)
-        }
-      },
-      onError: (error) =>
-        errorToast(`检查版本失败：${error instanceof Error ? error.message : String(error)}`),
-    })
   }
 
   const applyLatestVersion = () => {
@@ -262,28 +312,26 @@ export function ServiceInfoCard() {
     : Boolean(versionResult?.download_url)
 
   return (
-    <Card
-      title="服务信息"
-      description="当前 cc-stand 服务的版本、进程和本机数据目录。"
-    >
-      <div className="grid gap-2 text-sm md:grid-cols-2">
+    <Card title="">
+      <dl className="grid gap-y-3 text-sm">
         {rows.map(([label, value]) => (
-          <div key={label} className="min-w-0 rounded-md bg-surface-muted px-3 py-2">
-            <p className="text-xs text-text-muted">{label}</p>
-            <p className="truncate font-mono text-xs text-text-primary">{value}</p>
+          <div key={label} className="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-3">
+            <dt className="text-xs text-text-muted">{label}</dt>
+            <dd className="break-all font-mono text-xs leading-5 text-text-primary">
+              {label === "地址" ? (
+                <a href={serviceUrl.href} target="_blank" rel="noopener noreferrer"
+                  className="text-primary hover:underline">{value}</a>
+              ) : label === "版本" ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>{value}</span>
+
+                </span>
+              ) : value}
+            </dd>
           </div>
         ))}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={versionCheck.isPending}
-          onClick={checkLatestVersion}
-        >
-          <RefreshCw className="h-3 w-3" aria-hidden />
-          检查最新版本
-        </Button>
+      </dl>
+      <div className={versionResult?.has_update ? "mt-4 flex flex-wrap items-center gap-2" : undefined}>
         {versionResult?.has_update && canApplyUpdate
           && (versionResult.update_token || versionResult.download_url) && (
           <Button
@@ -296,7 +344,7 @@ export function ServiceInfoCard() {
             更新到 {versionResult.latest_version}
           </Button>
         )}
-        {versionResult && (
+        {versionResult?.has_update && (
           <span
             className={cn(
               "flex items-center gap-1.5 text-xs",
@@ -314,7 +362,7 @@ export function ServiceInfoCard() {
           </span>
         )}
       </div>
-      {versionResult && (
+      {versionResult?.has_update && (
         <div
           className={cn(
             "mt-3 rounded-md border px-3 py-2 text-xs",
@@ -466,12 +514,74 @@ export async function waitForServerVersion(version: string, timeoutMs = 45_000):
 }
 
 function DaemonCard() {
-  const config = useConfig()
-  const updateConfig = useUpdateConfig()
   const status = useDaemonStatus()
   const { start, stop } = useDaemonControl()
-  const pollOnce = usePollOnce()
   const running = status.data?.running ?? false
+
+  return (
+    <Card
+      id="daemon"
+      title=""
+    >
+      <div className="flex items-center gap-3">
+        <h2 className="text-sm font-medium text-text-primary">Daemon</h2>
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-sm",
+            running ? "text-success" : "text-destructive",
+          )}
+        >
+          <span
+            className={cn(
+              "h-2 w-2 rounded-full",
+              running ? "bg-success" : "bg-destructive",
+            )}
+            aria-hidden
+          />
+          {running ? "运行中" : "已停止"}
+        </span>
+        <div className="ml-auto flex gap-2">
+          {running ? (
+            <Button
+              variant="ghost"
+              size="default"
+              className="font-normal"
+              loading={stop.isPending}
+              onClick={() =>
+                stop.mutate(undefined, {
+                  onSuccess: () => toast.success("daemon 已停止"),
+                  onError: (e) => errorToast(`停止失败：${e.message}`),
+                })
+              }
+            >
+              停止
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="default"
+              className="font-normal"
+              loading={start.isPending}
+              onClick={() =>
+                start.mutate(undefined, {
+                  onSuccess: () => toast.success("daemon 已启动"),
+                  onError: (e) => errorToast(`启动失败：${e.message}`),
+                })
+              }
+            >
+              启动
+            </Button>
+          )}
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+export function MessagePollingInterval() {
+  const id = React.useId()
+  const config = useConfig()
+  const updateConfig = useUpdateConfig()
   const runtime = config.data?.runtime as Record<string, unknown> | undefined
 
   const savedNs = runtime?.listen_interval as number | undefined
@@ -499,99 +609,20 @@ function DaemonCard() {
   }
 
   return (
-    <Card
-      title="Daemon"
-      description="daemon 负责轮询钉钉消息并驱动 proxy / execution 流程。"
-    >
-      <div className="flex items-center gap-3">
-        <span
-          className={cn(
-            "flex items-center gap-1.5 text-sm",
-            running ? "text-success" : "text-destructive",
-          )}
-        >
-          <span
-            className={cn(
-              "h-2 w-2 rounded-full",
-              running ? "bg-success" : "bg-destructive",
-            )}
-            aria-hidden
-          />
-          {running ? `运行中 (pid ${status.data?.pid ?? "?"})` : "已停止"}
-        </span>
-        <div className="ml-auto flex gap-2">
-          {running ? (
-            <Button
-              variant="destructive"
-              size="sm"
-              loading={stop.isPending}
-              onClick={() =>
-                stop.mutate(undefined, {
-                  onSuccess: () => toast.success("daemon 已停止"),
-                  onError: (e) => errorToast(`停止失败：${e.message}`),
-                })
-              }
-            >
-              <Square className="h-3 w-3" aria-hidden />
-              停止
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              loading={start.isPending}
-              onClick={() =>
-                start.mutate(undefined, {
-                  onSuccess: () => toast.success("daemon 已启动"),
-                  onError: (e) => errorToast(`启动失败：${e.message}`),
-                })
-              }
-            >
-              <Play className="h-3 w-3" aria-hidden />
-              启动
-            </Button>
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={pollOnce.isPending}
-            onClick={() =>
-              pollOnce.mutate(undefined, {
-                onSuccess: (d) =>
-                  toast.success(`拉取完成，新消息 ${d.new_messages} 条`),
-                onError: (e) => errorToast(`拉取失败：${e.message}`),
-              })
-            }
-          >
-            <RefreshCw className="h-3 w-3" aria-hidden />
-            手动拉取一次
-          </Button>
-        </div>
-      </div>
-      {!running && (
-        <p className="mt-2 rounded-md bg-warning-soft px-3 py-2 text-xs text-warning">
-          daemon 未运行时不会处理新消息，订阅消息会停留在钉钉侧。
-        </p>
-      )}
-      <div className="mt-4">
-        <Field
-          label="DWS 消息轮询间隔"
-          tooltip="消息拉取间隔，同时也是多条消息的聚合窗口。较长的间隔可以自动合并对方短时间内的多条消息。默认 3 秒。"
-        >
-          <div className="flex items-center gap-2">
-            <Input
-              value={interval}
-              onChange={(e) => setInterval(e.target.value)}
-              onBlur={saveInterval}
-              onKeyDown={(e) => { if (isIMEComposing(e)) return; if (e.key === "Enter") saveInterval() }}
-              placeholder="3s"
-              className="w-32"
-            />
-            <span className="text-xs text-text-muted">如 3s、30s、1m</span>
-          </div>
-        </Field>
-      </div>
-
-    </Card>
+    <div className="flex min-h-8 items-center gap-3">
+      <label htmlFor={id} className="text-sm text-text-secondary">消息轮询间隔</label>
+      <Input
+        id={id}
+        value={interval}
+        disabled={!config.data || updateConfig.isPending}
+        onChange={(e) => setInterval(e.target.value)}
+        onBlur={saveInterval}
+        onKeyDown={(e) => { if (isIMEComposing(e)) return; if (e.key === "Enter") saveInterval() }}
+        placeholder="3s"
+        title="消息拉取间隔，同时也是消息聚合窗口。支持 3s、30s、1m。"
+        className="w-20"
+      />
+    </div>
   )
 }
 
@@ -615,11 +646,16 @@ const DEFAULT_DEFAULT_SUBSCRIPTIONS = {
   },
 }
 
-export function DefaultSubscriptionsCard() {
+export function DefaultSubscriptionRules() {
   const config = useConfig()
   const updateConfig = useUpdateConfig()
+  if (!config.data) {
+    return <p role={config.isError ? "alert" : "status"} className="text-sm text-text-muted">
+      {config.isError ? `默认规则加载失败：${config.error.message}` : "正在加载默认规则…"}
+    </p>
+  }
   const defaults =
-    config.data?.runtime.default_subscriptions ?? DEFAULT_DEFAULT_SUBSCRIPTIONS
+    config.data.runtime.default_subscriptions ?? DEFAULT_DEFAULT_SUBSCRIPTIONS
 
   const patchRule = (
     key: "direct" | "group_mentions",
@@ -659,32 +695,24 @@ export function DefaultSubscriptionsCard() {
   }
 
   return (
-    <Card
-      title="默认订阅"
-      description="未手动订阅的新私聊和群 @ 我消息会自动加入订阅；默认只生成待审批草稿。"
-    >
-      <div className="grid gap-3 lg:grid-cols-2">
-        <DefaultSubscriptionRulePanel
-          title="私聊"
-          description="任何人私聊你时自动创建订阅。"
-          rule={defaults.direct}
-          fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.direct}
-          disabled={updateConfig.isPending}
-          onPatch={(patch) => patchRule("direct", patch, "私聊默认订阅")}
-        />
-        <DefaultSubscriptionRulePanel
-          title="群 @ 我"
-          description="仅当未订阅群的未读消息文本包含 @你的真名 时创建订阅。"
-          rule={defaults.group_mentions}
-          fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.group_mentions}
-          disabled={updateConfig.isPending}
-          onPatch={(patch) => patchRule("group_mentions", patch, "群 @ 我默认订阅")}
-        />
-      </div>
-      <p className="mt-3 rounded-md bg-surface-muted px-3 py-2 text-xs text-text-muted">
-        自动创建的订阅会初始化基础记忆目录；不会自动跑完整记忆初始化，也不会默认开启 dream。
-      </p>
-    </Card>
+    <div className="space-y-8">
+      <DefaultSubscriptionRulePanel
+        title="私聊"
+        description="首次收到私聊时自动建立对话。"
+        rule={defaults.direct}
+        fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.direct}
+        disabled={updateConfig.isPending}
+        onPatch={(patch) => patchRule("direct", patch, "私聊默认订阅")}
+      />
+      <DefaultSubscriptionRulePanel
+        title="群 @ 我"
+        description="新群聊的未读消息包含 @你的真名 时自动建立对话。"
+        rule={defaults.group_mentions}
+        fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.group_mentions}
+        disabled={updateConfig.isPending}
+        onPatch={(patch) => patchRule("group_mentions", patch, "群 @ 我默认订阅")}
+      />
+    </div>
   )
 }
 
@@ -710,20 +738,20 @@ function DefaultSubscriptionRulePanel({
   const replyRulesDirty = replyRulesDraft.trim() !== savedReplyRules
   const editingDisabled = !effective.enabled || disabled
   return (
-    <section className="rounded-md border border-border bg-surface-muted/40 p-3">
+    <section className="space-y-4">
       <div className="mb-3 flex items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-medium text-text-primary">{title}</h3>
-          <p className="mt-0.5 text-xs text-text-muted">{description}</p>
+          <p className="mt-1 text-xs leading-5 text-text-muted">{description}</p>
         </div>
         <Switch
           checked={effective.enabled}
           onCheckedChange={(enabled) => onPatch({ enabled })}
           disabled={disabled}
-          aria-label={`${title}默认订阅`}
+          aria-label={`${title}默认规则`}
         />
       </div>
-      <div className="space-y-3">
+      <div className="grid gap-4 md:grid-cols-2">
         <Field
           label="首次命中"
           tooltip="创建并处理会唤醒 Agent；仅创建会把订阅设为暂不触发，只展示消息。"
@@ -734,7 +762,7 @@ function DefaultSubscriptionRulePanel({
             onChange={(first_match) => onPatch({ first_match })}
             disabled={editingDisabled}
             aria-label={`${title}首次命中`}
-            className="w-56"
+            className="max-w-56"
           />
         </Field>
         <Field
@@ -747,12 +775,13 @@ function DefaultSubscriptionRulePanel({
             onChange={(send_policy) => onPatch({ send_policy })}
             disabled={editingDisabled}
             aria-label={`${title}发送策略`}
-            className="w-64"
+            className="max-w-64"
           />
         </Field>
         <Field
           label="默认回复规则"
           tooltip="仅在自动创建订阅时复制到新订阅的回复规则；之后修改不影响已有订阅。所有订阅都生效的规则请用全局回复规则。"
+          className="md:col-span-2"
         >
           <div className="flex items-start gap-2">
             <Textarea
@@ -781,9 +810,11 @@ function DefaultSubscriptionRulePanel({
 }
 
 export function CrossSubscriptionCoordinationCard() {
+  const labelId = React.useId()
   const config = useConfig()
   const updateConfig = useUpdateConfig()
   const enabled = config.data?.runtime.allow_cross_subscription_coordination === true
+  const name = "跨会话协作"
 
   const handleToggle = (allowCrossSubscriptionCoordination: boolean) => {
     if (!config.data) return
@@ -798,282 +829,35 @@ export function CrossSubscriptionCoordinationCard() {
       onSuccess: () =>
         toast.success(
           allowCrossSubscriptionCoordination
-            ? "已开启跨订阅协作默认值"
-            : "已关闭跨订阅协作默认值",
+            ? `已开启${name}默认权限`
+            : `已关闭${name}默认权限`,
         ),
-      onError: (error) => errorToast(`跨订阅协作更新失败：${error.message}`),
+      onError: (error) => errorToast(`${name}更新失败：${error.message}`),
     })
   }
 
   return (
-    <Card
-      title="跨订阅协作"
-      description="允许订阅通过内部消息沟通，可在同一事项下共享背景与进展。联系对象和下一步由模型判断，系统不会自动协调。"
-    >
+    <section aria-labelledby={`${labelId}-heading`} className="space-y-3">
+      <h2 id={`${labelId}-heading`} className="text-sm font-medium text-text-primary">{name}</h2>
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-0.5">
-          <p className="text-sm text-text-primary">
-            {enabled ? "全局默认已开启" : "全局默认已关闭"}
-          </p>
-          <p className="text-xs text-text-muted">
-            单聊和群聊订阅均可继承或单独覆盖，不按 Agent 角色区分；发送方和接收方都需开启。关闭后会拒绝新的内部消息，并暂停尚未执行的内部消息。
+          <label htmlFor={labelId} className="text-sm text-text-primary">
+            默认允许主动跨会话协作
+          </label>
+          <p id={`${labelId}-description`} className="text-xs text-text-muted">
+            单个对话可以继承或覆盖。关闭时仍可接收协作请求并回传。
           </p>
         </div>
         <Switch
+          id={labelId}
+          className="shrink-0"
           checked={enabled}
           onCheckedChange={handleToggle}
           disabled={!config.data || updateConfig.isPending}
-          aria-label="跨订阅协作全局开关"
+          aria-describedby={`${labelId}-description`}
         />
       </div>
-    </Card>
-  )
-}
-
-function NotificationCard() {
-  const supported = isNotificationSupported()
-  const [permission, setPermission] = React.useState(getNotificationPermission)
-  const enabled = useAppStore((s) => s.notificationsEnabled)
-  const config = useConfig()
-  const updateConfig = useUpdateConfig()
-  const notif = config.data?.notifications
-  const [testResult, setTestResult] = React.useState<
-    | { kind: "idle" }
-    | { kind: "sent" }
-    | { kind: "shown" }
-    | { kind: "error"; message: string }
-  >({ kind: "idle" })
-
-  const handleToggle = async (checked: boolean) => {
-    if (checked && permission === "default") {
-      const result = await requestNotificationPermission()
-      setPermission(result)
-      if (result !== "granted") return
-    }
-    setNotificationEnabled(checked)
-    useAppStore.getState().setNotificationsEnabled(checked)
-    // 同步到后端配置
-    if (config.data) {
-      const next = cloneConfig(config.data)
-      if (!next.notifications) {
-        next.notifications = { enabled: checked, ...defaultNotifTypes } as Config["notifications"]
-      }
-      next.notifications.enabled = checked
-      updateConfig.mutate(next, {
-        onError: (e) => {
-          // 保存失败时回滚本地开关，避免 UI 与后端配置不一致
-          setNotificationEnabled(!checked)
-          useAppStore.getState().setNotificationsEnabled(!checked)
-          errorToast(`通知设置保存失败：${e.message}`)
-        },
-      })
-    }
-  }
-
-  const handleRequestPermission = async () => {
-    const result = await requestNotificationPermission()
-    setPermission(result)
-    if (result === "granted") {
-      setNotificationEnabled(true)
-      useAppStore.getState().setNotificationsEnabled(true)
-      toast.success("通知权限已授予")
-    }
-  }
-
-  const handleTest = () => {
-    if (permission !== "granted") return
-    setTestResult({ kind: "sent" })
-    try {
-      const n = new Notification("cc-stand 通知测试", {
-        body: "如果你看到了这条通知，说明浏览器通知功能正常。",
-        icon: "/favicon.svg",
-      })
-      n.onshow = () => setTestResult({ kind: "shown" })
-      n.onerror = () =>
-        setTestResult({
-          kind: "error",
-          message: "通知投递失败，请检查系统通知设置。",
-        })
-      setTimeout(() => {
-        setTestResult((prev) =>
-          prev.kind === "sent"
-            ? {
-                kind: "error",
-                message:
-                  "未收到投递确认。通知可能被系统静默拦截，请检查下方排查指南。",
-              }
-            : prev,
-        )
-      }, 3000)
-    } catch {
-      setTestResult({
-        kind: "error",
-        message: "创建通知失败，浏览器可能不支持。",
-      })
-    }
-  }
-
-  const defaultNotifTypes = { reply_sent: true, draft_ready: true, execution_done: true, failed: true, agent_notify: true }
-  const notifTypes: { key: keyof typeof defaultNotifTypes; label: string; desc: string }[] = [
-    { key: "reply_sent", label: "回复已发送", desc: "Agent 成功回复对方时" },
-    { key: "draft_ready", label: "草稿待审批", desc: "Agent 生成草稿等待你确认时" },
-    { key: "execution_done", label: "任务执行完成", desc: "Agent 完成工程任务后" },
-    { key: "failed", label: "处理失败", desc: "消息处理出错时" },
-    { key: "agent_notify", label: "Agent 主动通知", desc: "Agent 通过 notify 指令主动推送" },
-  ]
-
-  const handleTypeToggle = (key: string, checked: boolean) => {
-    if (!config.data) return
-    const next = cloneConfig(config.data)
-    if (!next.notifications) {
-      next.notifications = { enabled: true, ...defaultNotifTypes } as Config["notifications"]
-    }
-    ;(next.notifications as unknown as Record<string, unknown>)[key] = checked
-    updateConfig.mutate(next, {
-      onSuccess: () => toast.success(checked ? "已开启" : "已关闭"),
-      onError: (e) => errorToast(`保存失败：${e.message}`),
-    })
-  }
-
-  if (!supported) {
-    return (
-      <Card
-        title="浏览器通知"
-        description="当 Agent 需要授权或任务出错时，通过浏览器通知提醒你。"
-      >
-        <p className="text-xs text-text-muted">
-          当前浏览器不支持 Notification API。
-        </p>
-      </Card>
-    )
-  }
-
-  return (
-    <Card
-      title="浏览器通知"
-      description="当 Agent 需要授权或任务出错时，通过浏览器通知提醒你（即使切换了 Tab）。"
-    >
-      <div className="flex items-center gap-3">
-        {permission === "granted" ? (
-          <span className="flex items-center gap-1.5 text-sm text-success">
-            <Bell className="h-4 w-4" aria-hidden />
-            权限已授予
-          </span>
-        ) : permission === "denied" ? (
-          <span className="flex items-center gap-1.5 text-sm text-destructive">
-            <BellOff className="h-4 w-4" aria-hidden />
-            权限已被拒绝
-          </span>
-        ) : (
-          <span className="flex items-center gap-1.5 text-sm text-text-muted">
-            <BellOff className="h-4 w-4" aria-hidden />
-            未授权
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-3">
-          {permission === "granted" && (
-            <Button variant="secondary" size="sm" onClick={handleTest}>
-              <Bell className="h-3 w-3" aria-hidden />
-              发送测试通知
-            </Button>
-          )}
-          {permission === "default" && (
-            <Button size="sm" onClick={handleRequestPermission}>
-              <Bell className="h-3 w-3" aria-hidden />
-              授权通知
-            </Button>
-          )}
-          <label className="flex items-center gap-2 text-xs text-text-secondary">
-            <Switch
-              checked={enabled && permission === "granted"}
-              disabled={permission !== "granted"}
-              onCheckedChange={handleToggle}
-            />
-            {enabled && permission === "granted" ? "已开启" : "已关闭"}
-          </label>
-        </div>
-      </div>
-
-      {permission === "granted" && enabled && (
-        <div className="mt-3 space-y-2 border-t border-border pt-3">
-          <p className="text-xs font-medium text-text-secondary">通知类型</p>
-          {notifTypes.map((nt) => {
-            const checked = notif?.[nt.key] ?? defaultNotifTypes[nt.key]
-            return (
-              <div key={nt.key} className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <p className="text-sm text-text-primary">{nt.label}</p>
-                  <p className="text-xs text-text-muted">{nt.desc}</p>
-                </div>
-                <Switch
-                  checked={checked}
-                  onCheckedChange={(v) => handleTypeToggle(nt.key, v)}
-                  disabled={updateConfig.isPending}
-                  aria-label={nt.label}
-                />
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {testResult.kind === "shown" && (
-        <p className="mt-2 flex items-center gap-1.5 rounded-md bg-success/10 px-3 py-2 text-xs text-success">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          测试通知已成功投递并显示。
-        </p>
-      )}
-      {testResult.kind === "sent" && (
-        <p className="mt-2 rounded-md bg-surface-muted px-3 py-2 text-xs text-text-muted">
-          通知已发送，等待系统投递确认…
-        </p>
-      )}
-      {testResult.kind === "error" && (
-        <CopyableError
-          copyText={testResult.message}
-          className="mt-2 rounded-md bg-warning-soft px-3 py-2 text-xs text-warning"
-          contentClassName="flex items-center gap-1.5"
-        >
-          <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          {testResult.message}
-        </CopyableError>
-      )}
-
-      {permission === "denied" && (
-        <p className="mt-2 rounded-md bg-warning-soft px-3 py-2 text-xs text-warning">
-          浏览器已拒绝通知权限。请在浏览器地址栏左侧的站点设置中手动允许通知。
-        </p>
-      )}
-      {permission === "granted" && enabled && (
-        <div className="mt-2 space-y-1.5 text-xs text-text-muted">
-          <p>
-            引擎自动通知：回复发送、草稿待审批、执行完成、处理失败。
-            Agent 也可通过 notify 指令主动推送通知。
-          </p>
-          <details className="cursor-pointer">
-            <summary className="font-medium text-text-secondary hover:text-text-primary">
-              收不到通知？排查指南
-            </summary>
-            <ul className="mt-1.5 list-inside list-disc space-y-1 pl-1">
-              <li>
-                <strong>macOS</strong>：系统设置 → 通知与专注模式 → Google Chrome
-                → 确保「允许通知」已开启
-              </li>
-              <li>
-                <strong>Windows</strong>：设置 → 系统 → 通知 → Google Chrome →
-                确保已开启
-              </li>
-              <li>
-                确认未开启系统「勿扰模式」或「专注模式」
-              </li>
-              <li>
-                浏览器地址栏左侧锁图标 → 站点设置 → 通知 → 允许
-              </li>
-            </ul>
-          </details>
-        </div>
-      )}
-    </Card>
+    </section>
   )
 }
 
@@ -1108,13 +892,13 @@ function ReplyDisclaimerCard() {
       setDirty(false)
       patchRuntime(
         { reply_disclaimer: checked, reply_disclaimer_text: DEFAULT_REPLY_DISCLAIMER_TEXT },
-        { onSuccess: () => toast.success("已开启 AI 发送标识") },
+        { onSuccess: () => toast.success("已开启 stand 署名") },
       )
       return
     }
     patchRuntime(
       { reply_disclaimer: checked },
-      { onSuccess: () => toast.success(checked ? "已开启 AI 发送标识" : "已关闭 AI 发送标识") },
+      { onSuccess: () => toast.success(checked ? "已开启 stand 署名" : "已关闭 stand 署名") },
     )
   }
 
@@ -1126,28 +910,19 @@ function ReplyDisclaimerCard() {
   }
 
   return (
-    <Card
-      title="全局 AI 发送标识"
-      description="作为订阅默认值，默认使用钉钉“通过 AI 发送”角标，并追加 cc-stand 链接声明。"
-    >
+    <Card title="">
       <div className="flex items-center justify-between">
-        <div className="space-y-0.5">
-          <p className="text-sm text-text-primary">
-            {enabled ? "已开启" : "已关闭"}
-          </p>
-          <p className="text-xs text-text-muted">
-            {enabled ? "未单独配置的订阅会带 AI 角标" : "发送时会使用 --ai-tag=false"}
-          </p>
-        </div>
+        <label htmlFor="stand-disclaimer" className="text-sm font-medium text-text-primary">全局 stand 署名</label>
         <Switch
+          id="stand-disclaimer"
           checked={enabled}
           onCheckedChange={handleToggle}
           disabled={updateConfig.isPending}
-          aria-label="AI 发送标识开关"
+          aria-label="stand 署名开关"
         />
       </div>
       {enabled && (
-        <div className="mt-3 space-y-2 border-t border-border pt-3">
+        <div className="mt-3 space-y-2 pt-3">
           <Field
             label="附加声明文本"
             tooltip="这段文字会追加到消息末尾；清空后只使用钉钉“通过 AI 发送”角标。"
@@ -1157,6 +932,7 @@ function ReplyDisclaimerCard() {
                 value={text}
                 onChange={(e) => { setText(e.target.value); setDirty(e.target.value !== savedText) }}
                 placeholder={DEFAULT_REPLY_DISCLAIMER_TEXT}
+                aria-label="附加声明文本"
                 className="flex-1"
               />
               <Button
@@ -1176,48 +952,20 @@ function ReplyDisclaimerCard() {
   )
 }
 
-function AgentBubbleUXCard() {
-  const [collapseEnabled, setCollapseState] = React.useState(isCallHistoryCollapseEnabled)
-
-  const handleCollapseToggle = (checked: boolean) => {
-    setCallHistoryCollapseEnabled(checked)
-    setCollapseState(checked)
-    toast.success(checked ? "调用历史将默认折叠" : "调用历史将完整展示")
-  }
-
-  return (
-    <Card
-      title="Agent 气泡显示"
-      description="控制 Agent 处理结果在时间线中的展示方式。"
-    >
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="space-y-0.5">
-            <p className="text-sm text-text-primary">调用历史折叠</p>
-            <p className="text-xs text-text-muted">
-              {collapseEnabled
-                ? "结束后展示最近 3 条调用"
-                : "结束后隐藏所有调用历史"}
-            </p>
-          </div>
-          <Switch
-            checked={collapseEnabled}
-            onCheckedChange={handleCollapseToggle}
-            aria-label="调用历史折叠开关"
-          />
-        </div>
-      </div>
-    </Card>
-  )
-}
-
 export function DwsCard() {
+  const detailsId = React.useId()
+  const [connectorExpanded, setConnectorExpanded] = React.useState(true)
   const dws = useDwsStatus()
+  const repairPreview = useRepairPreview()
   const installDws = useDwsInstall()
   const fixDws = useFixDws()
   const [installResult, setInstallResult] = React.useState<DWSInstallState | null>(null)
   const status = dws.data
   const coreHealthy = isDwsCoreHealthy(status)
+  const unclearSubscriptions = repairPreview.data?.org_unclear_total ?? 0
+  const unauthorizedSubscriptions = repairPreview.data?.cross_org_unauthorized ?? 0
+  const needsSubscriptionRepair = unclearSubscriptions + unauthorizedSubscriptions > 0
+  const repaired = fixDws.data?.unified_repair
   const issue = status?.version_error ?? status?.auth_error ?? status?.self_error
   const dwsErrorText = issue
     ? [issue.message, issue.hint, issue.action].filter(Boolean).join("\n")
@@ -1262,25 +1010,18 @@ export function DwsCard() {
   const handleFix = () => {
     fixDws.mutate(undefined, {
       onSuccess: (data) => {
-        toast.success(data.status === "needs_identity" ? "连接已检查，请补全下方账号身份" : data.action === "upgrade" ? "DWS 已升级并恢复在线" : "DWS 已恢复在线")
+        toast.success(data.status === "needs_identity" ? "连接已检查，请补全下方账号身份"
+          : data.action === "upgrade" ? "钉钉连接器已升级"
+            : "钉钉连接器已检查")
         void dws.refetch()
       },
       onError: (e) => errorToast(`修复失败：${e.message}`),
     })
   }
 
-  return (
-    <Card
-      title="DWS 可用性"
-      description="搜索、拉消息、发送依赖本机 DWS CLI 与登录态。"
-    >
+  const content = (
+    <>
       <div className="flex flex-wrap items-center gap-3">
-        {coreHealthy && (
-          <span className="flex items-center gap-1.5 text-sm text-success">
-            <CheckCircle2 className="h-4 w-4" aria-hidden />
-            DWS 已登录：{status?.self?.nick || status?.self?.name}
-          </span>
-        )}
         {status && !coreHealthy && (
           <span className="flex items-center gap-1.5 text-sm text-destructive">
             <XCircle className="h-4 w-4" aria-hidden />
@@ -1290,25 +1031,6 @@ export function DwsCard() {
         {dws.isLoading && (
           <span className="text-sm text-text-muted">正在检测…</span>
         )}
-        {status?.bin && (
-          <span className="truncate text-xs text-text-muted">
-            {status.bin}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          {status?.installed && (
-            <DwsDeviceLogin label={status.authenticated ? "重新登录 DWS" : "登录 DWS"} />
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={dws.isFetching}
-            onClick={() => void dws.refetch()}
-          >
-            <ShieldCheck className="h-3 w-3" aria-hidden />
-            重新检测
-          </Button>
-        </div>
       </div>
       {(dws.isError || issue) && (
         <CopyableError
@@ -1331,7 +1053,7 @@ export function DwsCard() {
           {status?.installed && !status.authenticated && (
             <>
               <br />
-              请点击上方「登录 DWS」，可扫码或打开授权链接，直接恢复 cc-stand 后台使用的登录态。
+              请点击上方「登录」，可扫码或打开授权链接，直接恢复 cc-stand 后台使用的登录态。
             </>
           )}
         </CopyableError>
@@ -1352,6 +1074,19 @@ export function DwsCard() {
           )}
         </div>
       )}
+      {status?.installed && status.authenticated && needsSubscriptionRepair && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+          <p>{[
+            unclearSubscriptions > 0 && `${unclearSubscriptions} 个订阅的组织未确认`,
+            unauthorizedSubscriptions > 0 && `${unauthorizedSubscriptions} 个订阅缺少跨组织授权`,
+          ].filter(Boolean).join("，")}</p>
+          {coreHealthy && (
+            <Button size="sm" variant="secondary" loading={fixDws.isPending} onClick={handleFix}>
+              修复订阅连接
+            </Button>
+          )}
+        </div>
+      )}
       {installResult && installResult.status !== "opened" && (
         <p className={`mt-2 text-xs ${installResult.status === "success" ? "text-success" : "text-destructive"}`}>
           {installResult.status === "success"
@@ -1361,6 +1096,13 @@ export function DwsCard() {
       )}
       {fixDws.isPending && (
         <DwsRepairProgress status={status} className="mt-3" />
+      )}
+      {repaired && !fixDws.isPending && (
+        <div className="mt-2 space-y-1 text-xs text-text-muted">
+          {repaired.rebound_pending && <p>订阅绑定正在后台处理。</p>}
+          {repaired.cross_org_applied ? <p>已申请 {repaired.cross_org_applied} 项跨组织权限，请在钉钉确认。</p> : null}
+          {!!repaired.manual_required?.length && <p>{repaired.manual_required.length} 个订阅需手动处理，见订阅页。</p>}
+        </div>
       )}
       {status && !coreHealthy && (
         <div className="mt-2 space-y-1 rounded-md bg-surface-muted px-3 py-2 text-xs text-text-muted">
@@ -1374,10 +1116,35 @@ export function DwsCard() {
       )}
       {needsIdentityRepair(status) && <DwsIdentityRepair status={status} />}
       {canInspectAuthorization && status?.authorization && (
-        <DwsAuthorizationCenter
-          onVerified={() => void dws.refetch()}
-        />
+        <DwsAuthorizationCenter onVerified={() => void dws.refetch()} />
       )}
+    </>
+  )
+
+  const connectorStatus = dws.isLoading ? "检测中"
+    : dws.isError ? "检测失败"
+      : coreHealthy ? "已连接"
+        : status?.authenticated ? "需检查" : "未连接"
+  return (
+    <Card id="connectors" title="">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_2rem] items-start gap-x-1">
+        <button type="button" aria-expanded={connectorExpanded} aria-controls={detailsId}
+          onClick={() => setConnectorExpanded((value) => !value)}
+          className="col-span-3 col-start-1 row-start-1 grid min-h-8 grid-cols-subgrid items-center rounded-md text-left text-sm">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-sm font-medium text-text-primary">钉钉DWS</span>
+            <span className={cn("inline-flex items-center gap-1.5 text-sm", coreHealthy ? "text-success" : dws.isLoading ? "text-text-muted" : "text-destructive")}>
+              <span className={cn("size-2 rounded-full", coreHealthy ? "bg-success" : dws.isLoading ? "bg-text-muted" : "bg-destructive")} aria-hidden />
+              {connectorStatus}
+            </span>
+          </span>
+          <ChevronDown className={cn("col-start-3 size-4 justify-self-center text-text-muted transition-transform", connectorExpanded && "rotate-180")} aria-hidden />
+        </button>
+        <div className="relative col-start-2 row-start-1 min-w-0 max-w-full">
+          {status?.installed && <DwsDeviceLogin compact label="登录" />}
+        </div>
+      </div>
+      <div id={detailsId} hidden={!connectorExpanded} className="pb-1 pt-3">{content}</div>
     </Card>
   )
 }
@@ -1448,19 +1215,8 @@ function DwsAuthorizationCenter({
   }
 
   return (
-    <div className="mt-4 border-t border-border pt-3">
-      <div className="flex items-start gap-2">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-text-primary">DWS Profile</p>
-          <p className="text-xs text-text-muted">管理已登录账号；每个 profile 可单独授权 DWS 当前推荐的长期能力。</p>
-        </div>
-        <Button variant="secondary" size="sm" onClick={() => void authorization.refetch()} loading={authorization.isFetching}>
-          刷新
-        </Button>
-      </div>
-
-      {authorization.isLoading && <p className="mt-3 text-sm text-text-muted">正在读取 DWS profile…</p>}
+    <div className="mt-1">
+      {authorization.isLoading && <p className="mt-3 text-sm text-text-muted">正在读取账号…</p>}
       {authorization.isError && (
         <CopyableError
           copyText={authorization.error instanceof Error ? authorization.error.message : String(authorization.error)}
@@ -1471,18 +1227,21 @@ function DwsAuthorizationCenter({
       )}
 
       {!authorization.isLoading && profiles.length === 0 && (
-        <p className="mt-3 text-sm text-text-muted">暂未读取到 DWS profile。</p>
+        <p className="mt-3 text-sm text-text-muted">暂无已连接账号。</p>
       )}
 
-      <div role="list" aria-label="DWS profiles" className="mt-3 divide-y divide-border">
-        {profiles.map((profile, index) => {
+      <div role="list" aria-label="DWS profiles" className="space-y-2">
+        {profiles.map((profile) => {
           const granting = authorizationProfile === profile.profile
           const deleting = deleteProfile === profile.profile
           const result = lastGrant?.results.find((item) => item.profile === profile.profile)
           const deleteButton = (
             <Button
-              variant="destructive"
-              size="sm"
+              variant="ghost"
+              className="size-8 text-text-muted/70 hover:text-destructive"
+              size="icon"
+              aria-label={`删除账号 ${profile.account}`}
+              title="删除账号"
               disabled={!profile.deletable}
               onClick={() => {
                 setDeleteProfile(deleting ? null : profile.profile)
@@ -1492,27 +1251,21 @@ function DwsAuthorizationCenter({
               }}
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden />
-              删除
             </Button>
           )
           return (
             <section key={profile.profile} role="listitem" className="py-3 first:pt-0 last:pb-0">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      aria-label={`序号 ${index + 1}`}
-                      className="w-5 shrink-0 text-right font-mono text-[11px] tabular-nums text-text-subtle"
-                    >
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
-                    <h3 className="text-sm font-medium text-text-primary">{profile.organization}</h3>
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h3 className="text-sm font-medium text-text-primary">{profile.account}</h3>
+                    <span className="text-xs text-text-muted">{profile.organization}</span>
                     {!profile.active && <Badge className="bg-warning-soft text-warning">{profile.status === "expired" ? "已失效" : profile.status}</Badge>}
                   </div>
-                  <p className="mt-0.5 text-xs text-text-muted">{profile.account} · <code>{profile.profile}</code></p>
                 </div>
                 <Button
-                  variant="secondary"
+                  variant="ghost"
+                  className="font-normal text-text-muted"
                   size="sm"
                   disabled={!profile.active || !profile.exact_profile}
                   onClick={() => {
@@ -1785,10 +1538,8 @@ export function PromptProfileCard() {
     )
   }
 
-  const restoreDefaults = () => {
+  const loadPreset = (role: PromptRole, risk: Required<PromptProfile>["risk"]) => {
     if (!catalog.data) return
-    const role = catalog.data.defaults.role
-    const risk = catalog.data.defaults.risk
     setProfile({
       role,
       risk,
@@ -1799,6 +1550,11 @@ export function PromptProfileCard() {
       role_instructions: "",
       risk_instructions: "",
     })
+  }
+
+  const restoreDefaults = () => {
+    if (!catalog.data) return
+    loadPreset(catalog.data.defaults.role, catalog.data.defaults.risk)
     setGlobalExecutionRules("")
     setGlobalReplyRules("")
   }
@@ -1832,7 +1588,7 @@ export function PromptProfileCard() {
                 aria-label="Prompt 预览范围"
                 value={previewSubscriptionID}
                 onChange={(event) => setPreviewSubscriptionID(event.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-text-primary outline-none transition-colors focus:border-primary"
+                className="h-8 w-full rounded-md bg-surface px-2.5 text-xs text-text-primary outline-none transition-colors focus:border-primary"
               >
                 <option value="">全局默认</option>
                 {subscriptions.data?.map((subscription) => (
@@ -1858,18 +1614,7 @@ export function PromptProfileCard() {
                       key={entry.id}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => {
-                        setProfile((current) => ({
-                          ...current,
-                          role: entry.id,
-                          source: buildPromptProfileSource(
-                            entry,
-                            catalog.data.risks.find((risk) => risk.id === current.risk),
-                          ),
-                          role_instructions: "",
-                          risk_instructions: "",
-                        }))
-                      }}
+                      onClick={() => loadPreset(entry.id, profile.risk)}
                       className={cn(
                         "cursor-pointer rounded-md border px-2.5 py-2 text-left transition-colors",
                         selected
@@ -1901,23 +1646,12 @@ export function PromptProfileCard() {
                   label: entry.label,
                   description: entry.description,
                 }))}
-                onChange={(risk) => {
-                  setProfile((current) => ({
-                    ...current,
-                    risk,
-                    source: buildPromptProfileSource(
-                      catalog.data.roles.find((role) => role.id === current.role),
-                      catalog.data.risks.find((entry) => entry.id === risk),
-                    ),
-                    role_instructions: "",
-                    risk_instructions: "",
-                  }))
-                }}
+                onChange={(risk) => loadPreset(profile.role, risk)}
               />
               <p className="text-[10px] leading-4 text-text-muted">{selectedRisk?.description}</p>
             </section>
 
-            <details className="group rounded-md border border-border bg-background">
+            <details className="group rounded-md bg-surface">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium text-text-primary">
                 <span className="flex min-w-0 items-center gap-2">
                   补充规则
@@ -1925,7 +1659,7 @@ export function PromptProfileCard() {
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform group-open:rotate-180" aria-hidden />
               </summary>
-              <div className="space-y-3 border-t border-border p-2.5">
+              <div className="space-y-3 p-2.5">
                 <Field label="全局执行规则">
                   <FullscreenRuleEditor
                     ariaLabel="全局执行规则"
@@ -1968,7 +1702,7 @@ export function PromptProfileCard() {
               </div>
             </details>
 
-            <div className="space-y-2 border-t border-border pt-3">
+            <div className="space-y-2 pt-3">
               <div className="flex gap-2">
                 <Button variant="secondary" size="sm" onClick={restoreDefaults} className="shrink-0">
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden />
@@ -1985,11 +1719,11 @@ export function PromptProfileCard() {
             </div>
           </aside>
 
-          <section className="order-1 min-w-0 overflow-hidden rounded-lg border border-border bg-background shadow-sm lg:order-2 lg:sticky lg:top-4">
-            <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border bg-surface-muted/50 px-3.5 py-3">
+          <section className="order-1 min-w-0 overflow-hidden rounded-lg bg-surface lg:order-2 lg:sticky lg:top-4">
+            <header className="flex flex-wrap items-start justify-between gap-3 bg-surface-muted/50 px-3.5 py-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-text-primary">Prompt 编辑与预览</h3>
+                  <h3 className="text-sm font-medium text-text-primary">Prompt 编辑与预览</h3>
                   <Badge className="bg-primary-soft text-[9px] text-primary">编辑全局</Badge>
                   <Badge className="bg-surface text-[9px] text-text-muted">预览：{previewScopeLabel}</Badge>
                 </div>
@@ -2113,9 +1847,12 @@ export function PromptProfileCard() {
 }
 
 export function AgentsConfigCard() {
+  const defaultFieldId = React.useId()
   const config = useConfig()
   const status = useStatus()
   const updateConfig = useUpdateConfig()
+  // 要知道哪些 Stand 还在用某个 Agent 配置
+  const stands = useStands()
   const agentTypes = React.useMemo(() => {
     const set = new Set(status.data?.registered_agents ?? [])
     return [...set].sort()
@@ -2124,35 +1861,32 @@ export function AgentsConfigCard() {
     () => Object.keys(config.data?.agents ?? {}).sort(),
     [config.data],
   )
-  const [selected, setSelected] = React.useState("")
+  const [requestedName, setSelected] = React.useState("")
+  const selected = requestedName && config.data?.agents?.[requestedName] ? requestedName : agentNames[0] ?? ""
   const [form, setForm] = React.useState<AgentForm | null>(null)
+  const [formName, setFormName] = React.useState("")
   const [confirmDelete, setConfirmDelete] = React.useState(false)
   const [renaming, setRenaming] = React.useState(false)
   const [renameInput, setRenameInput] = React.useState("")
+  const [renameWidth, setRenameWidth] = React.useState<number>()
 
   React.useEffect(() => {
     if (!config.data) return
-    const nextName =
-      selected && config.data.agents?.[selected] ? selected : agentNames[0]
-    if (!nextName) {
-      setSelected("")
-      setForm(agentToForm(undefined))
-      return
-    }
-    setSelected(nextName)
-    setForm(agentToForm(config.data.agents[nextName]))
-  }, [agentNames, config.data, selected])
+    setForm(agentToForm(config.data.agents?.[selected]))
+    setFormName(selected)
+  }, [config.data, selected])
 
   // 切换选中的 agent 时，收起未确认的删除 / 重命名操作，避免跨 agent 误触。
   React.useEffect(() => {
     setConfirmDelete(false)
-    setRenaming(false)
-    setRenameInput("")
   }, [selected])
 
   const defaultProxy = config.data?.default_proxy_agent || "subscription_proxy"
   const defaultExecution = config.data?.default_execution_agent || "execution"
   const isGlobalDefault = selected === defaultProxy || selected === defaultExecution
+  const referencingStand = stands.find(({ proxyAgent, executionAgent }) =>
+    proxyAgent === selected || executionAgent === selected,
+  )
 
   const isBuiltinTemplate =
     selected === "subscription_proxy" || selected === "execution"
@@ -2181,6 +1915,7 @@ export function AgentsConfigCard() {
     if (isBuiltinTemplate)
       return "subscription_proxy 与 execution 是内置模板，订阅缺省引用它们。可修改 type，但不能删除或重命名。"
     if (isGlobalDefault) return "该 Profile 正在作为全局默认，请先选择其他默认 Profile。"
+    if (referencingStand) return `${referencingStand.name} 正在使用此 Agent，请先在 Stand 中切换。`
     if (referencingSubs.length > 0) {
       const preview = referencingSubs.slice(0, 3).join("、")
       const more = referencingSubs.length > 3 ? ` 等 ${referencingSubs.length} 个订阅` : ""
@@ -2190,7 +1925,7 @@ export function AgentsConfigCard() {
       return `a2a.backend_agent 仍显式引用该 agent，请先在 A2A 配置里改成其他 agent 再修改。`
     }
     return ""
-  }, [selected, isBuiltinTemplate, isGlobalDefault, referencingSubs, isReferencedByA2A])
+  }, [selected, isBuiltinTemplate, isGlobalDefault, referencingStand, referencingSubs, isReferencedByA2A])
 
   const canModifyKey = !!selected && keyChangeBlockedReason === ""
 
@@ -2216,19 +1951,19 @@ export function AgentsConfigCard() {
     updateConfig.isPending
 
   const dirty = React.useMemo(() => {
-    if (!config.data || !form) return false
+    if (!config.data || !form || formName !== selected) return false
     return JSON.stringify(agentToForm(config.data.agents[selected])) !== JSON.stringify(form)
-  }, [config.data, form, selected])
+  }, [config.data, form, formName, selected])
 
-  const setDefault = (role: "proxy" | "execution") => {
-    if (!config.data || !selected || dirty) return
+  const setDefault = (role: "proxy" | "execution", name: string) => {
+    if (!config.data || !name || dirty) return
     const next = cloneConfig(config.data)
-    if (role === "proxy") next.default_proxy_agent = selected
-    else next.default_execution_agent = selected
+    if (role === "proxy") next.default_proxy_agent = name
+    else next.default_execution_agent = name
     updateConfig.mutate(next, {
       onSuccess: (saved) => {
         const actual = role === "proxy" ? saved.default_proxy_agent : saved.default_execution_agent
-        if (actual !== selected) {
+        if (actual !== name) {
           errorToast("当前服务未保存全局默认，请更新服务后重试")
           return
         }
@@ -2240,7 +1975,7 @@ export function AgentsConfigCard() {
 
   const addAgent = () => {
     if (!config.data) return
-    const base = "custom_agent"
+    const base = "custom_runtime"
     let index = 1
     let name = base
     while (config.data.agents[name]) {
@@ -2249,9 +1984,9 @@ export function AgentsConfigCard() {
     }
     const next = cloneConfig(config.data)
     next.agents[name] = {
-      type: "claudecode",
+      type: agentTypes[0] ?? "codex",
       work_dir: "",
-      permission_mode: "bypassPermissions",
+      permission_mode: "",
       system_prompt: "",
       model: "",
       options: {},
@@ -2305,11 +2040,6 @@ export function AgentsConfigCard() {
     })
   }
 
-  const reset = () => {
-    if (!config.data) return
-    setForm(agentToForm(config.data.agents[selected]))
-  }
-
   const save = () => {
     if (!config.data || !form) return
     const next = cloneConfig(config.data)
@@ -2332,8 +2062,7 @@ export function AgentsConfigCard() {
   return (
     <Card
       id="agent-profiles"
-      title="Agent Profile"
-      description="管理可复用的 Agent 配置，供 Proxy 与 Execution 选择。"
+      title=""
     >
       {config.isLoading && (
         <p className="text-xs text-text-muted">加载配置中…</p>
@@ -2347,204 +2076,86 @@ export function AgentsConfigCard() {
         </CopyableError>
       )}
       {config.data && (
-        <div className="grid gap-4 md:grid-cols-[200px_minmax(0,1fr)]">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-text-muted">Profiles <span className="ml-1 text-text-muted/60">{agentNames.length}</span></span>
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={updateConfig.isPending && !dirty}
-                onClick={addAgent}
-              >
-                <Plus className="h-3 w-3" aria-hidden />
-                新建
-              </Button>
-            </div>
-            <div className="space-y-1">
+        <div className="grid gap-4">
+          <h3 className="text-sm font-medium text-text-primary">Agent 配置</h3>
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+            <div className="flex min-w-0 gap-2 overflow-x-auto">
               {agentNames.map((name) => (
+                <div key={name} className="flex shrink-0 items-center">
+                {renaming && selected === name ? (
+                <Input autoFocus aria-label="Agent 名称" value={renameInput}
+                  className="h-9 min-w-0 shrink-0 px-3 text-sm font-medium"
+                  style={{ width: renameWidth }} disabled={updateConfig.isPending}
+                  onFocus={(event) => event.target.select()}
+                  onChange={(event) => setRenameInput(event.target.value)}
+                  onBlur={() => { if (!updateConfig.isPending) setRenaming(false) }}
+                  onKeyDown={(event) => {
+                    if (isIMEComposing(event)) return
+                    if (event.key === "Escape") { event.preventDefault(); setRenaming(false) }
+                    if (event.key === "Enter") {
+                      event.preventDefault()
+                      if (!renameSubmitDisabled) renameAgent()
+                    }
+                  }} />
+              ) : (
                 <button
                   key={name}
                   type="button"
-                  onClick={() => setSelected(name)}
+                  aria-pressed={selected === name}
+                  onClick={() => {
+                    if (name !== selected) {
+                      setRenaming(false)
+                      setRenameInput("")
+                    }
+                    setSelected(name)
+                  }}
+                  onDoubleClick={(event) => {
+                    if (!canModifyKey || dirty) {
+                      errorToast(dirty ? "请先保存当前修改" : keyChangeBlockedReason)
+                      return
+                    }
+                    setRenameWidth(event.currentTarget.getBoundingClientRect().width)
+                    setRenameInput(name)
+                    setRenaming(true)
+                    setConfirmDelete(false)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "F2" && canModifyKey && !dirty) {
+                      event.preventDefault()
+                      setRenameWidth(event.currentTarget.getBoundingClientRect().width)
+                      setRenameInput(name)
+                      setRenaming(true)
+                      setConfirmDelete(false)
+                    }
+                  }}
                   className={cn(
-                    "flex min-h-16 w-full cursor-pointer flex-col items-start justify-center gap-1.5 rounded-md border px-3 py-2.5 text-left transition-colors",
+                    "flex max-w-full cursor-pointer justify-center gap-1.5 rounded-md px-3 text-left transition-colors",
+                    "min-h-9 shrink-0 items-center",
                     selected === name
                       ? "border-primary/40 bg-primary-soft text-primary"
                       : "border-transparent bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary",
                   )}
                 >
-                  <span className="max-w-full truncate font-mono text-xs font-semibold">
+                  <span className="max-w-full truncate text-sm font-medium">
                     {name}
                   </span>
-                  <span className="flex max-w-full flex-wrap items-center gap-1.5 text-[10px] text-text-muted">
-                    <span>{agentTypeLabel(config.data.agents[name]?.type || "未配置")}</span>
-                    {name === defaultProxy && <span className="rounded border border-primary/15 bg-primary-soft px-1.5 py-0.5 text-primary">Proxy 默认</span>}
-                    {name === defaultExecution && <span className="rounded border border-border bg-surface-muted px-1.5 py-0.5 text-text-secondary">Execution 默认</span>}
-                  </span>
                 </button>
+                )}
+                </div>
               ))}
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+
+            <Button variant="ghost" size="icon" aria-label="新建 Agent" title="新建 Agent"
+              loading={updateConfig.isPending && !dirty} onClick={addAgent}>
+              {(!updateConfig.isPending || dirty) && <Plus className="size-4" aria-hidden />}
+            </Button>
             </div>
           </div>
 
+          {renaming && renameInputInvalid && <p className="text-xs text-destructive">{renameInputInvalid}</p>}
           {form && (
-            <div className="space-y-4 rounded-lg border border-border bg-background p-4">
-              <div className="flex flex-wrap items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate font-mono text-sm font-semibold text-text-primary">
-                    {selected || "未选择 Agent"}
-                  </h3>
-                  <p className="mt-0.5 text-xs text-text-muted">
-                    {selected
-                      ? "保存后，下次处理时使用新配置。"
-                      : "当前没有 Agent 模板；可新建模板后配置运行时类型和模型。"}
-                  </p>
-                </div>
-                {selected && (
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={
-                              !canModifyKey || renaming || updateConfig.isPending
-                            }
-                            onClick={() => {
-                              setRenameInput(selected)
-                              setRenaming(true)
-                              setConfirmDelete(false)
-                            }}
-                          >
-                            <Pencil className="h-3 w-3" aria-hidden />
-                            重命名
-                          </Button>
-                        </span>
-                      </TooltipTrigger>
-                      {keyChangeBlockedReason && (
-                        <TooltipContent side="top" className="max-w-xs">
-                          {keyChangeBlockedReason}
-                        </TooltipContent>
-                      )}
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={!canModifyKey || updateConfig.isPending}
-                            onClick={() => {
-                              setConfirmDelete(true)
-                              setRenaming(false)
-                            }}
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden />
-                            删除
-                          </Button>
-                        </span>
-                      </TooltipTrigger>
-                      {keyChangeBlockedReason && (
-                        <TooltipContent side="top" className="max-w-xs">
-                          {keyChangeBlockedReason}
-                        </TooltipContent>
-                      )}
-                    </Tooltip>
-                  </>
-                )}
-                <Button variant="secondary" size="sm" disabled={!dirty} onClick={reset}>
-                  <RotateCcw className="h-3 w-3" aria-hidden />
-                  重置
-                </Button>
-                <Button size="sm" loading={updateConfig.isPending} disabled={!dirty} onClick={save}>
-                  <Save className="h-3 w-3" aria-hidden />
-                  保存
-                </Button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-border py-3">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="inline-flex items-center gap-1 text-xs text-text-muted">全局默认 <CircleHelp className="h-3 w-3" aria-hidden /></span>
-                  </TooltipTrigger>
-                  <TooltipContent>新建订阅使用全局默认，已有订阅保持所选 Profile。</TooltipContent>
-                </Tooltip>
-                <div className="flex flex-wrap gap-2">
-                  {(["proxy", "execution"] as const).map((role) => {
-                    const label = role === "proxy" ? "Proxy" : "Execution"
-                    const active = selected === (role === "proxy" ? defaultProxy : defaultExecution)
-                    return (
-                      <button
-                        key={role}
-                        type="button"
-                        aria-label={active ? `${label} 全局默认` : `设为 ${label} 全局默认`}
-                        disabled={!selected || dirty || updateConfig.isPending || active}
-                        onClick={() => setDefault(role)}
-                        className={cn(
-                          "inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-                          active ? "border-primary/20 bg-primary-soft text-primary" : "border-border bg-surface text-text-secondary hover:border-primary/40 hover:text-primary disabled:opacity-40",
-                        )}
-                      >
-                        {active && <CheckCircle2 className="h-3 w-3" aria-hidden />}
-                        {label}{!active && <span className="text-text-muted">设为默认</span>}
-                      </button>
-                    )
-                  })}
-                </div>
-                {dirty && <span className="text-[11px] text-text-muted">请先保存修改</span>}
-              </div>
-
-              {renaming && selected && canModifyKey && (
-                <div className="space-y-2 rounded-md bg-surface-muted p-2.5">
-                  <p className="text-xs text-text-muted">
-                    重命名 agent <code className="font-mono">{selected}</code>。旧名字将被立即释放，请确认没有外部脚本 / A2A 配置仍在引用它。
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      autoFocus
-                      value={renameInput}
-                      onChange={(e) => setRenameInput(e.target.value)}
-                      placeholder="新的 agent 名（字母/数字/下划线/连字符）"
-                      className="h-8 max-w-[280px] font-mono text-xs"
-                      onKeyDown={(e) => {
-                        if (isIMEComposing(e)) return
-                        if (e.key === "Enter" && !renameSubmitDisabled) {
-                          e.preventDefault()
-                          renameAgent()
-                        } else if (e.key === "Escape") {
-                          e.preventDefault()
-                          setRenaming(false)
-                          setRenameInput("")
-                        }
-                      }}
-                    />
-                    <Button
-                      size="sm"
-                      loading={updateConfig.isPending}
-                      disabled={renameSubmitDisabled}
-                      onClick={renameAgent}
-                    >
-                      确认重命名
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={updateConfig.isPending}
-                      onClick={() => {
-                        setRenaming(false)
-                        setRenameInput("")
-                      }}
-                    >
-                      取消
-                    </Button>
-                  </div>
-                  {renameInputInvalid && (
-                    <p className="text-xs text-destructive">{renameInputInvalid}</p>
-                  )}
-                </div>
-              )}
-
+            <div className="min-w-0 space-y-5 pt-2">
               {confirmDelete && selected && canModifyKey && (
                 <div className="space-y-2 rounded-md bg-destructive-soft p-2.5">
                   <p className="text-xs text-destructive">
@@ -2572,17 +2183,18 @@ export function AgentsConfigCard() {
               )}
 
               {selected && (
-                <div className="grid gap-3 md:grid-cols-2">
-                  <Field label="Agent 类型">
+                <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                  <Field label="Agent 类型"
+                    className="min-w-0 space-y-1.5">
                     <AgentTemplateSelect
                       id="agent-type"
                       value={form.type}
                       options={agentTypes}
                       disabled={updateConfig.isPending}
-                      onChange={(type) => setForm({ ...form, type })}
+                      onChange={(type) => setForm({ ...form, type, model: "" })}
                     />
                   </Field>
-                  <Field label="模型">
+                  <Field label="模型" className="min-w-0 space-y-1.5">
                     <AgentModelSelect
                       id="agent-model"
                       agentType={form.type}
@@ -2591,7 +2203,7 @@ export function AgentsConfigCard() {
                       onChange={(model) => setForm({ ...form, model })}
                     />
                   </Field>
-                  <Field label="权限模式">
+                  <Field label="权限模式" className="min-w-0 space-y-1.5">
                     <Input
                       value={form.permission_mode}
                       onChange={(e) => setForm({ ...form, permission_mode: e.target.value })}
@@ -2600,10 +2212,54 @@ export function AgentsConfigCard() {
                   </Field>
                 </div>
               )}
-
+              <div className="flex items-center justify-end gap-2 pt-1">
+                {selected && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span>
+                        <Button variant="ghost" size="sm"
+                          className="text-text-muted hover:text-destructive"
+                          disabled={!canModifyKey || updateConfig.isPending}
+                          onClick={() => { setConfirmDelete(true); setRenaming(false) }}>
+                          <Trash2 className="size-3.5" aria-hidden />
+                          删除
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    {keyChangeBlockedReason && <TooltipContent>{keyChangeBlockedReason}</TooltipContent>}
+                  </Tooltip>
+                )}
+                <Button size="sm" loading={updateConfig.isPending} disabled={!dirty} onClick={save}>
+                  <Save className="h-3 w-3" aria-hidden />
+                  保存
+                </Button>
+              </div>
             </div>
           )}
         </div>
+      )}
+      {config.data && (
+        <fieldset className="mt-8 space-y-3">
+          <legend className="text-sm font-medium text-text-primary">全局默认</legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(["proxy", "execution"] as const).map((role) => {
+              const id = `${defaultFieldId}-${role}`
+              const value = role === "proxy" ? defaultProxy : defaultExecution
+              const label = role === "proxy" ? "消息处理" : "任务执行"
+              return (
+                <div key={role} className="min-w-0 space-y-1.5">
+                  <label htmlFor={id} className="text-xs font-medium text-text-secondary">{label}</label>
+                  <ComboboxSelect id={id} value={value} entries={agentNames.map((name) => ({ value: name }))}
+                    disabled={!agentNames.length || dirty || updateConfig.isPending}
+                    renderButton={() => value || "选择 Agent"}
+                    renderEntry={(entry) => entry.value}
+                    onChange={(name) => { if (name !== value) setDefault(role, name) }} />
+                </div>
+              )
+            })}
+          </div>
+          {dirty && <p className="text-xs text-text-muted">保存当前修改后，可以切换全局默认。</p>}
+        </fieldset>
       )}
     </Card>
   )
@@ -2612,16 +2268,21 @@ export function AgentsConfigCard() {
 function Field({
   label,
   tooltip,
+  className,
   children,
 }: {
   label: string
   tooltip?: React.ReactNode
+  className?: string
   children: React.ReactNode
 }) {
+  const generatedId = React.useId()
+  const child = React.isValidElement<{ id?: string }>(children) ? children : null
+  const controlId = child?.props.id ?? generatedId
   return (
-    <label className="block space-y-1">
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-text-muted">
-        {label}
+    <div className={cn("block space-y-1", className)}>
+      <span className="inline-flex items-center gap-1 text-xs font-medium text-text-secondary">
+        <label htmlFor={controlId}>{label}</label>
         {tooltip && (
           <Tooltip>
             <TooltipTrigger asChild onClick={(e) => e.preventDefault()}>
@@ -2633,8 +2294,8 @@ function Field({
           </Tooltip>
         )}
       </span>
-      {children}
-    </label>
+      {child ? React.cloneElement(child, { id: controlId }) : children}
+    </div>
   )
 }
 
@@ -2742,5 +2403,29 @@ export function SessionsCard() {
     <Card title="Agent 会话" description="找到任务，在原 Agent 的终端界面继续对话。">
       {renderContent()}
     </Card>
+  )
+}
+
+/** 调试模式：对话里显示 Stand 完整的处理过程，排查问题时用 */
+function DebugCard() {
+  const debug = useDebugMode((state) => state.debug)
+  const setDebug = useDebugMode((state) => state.setDebug)
+  const rail = useNavLayout((state) => state.rail)
+  const setRail = useNavLayout((state) => state.setRail)
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
+        <span>调试模式<span className="ml-2 text-xs text-text-muted">对话里显示完整处理过程</span></span>
+        <Switch checked={debug} onCheckedChange={setDebug} aria-label="调试模式" />
+      </label>
+      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
+        <span>导航放在左侧<span className="ml-2 text-xs text-text-muted">Stand、对话、知识库排成左侧一列，代替顶部标签</span></span>
+        <Switch checked={rail} onCheckedChange={setRail} aria-label="导航放在左侧" />
+      </label>
+      <a href="/runtime" className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm hover:bg-surface-muted">
+        <span>运行会话<span className="ml-2 text-xs text-text-muted">各个 Agent 会话的事件流</span></span>
+        <span aria-hidden className="text-text-muted">›</span>
+      </a>
+    </div>
   )
 }

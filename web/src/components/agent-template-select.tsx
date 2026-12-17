@@ -38,12 +38,12 @@ export function AgentTemplateSelect({
       disabled={disabled}
       onChange={onChange}
       renderButton={() => (
-        <span className={value ? "font-mono" : "text-text-muted"}>
+        <span className={value ? undefined : "text-text-muted"}>
           {selectedLabel}
         </span>
       )}
       renderEntry={(entry) => (
-        <span className={entry.value ? "font-mono" : ""}>
+        <span className={entry.value ? undefined : "text-text-muted"}>
           {entry.label}
         </span>
       )}

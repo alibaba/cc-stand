@@ -1,0 +1,514 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import { ApiError, api } from "@/api/client"
+import type { CCRule, StandInfo } from "@/api/stands"
+import { errorToast } from "@/lib/error-toast"
+import type { InboxItem, Subscription } from "@/types/api"
+import { StandsPage } from "./StandsPage"
+import { standActivityDateLabel } from "./StandActivityCalendar"
+import { useStandActivityRange } from "./stand-activity"
+import { useStandView } from "./stands"
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
+
+// 后端按目录给，不保证全局 Stand 在前
+const stands: StandInfo[] = [
+  { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", character: "memory", description: "看评审、给结论", cc_count: 2, proxy_agent: "claude-main" },
+  { id: "ops", name: "值班助手", path: "值班助手", parent_id: "root", character: "coding", cc_count: 0 },
+  { id: "root", name: "root", path: "", parent_id: "", cc_count: 1 },
+]
+
+function subscription(id: string, name: string): Subscription {
+  return { id, name, platform: "dingtalkdws", source: { type: "group", target: name }, mode: "transparent", send_policy: "approval", rules: "", execution_rules: "", reply_rules: "", enabled: true }
+}
+const subscriptions = [subscription("sub-1", "产品评审群"), subscription("sub-2", "发布群")]
+
+const rules: CCRule[] = [
+  { id: "cc_take", stand_id: "review", folder: "产品评审群", takeover: true, state: "active", source: { kind: "conversation", ref: "sub-1" }, when: { trigger_scope: "others", trigger_keywords: ["{me}"] }, prompt: "先结论后理由" },
+  { id: "cc_stack", stand_id: "review", folder: "发布群", state: "paused", source: { kind: "conversation", ref: "sub-2" }, when: { trigger_scope: "all", trigger_keywords: ["发布"] } },
+  { id: "cc_root", stand_id: "root", folder: "发布群", state: "active", source: { kind: "conversation", ref: "sub-2" }, when: { trigger_scope: "others" } },
+]
+
+// 今天、昨天都取中午：不管用例几点跑，都稳稳落在那一天里
+const today = new Date()
+today.setHours(12, 0, 0, 0)
+const at = (dayOffset: number, minute = 0) => new Date(today.getTime() + dayOffset * 86_400_000 + minute * 60_000).toISOString()
+
+function round(id: string, patch: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id, revision: 1, subscription_id: "sub-1", subscription: "产品评审群", status: "sent", created_at: at(0), updated_at: at(0),
+    message: { id: `m-${id}`, open_message_id: `om-${id}`, sender: "周蕾", content: `消息 ${id}` },
+    source: { type: "group", target: "产品评审群" }, mode: "transparent", send_policy: "approval",
+    ...patch,
+  } as InboxItem
+}
+
+const inbox: InboxItem[] = [
+  // 评审助手今天三轮：一条草稿（最新）、一条已发、一条无需回复；昨天还有一轮
+  round("review-draft", { stand_id: "review", cc_id: "cc_take", status: "draft", updated_at: at(0, 30), reply_draft: "周五前给结论" }),
+  round("review-sent", { stand_id: "review", cc_id: "cc_take", status: "sent", updated_at: at(0, 20), sent_at: at(0, 20), reply_draft: "已同步给大家" }),
+  round("review-ignored", { stand_id: "review", cc_id: "cc_take", status: "ignored", updated_at: at(0, 10) }),
+  round("review-yesterday", { stand_id: "review", cc_id: "cc_take", status: "sent", updated_at: at(-1), sent_at: at(-1), reply_draft: "昨天的回复" }),
+  // 全局 Stand 今天一轮，还在处理
+  round("root-processing", { stand_id: "root", cc_id: "cc_root", subscription_id: "sub-2", subscription: "发布群", status: "processing", updated_at: at(0, 5) }),
+  // 对话自己处理的，不算任何 Stand 的
+  round("direct", { status: "draft", updated_at: at(0, 40), reply_draft: "对话自己起草的" }),
+]
+
+const promptProfiles = {
+  roles: [
+    { id: "engineering", label: "工程", description: "跟进研发事务", instructions: "先复现，再定位。\n" },
+    { id: "hr", label: "人事", description: "处理人事问询", instructions: "涉及薪酬先请示。" },
+  ],
+  risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [],
+}
+
+/** 带状态的假后端：改了 Stand、建了 Stand 之后再读能读到 */
+function backend({ cc = rules, items = inbox }: { cc?: CCRule[]; items?: InboxItem[] } = {}) {
+  const state = { stands: stands.map(stand => ({ ...stand })) }
+  const get = vi.spyOn(api, "get").mockImplementation(async (raw) => {
+    const url = new URL(raw, "http://test")
+    if (url.pathname === "/api/stands") return { stands: state.stands }
+    if (url.pathname === "/api/cc") return { cc }
+    if (url.pathname === "/api/subscriptions") return subscriptions
+    if (url.pathname === "/api/inbox") return items
+    if (url.pathname === "/api/missions") return { records: [] }
+    if (url.pathname === "/api/execution-sessions") return []
+    if (url.pathname === "/api/prompt-profiles") return promptProfiles
+    if (url.pathname === "/api/tree") throw new ApiError(404, "目录不存在")
+    if (url.pathname === "/api/tree/file") return { path: url.searchParams.get("path"), content: `内容：${url.searchParams.get("path")}`, etag: '"v1"' }
+    throw new Error(`Unexpected GET ${raw}`)
+  })
+  vi.spyOn(api, "getWithMeta").mockImplementation(async (raw) => {
+    if (raw !== "/api/config") throw new Error(`Unexpected GET ${raw}`)
+    return {
+      etag: '"config-1"',
+      body: { default_proxy_agent: "claude-main", default_execution_agent: "codex-work", agents: { "claude-main": { type: "claudecode" }, "codex-work": { type: "codex", model: "gpt-5" } } },
+    }
+  })
+  const patch = vi.spyOn(api, "patch").mockImplementation(async (raw, body) => {
+    const id = decodeURIComponent(raw.slice("/api/stands/".length))
+    state.stands = state.stands.map(stand => stand.id === id ? { ...stand, ...JSON.parse(JSON.stringify(body)) } : stand)
+    return state.stands.find(stand => stand.id === id)
+  })
+  const post = vi.spyOn(api, "post").mockImplementation(async (raw, body) => {
+    if (raw !== "/api/tree/nodes") throw new Error(`Unexpected POST ${raw}`)
+    const { name } = body as { name: string }
+    state.stands = [...state.stands, { id: "stand_new", name, path: name, parent_id: "root", cc_count: 0 }]
+    return { kind: "stand", name, path: name, id: "stand_new", parent_id: "root" }
+  })
+  return { state, get, patch, post }
+}
+
+function mount(url: string) {
+  const rootRoute = createRootRoute()
+  const page = (path: string) => createRoute({ getParentRoute: () => rootRoute, path, component: StandsPage })
+  const routeTree = rootRoute.addChildren([
+    page("/stands"), page("/stands/$standId"), page("/stands/$standId/activity"), page("/stands/$standId/settings"),
+    createRoute({
+      getParentRoute: () => rootRoute, path: "/stands/$standId/knowledge", component: StandsPage,
+      // 和 app.tsx 里的写法一致
+      validateSearch: (query: Record<string, unknown>): { file?: string } => ({ file: typeof query.file === "string" ? query.file : undefined }),
+    }),
+    createRoute({ getParentRoute: () => rootRoute, path: "/subscriptions/$subscriptionId", component: () => <p>对话页面</p> }),
+    createRoute({ getParentRoute: () => rootRoute, path: "/knowledge", component: () => <p>知识库页面</p> }),
+  ])
+  const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [url] }) })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+  return { router, user: userEvent.setup() }
+}
+
+const findStandList = async () => within(await screen.findByRole("navigation", { name: "Stand 列表" }))
+const hrefs = (links: HTMLElement[]) => links.map(link => link.getAttribute("href"))
+
+beforeEach(() => {
+  // 路由每次导航后会调 window.scrollTo，jsdom 没实现
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {})
+  useStandActivityRange.setState({ selection: { start: 0, end: 0 } })
+  useStandView.setState({ lastStandId: null })
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(errorToast).mockClear(); vi.mocked(toast.success).mockClear() })
+
+describe("Stand list", () => {
+  it("puts the global Stand first with its badge, then the others by directory (pinyin order)", async () => {
+    backend()
+    mount("/stands")
+
+    const list = await findStandList()
+    const links = list.getAllByRole("link")
+    expect(links.map(link => link.textContent)).toEqual(["动态", "全局 Stand全局", "评审助手", "值班助手"])
+    expect(hrefs(links)).toEqual(["/stands", "/stands/root", "/stands/review", "/stands/ops"])
+    // 在总览页：选中的是「动态」，不是某个 Stand
+    expect(links[0]).toHaveAttribute("aria-current", "page")
+    expect(links.slice(1).every(link => !link.hasAttribute("aria-current"))).toBe(true)
+  })
+
+  it("marks the opened Stand and keeps the current tab when switching Stands", async () => {
+    backend()
+    mount("/stands/review/settings")
+
+    const list = await findStandList()
+    expect(list.getByRole("link", { name: "评审助手" })).toHaveAttribute("aria-current", "page")
+    expect(list.getByRole("link", { name: "动态" })).not.toHaveAttribute("aria-current")
+    expect(hrefs(list.getAllByRole("link"))).toEqual(["/stands", "/stands/root/settings", "/stands/review/settings", "/stands/ops/settings"])
+
+    const tabs = within(screen.getByRole("navigation", { name: "Stand 页面" })).getAllByRole("link")
+    expect(tabs.map(tab => tab.textContent)).toEqual(["概览", "动态", "知识与技能", "配置"])
+    expect(hrefs(tabs)).toEqual(["/stands/review", "/stands/review/activity", "/stands/review/knowledge", "/stands/review/settings"])
+    expect(tabs.map(tab => tab.getAttribute("aria-current"))).toEqual([null, null, null, "page"])
+  })
+
+  it("shows who the Stand is and remembers it as the last opened Stand", async () => {
+    backend()
+    mount("/stands/review")
+
+    const page = within(await screen.findByRole("article", { name: "评审助手" }))
+    expect(page.getByRole("heading", { name: "评审助手", level: 1 })).toBeInTheDocument()
+    expect(page.getByText("看评审、给结论")).toBeInTheDocument()
+    await waitFor(() => expect(useStandView.getState().lastStandId).toBe("review"))
+  })
+
+  it("badges the global Stand on its own page", async () => {
+    backend()
+    mount("/stands/root")
+    const page = within(await screen.findByRole("article", { name: "全局 Stand" }))
+    expect(page.getByRole("heading", { level: 1 })).toHaveTextContent("全局 Stand全局")
+  })
+})
+
+describe("/stands overview", () => {
+  it("counts today's runs and outputs per Stand from the rounds each Stand handled", async () => {
+    backend()
+    mount("/stands")
+
+    const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
+    await waitFor(() => expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 3"))
+    const rows = table.getAllByRole("link")
+    expect(hrefs(rows)).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    const [root, review, ops] = rows
+
+    // 全局 Stand：一轮在处理，没有产出
+    expect(root).toHaveTextContent("全局 Stand全局")
+    expect(root).toHaveTextContent("运行 1")
+    expect(root).toHaveTextContent("产出 0")
+    expect(root).toHaveTextContent("执行中")
+    expect(root).not.toHaveTextContent("待你处理")
+    // 评审助手：今天三轮（昨天那轮不算），产出是草稿和已发的两条；最新一轮是草稿
+    expect(review).toHaveTextContent("产出 2")
+    expect(review).toHaveTextContent("待你处理")
+    expect(review).toHaveTextContent("看评审、给结论")
+    // 值班助手：没跑过
+    expect(ops).toHaveTextContent("运行 0")
+    expect(ops).toHaveTextContent("产出 0")
+    expect(ops).not.toHaveTextContent(/待你处理|执行中/)
+    expect(screen.getByText("今天")).toBeInTheDocument()
+  })
+
+  it("does not flag a Stand whose latest round is settled even if an older draft remains", async () => {
+    backend({ items: [
+      round("older-draft", { stand_id: "review", status: "draft", updated_at: at(0, 10) }),
+      round("latest-sent", { stand_id: "review", status: "sent", updated_at: at(0, 20) }),
+    ] })
+    mount("/stands")
+
+    const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
+    await waitFor(() => expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 2"))
+    expect(table.getByRole("link", { name: /评审助手/ })).not.toHaveTextContent("待你处理")
+  })
+
+  it("recounts for the day picked in the heatmap", async () => {
+    backend()
+    const { user } = mount("/stands")
+
+    const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
+    await waitFor(() => expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 3"))
+    // 热力图把所有 Stand 的运行加在一起：今天 4 次，昨天 1 次
+    expect(screen.getByRole("button", { name: `${standActivityDateLabel(today, 0)}（今天），运行 4 次` })).toHaveAttribute("aria-pressed", "true")
+    await user.click(screen.getByRole("button", { name: `${standActivityDateLabel(today, -1)}，运行 1 次` }))
+
+    expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 1")
+    expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("产出 1")
+    expect(table.getByRole("link", { name: /全局 Stand/ })).toHaveTextContent("运行 0")
+    await user.click(screen.getByRole("button", { name: "回到今天" }))
+    expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 3")
+  })
+})
+
+describe("Stand overview tab", () => {
+  const metric = (label: string) => within(screen.getByRole("region", { name: "工作概览" })).getByText(label, { selector: "dt" }).nextElementSibling
+
+  it("shows today's numbers for that Stand", async () => {
+    backend()
+    mount("/stands/review")
+
+    await screen.findByRole("region", { name: "工作概览" })
+    await waitFor(() => expect(metric("运行")).toHaveTextContent("3次"))
+    expect(metric("待你处理")).toHaveTextContent("1项")
+    expect(metric("产出")).toHaveTextContent("2项")
+  })
+
+  it("lists what is CC'd to it, marking the conversation it has taken over", async () => {
+    backend()
+    mount("/stands/review")
+
+    const following = within(await screen.findByRole("region", { name: /CC 给它的事/ }))
+    const links = await following.findAllByRole("link")
+    expect(hrefs(links)).toEqual(["/subscriptions/sub-1?rule=cc_take", "/subscriptions/sub-2?rule=cc_stack"])
+    expect(links[0]).toHaveTextContent("整个对话交给它 · 有人 @ 我时")
+    expect(links[0]).toHaveTextContent("产品评审群 · 先结论后理由")
+    expect(links[0]).toHaveTextContent("已启用")
+    expect(links[1]).toHaveTextContent("包含关键词：发布 · 所有人")
+    expect(links[1]).not.toHaveTextContent("整个对话交给它")
+    expect(links[1]).toHaveTextContent("已暂停")
+    // 别的 Stand 的 CC 不在这里
+    expect(following.queryByText("收到新消息时")).not.toBeInTheDocument()
+  })
+
+  it("explains that a Stand without any CC will not handle messages", async () => {
+    backend()
+    mount("/stands/ops")
+
+    expect(await screen.findByText("还没有 CC 给它，它暂时不会处理消息。到对话的 CC 面板里添加。")).toBeInTheDocument()
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/api/cc"))
+    expect(within(screen.getByRole("region", { name: /CC 给它的事/ })).queryByRole("link")).not.toBeInTheDocument()
+    expect(metric("运行")).toHaveTextContent("0次")
+  })
+
+  it("shows this Stand's pending drafts as cards and its latest activity, naming the conversation", async () => {
+    backend()
+    const { user, router } = mount("/stands/review")
+
+    const pending = within(await screen.findByRole("region", { name: "待你处理" }))
+    expect(pending.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
+    expect(pending.getByRole("button", { name: /周五前给结论/ })).toHaveTextContent("产品评审群 · 评审助手")
+    expect(pending.getByRole("button", { name: "发送" })).toBeInTheDocument()
+    // 对话自己起草的那条不算它的
+    expect(screen.queryByText("对话自己起草的")).not.toBeInTheDocument()
+    const recent = within(screen.getByRole("region", { name: "最近" })).getAllByRole("listitem")
+    expect(recent.map(row => row.textContent)).toEqual([expect.stringContaining("已同步给大家"), expect.stringContaining("消息 review-ignored"), expect.stringContaining("昨天的回复")])
+
+    await user.click(pending.getByRole("button", { name: /周五前给结论/ }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/subscriptions/sub-1"))
+  })
+})
+
+describe("Stand activity tab", () => {
+  it("lists the rounds of the selected day and follows the heatmap selection", async () => {
+    backend()
+    const { user } = mount("/stands/review/activity")
+
+    const runs = within(await screen.findByRole("list", { name: "运行记录" }))
+    expect(runs.getAllByRole("listitem").map(row => row.querySelector("summary")?.textContent)).toEqual([
+      expect.stringMatching(/^产品评审群周蕾：消息 review-draft待你批准/),
+      expect.stringMatching(/^产品评审群周蕾：消息 review-sent已回复/),
+      expect.stringMatching(/^产品评审群周蕾：消息 review-ignored无需回复/),
+    ])
+
+    await user.click(screen.getByRole("button", { name: `${standActivityDateLabel(today, -1)}，运行 1 次` }))
+    expect(screen.getByRole("heading", { name: standActivityDateLabel(today, -1) })).toBeInTheDocument()
+    expect(within(screen.getByRole("list", { name: "运行记录" })).getAllByRole("listitem")).toHaveLength(1)
+    expect(screen.getByText(/消息 review-yesterday/, { selector: "summary span" })).toBeInTheDocument()
+  })
+
+  it("says so when the Stand did not run in the selected range", async () => {
+    backend()
+    mount("/stands/ops/activity")
+    expect(await screen.findByText("这段时间它没有运行")).toBeInTheDocument()
+  })
+})
+
+describe("Stand knowledge tab", () => {
+  it("opens the file named by ?file= from the Stand's directory", async () => {
+    const { get } = backend()
+    mount("/stands/review/knowledge?file=MEMORY.md")
+
+    expect(await screen.findByRole("region", { name: "长期记忆" })).toBeInTheDocument()
+    expect(await screen.findByText(/内容：评审助手\/MEMORY\.md/)).toBeInTheDocument()
+    expect(get).toHaveBeenCalledWith(`/api/tree/file?${new URLSearchParams({ path: "评审助手/MEMORY.md" })}`)
+    // CC 给它的事各自的目录
+    const folders = within(await screen.findByRole("region", { name: "工作目录" })).getAllByRole("link")
+    expect(folders.map(link => link.getAttribute("href"))).toEqual([
+      `/knowledge?path=${encodeURIComponent("评审助手/产品评审群")}`, `/knowledge?path=${encodeURIComponent("评审助手/发布群")}`,
+    ])
+  })
+})
+
+describe("Stand settings tab", () => {
+  it("patches the character as soon as one is picked", async () => {
+    const { patch } = backend()
+    const { user } = mount("/stands/review/settings")
+
+    const form = within(await screen.findByRole("form", { name: "Stand 设置" }))
+    expect(form.getByRole("radio", { name: "记忆" })).toBeChecked()
+    await user.click(form.getByRole("radio", { name: "数据" }))
+
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/stands/review", { character: "data" }))
+    expect(patch).toHaveBeenCalledTimes(1)
+    // 只改形象：不带 Agent 字段（带了空串就是改回默认）
+    expect(JSON.parse(JSON.stringify(patch.mock.calls[0][1]))).toEqual({ character: "data" })
+    await waitFor(() => expect(form.getByRole("radio", { name: "数据" })).toBeChecked())
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("saves the chosen agents, an empty string meaning the global default", async () => {
+    const { patch } = backend()
+    const { user } = mount("/stands/review/settings")
+
+    const form = within(await screen.findByRole("form", { name: "Stand 设置" }))
+    const proxy = form.getByRole("combobox", { name: "Proxy Agent" })
+    const execution = form.getByRole("combobox", { name: "Execution Agent" })
+    await waitFor(() => expect(proxy).toBeEnabled())
+    expect(proxy).toHaveTextContent("claude-main · Claude Code")
+    expect(execution).toHaveTextContent("使用全局默认 · codex-work")
+
+    await user.click(proxy)
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["使用全局默认 · claude-main", "claude-main · Claude Code", "codex-work · Codex · gpt-5"])
+    await user.click(screen.getByRole("option", { name: "使用全局默认 · claude-main" }))
+    await user.click(execution)
+    await user.click(screen.getByRole("option", { name: "codex-work · Codex · gpt-5" }))
+    expect(patch).not.toHaveBeenCalled()
+    await user.click(form.getByRole("button", { name: "保存设置" }))
+
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/stands/review", { proxy_agent: "", execution_agent: "codex-work" }))
+    expect(patch).toHaveBeenCalledTimes(1)
+    // 保存设置不动形象
+    expect(JSON.parse(JSON.stringify(patch.mock.calls[0][1]))).toEqual({ proxy_agent: "", execution_agent: "codex-work" })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Stand 设置已保存"))
+  })
+
+  it("hides the character picker for the global Stand but still saves its agents", async () => {
+    const { patch } = backend()
+    const { user } = mount("/stands/root/settings")
+
+    const form = within(await screen.findByRole("form", { name: "Stand 设置" }))
+    expect(form.queryByRole("radio")).not.toBeInTheDocument()
+    expect(form.queryByText("形象")).not.toBeInTheDocument()
+    await user.click(form.getByRole("button", { name: "保存设置" }))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/stands/root", { proxy_agent: "", execution_agent: "" }))
+  })
+
+  it("reports a rejected save", async () => {
+    const { patch } = backend()
+    patch.mockRejectedValue(new ApiError(400, "agent 不存在"))
+    const { user } = mount("/stands/review/settings")
+
+    const form = within(await screen.findByRole("form", { name: "Stand 设置" }))
+    await user.click(form.getByRole("button", { name: "保存设置" }))
+
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("agent 不存在"))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+})
+
+describe("new Stand dialog", () => {
+  async function openDialog(user: ReturnType<typeof userEvent.setup>) {
+    await user.click((await findStandList()).getByRole("button", { name: "新建 Stand" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "新建 Stand" }))
+    // 模板读到了才有得选
+    await dialog.findByRole("radio", { name: "空白" })
+    return dialog
+  }
+
+  it("creates the Stand with a guide built from its name, duty and template, then saves the character and opens it", async () => {
+    const { post, patch } = backend()
+    const { user, router } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    expect(dialog.getByRole("radio", { name: "空白" })).toBeChecked()
+    // 默认给一个还没人用的形象：编码、记忆已被占用
+    expect(dialog.getByRole("radio", { name: "资料" })).toBeChecked()
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "  报销助手 ")
+    await user.type(dialog.getByRole("textbox", { name: "职责" }), "审核报销单")
+    await user.click(dialog.getByRole("radio", { name: "数据" }))
+    await user.click(dialog.getByRole("radio", { name: "工程" }))
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post).toHaveBeenCalledWith("/api/tree/nodes", {
+      parent: "", name: "报销助手", kind: "stand",
+      agents: "# 报销助手\n\n审核报销单\n\n## 工作角色 · 工程\n\n先复现，再定位。\n\n## 执行规则\n\n## 回复规则\n",
+    })
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/stands/stand_new", { character: "data" }))
+    expect(post.mock.invocationCallOrder[0]).toBeLessThan(patch.mock.invocationCallOrder[0])
+    await waitFor(() => expect(router.state.location.pathname).toBe("/stands/stand_new"))
+    expect(screen.queryByRole("dialog", { name: "新建 Stand" })).not.toBeInTheDocument()
+    expect(await screen.findByRole("article", { name: "报销助手" })).toBeInTheDocument()
+    expect(errorToast).not.toHaveBeenCalled()
+  })
+
+  it("uses the template's description as the duty when none is typed, and only name and duty for a blank template", async () => {
+    const { post, patch } = backend()
+    const { user } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "人事助手")
+    await user.click(dialog.getByRole("radio", { name: "人事" }))
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect((post.mock.calls[0][1] as { agents: string }).agents).toBe("# 人事助手\n\n处理人事问询\n\n## 工作角色 · 人事\n\n涉及薪酬先请示。\n\n## 执行规则\n\n## 回复规则\n")
+    // 没另选形象：存的是建议的那个
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/api/stands/stand_new", { character: "search" }))
+  })
+
+  it("writes only the name and the section headings for a blank Stand", async () => {
+    const { post } = backend()
+    const { user } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "空白助手")
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/nodes", { parent: "", name: "空白助手", kind: "stand", agents: "# 空白助手\n\n## 执行规则\n\n## 回复规则\n" }))
+  })
+
+  it("opens the new Stand even when saving its character fails", async () => {
+    const { post, patch } = backend()
+    patch.mockRejectedValue(new ApiError(500, "形象存不了"))
+    const { user, router } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "报销助手")
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    await waitFor(() => expect(patch).toHaveBeenCalled())
+    expect(post).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(router.state.location.pathname).toBe("/stands/stand_new"))
+  })
+
+  it("does not create a Stand without a name", async () => {
+    const { post } = backend()
+    const { user } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "   ")
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    expect(post).not.toHaveBeenCalled()
+    expect(screen.getByRole("dialog", { name: "新建 Stand" })).toBeInTheDocument()
+  })
+
+  it("reports a failed create and keeps the dialog open with what was typed", async () => {
+    const { post, patch } = backend()
+    post.mockRejectedValue(new ApiError(409, "同名目录已存在"))
+    const { user, router } = mount("/stands")
+
+    const dialog = await openDialog(user)
+    await user.type(dialog.getByRole("textbox", { name: "名称" }), "评审助手")
+    await user.click(dialog.getByRole("button", { name: "创建" }))
+
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("同名目录已存在"))
+    expect(screen.getByRole("dialog", { name: "新建 Stand" })).toBeInTheDocument()
+    expect(dialog.getByRole("textbox", { name: "名称" })).toHaveValue("评审助手")
+    expect(dialog.getByRole("button", { name: "创建" })).toBeEnabled()
+    expect(patch).not.toHaveBeenCalled()
+    expect(router.state.location.pathname).toBe("/stands")
+  })
+})

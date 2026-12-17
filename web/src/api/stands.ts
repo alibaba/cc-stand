@@ -32,7 +32,17 @@ export interface StandInfo {
   parent_id: string
   proxy_agent?: string
   execution_agent?: string
+  /** 头像形象 */
+  character?: string
+  /** AGENTS.md 的第一行正文 */
+  description?: string
   cc_count: number
+}
+
+export interface RecentFile {
+  path: string
+  name: string
+  modified_at: string
 }
 
 export const ROOT_STAND_ID = "root"
@@ -112,6 +122,7 @@ export const standKeys = {
   tree: ["stand-workspace", "tree"] as const,
   treeDir: (path: string) => ["stand-workspace", "tree", "dir", path] as const,
   treeFile: (path: string) => ["stand-workspace", "tree", "file", path] as const,
+  treeRecent: (limit: number) => ["stand-workspace", "tree", "recent", limit] as const,
   cc: ["stand-workspace", "cc"] as const,
   ccList: (filter: CCFilter) => ["stand-workspace", "cc", "list", filter] as const,
   activity: ["stand-workspace", "activity"] as const,
@@ -155,11 +166,11 @@ export function standLabel(stand: Pick<StandInfo, "id" | "name"> | undefined): s
   return stand.id === ROOT_STAND_ID ? "根" : stand.name
 }
 
-/** 改 Stand 用的 Agent；字段不传表示不改，空串表示用默认 */
+/** 改 Stand 用的 Agent 和形象；字段不传表示不改，空串表示用默认 */
 export function usePatchStand() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, ...patch }: { id: string; proxy_agent?: string; execution_agent?: string }) =>
+    mutationFn: ({ id, ...patch }: { id: string; proxy_agent?: string; execution_agent?: string; character?: string }) =>
       api.patch<Omit<StandInfo, "cc_count">>(`/api/stands/${enc(id)}`, patch),
     onSuccess: () => client.invalidateQueries({ queryKey: standKeys.all }),
   })
@@ -170,6 +181,7 @@ export function useTreeDir(path: string, enabled = true) {
     queryKey: standKeys.treeDir(path),
     queryFn: () => api.get<{ entries: TreeEntry[] }>(`/api/tree${query({ path })}`),
     enabled,
+    retry: false,
   })
   return { ...result, entries: result.data?.entries ?? noEntries }
 }
@@ -181,6 +193,17 @@ export function useTreeFile(path: string | undefined) {
     enabled: !!path,
     retry: false,
   })
+}
+
+const noRecent: RecentFile[] = []
+
+/** 最近改过的文档，新的在前 */
+export function useTreeRecent(limit = 20) {
+  const result = useQuery({
+    queryKey: standKeys.treeRecent(limit),
+    queryFn: () => api.get<{ files: RecentFile[] }>(`/api/tree/recent${query({ limit })}`),
+  })
+  return { ...result, files: result.data?.files ?? noRecent }
 }
 
 function useInvalidateAll() {

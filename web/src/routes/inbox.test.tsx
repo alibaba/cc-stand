@@ -37,11 +37,13 @@ vi.mock("@/api/missions", () => ({
   useMissionRecords: () => ({ data: { records: [] }, isPending: false, isError: false }),
   useMissionDetail: () => ({ isError: false }),
 }))
+vi.mock("@/stand/api", () => ({ useStands: () => [], useStandRounds: () => ({}) }))
+vi.mock("@/stand/ConversationStandControl", () => ({ ConversationStandButton: () => null, ConversationStandPanel: () => null }))
+vi.mock("@/stand/ConversationActivity", () => ({ ConversationActivity: () => null }))
 vi.mock("@/components/sidebar/sidebar", () => ({ Sidebar: () => null }))
 vi.mock("@/components/timeline/timeline", () => ({ Timeline: () => null }))
 vi.mock("@/components/inspector/subscription-inspector", () => ({ SubscriptionInspector: () => null }))
-vi.mock("@/components/missions/mission-context-bar", () => ({ MissionContextBar: () => null }))
-vi.mock("@/components/missions/mission-panel", () => ({ MissionPanel: () => null }))
+vi.mock("@/components/missions/mission-panel", () => ({ MissionPanelBody: () => null }))
 vi.mock("@/components/inbox/cross-org-notice", () => ({
   CrossOrgAuthorizeBar: () => null,
   ExternalOrgBadge: () => null,
@@ -89,26 +91,29 @@ afterEach(() => {
 })
 
 describe("InboxPage conversation message sync", () => {
-  it("places the compact RefreshCw button immediately between memory and configuration", async () => {
+  it("keeps conversation actions in the menu", async () => {
     const user = userEvent.setup()
     renderInbox()
+    expect(screen.queryByRole("button", { name: "拉取消息" })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
     const memory = screen.getByRole("button", { name: "初始化记忆" })
     const sync = screen.getByRole("button", { name: "拉取消息" })
-    const configuration = screen.getByRole("button", { name: "展开订阅配置" })
+    const configuration = screen.getByRole("button", { name: "展开对话设置" })
 
     expect(memory.nextElementSibling).toBe(sync)
     expect(sync.nextElementSibling).toBe(configuration)
-    expect(sync.parentElement).toHaveClass("overflow-x-auto", "whitespace-nowrap", "[&>button]:shrink-0")
-    expect(screen.getByRole("heading", { name: subscription.name })).toHaveClass("min-w-16")
-    expect(sync).toHaveClass("h-7", "gap-1.5", "px-2.5", "text-xs")
+    expect(sync.parentElement).toBe(screen.getByRole("group", { name: "会话操作" }))
     expect(sync).toBeEnabled()
     expect(sync).toHaveAttribute("aria-busy", "false")
     expect(sync.querySelector("svg")).toHaveClass("lucide-refresh-cw", "h-3.5", "w-3.5")
     expect(sync.querySelector("svg")).toHaveAttribute("aria-hidden", "true")
     expect(sync.querySelector("svg")).not.toHaveClass("animate-spin")
 
+    // 选了就收起菜单；再打开时这一项显示为已展开
     await user.click(configuration)
-    expect(screen.getByRole("button", { name: "收起订阅配置" })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.queryByRole("group", { name: "会话操作" })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
+    expect(screen.getByRole("button", { name: "收起对话设置" })).toHaveAttribute("aria-pressed", "true")
     expect(apiPost).not.toHaveBeenCalled()
   })
 
@@ -119,6 +124,7 @@ describe("InboxPage conversation message sync", () => {
     const user = userEvent.setup()
     apiPost.mockResolvedValue({ subscription_id: subscription.id, new_messages: newMessages })
     renderInbox()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
 
     await user.click(screen.getByRole("button", { name: "拉取消息" }))
 
@@ -135,6 +141,7 @@ describe("InboxPage conversation message sync", () => {
     apiPost.mockReturnValue(new Promise((done) => { resolve = done }))
     const user = userEvent.setup()
     renderInbox()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
 
     await user.click(screen.getByRole("button", { name: "拉取消息" }))
 
@@ -147,7 +154,7 @@ describe("InboxPage conversation message sync", () => {
     expect(apiPost).toHaveBeenCalledTimes(1)
     expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "初始化记忆" })).toBeEnabled()
-    expect(screen.getByRole("button", { name: "展开订阅配置" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "展开对话设置" })).toBeEnabled()
 
     await act(async () => resolve({ subscription_id: subscription.id, new_messages: 0 }))
     const idle = await screen.findByRole("button", { name: "拉取消息" })
@@ -160,6 +167,7 @@ describe("InboxPage conversation message sync", () => {
     const user = userEvent.setup()
     apiPost.mockRejectedValueOnce(new Error("网络超时"))
     renderInbox()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
 
     await user.click(screen.getByRole("button", { name: "拉取消息" }))
 
@@ -183,6 +191,7 @@ describe("InboxPage conversation message sync", () => {
     renderInbox()
 
     expect(screen.getByText("暂停")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
     const sync = screen.getByRole("button", { name: "拉取消息" })
     expect(sync).toBeEnabled()
     await user.click(sync)
@@ -199,6 +208,7 @@ describe("InboxPage conversation message sync", () => {
     useSubscriptions.mockReturnValue({ data: [subscription, next] })
     const { client, rerender } = renderInbox()
     const invalidate = vi.spyOn(client, "invalidateQueries")
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
 
     await user.click(screen.getByRole("button", { name: "拉取消息" }))
     expect(await screen.findByRole("button", { name: "拉取中" })).toBeDisabled()
@@ -206,6 +216,7 @@ describe("InboxPage conversation message sync", () => {
     rerender(<InboxPage />)
 
     expect(screen.getByRole("heading", { name: next.name })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "会话菜单" }))
     expect(screen.getByRole("button", { name: "拉取消息" })).toBeEnabled()
     expect(screen.queryByRole("button", { name: "拉取中" })).not.toBeInTheDocument()
 

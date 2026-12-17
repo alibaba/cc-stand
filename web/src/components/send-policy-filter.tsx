@@ -1,5 +1,4 @@
 import { useId } from "react"
-import { ChevronDown } from "lucide-react"
 import { SEND_POLICY_FILTERS, type SendPolicyFilter as Policy } from "@/lib/labels"
 import { cn } from "@/lib/utils"
 
@@ -7,33 +6,12 @@ interface SendPolicyFilterProps {
   value: Policy
   onChange: (value: Policy) => void
   counts?: Record<string, number>
-  compact?: boolean
   disabled?: boolean
 }
 
-/** 原生 radio 保留方向键操作；两种展示共用策略文案与筛选状态。 */
-export function SendPolicyFilter({ value, onChange, counts, compact, disabled }: SendPolicyFilterProps) {
+/** 原生 radio 保留方向键操作。 */
+export function SendPolicyFilter({ value, onChange, counts, disabled }: SendPolicyFilterProps) {
   const id = useId()
-
-  if (compact) {
-    return (
-      <label className="relative flex h-9 items-center gap-2 rounded-md border border-border bg-surface px-2.5 text-xs text-text-muted">
-        <span className="shrink-0">发送策略</span>
-        <select
-          aria-label="发送策略筛选"
-          value={value}
-          onChange={(event) => onChange(event.target.value as Policy)}
-          disabled={disabled}
-          className="h-full min-w-0 flex-1 appearance-none bg-transparent pr-4 text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {SEND_POLICY_FILTERS.map(({ key, label }) => (
-            <option key={key} value={key}>{key === "all" ? "全部策略" : label}</option>
-          ))}
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5" aria-hidden />
-      </label>
-    )
-  }
 
   return (
     <fieldset

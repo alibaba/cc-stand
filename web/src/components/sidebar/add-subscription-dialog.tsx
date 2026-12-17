@@ -553,11 +553,11 @@ export function AddSubscriptionDialog({
             </Field>
 
             <Field
-              label="AI 发送标识"
-              tooltip="默认继承全局 AI 发送标识；开启时使用钉钉“通过 AI 发送”角标，也可额外填写订阅专属声明后缀。"
+              label="stand 署名"
+              tooltip="默认继承全局 stand 署名；开启时使用钉钉“通过 AI 发送”角标，也可额外填写订阅专属声明后缀。"
             >
               <Segmented<ReplyDisclaimerMode>
-                aria-label="AI 发送标识"
+                aria-label="stand 署名"
                 value={replyDisclaimer}
                 onChange={handleReplyDisclaimerChange}
                 options={[

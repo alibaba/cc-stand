@@ -1,0 +1,129 @@
+import { create } from "zustand"
+import { createJSONStorage, persist } from "zustand/middleware"
+import type { CCRule } from "@/api/stands"
+import type { SendPolicy } from "@/types/api"
+import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
+
+// Stand 与 CC 在界面上的模型。数据在后端：Stand 是 workspace 树里带 .stand/ 的目录，CC 存在 state.db；
+// 页面经 api.ts 读写，api.ts 负责和后端字段互转（cc.ts）。
+
+export type Stand = {
+  id: string
+  name: string
+  /** 工作指南（AGENTS.md）的第一行正文 */
+  description: string
+  character?: StandCharacter
+  /** 全局 Stand：workspace 树的根节点 */
+  global?: boolean
+  /** 在 workspace 里的目录；根为 "" */
+  path: string
+  /** 最近的上层 Stand；根为 "" */
+  parentId: string
+  /** 不填用全局默认的 Agent */
+  proxyAgent?: string
+  executionAgent?: string
+  ccCount: number
+}
+
+/** 全局 Stand 即树的根节点 */
+export const globalStandId = "root"
+/** 出现在 Stand 列表中的专职 Stand：排除全局 Stand。 */
+export function isNamedStand(stand: Pick<Stand, "global">) {
+  return !stand.global
+}
+
+// Stand 的知识：AGENTS.md 是工作指南（你写），MEMORY.md 和 memory/ 是它自己记的，
+// USER.md 是关于你、所有 Stand 共用（在根目录）。
+export const standInstructionsFile = "AGENTS.md"
+export const standMemoryFile = "MEMORY.md"
+export const userProfileFile = "USER.md"
+
+/** Stand 目录下的文件在 workspace 里的路径 */
+export function standFilePath(stand: Pick<Stand, "path">, file: string) {
+  return stand.path ? `${stand.path}/${file}` : file
+}
+
+/** 工作指南初稿：名字、职责，模板（如有）接在职责后面 */
+export function defaultStandInstructions(stand: Pick<Stand, "name" | "description">, templateSource = "") {
+  return [`# ${stand.name}`, stand.description, templateSource, "## 执行规则", "## 回复规则"]
+    .filter(Boolean).join("\n\n") + "\n"
+}
+
+export type ConversationTrigger = {
+  id: string
+  /** 交给谁；后端一条 CC 只交给一个 Stand */
+  standIds: string[]
+  enabled: boolean
+  condition: "all" | "mention" | "keywords"
+  keywords: string[]
+  /** 谁发的才触发；不填为他人 */
+  senderScope?: SenderScope
+  /** 触发时贴的表情；不填为不贴 */
+  reaction?: string
+  instruction?: string
+  /** 边界：允许 Stand 自行采取的动作；不填表示全部允许，空数组表示只整理信息、不对外动作。 */
+  allowedActions?: DelegationAction[]
+  /** 边界：外发前的处理；不填表示请求批准。 */
+  sendPolicy?: SendPolicy
+  /** 接管：整个对话交给这个 Stand；一个对话最多一条，其他 CC 叠加在上面 */
+  takeover?: boolean
+  /** Stand 底下的工作子目录；新建时不填，按对话名取 */
+  folder?: string
+  /** 后端的原始记录；保存时界面没改的部分照原样写回 */
+  raw?: CCRule
+}
+
+export type SenderScope = "others" | "all" | "me" | "none"
+
+/** 一轮处理：处理的 Stand、命中的 CC 与触发时间。 */
+export type StandRound = { standIds: string[]; trigger: string; ruleId: string; subscriptionId: string; at: string }
+
+/** 允许的动作，按用途分组；每组对应后端的一个或几个动作 */
+export type DelegationAction = "reply" | "react" | "todo" | "recall" | "attachment"
+export const delegationActions: { value: DelegationAction; label: string }[] = [
+  { value: "reply", label: "回复" },
+  { value: "react", label: "贴表情" },
+  { value: "todo", label: "待办" },
+  { value: "recall", label: "撤回消息" },
+  { value: "attachment", label: "发附件" },
+]
+
+/** 新 Stand 默认取一个还没被占用的形象。 */
+export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
+  const taken = new Set(stands.map(stand => stand.character))
+  return standCharacters.find(item => !taken.has(item)) ?? standCharacters[stands.length % standCharacters.length]
+}
+
+export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
+
+export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope">) {
+  const what = trigger.condition === "mention" ? "有人 @ 我时"
+    : trigger.condition === "keywords" ? `包含关键词：${trigger.keywords.join("、")}` : "收到新消息时"
+  return trigger.senderScope && trigger.senderScope !== "others" ? `${what} · ${senderScopeLabels[trigger.senderScope]}` : what
+}
+
+/** 调试模式：对话里显示 Stand 完整的处理过程（ACP 事件流）。全局设置里开关，存在本机。 */
+export const useDebugMode = create<{ debug: boolean; setDebug: (debug: boolean) => void }>()(persist((set) => ({
+  debug: false,
+  setDebug: (debug) => set({ debug }),
+}), { name: "cc-stand-debug" }))
+
+/** 主导航放在左侧一列（Stand、对话、知识库，插件在下面），代替顶部标签。设置里开关。
+ * 左侧一列分窄体（只有图标，默认）和宽体（图标和名字横排）。 */
+export const useNavLayout = create<{ rail: boolean; wide: boolean; setRail: (rail: boolean) => void; setWide: (wide: boolean) => void }>()(persist((set) => ({
+  rail: false,
+  wide: false,
+  setRail: (rail) => set({ rail }),
+  setWide: (wide) => set({ wide }),
+}), { name: "cc-stand-nav" }))
+
+/** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）。不属于后端数据。 */
+export const useStandView = create<{
+  lastStandId: string | null
+  rememberStand: (standId: string) => void
+}>()(persist((set, get) => ({
+  lastStandId: null,
+  rememberStand: (standId) => {
+    if (get().lastStandId !== standId) set({ lastStandId: standId })
+  },
+}), { name: "cc-stand-view", storage: createJSONStorage(() => sessionStorage) }))

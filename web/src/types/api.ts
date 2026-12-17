@@ -484,6 +484,9 @@ export interface InboxItem {
   revision: number
   subscription_id: string
   subscription: string
+  /** 这一轮由哪个 Stand 按哪条 CC 处理；对话自己处理时为空 */
+  stand_id?: string
+  cc_id?: string
   status: InboxStatus
   created_at: string
   updated_at: string
