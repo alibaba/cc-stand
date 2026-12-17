@@ -3,6 +3,8 @@ import { ArrowUpCircle, Settings } from "lucide-react"
 import { useVersionStatus } from "@/api/queries"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { SettingsPage, type SettingsSection } from "@/routes/settings"
+import { cn } from "@/lib/utils"
+import { useNavLayout } from "@/stand/stands"
 
 const tools = [
   { id: "settings", name: "全局设置", icon: Settings, Page: SettingsPage },
@@ -19,6 +21,7 @@ export function GlobalTools({ active, onChange }: {
   onChange: (active: GlobalToolSelection | null) => void
 }) {
   const controls = useRef<HTMLElement>(null)
+  const rail = useNavLayout((state) => state.rail)
   const version = useVersionStatus()
   const returnFocus = useRef<HTMLElement | null>(null)
   if (active) returnFocus.current = active.trigger
@@ -26,8 +29,8 @@ export function GlobalTools({ active, onChange }: {
 
   return (
     <>
-      {/* 和侧栏「动态」一列：图标左边对齐，底边和右下角浮标齐平 */}
-      <nav ref={controls} aria-label="全局工具" className="fixed bottom-4 left-2 z-[60] flex flex-col gap-1">
+      {/* 底边和右下角浮标齐平。顶部导航时和侧栏「动态」的图标一列；左侧导航时接在那一列底部的主题、展开按钮下面 */}
+      <nav ref={controls} aria-label="全局工具" className={cn("fixed bottom-4 z-[60] flex flex-col gap-1", rail ? "left-3" : "left-2")}>
         {tools.map(({ id, name, icon: Icon }) => {
           const open = active?.id === id
           const updateAvailable = id === "settings" && version.data?.has_update

@@ -133,8 +133,9 @@ export function NavRail() {
   const nextTheme = themes[(themes.indexOf(currentTheme) + 1) % themes.length]
   const bottomButton = cn("grid size-9 shrink-0 place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary", wide && "ml-1")
 
+  // 底部留出左下角设置按钮的位置（底边 16px、高 36px），和上面两个按钮一样隔 4px
   return (
-    <nav aria-label="主导航" className={cn("flex shrink-0 flex-col gap-1 bg-surface pb-24 pt-2", wide ? "w-44 px-2" : "w-[60px] items-center")}>
+    <nav aria-label="主导航" className={cn("flex shrink-0 flex-col gap-1 bg-surface pb-14 pt-2", wide ? "w-44 px-2" : "w-[60px] items-center")}>
       <Link to={lastStand ? "/stands/$standId" : "/stands"} params={lastStand ? { standId: lastStand.id } : undefined}
         aria-current={inStands ? "page" : undefined} aria-label="cc-stand" title={wide ? undefined : "cc-stand"} className={item(inStands)}>
         <CcStandMark className={cn("size-6 shrink-0", wide && "-mx-0.5")} />
