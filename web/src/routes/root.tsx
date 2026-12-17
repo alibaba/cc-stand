@@ -8,7 +8,7 @@ import { useAppStore } from "@/stores/app-store"
 import { applyResolvedTheme, applyTheme, resolveTheme } from "@/lib/theme"
 import { GlobalTools, type GlobalToolSelection } from "@/components/layout/global-tool-toggle"
 import { Header, NavRail } from "@/components/layout/header"
-import { GlobalAssistant } from "@/components/layout/global-assistant"
+import { StandLauncher } from "@/stand/StandLauncher"
 import { useNavLayout } from "@/stand/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CopyableError } from "@/components/ui/copyable-error"
@@ -18,6 +18,13 @@ export function RootLayout() {
   const sseConnected = useAppStore((s) => s.sseConnected)
   const theme = useAppStore((s) => s.theme)
   const [globalTool, setGlobalTool] = React.useState<GlobalToolSelection | null>(null)
+  // 页面里的提示（如跨组织未授权）要求打开全局设置的某一类
+  const settingsRequest = useAppStore((s) => s.settingsRequest)
+  React.useEffect(() => {
+    if (!settingsRequest) return
+    setGlobalTool({ id: "settings", section: settingsRequest, trigger: document.activeElement instanceof HTMLElement ? document.activeElement : document.body })
+    useAppStore.getState().requestSettings(null)
+  }, [settingsRequest])
   // 主导航可以放在左侧一列，设置里切换
   const rail = useNavLayout((state) => state.rail)
 
@@ -54,7 +61,7 @@ export function RootLayout() {
         </main>
         </div>
         <GlobalTools active={globalTool} onChange={setGlobalTool} />
-        <GlobalAssistant showConversationLink />
+        <StandLauncher />
       </div>
       <Toaster position="bottom-right" richColors closeButton />
     </TooltipProvider>

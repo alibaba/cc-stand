@@ -36,6 +36,10 @@ export interface StandInfo {
   character?: string
   /** AGENTS.md 的第一行正文 */
   description?: string
+  /** 为哪个对话建的：本对话的 Stand，起名后仍保留 */
+  conversation_id?: string
+  /** 本对话的 Stand 还没起名 */
+  placeholder?: boolean
   cc_count: number
 }
 
@@ -93,6 +97,19 @@ export interface CCRule {
   updated_at?: number
 }
 
+/** 新对话的默认规则：新私聊、新群聊各一份，形状和 CC 一样 */
+export type CCDefaultKind = "direct" | "group_mentions"
+
+export interface CCDefault {
+  /** 是否自动建立这类对话 */
+  enabled: boolean
+  /** 交给谁；空为新对话自己的 Stand */
+  stand_id: string
+  when?: CCWhen
+  prompt?: string
+  boundary?: CCBoundary | null
+}
+
 export interface CCFilter {
   source_ref?: string
   stand_id?: string
@@ -125,6 +142,7 @@ export const standKeys = {
   treeRecent: (limit: number) => ["stand-workspace", "tree", "recent", limit] as const,
   cc: ["stand-workspace", "cc"] as const,
   ccList: (filter: CCFilter) => ["stand-workspace", "cc", "list", filter] as const,
+  ccDefaults: ["stand-workspace", "cc", "defaults"] as const,
   activity: ["stand-workspace", "activity"] as const,
   activityList: (filter: ActivityFilter) => ["stand-workspace", "activity", filter] as const,
   plugins: ["stand-workspace", "plugins"] as const,
@@ -166,11 +184,11 @@ export function standLabel(stand: Pick<StandInfo, "id" | "name"> | undefined): s
   return stand.id === ROOT_STAND_ID ? "根" : stand.name
 }
 
-/** 改 Stand 用的 Agent 和形象；字段不传表示不改，空串表示用默认 */
+/** 改 Stand 的名字、用的 Agent 和形象；字段不传表示不改，Agent 和形象传空串表示用默认。给本对话的 Stand 起名即转为正式 Stand */
 export function usePatchStand() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, ...patch }: { id: string; proxy_agent?: string; execution_agent?: string; character?: string }) =>
+    mutationFn: ({ id, ...patch }: { id: string; name?: string; proxy_agent?: string; execution_agent?: string; character?: string }) =>
       api.patch<Omit<StandInfo, "cc_count">>(`/api/stands/${enc(id)}`, patch),
     onSuccess: () => client.invalidateQueries({ queryKey: standKeys.all }),
   })
@@ -291,6 +309,21 @@ export function useDeleteCC() {
   const invalidate = useInvalidateAll()
   return useMutation({
     mutationFn: (id: string) => api.delete<{ status: string }>(`/api/cc/${enc(id)}`),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCCDefaults() {
+  return useQuery({
+    queryKey: standKeys.ccDefaults,
+    queryFn: () => api.get<Record<CCDefaultKind, CCDefault>>("/api/cc-defaults"),
+  })
+}
+
+export function usePutCCDefault() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: ({ kind, rule }: { kind: CCDefaultKind; rule: CCDefault }) => api.put<CCDefault>(`/api/cc-defaults/${kind}`, rule),
     onSuccess: invalidate,
   })
 }

@@ -4,8 +4,9 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
-import type { StandInfo } from "@/api/stands"
-import type { InboxItem } from "@/types/api"
+import type { CCRule, StandInfo } from "@/api/stands"
+import type { InboxItem, Subscription } from "@/types/api"
+import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import type { ActivityEntry } from "./activity"
 import { ActivityList, ConversationActivity } from "./ConversationActivity"
@@ -13,7 +14,13 @@ import { ActivityList, ConversationActivity } from "./ConversationActivity"
 const stands: StandInfo[] = [
   { id: "root", name: "root", path: "", parent_id: "", cc_count: 0 },
   { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", cc_count: 1 },
+  // sub-a 自己的、还没起名的 Stand：界面上叫「路过的 Stand」（按对话 id 固定挑的）
+  { id: "own-a", name: "conv-sub-a", path: "conversations/sub-a", parent_id: "root", conversation_id: "sub-a", placeholder: true, cc_count: 1 },
 ]
+const ownName = "路过的 Stand"
+// Stand 头像是 40×40 的画布；没起名的是虚线轮廓
+const standAvatars = (row: HTMLElement) => Array.from(row.querySelectorAll('svg[viewBox="0 0 40 40"]'), avatar => avatar.querySelector("g[stroke-dasharray]") ? "dashed" : "solid")
+const at = "2026-12-16T08:00:00Z"
 
 function reply(id: string, patch: Partial<ActivityEntry> = {}): ActivityEntry {
   return { id: `reply-${id}`, kind: "reply", status: "done", title: `回复 ${id}`, at: "2026-12-16T08:00:00Z", subscriptionId: "sub-a", standIds: [], target: { inboxId: id }, ...patch }
@@ -149,39 +156,67 @@ describe("ActivityList", () => {
     expect(onOpenMission).toHaveBeenCalledTimes(1)
   })
 
-  it("names the Stand that handled a round, and says when the conversation handled it itself", async () => {
+  it("names the Stand that handled a round; a round without a Stand shows only the conversation icon and the time", async () => {
     mount({ entries: [
-      reply("by-stand", { standIds: ["review"] }), reply("by-global", { standIds: ["root"] }), reply("direct"), mission("m1", { detail: "已对齐排期" }),
+      reply("by-stand", { standIds: ["review"] }), reply("by-global", { standIds: ["root"] }), reply("by-own", { standIds: ["own-a"] }),
+      reply("no-stand"), mission("m1", { detail: "已对齐排期" }),
     ] })
-    expect(await screen.findByRole("button", { name: /回复 by-stand.*评审助手/ })).toBeInTheDocument()
+    const byStand = await screen.findByRole("button", { name: /回复 by-stand.*评审助手/ })
+    expect(byStand.textContent).toBe(`回复 by-stand评审助手 · ${formatTime(at)}完成`)
+    expect(standAvatars(byStand)).toEqual(["solid"])
     expect(screen.getByRole("button", { name: /回复 by-global.*全局 Stand/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /回复 direct.*这个对话直接处理/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /回复 by-stand/ })).not.toHaveTextContent("这个对话直接处理")
-    // 事项没有处理它的 Stand：不说成「对话直接处理」
+    // 对话自己那个没起名的 Stand：用挑好的叫法，头像是虚线的
+    const byOwn = screen.getByRole("button", { name: /回复 by-own/ })
+    expect(byOwn.textContent).toBe(`回复 by-own${ownName} · ${formatTime(at)}完成`)
+    expect(standAvatars(byOwn)).toEqual(["dashed"])
+    // 没记下 Stand 的旧轮次：只有对话图标和时间，不再说「这个对话直接处理」
+    const noStand = screen.getByRole("button", { name: /回复 no-stand/ })
+    expect(noStand.textContent).toBe(`回复 no-stand${formatTime(at)}完成`)
+    expect(standAvatars(noStand)).toEqual([])
+    // 对话图标和角上的「回复」标都是消息图标：没有 Stand 的那行有两个，有 Stand 的只有角标那一个
+    expect(noStand.querySelectorAll("svg.lucide-message-square")).toHaveLength(2)
+    expect(byStand.querySelectorAll("svg.lucide-message-square")).toHaveLength(1)
+    expect(screen.queryByText(/这个对话直接处理/)).not.toBeInTheDocument()
+    // 事项没有处理它的 Stand：标成「事项」
     const missionRow = screen.getByRole("button", { name: /事项 m1/ })
-    expect(missionRow).toHaveTextContent("已对齐排期")
-    expect(missionRow).toHaveTextContent(/事项 · /)
-    expect(missionRow).not.toHaveTextContent("这个对话直接处理")
+    expect(missionRow.textContent).toBe(`事项 m1已对齐排期事项 · ${formatTime("2026-12-16T07:00:00Z")}进行中`)
+    expect(standAvatars(missionRow)).toEqual([])
   })
 
-  it("says which conversation an entry came from when given a name lookup", () => {
-    mount({ conversationName: id => ({ "sub-a": "产品评审群" })[id] ?? id, entries: [reply("a"), reply("b", { subscriptionId: "sub-x" })] })
-    expect(screen.getByRole("button", { name: /回复 a.*产品评审群 · 这个对话直接处理/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /回复 b.*sub-x · 这个对话直接处理/ })).toBeInTheDocument()
+  it("draws the unnamed Stand's dashed avatar on a pending card too", async () => {
+    mount({ pendingCards: true, entries: [reply("card", { status: "pending", standIds: ["own-a"] })] })
+    const card = within(screen.getByRole("region", { name: "待你处理" })).getByRole("listitem")
+    await waitFor(() => expect(standAvatars(card)).toEqual(["dashed"]))
+    expect(within(card).getByRole("button", { name: /回复 card/ })).toHaveTextContent(`${ownName} · ${formatTime(at)}`)
+  })
+
+  it("says which conversation an entry came from when given a name lookup", async () => {
+    mount({ conversationName: id => ({ "sub-a": "产品评审群" })[id] ?? id, entries: [reply("a"), reply("b", { subscriptionId: "sub-x" }), reply("c", { standIds: ["review"] })] })
+    // 没记下 Stand 的：对话名后面直接是时间，中间不留空位
+    expect(screen.getByRole("button", { name: /回复 a/ }).textContent).toBe(`回复 a产品评审群 · ${formatTime(at)}完成`)
+    expect(screen.getByRole("button", { name: /回复 b/ }).textContent).toBe(`回复 bsub-x · ${formatTime(at)}完成`)
+    expect((await screen.findByRole("button", { name: /回复 c.*评审助手/ })).textContent).toBe(`回复 c产品评审群 · 评审助手 · ${formatTime(at)}完成`)
   })
 })
 
 describe("ConversationActivity", () => {
   it("lists that conversation's rounds and focuses the round when one is opened", async () => {
     const item = {
-      id: "round-1", subscription_id: "sub-a", status: "draft", stand_id: "review", reply_draft: "周五前给结论",
+      id: "round-1", subscription_id: "sub-a", status: "draft", stand_id: "review", cc_id: "cc_review", reply_draft: "周五前给结论",
       created_at: "2026-12-16T08:00:00Z", updated_at: "2026-12-16T08:01:00Z", message: { content: "什么时候给结论？" },
     } as InboxItem
+    // sub-a 的接管 CC 交给它自己的 Stand，另有一条叠加的交给评审助手
+    const cc: CCRule[] = [
+      { id: "cc_take", stand_id: "own-a", folder: "产品评审群", takeover: true, state: "active", source: { kind: "conversation", ref: "sub-a" }, when: { trigger_scope: "others" } },
+      { id: "cc_review", stand_id: "review", folder: "产品评审群", state: "active", source: { kind: "conversation", ref: "sub-a" }, when: { trigger_scope: "others", trigger_keywords: ["{me}"] } },
+    ]
+    const conversation: Subscription = { id: "sub-a", name: "产品评审群", platform: "dingtalkdws", source: { type: "group", target: "cid-a" }, mode: "transparent", send_policy: "approval", rules: "", execution_rules: "", reply_rules: "", enabled: true }
+    const ownRound = { ...item, id: "round-own", status: "sent", stand_id: "own-a", cc_id: "cc_take", reply_draft: "已同步给大家", updated_at: "2026-12-16T07:30:00Z" } as InboxItem
     vi.spyOn(api, "get").mockImplementation(async (path) => {
       if (path === "/api/stands") return { stands }
-      if (path === "/api/cc") return { cc: [] }
-      if (path === "/api/subscriptions") return []
-      if (path === "/api/inbox") return [item, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" }]
+      if (path === "/api/cc") return { cc }
+      if (path === "/api/subscriptions") return [conversation]
+      if (path === "/api/inbox") return [item, ownRound, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" }]
       if (path.startsWith("/api/missions?subscription_id=sub-a&")) return { records: [{ id: "m1", origin_subscription_id: "sub-a", participants: ["sub-a"], goal: "协调发布", created_at: "2026-12-16T07:00:00Z", updated_at: "2026-12-16T07:00:00Z" }] }
       throw new Error(`Unexpected GET ${path}`)
     })
@@ -194,6 +229,10 @@ describe("ConversationActivity", () => {
     const row = await screen.findByRole("button", { name: /周五前给结论.*评审助手/ })
     expect(screen.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
     expect(screen.queryByText("别的对话")).not.toBeInTheDocument()
+    // 对话自己的 Stand 处理的那轮：署它挑好的叫法，虚线头像
+    const ownRow = await screen.findByRole("button", { name: new RegExp(`已同步给大家.*${ownName}`) })
+    expect(standAvatars(ownRow)).toEqual(["dashed"])
+    expect(screen.queryByText(/这个对话直接处理/)).not.toBeInTheDocument()
     // 对话侧栏里是单列的行，不是卡片
     expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
 

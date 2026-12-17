@@ -15,7 +15,7 @@ vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
 const sub = { id: "test", name: "测试订阅" } as Subscription
 const image = () => new File(["synthetic-image"], "截图.png", { type: "image/png" })
 const view = (subscription = sub) => <UnifiedComposer subscription={subscription} activeItem={null} />
-const input = () => screen.getByRole("textbox", { name: "给 Agent 或直发" })
+const input = () => screen.getByRole("textbox", { name: "交给 Stand 或直发" })
 function paste(file = image()) {
   fireEvent.paste(input(), { clipboardData: { items: [{ kind: "file", getAsFile: () => file }] } })
   return file
@@ -32,10 +32,10 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 
 it("pastes, previews, removes and submits an image without text only to Agent", () => {
   render(view())
-  expect(screen.getByRole("button", { name: "给 Agent" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "交给 Stand" })).toBeDisabled()
   const file = paste()
   expect(screen.getByRole("img", { name: file.name })).toBeVisible()
-  expect(screen.getByRole("button", { name: "给 Agent" })).toBeEnabled()
+  expect(screen.getByRole("button", { name: "交给 Stand" })).toBeEnabled()
   expect(screen.getByText(/直发会发送为文件附件/)).toBeVisible()
   fireEvent.click(screen.getByRole("button", { name: "删除图片 1" }))
   expect(screen.queryByRole("img")).not.toBeInTheDocument()
@@ -51,7 +51,7 @@ it("selects files and preserves images and text after submission failure", () =>
   const file = image()
   fireEvent.change(screen.getByLabelText("选择图片"), { target: { files: [file] } })
   fireEvent.change(input(), { target: { value: "分析这个截图" } })
-  fireEvent.click(screen.getByRole("button", { name: "给 Agent" }))
+  fireEvent.click(screen.getByRole("button", { name: "交给 Stand" }))
   const callbacks = turn.mutate.mock.calls[0][1]
   act(() => callbacks.onError(new Error("synthetic failure")))
   expect(input()).toHaveValue("分析这个截图")
@@ -116,5 +116,5 @@ it("leaves ordinary text paste to the browser and freezes editing while sending"
   mounted.rerender(view())
   expect(input()).toBeDisabled()
   expect(screen.getByRole("button", { name: "添加图片" })).toBeDisabled()
-  expect(screen.getByRole("button", { name: "给 Agent" })).toBeDisabled()
+  expect(screen.getByRole("button", { name: "交给 Stand" })).toBeDisabled()
 })

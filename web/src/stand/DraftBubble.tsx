@@ -84,17 +84,15 @@ export function DraftBubble({ item, signature, agentName, refs = [], outboundSig
                 <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-text-primary [&::-webkit-details-marker]:hidden">
                   <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />参考
                 </summary>
-                <div className="mt-1.5 space-y-1 pl-4">
-                  {notes.map((line, index) => <p key={index}>{line}</p>)}
-                  {/* 草稿不对时，直接跳到该调整的地方 */}
-                  {refs.length > 0 && (
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 pt-0.5">
-                      {refs.map(ref => (
-                        <button key={ref.label} type="button" className="text-primary hover:underline" onClick={ref.open}>{ref.label} ›</button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                {/* 一条一行列出来：它的理由、依据，然后是草稿不对时该去调整的地方 */}
+                <ul className="mt-1.5 list-disc space-y-1 pl-8">
+                  {notes.map((line, index) => <li key={index} className="whitespace-pre-wrap break-words">{line}</li>)}
+                  {refs.map(ref => (
+                    <li key={ref.label}>
+                      <button type="button" className="text-primary hover:underline" onClick={ref.open}>{ref.label} ›</button>
+                    </li>
+                  ))}
+                </ul>
               </details>
             )}
             {pending ? (

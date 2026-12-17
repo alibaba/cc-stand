@@ -1,5 +1,6 @@
 import { AlertTriangle, Building2, ShieldAlert } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useAppStore } from "@/stores/app-store"
 import type { Subscription } from "@/types/api"
 
 export function isCrossOrgUnauthorized(subscription: Pick<Subscription, "ingest_issue">) {
@@ -10,7 +11,7 @@ export function isCrossOrgUnauthorized(subscription: Pick<Subscription, "ingest_
  * 外部组织会话的数据安全提示语。徽标 tooltip、常驻提示条和授权提示条共用同一句，
  * 避免同一风险在不同入口出现不同说法。
  */
-export const EXTERNAL_ORG_SECURITY_HINT = "外部组织对话订阅请注意数据安全"
+export const EXTERNAL_ORG_SECURITY_HINT = "外部组织的对话请注意数据安全"
 
 /** 外部组织标记：会话归属另一个组织，授权成功后仍保留。 */
 export function ExternalOrgBadge({ className }: { className?: string }) {
@@ -61,7 +62,7 @@ export function ExternalOrgSecurityNotice({
 }
 
 /**
- * 缺少跨组织数据授权时的提示条。授权通过钉钉连接器发起（24 小时、账号级、只读）。
+ * 缺少跨组织数据授权时的提示条。授权通过钉钉连接器发起（24 小时、账号级、只读），这里给一个直接过去的入口。
  */
 export function CrossOrgAuthorizeBar({
   subscription,
@@ -70,6 +71,7 @@ export function CrossOrgAuthorizeBar({
   subscription: Subscription
   className?: string
 }) {
+  const requestSettings = useAppStore((state) => state.requestSettings)
   if (!isCrossOrgUnauthorized(subscription)) return null
 
   const issue = subscription.ingest_issue
@@ -88,10 +90,13 @@ export function CrossOrgAuthorizeBar({
           <p className="text-text-muted">
             {issue?.message ?? "跨组织未授权（会话属于其他组织）"}
           </p>
-          <p className="text-text-muted">请在设置中的钉钉连接器修复订阅连接</p>
           <p className="text-text-muted">
-            授权生效后，这段时间拉不到的消息会在后续轮询里自动补齐。
+            授权在设置的钉钉连接里发起。授权生效后，这段时间拉不到的消息会在后续轮询里自动补齐。
           </p>
+          {/* 只带你到发起授权的地方；授权本身要你在那里确认 */}
+          <button type="button" className="font-medium text-primary hover:underline" onClick={() => requestSettings("connectors")}>
+            去钉钉连接里修复 ›
+          </button>
         </div>
       </div>
     </div>

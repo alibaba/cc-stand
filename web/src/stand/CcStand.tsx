@@ -28,7 +28,7 @@ export const CcStandButton = forwardRef<HTMLButtonElement, ComponentProps<"butto
 ))
 CcStandButton.displayName = "CcStandButton"
 
-/** 「这个对话直接处理」的标识：没有交给 Stand 时，由对话自己按现有方式处理。 */
+/** 没有 Stand 标记的轮次用的标识：对话图标。 */
 export function ConversationMark({ className }: { className?: string }) {
   return (
     <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full bg-surface-muted text-text-muted ring-1 ring-border/60", className)}>
@@ -63,10 +63,10 @@ export function DelegationSection({ step, number, children }: {
   )
 }
 
-export function StandStack({ stands }: { stands: Pick<Stand, "id" | "name" | "character">[] }) {
+export function StandStack({ stands }: { stands: Pick<Stand, "id" | "name" | "character" | "placeholder">[] }) {
   return (
     <span aria-hidden className="flex shrink-0 -space-x-1">
-      {stands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} className="size-9" />)}
+      {stands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-9" />)}
     </span>
   )
 }
@@ -125,13 +125,13 @@ export function delegationMeta(...parts: (string | undefined)[]) {
 }
 
 /** Agent 气泡头部的 Stand 署名：主处理 Stand 与协助的 Stand。触发器作为可点击的标识放在署名旁。 */
-export function StandSignature({ stands, trigger }: { stands: Pick<Stand, "id" | "name" | "character">[]; trigger?: string }) {
+export function StandSignature({ stands, trigger }: { stands: Pick<Stand, "id" | "name" | "character" | "placeholder">[]; trigger?: string }) {
   const [lead, ...helpers] = stands
   if (!lead) return null
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs">
       <span aria-hidden className="flex shrink-0 -space-x-1">
-        {stands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} className="size-7" />)}
+        {stands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-7" />)}
       </span>
       <span className="text-[13px] font-medium text-text-primary">{lead.name}</span>
       {helpers.length > 0 && <span className="text-text-muted">· {helpers.map(({ name }) => name).join("、")} 协助</span>}
@@ -141,7 +141,7 @@ export function StandSignature({ stands, trigger }: { stands: Pick<Stand, "id" |
 }
 
 /** CC 行左侧：固定宽度放 Stand 头像，保证各行文字对齐。 */
-export function DelegationLeading({ stands }: { stands: Pick<Stand, "id" | "name" | "character">[] }) {
+export function DelegationLeading({ stands }: { stands: Pick<Stand, "id" | "name" | "character" | "placeholder">[] }) {
   // 按实际头像数收缩，只有一个 Stand 时不留空
   return <span className="flex shrink-0"><StandStack stands={stands} /></span>
 }

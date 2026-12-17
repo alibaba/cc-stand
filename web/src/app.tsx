@@ -10,13 +10,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RootLayout } from "@/routes/root"
 import { InboxPage } from "@/routes/inbox"
-import { RuntimePage } from "@/routes/runtime"
-import { UsagePage } from "@/routes/usage"
 import { SettingsPage } from "@/routes/settings"
 import { StandsPage } from "@/stand/StandsPage"
 import { KnowledgePage } from "@/stand/KnowledgePage"
 import { ActivityPage } from "@/stand/ActivityPage"
 import { PluginsPage } from "@/stand/PluginsPage"
+import { ConversationDefaultsPage } from "@/stand/ConversationDefaultsPage"
+import { StandChatPage } from "@/stand/StandChatPage"
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -48,20 +48,6 @@ const subscriptionRoute = createRoute({
   }),
   component: InboxPage,
 })
-
-const runtimeIndexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/runtime",
-  component: RuntimePage,
-})
-
-const runtimeSessionRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/runtime/$sessionKey",
-  component: RuntimePage,
-})
-
-const usageRoute = createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage })
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -113,6 +99,20 @@ const knowledgeRoute = createRoute({
   component: KnowledgePage,
 })
 
+// 新对话的默认规则：新私聊、新群聊交给谁、怎么处理
+const conversationDefaultsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/conversation-defaults",
+  component: ConversationDefaultsPage,
+})
+
+// 和某个 Stand 对话的整页；浮标里是同一次对话
+const standChatRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/stand-chats/$standId",
+  component: StandChatPage,
+})
+
 const pluginsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/plugins",
@@ -145,8 +145,6 @@ const routeTree = rootRoute.addChildren([
   missionRoute,
   indexRoute,
   subscriptionRoute,
-  runtimeIndexRoute,
-  runtimeSessionRoute,
   settingsRoute,
   standsRoute,
   standDetailRoute,
@@ -155,8 +153,9 @@ const routeTree = rootRoute.addChildren([
   standActivityRoute,
   knowledgeRoute,
   pluginsRoute,
+  conversationDefaultsRoute,
+  standChatRoute,
   activityRoute,
-  usageRoute,
 ])
 
 export function createAppRouter(history?: RouterHistory) {

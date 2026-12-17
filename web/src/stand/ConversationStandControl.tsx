@@ -16,9 +16,10 @@ import { useAppStore } from "@/stores/app-store"
 import { ActionsField, OutboundField, outboundLabel, TriggerFields } from "./DelegationFields"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
-import { ConversationMark, DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
+import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
 import { NewStandDialog } from "./NewStandDialog"
-import { conversationTriggerLabel, delegationActions, type ConversationTrigger, type DelegationAction } from "./stands"
+import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
+import { conversationTriggerLabel, delegationActions, isNamedStand, type ConversationTrigger, type DelegationAction } from "./stands"
 import { useConversationStand, usePauseConversation, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
 
 const widePanelQuery = "(min-width: 64rem)"
@@ -69,7 +70,7 @@ export function ConversationStandButton({ subscription, tab, onOpen }: {
         className={cn("flex min-w-9 items-center justify-center gap-1.5 border-l border-[#1f3b3a]/20 pl-2 pr-3", tab === "missions" && "bg-primary-soft")}>
         {activeStands.length > 0 && (
           <span aria-hidden className="flex -space-x-1">
-            {activeStands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} className="size-6" />)}
+            {activeStands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-6" />)}
           </span>
         )}
         {pending > 0 && <span className="min-w-4 rounded-full bg-primary px-1 text-center text-[11px] leading-4 tabular-nums text-white">{pending}</span>}
@@ -79,13 +80,11 @@ export function ConversationStandButton({ subscription, tab, onOpen }: {
 }
 
 /** cc-stand 展开后的常驻面板：停靠在对话右侧，直到主动收起；窄屏改为全屏面板。 */
-export function ConversationStandPanel({ subscription, initialRuleId, onReturnToList, onClose, onOpenSettings, bare = false, backRef, onEditingChange }: {
+export function ConversationStandPanel({ subscription, initialRuleId, onReturnToList, onClose, bare = false, backRef, onEditingChange }: {
   subscription: Subscription
   initialRuleId?: string
   onReturnToList?: () => void
   onClose?: () => void
-  /** 打开对话自己的设置：没交给 Stand 时对话按它处理 */
-  onOpenSettings?: () => void
   /** 只输出内容，由对话侧栏提供外框与返回按钮 */
   bare?: boolean
   /** 侧栏的返回按钮在编辑时调用它回到CC 列表 */
@@ -96,13 +95,15 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const conditionId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const focusTarget = useRef<string | null>(null)
-  const { takeover, rules } = useConversationStand(subscription.id)
+  const { takeover, rules, ownStand } = useConversationStand(subscription.id)
   const stands = useStands()
   const standRounds = useStandRounds()
   const saveRule = useSaveCcRule()
   const removeRule = useRemoveCcRule()
-  // 对话交给了谁：接管 CC 交给的 Stand；没有接管 CC 时这个对话按自己的设置直接处理
+  // 对话交给了谁：接管 CC 交给的 Stand。每个对话自带一个 Stand，没绑定别人时就是它
   const takeoverStand = stands.find(stand => stand.id === takeover?.standIds[0])
+  // 叠加的 CC 可以交给谁：全局与专职 Stand，加上这个对话自己的
+  const choices = stands.filter(stand => isNamedStand(stand) || stand.global || stand.id === ownStand?.id)
   const reactions = useReactionEmojis(subscription.platform).data
   const focusRound = useAppStore((state) => state.setFocusedInboxId)
   const lastRun = (ruleId: string) => Object.entries(standRounds)
@@ -158,8 +159,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   })
 
   // 新 CC 的触发器：私聊收到新消息时，群聊有人 @ 我时
-  function newDraft(asTakeover = false): RuleDraft {
-    return { id: newCCId(), condition: group ? "mention" : "all", standIds: [], enabled: true, keywords: "", instruction: "", takeover: asTakeover || undefined }
+  function newDraft(): RuleDraft {
+    return { id: newCCId(), condition: group ? "mention" : "all", standIds: [], enabled: true, keywords: "", instruction: "" }
   }
 
   function openDraft(next: RuleDraft) {
@@ -178,23 +179,30 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
         <div className="flex min-h-8 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {draft && !bare && <Button variant="ghost" size="icon" aria-label="返回CC 列表" onClick={() => returnToList()}><ArrowLeft className="size-4" /></Button>}
-            <h2 ref={heading} tabIndex={-1} className={cn("truncate text-sm font-semibold", (bare || draft) && "sr-only")}>
-              {draft ? isTakeover ? "把对话交给 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
+            <h2 ref={heading} tabIndex={-1} className={cn("truncate text-sm font-semibold", (bare && !draft || draft && !isTakeover) && "sr-only")}>
+              {draft ? isTakeover ? ruleStand?.name ?? "本对话的 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
             </h2>
           </div>
           {/* CC 编辑时标题只给读屏：内容区顶部只有 启用 · 删除 · 保存 */}
-          <div className={cn("flex items-center gap-1", draft ? "flex-1" : "shrink-0")}>
+          <div className={cn("flex items-center gap-1", draft && !isTakeover ? "flex-1" : "shrink-0")}>
             {draft && <>
               <label className="flex min-h-9 items-center gap-1.5 text-xs text-text-secondary">
                 <Switch checked={draft.enabled} onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
                 启用
               </label>
-              {existing && <Button variant="ghost" size="sm" onClick={() => {
+              {/* 接管 CC 每个对话都有一条，不能删；换人在列表里绑定或解除 */}
+              {existing && !isTakeover && <Button variant="ghost" size="sm" onClick={() => {
                 removeRule({ subscriptionId: subscription.id, ruleId: draft.id })
                 returnToList("add")
-              }}>{isTakeover ? "解除" : "删除"}</Button>}
+              }}>删除</Button>}
               <Button className="ml-auto" size="sm" type="submit" form={formId} disabled={!canSave}>保存</Button>
             </>}
+            {/* 列表顶上一排：暂停整个对话、加一条 CC */}
+            {!draft && !paused && (
+              <Button variant="ghost" size="sm" className="text-text-muted" onClick={() => pauseConversation({ subscriptionId: subscription.id, paused: true })}>
+                暂停整个对话
+              </Button>
+            )}
             {!draft && (
               <Button variant="ghost" size="sm" data-rule-focus="add" aria-label="CC 给 Stand" title="CC 给 Stand" onClick={() => openDraft(newDraft())}>
                 <Plus className="size-3.5" aria-hidden />Stand
@@ -225,14 +233,12 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 allowedActions: allowed.length === delegationActions.length ? undefined : allowed,
               } }, { onSuccess: () => returnToList(draft.id) })
             }}>
-            <DelegationSection step="交给谁">
-              {/* 接管：整个对话都由它处理；其他 CC 是命中的消息另外交给别的 Stand */}
-              {isTakeover && <p className="text-xs text-text-muted">整个对话交给它处理，对话原来的设置不再生效。</p>}
+            {!isTakeover && <DelegationSection step="交给谁">
               <div className="space-y-0.5">
                 {/* 一条 CC 只交给一个 Stand；要几个 Stand 都处理，就建几条 CC */}
-                {stands.map(stand => (
+                {choices.map(stand => (
                   <label key={stand.id} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-surface-muted">
-                    <StandAvatar name={stand.name} character={stand.character} className="size-9" />
+                    <StandAvatar name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-9" />
                     <span className="min-w-0 flex-1 truncate text-sm">{stand.name}</span>
                     <input type="radio" name={`${conditionId}-handler`} className="size-4 accent-primary" checked={draft.standIds[0] === stand.id}
                       onChange={() => setDraft({ ...draft, standIds: [stand.id] })} />
@@ -240,15 +246,15 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 ))}
               </div>
               <NewStandDialog triggerLabel="新建 Stand" onCreated={id => setDraft(current => current && { ...current, standIds: [id] })} />
-            </DelegationSection>
-            <DelegationSection step="触发器">
+            </DelegationSection>}
+            <DelegationSection step="触发器" number={isTakeover ? 1 : undefined}>
               <TriggerFields name={conditionId} group={group} value={draft}
                 reactions={reactions ? [reactions.random_value, ...reactions.emojis] : []}
                 onChange={change => setDraft({ ...draft, ...change })} />
               {/* 想按日程、审批这类事触发：装插件 */}
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多触发器：安装插件 ›</Link>
             </DelegationSection>
-            <DelegationSection step="要求">
+            <DelegationSection step="要求" number={isTakeover ? 2 : undefined}>
               <Textarea aria-label="要求" rows={3} value={draft.instruction ?? ""}
                 onChange={event => setDraft({ ...draft, instruction: event.target.value })}
                 placeholder="可不填" />
@@ -259,7 +265,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 </Link>
               )}
             </DelegationSection>
-            <DelegationSection step="边界">
+            <DelegationSection step="边界" number={isTakeover ? 3 : undefined}>
               <ActionsField allowed={allowed} onChange={allowedActions => setDraft({ ...draft, allowedActions })} />
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多动作：安装插件 ›</Link>
               <OutboundField name={`${conditionId}-send`} value={draft.sendPolicy}
@@ -268,42 +274,46 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
           </form>
         ) : null}
         {draft ? null : (<>
-          {takeover && takeoverStand ? (<>
-            <div className="space-y-2 rounded-lg bg-surface-muted/50 p-3">
-              <button type="button" data-rule-focus={takeover.id} onClick={() => openDraft(toDraft(takeover))} aria-label={`配置${takeoverStand.name}`}
-                className="flex w-full min-w-0 items-center gap-2.5 text-left hover:opacity-80">
-                <StandAvatar name={takeoverStand.name} character={takeoverStand.character} className="size-10" />
-                <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate text-sm font-medium", !takeover.enabled && "text-text-muted")}>{takeoverStand.name}</span>
-                  <span className="block truncate text-xs text-text-muted">本对话交给它{takeover.enabled ? "" : " · 已停用"}</span>
-                </span>
-                <ChevronRight className="size-3.5 shrink-0 text-text-muted/70" aria-hidden />
-              </button>
-              <div className="flex gap-4 pl-[3.125rem] text-xs">
-                <Link to="/stands/$standId" params={{ standId: takeoverStand.id }} className="text-text-secondary hover:text-primary hover:underline">记忆与配置</Link>
-                <button type="button" className="text-text-secondary hover:text-primary hover:underline"
-                  onClick={() => removeRule({ subscriptionId: subscription.id, ruleId: takeover.id })}>解除</button>
-              </div>
+          {/* 交给的 Stand 已经不在了：说明白，并能要回来 */}
+          {takeover && !takeoverStand && stands.length > 0 && (
+            <div className="flex items-center gap-2.5 rounded-lg bg-surface-muted/50 p-3 text-sm">
+              <span className="min-w-0 flex-1 text-text-muted">这个对话交给的 Stand 已经不在了，消息暂时没人处理。</span>
+              {ownStand && <Button variant="ghost" size="sm" onClick={() => saveRule({ subscriptionId: subscription.id, rule: { ...takeover, standIds: [ownStand.id] } })}>交回本对话的 Stand</Button>}
             </div>
+          )}
+          {takeover && takeoverStand && (<>
+            {takeoverStand.placeholder && takeoverStand.id === ownStand?.id ? (
+              // 本对话的 Stand：没名字时在这里直接起名或绑定；点身份打开它的配置
+              <PlaceholderStandBanner compact stand={takeoverStand} focusId={takeover.id} onOpenConfig={() => openDraft(toDraft(takeover))} />
+            ) : (
+              <div className="space-y-2 rounded-lg bg-surface-muted/50 p-3">
+                <button type="button" data-rule-focus={takeover.id} onClick={() => openDraft(toDraft(takeover))} aria-label={`配置${takeoverStand.name}`}
+                  className="flex w-full min-w-0 items-center gap-2.5 text-left hover:opacity-80">
+                  <StandAvatar name={takeoverStand.name} character={takeoverStand.character} placeholder={takeoverStand.placeholder} className="size-10" />
+                  <span className="min-w-0 flex-1">
+                    <span className={cn("block truncate text-sm font-medium", !takeover.enabled && "text-text-muted")}>{takeoverStand.name}</span>
+                    {/* 绑定的别的 Stand：说明它是被交给的，不是这个对话自己的 Stand；关掉「启用」后显示已停用 */}
+                    {takeoverStand.id !== ownStand?.id ? <span className="block truncate text-xs text-text-muted">本对话交给它{takeover.enabled ? "" : " · 已停用"}</span>
+                      : !takeover.enabled && <span className="block truncate text-xs text-text-muted">已停用</span>}
+                  </span>
+                  <ChevronRight className="size-3.5 shrink-0 text-text-muted/70" aria-hidden />
+                </button>
+                <div className="flex gap-4 pl-[3.125rem] text-xs">
+                  <Link to="/stands/$standId" params={{ standId: takeoverStand.id }} className="text-text-secondary hover:text-primary hover:underline">记忆与配置</Link>
+                  {ownStand && takeoverStand.id !== ownStand.id && (
+                    <button type="button" className="text-text-secondary hover:text-primary hover:underline"
+                      onClick={() => saveRule({ subscriptionId: subscription.id, rule: { ...takeover, standIds: [ownStand.id] } })}>解除绑定</button>
+                  )}
+                </div>
+              </div>
+            )}
             {/* 它按什么跑 */}
             {takeover.enabled && (
               <p className="-mt-1 truncate px-1 text-xs text-text-muted">
                 {conversationTriggerLabel(takeover)} · 外发{outboundLabel(takeover.sendPolicy ?? "approval")}
               </p>
             )}
-          </>) : (
-            // 没交给 Stand：这个对话按自己的设置直接处理
-            <div className="flex items-center gap-2.5 rounded-lg bg-surface-muted/50 p-3">
-              <ConversationMark className="size-10" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">这个对话直接处理</span>
-                {onOpenSettings
-                  ? <button type="button" className="block truncate text-xs text-text-muted hover:text-primary" onClick={onOpenSettings}>按对话自己的设置 ›</button>
-                  : <span className="block truncate text-xs text-text-muted">按对话自己的设置</span>}
-              </span>
-              <Button variant="ghost" size="sm" onClick={() => openDraft(newDraft(true))}>交给…</Button>
-            </div>
-          )}
+          </>)}
           {paused && (
             <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-muted/50 px-3 py-2 text-xs">
               <span className="text-text-muted">这个对话已暂停</span>
@@ -343,11 +353,6 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               )
             })}
           </ul>
-          {!paused && (
-            <button type="button" className="text-xs text-text-muted hover:text-text-primary" onClick={() => pauseConversation({ subscriptionId: subscription.id, paused: true })}>
-              暂停整个对话
-            </button>
-          )}
         </>)}
       </div>
   )

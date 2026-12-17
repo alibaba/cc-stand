@@ -15,6 +15,10 @@ export type Stand = {
   character?: StandCharacter
   /** 全局 Stand：workspace 树的根节点 */
   global?: boolean
+  /** 本对话的 Stand 还没起名：只服务它的对话，不进 Stand 列表 */
+  placeholder?: boolean
+  /** 为哪个对话建的；起名后仍记着 */
+  conversationId?: string
   /** 在 workspace 里的目录；根为 "" */
   path: string
   /** 最近的上层 Stand；根为 "" */
@@ -27,9 +31,9 @@ export type Stand = {
 
 /** 全局 Stand 即树的根节点 */
 export const globalStandId = "root"
-/** 出现在 Stand 列表中的专职 Stand：排除全局 Stand。 */
-export function isNamedStand(stand: Pick<Stand, "global">) {
-  return !stand.global
+/** 出现在 Stand 列表中的专职 Stand：排除全局 Stand 与还没起名的本对话的 Stand。 */
+export function isNamedStand(stand: Pick<Stand, "global" | "placeholder">) {
+  return !stand.global && !stand.placeholder
 }
 
 // Stand 的知识：AGENTS.md 是工作指南（你写），MEMORY.md 和 memory/ 是它自己记的，
@@ -65,7 +69,7 @@ export type ConversationTrigger = {
   allowedActions?: DelegationAction[]
   /** 边界：外发前的处理；不填表示请求批准。 */
   sendPolicy?: SendPolicy
-  /** 接管：整个对话交给这个 Stand；一个对话最多一条，其他 CC 叠加在上面 */
+  /** 接管：整个对话交给这个 Stand；每个对话有且只有一条，其他 CC 叠加在上面 */
   takeover?: boolean
   /** Stand 底下的工作子目录；新建时不填，按对话名取 */
   folder?: string

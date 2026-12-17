@@ -15,6 +15,8 @@ const stands: StandInfo[] = [
   { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", character: "memory", description: "看评审、给结论", cc_count: 2 },
   { id: "ops", name: "值班助手", path: "值班助手", parent_id: "root", cc_count: 3 },
   { id: "root", name: "root", path: "", parent_id: "", cc_count: 0 },
+  // 对话自己的、还没起名的 Stand：只在自己的对话里露面，不进侧栏
+  { id: "own-1", name: "conv-sub-1", path: "conversations/sub-1", parent_id: "root", conversation_id: "sub-1", placeholder: true, cc_count: 1 },
 ]
 
 const subscriptions: Subscription[] = [{
@@ -31,13 +33,16 @@ function backend(data: { stands?: StandInfo[]; subscriptions?: Subscription[] } 
     if (path === "/api/dws/active-profiles") return []
     if (path === "/api/status") return { platform_instances: [{ name: "dingtalkdws", type: "dingtalkdws", display_name: "钉钉" }] }
     if (path === "/api/prompt-profiles") return { roles: [], risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [] }
+    // 添加对话里的搜索
+    if (path === `/api/search/person?q=${encodeURIComponent("周蕾")}&platform=dingtalkdws`) return [{ name: "周蕾", userId: "u-1", openDingTalkId: "od-1", department: "产品部" }]
+    if (path === `/api/search/group?q=${encodeURIComponent("发布")}&platform=dingtalkdws`) return [{ title: "发布群", openConversationId: "cid-9", memberCount: 12 }]
     throw new Error(`Unexpected GET ${path}`)
   })
 }
 
 function mount(url = "/") {
   const rootRoute = createRootRoute({ component: () => <TooltipProvider><Sidebar /></TooltipProvider> })
-  const paths = ["/", "/stands/$standId", "/subscriptions/$subscriptionId"]
+  const paths = ["/", "/stands/$standId", "/subscriptions/$subscriptionId", "/conversation-defaults"]
   const router = createRouter({
     routeTree: rootRoute.addChildren(paths.map(path => createRoute({ getParentRoute: () => rootRoute, path }))),
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -64,7 +69,9 @@ describe("Sidebar", () => {
 
     const global = await screen.findByRole("link", { name: /全局 Stand/ })
     const links = standLinks()
+    // 没起名的那个（own-1）不在里面
     expect(links.map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    expect(screen.queryByText("一个无名的 Stand")).not.toBeInTheDocument()
     expect(global).toHaveTextContent("全局 Stand全局")
     // 第二行：有职责写职责，没有就写 CC 数
     expect(links[0]).toHaveTextContent("还没有 CC")
@@ -74,6 +81,41 @@ describe("Sidebar", () => {
     const conversation = await screen.findByRole("button", { name: /产品评审群/ })
     expect(conversation).toHaveAttribute("data-subscription-id", "sub-1")
     for (const link of links) expect(link.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // 快捷入口只有动态；运行会话、用量都不在侧栏里
+    expect(within(screen.getByRole("navigation", { name: "快捷入口" })).getAllByRole("link").map(link => link.textContent)).toEqual(["动态"])
+    expect(screen.queryByText(/运行会话|用量/)).not.toBeInTheDocument()
+  })
+
+  it("lists a conversation's own Stand once it has a name", async () => {
+    backend({ stands: stands.map(stand => stand.id === "own-1" ? { ...stand, name: "评审对接", path: "评审对接", placeholder: false } : stand) })
+    mount()
+
+    await screen.findByRole("link", { name: /全局 Stand/ })
+    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/own-1", "/stands/review", "/stands/ops"])
+    expect(screen.getByRole("link", { name: /评审对接/ })).toHaveTextContent("1 条 CC")
+  })
+
+  it("does not mark anything in the Stand list while an unnamed Stand's page is open", async () => {
+    backend()
+    mount("/stands/own-1")
+
+    await screen.findByRole("link", { name: /全局 Stand/ })
+    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    expect(standLinks().every(link => !link.hasAttribute("aria-current"))).toBe(true)
+  })
+
+  it("links to the defaults for new conversations next to the add button", async () => {
+    backend()
+    const { user, router } = mount()
+
+    await screen.findByRole("button", { name: /产品评审群/ })
+    const link = screen.getByRole("link", { name: "新对话的默认规则" })
+    expect(link).toHaveAttribute("href", "/conversation-defaults")
+    expect(link).toHaveAttribute("title", "新对话的默认规则")
+    // 和「添加对话」在同一行
+    expect(link.parentElement).toContainElement(screen.getByRole("button", { name: "添加对话" }))
+    await user.click(link)
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/conversation-defaults"))
   })
 
   it("marks the Stand that is open", async () => {
@@ -92,6 +134,29 @@ describe("Sidebar", () => {
     await user.click(screen.getByRole("button", { name: "添加对话" }))
     const dialog = within(await screen.findByRole("dialog", { name: "添加对话" }))
     expect(dialog.getByRole("textbox", { name: "找人" })).toBeInTheDocument()
+  })
+
+  it.each([
+    ["人", "找人", "周蕾", "按新私聊的默认规则处理 ›"],
+    ["群", "找群", "发布", "按新群聊的默认规则处理 ›"],
+  ])("tells which default rule a picked %s will follow and links to the defaults page", async (kind, field, query, label) => {
+    backend()
+    const { user, router } = mount()
+
+    await screen.findByRole("button", { name: /产品评审群/ })
+    await user.click(screen.getByRole("button", { name: "添加对话" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "添加对话" }))
+    await user.click(within(dialog.getByRole("radiogroup", { name: "找什么" })).getByRole("radio", { name: kind }))
+    await user.type(dialog.getByRole("textbox", { name: field }), `${query}{Enter}`)
+    await user.click(await within(await dialog.findByRole("list", { name: "结果" })).findByRole("button"))
+
+    const link = dialog.getByRole("link", { name: label })
+    expect(link).toHaveAttribute("href", "/conversation-defaults")
+    // 不再有「这个对话直接处理」的说法
+    expect(dialog.queryByText(/直接处理/)).not.toBeInTheDocument()
+    await user.click(link)
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/conversation-defaults"))
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "添加对话" })).not.toBeInTheDocument())
   })
 
   it("offers 新建 Stand next to the Stand heading", async () => {

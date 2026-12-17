@@ -1,7 +1,7 @@
 import { pageTabClass } from "@/components/ui/styles"
 import { useEffect } from "react"
 import { Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router"
-import { Activity } from "lucide-react"
+import { Activity, MessageSquare } from "lucide-react"
 import { StandAvatar } from "@/components/stand-avatar"
 import { pageBody, sidebarRow } from "./layout"
 import { StandKnowledge } from "./StandKnowledge"
@@ -11,6 +11,7 @@ import { StandSettings } from "./StandSettings"
 import { StandWorkOverview } from "./StandWorkOverview"
 import { GlobalBadge } from "./CcStand"
 import { NewStandDialog } from "./NewStandDialog"
+import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
 import { isNamedStand, useStandView } from "./stands"
 import { useStands } from "./api"
 
@@ -82,11 +83,16 @@ export function StandsPage() {
           <div className={pageBody}>
             {/* 是哪个 Stand：头像、名字、一句职责 */}
             <div className="mb-5 flex items-center gap-3">
-              <StandAvatar name={selected.name} character={selected.character} className="size-12" />
+              <StandAvatar name={selected.name} character={selected.character} placeholder={selected.placeholder} className="size-12" />
               <div className="min-w-0 flex-1">
                 <h1 className="flex items-center gap-2 truncate text-lg font-semibold">{selected.name}{selected.global && <GlobalBadge />}</h1>
                 {selected.description && <p className="truncate text-sm text-text-muted">{selected.description}</p>}
               </div>
+              <Link to="/stand-chats/$standId" params={{ standId: selected.id }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-text-muted hover:bg-surface-muted hover:text-text-primary">
+                <MessageSquare className="size-4" aria-hidden />
+                与 Stand 对话
+              </Link>
             </div>
             <header className="mb-7 flex flex-wrap items-center gap-x-4 gap-y-2">
               <nav aria-label="Stand 页面" className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
@@ -99,6 +105,7 @@ export function StandsPage() {
                 ))}
               </nav>
             </header>
+            {selected.placeholder && <PlaceholderStandBanner key={`banner-${selected.id}`} stand={selected} />}
             {page === standPages.settings && <StandSettings key={selected.id} stand={selected} />}
             {page === standPages.knowledge && <StandKnowledge key={selected.id} stand={selected} />}
             {page === standPages.activity && <StandActivityTab key={selected.id} standId={selected.id} />}

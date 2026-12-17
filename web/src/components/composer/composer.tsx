@@ -21,7 +21,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 
 /**
  * 单一对话框（D5）：
- * - Enter：给 Agent，忙时排队；在输入框上方选择消息立即干预当前轮次
+ * - Enter：交给 Stand，忙时排队；在输入框上方选择消息立即干预当前轮次
  * - Shift+Enter：换行（保持 IM 肌肉记忆）
  * - ⌘/Ctrl+Enter：直发对方，1.5s 本地撤销窗
  */
@@ -30,18 +30,14 @@ export function UnifiedComposer({
   activeItem,
   queuedMessages = [],
   agentOnly = false,
-  standView = false,
 }: {
   subscription: Subscription
   /** 当前订阅正在处理的轮次，用于排队提示和显式干预 */
   activeItem: InboxItem | null
   queuedMessages?: QueuedAgentMessage[]
   agentOnly?: boolean
-  /** 对话页：界面称呼统一为 Stand；全局助理里仍叫 Agent */
-  standView?: boolean
 }) {
-  const agent = standView ? "Stand" : "Agent"
-  const toAgent = standView ? "交给 Stand" : "给 Agent"
+  const toAgent = "交给 Stand"
   const inputId = React.useId()
   const [text, setText] = React.useState("")
   const [images, setImages] = React.useState<File[]>([])
@@ -99,7 +95,7 @@ export function UnifiedComposer({
         if (currentSubscription.current !== submittedTo) return
         setText("")
         setImages([])
-        toast.success(activeItem ? "已加入队列" : `已交给 ${agent}`)
+        toast.success(activeItem ? "已加入队列" : "已交给 Stand")
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -171,7 +167,7 @@ export function UnifiedComposer({
         <QueuedMessages messages={queuedMessages} target={activeItem} />
         <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50">
           <label htmlFor={inputId} className="sr-only">
-            {agentOnly ? "问助理" : `${toAgent} 或直发`}
+            {agentOnly ? toAgent : `${toAgent} 或直发`}
           </label>
           <Textarea
             id={inputId}
@@ -189,10 +185,10 @@ export function UnifiedComposer({
             }}
             placeholder={
               agentOnly
-                ? "问助理…"
+                ? "跟全局 Stand 说…"
                 : activeItem
-                ? `补充任务，或告诉 ${agent} 接下来做什么…`
-                : standView ? "交给 Stand" : "问 Agent 或让它处理；要代发请明确说“发群里”"
+                ? "补充任务，或告诉 Stand 接下来做什么…"
+                : "交给 Stand"
             }
             className="block min-h-[76px] rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 focus-visible:outline-none"
           />
@@ -226,18 +222,13 @@ export function UnifiedComposer({
               loading={agentTurn.isPending}
               disabled={!hasInput || frozen}
               aria-label={toAgent}
-              title={standView ? "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方" : undefined}
+              title={agentOnly ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
             >
               <Bot className="h-3.5 w-3.5" aria-hidden />
               {toAgent}
             </Button>
           </div>
         </div>
-        {/* 对话页里快捷键只在按钮的悬停提示里 */}
-        {!agentOnly && !standView && <p className="mt-1.5 px-3 text-[11px] text-text-muted">
-          Enter {activeItem ? `排队${toAgent}` : `${toAgent}（默认不发群）`} · Shift+Enter 换行 ·
-          ⌘Enter 直发对方 · 可粘贴图片
-        </p>}
       </div>
     </div>
   )

@@ -21,15 +21,27 @@ const stands: StandInfo[] = [
   { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", character: "memory", description: "看评审、给结论", cc_count: 2, proxy_agent: "claude-main" },
   { id: "ops", name: "值班助手", path: "值班助手", parent_id: "root", character: "coding", cc_count: 0 },
   { id: "root", name: "root", path: "", parent_id: "", cc_count: 1 },
+  // 每个对话自带一个 Stand：没起名时 placeholder 为 true，不进 Stand 列表，目录名界面上不显示
+  { id: "own-1", name: "conv-sub-1", path: "conversations/sub-1", parent_id: "root", conversation_id: "sub-1", placeholder: true, cc_count: 0 },
+  { id: "own-2", name: "conv-sub-2", path: "conversations/sub-2", parent_id: "root", conversation_id: "sub-2", placeholder: true, cc_count: 1 },
 ]
+// 没起名的 Stand 按对话 id 固定挑一个叫法和形象（api.ts）：sub-1、sub-2 各是下面这个，形象都是「安全」
+const ownName = "一个无名的 Stand"
+const otherOwnName = "还没起名的 Stand"
 
 function subscription(id: string, name: string): Subscription {
   return { id, name, platform: "dingtalkdws", source: { type: "group", target: name }, mode: "transparent", send_policy: "approval", rules: "", execution_rules: "", reply_rules: "", enabled: true }
 }
 const subscriptions = [subscription("sub-1", "产品评审群"), subscription("sub-2", "发布群")]
 
+// 每个对话有且只有一条接管 CC：sub-1 绑定给了评审助手，sub-2 还是它自己的 Stand
 const rules: CCRule[] = [
   { id: "cc_take", stand_id: "review", folder: "产品评审群", takeover: true, state: "active", source: { kind: "conversation", ref: "sub-1" }, when: { trigger_scope: "others", trigger_keywords: ["{me}"] }, prompt: "先结论后理由" },
+  {
+    id: "cc_take_2", stand_id: "own-2", folder: "发布群", takeover: true, state: "active", source: { kind: "conversation", ref: "sub-2" }, prompt: "先看发布窗口",
+    when: { trigger_scope: "all", trigger_keywords: ["上线"], trigger_match: { all: [{ field: "sender", contains: "周" }] } },
+    boundary: { allowed_actions: ["reply", "react", "todo_create", "recall", "attachment"], send_policy: "auto" },
+  },
   { id: "cc_stack", stand_id: "review", folder: "发布群", state: "paused", source: { kind: "conversation", ref: "sub-2" }, when: { trigger_scope: "all", trigger_keywords: ["发布"] } },
   { id: "cc_root", stand_id: "root", folder: "发布群", state: "active", source: { kind: "conversation", ref: "sub-2" }, when: { trigger_scope: "others" } },
 ]
@@ -56,7 +68,7 @@ const inbox: InboxItem[] = [
   round("review-yesterday", { stand_id: "review", cc_id: "cc_take", status: "sent", updated_at: at(-1), sent_at: at(-1), reply_draft: "昨天的回复" }),
   // 全局 Stand 今天一轮，还在处理
   round("root-processing", { stand_id: "root", cc_id: "cc_root", subscription_id: "sub-2", subscription: "发布群", status: "processing", updated_at: at(0, 5) }),
-  // 对话自己处理的，不算任何 Stand 的
+  // 没记下 Stand 的旧轮次，不算任何 Stand 的
   round("direct", { status: "draft", updated_at: at(0, 40), reply_draft: "对话自己起草的" }),
 ]
 
@@ -68,13 +80,13 @@ const promptProfiles = {
   risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [],
 }
 
-/** 带状态的假后端：改了 Stand、建了 Stand 之后再读能读到 */
-function backend({ cc = rules, items = inbox }: { cc?: CCRule[]; items?: InboxItem[] } = {}) {
-  const state = { stands: stands.map(stand => ({ ...stand })) }
+/** 带状态的假后端：改了 Stand、建了 Stand、换了接管 CC 之后再读能读到 */
+function backend({ cc = rules, items = inbox, standInfos = stands }: { cc?: CCRule[]; items?: InboxItem[]; standInfos?: StandInfo[] } = {}) {
+  const state = { stands: standInfos.map(stand => ({ ...stand })), cc: [...cc] }
   const get = vi.spyOn(api, "get").mockImplementation(async (raw) => {
     const url = new URL(raw, "http://test")
     if (url.pathname === "/api/stands") return { stands: state.stands }
-    if (url.pathname === "/api/cc") return { cc }
+    if (url.pathname === "/api/cc") return { cc: state.cc }
     if (url.pathname === "/api/subscriptions") return subscriptions
     if (url.pathname === "/api/inbox") return items
     if (url.pathname === "/api/missions") return { records: [] }
@@ -93,16 +105,25 @@ function backend({ cc = rules, items = inbox }: { cc?: CCRule[]; items?: InboxIt
   })
   const patch = vi.spyOn(api, "patch").mockImplementation(async (raw, body) => {
     const id = decodeURIComponent(raw.slice("/api/stands/".length))
-    state.stands = state.stands.map(stand => stand.id === id ? { ...stand, ...JSON.parse(JSON.stringify(body)) } : stand)
+    const change = JSON.parse(JSON.stringify(body)) as Partial<StandInfo>
+    // 起了名字就是正式 Stand：不再是 placeholder，conversation_id 还留着
+    state.stands = state.stands.map(stand => stand.id === id ? { ...stand, ...change, ...(change.name ? { placeholder: false } : {}) } : stand)
     return state.stands.find(stand => stand.id === id)
   })
+  const put = vi.spyOn(api, "put").mockImplementation(async (raw, body) => {
+    if (!raw.startsWith("/api/cc/")) throw new Error(`Unexpected PUT ${raw}`)
+    const saved = body as CCRule
+    state.cc = state.cc.map(rule => rule.id === saved.id ? saved : rule)
+    return body
+  })
+  const remove = vi.spyOn(api, "delete").mockImplementation(async (raw) => { throw new Error(`Unexpected DELETE ${raw}`) })
   const post = vi.spyOn(api, "post").mockImplementation(async (raw, body) => {
     if (raw !== "/api/tree/nodes") throw new Error(`Unexpected POST ${raw}`)
     const { name } = body as { name: string }
     state.stands = [...state.stands, { id: "stand_new", name, path: name, parent_id: "root", cc_count: 0 }]
     return { kind: "stand", name, path: name, id: "stand_new", parent_id: "root" }
   })
-  return { state, get, patch, post }
+  return { state, get, patch, post, put, remove }
 }
 
 function mount(url: string) {
@@ -126,6 +147,8 @@ function mount(url: string) {
 
 const findStandList = async () => within(await screen.findByRole("navigation", { name: "Stand 列表" }))
 const hrefs = (links: HTMLElement[]) => links.map(link => link.getAttribute("href"))
+// 没起名的 Stand 头像是虚线轮廓
+const dashed = (element: Element) => element.querySelectorAll("svg g[stroke-dasharray]").length
 
 beforeEach(() => {
   // 路由每次导航后会调 window.scrollTo，jsdom 没实现
@@ -142,8 +165,10 @@ describe("Stand list", () => {
 
     const list = await findStandList()
     const links = list.getAllByRole("link")
+    // 两个对话各自没起名的 Stand 不在列表里
     expect(links.map(link => link.textContent)).toEqual(["动态", "全局 Stand全局", "评审助手", "值班助手"])
     expect(hrefs(links)).toEqual(["/stands", "/stands/root", "/stands/review", "/stands/ops"])
+    expect(dashed(screen.getByRole("navigation", { name: "Stand 列表" }))).toBe(0)
     // 在总览页：选中的是「动态」，不是某个 Stand
     expect(links[0]).toHaveAttribute("aria-current", "page")
     expect(links.slice(1).every(link => !link.hasAttribute("aria-current"))).toBe(true)
@@ -179,6 +204,189 @@ describe("Stand list", () => {
     mount("/stands/root")
     const page = within(await screen.findByRole("article", { name: "全局 Stand" }))
     expect(page.getByRole("heading", { level: 1 })).toHaveTextContent("全局 Stand全局")
+  })
+})
+
+describe("a conversation's own Stand", () => {
+  const findBanner = async () => within(await screen.findByRole("region", { name: "本对话的 Stand" }))
+  // 对话自己的 Stand 起过名字：conversation_id 还在，不再是 placeholder
+  const named = stands.map(stand => stand.id === "own-2" ? { ...stand, name: "发布对接", path: "发布对接", character: "data", description: "盯发布窗口", placeholder: undefined } : stand)
+
+  it("leaves an unnamed own Stand out of the /stands overview table even when it handled rounds", async () => {
+    backend({ items: [...inbox, round("own-round", { subscription_id: "sub-2", subscription: "发布群", stand_id: "own-2", cc_id: "cc_take_2", updated_at: at(0, 50), reply_draft: "发布窗口周四" })] })
+    mount("/stands")
+
+    const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
+    await waitFor(() => expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 3"))
+    expect(hrefs(table.getAllByRole("link"))).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    expect(table.queryByText(otherOwnName)).not.toBeInTheDocument()
+    expect(dashed(screen.getByRole("region", { name: "Stand 活动列表" }))).toBe(0)
+    expect(hrefs((await findStandList()).getAllByRole("link"))).toEqual(["/stands", "/stands/root", "/stands/review", "/stands/ops"])
+  })
+
+  it("renders an unnamed own Stand's pages at /stands/<id> with the banner, without listing it", async () => {
+    backend()
+    mount("/stands/own-2")
+
+    const page = within(await screen.findByRole("article", { name: otherOwnName }))
+    expect(page.getByRole("heading", { name: otherOwnName, level: 1 })).toBeInTheDocument()
+    const banner = await findBanner()
+    expect(banner.getByText("还没有名字")).toBeInTheDocument()
+    expect(banner.getByRole("button", { name: "起名字" })).toBeInTheDocument()
+    expect(banner.getByRole("button", { name: "绑定已有 Stand" })).toBeInTheDocument()
+    // 它的对话还是它自己处理
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/api/cc"))
+    expect(banner.queryByText(/已交给/)).not.toBeInTheDocument()
+    // 页头和身份区的头像都是虚线
+    expect(dashed(screen.getByRole("article", { name: otherOwnName }))).toBe(2)
+
+    const tabs = within(screen.getByRole("navigation", { name: "Stand 页面" })).getAllByRole("link")
+    expect(hrefs(tabs)).toEqual(["/stands/own-2", "/stands/own-2/activity", "/stands/own-2/knowledge", "/stands/own-2/settings"])
+    expect(await screen.findByRole("region", { name: "工作概览" })).toBeInTheDocument()
+
+    // 不在列表里，列表里也没有哪个被标成当前
+    const links = (await findStandList()).getAllByRole("link")
+    expect(hrefs(links)).toEqual(["/stands", "/stands/root", "/stands/review", "/stands/ops"])
+    expect(links.every(link => !link.hasAttribute("aria-current"))).toBe(true)
+  })
+
+  it("keeps the banner on the other tabs of an unnamed Stand and says who its conversation is handed to", async () => {
+    backend()
+    mount("/stands/own-1/settings")
+
+    const banner = await findBanner()
+    // sub-1 的接管 CC 绑定给了评审助手
+    expect(await banner.findByText("已交给 评审助手")).toBeInTheDocument()
+    expect(await screen.findByRole("form", { name: "Stand 设置" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: ownName, level: 1 })).toBeInTheDocument()
+  })
+
+  it("names the Stand from its page with PATCH {name, character}; it then joins the Stand list as a regular Stand", async () => {
+    const { patch, put } = backend()
+    const { user } = mount("/stands/own-2")
+
+    const banner = await findBanner()
+    await user.click(banner.getByRole("button", { name: "起名字" }))
+    const form = within(banner.getByRole("form", { name: "给它起名字" }))
+    // 默认沿用它现在的形象
+    expect(form.getByRole("radio", { name: "安全" })).toBeChecked()
+    expect(form.getByRole("button", { name: "起名字" })).toBeDisabled()
+    await user.type(form.getByRole("textbox", { name: "名称" }), " 发布对接 ")
+    await user.click(form.getByRole("radio", { name: "数据" }))
+    await user.click(form.getByRole("button", { name: "起名字" }))
+
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    expect(patch.mock.calls[0][0]).toBe("/api/stands/own-2")
+    // 只带名字和形象：不带 Agent 字段（带了空串就是改回默认）
+    expect(JSON.parse(JSON.stringify(patch.mock.calls[0][1]))).toEqual({ name: "发布对接", character: "data" })
+    expect(put).not.toHaveBeenCalled()
+
+    const page = within(await screen.findByRole("article", { name: "发布对接" }))
+    expect(page.getByRole("heading", { name: "发布对接", level: 1 })).toBeInTheDocument()
+    // 页头的头像（页面里第一个）换成实线的
+    const avatar = screen.getByRole("article", { name: "发布对接" }).querySelector("svg")!
+    expect(avatar.querySelector("g[stroke-dasharray]")).toBeNull()
+    expect(avatar.querySelector("g[fill]")).toHaveAttribute("fill", "#a0a967")
+    const list = await findStandList()
+    expect(list.getByRole("link", { name: "发布对接" })).toHaveAttribute("aria-current", "page")
+    expect(list.getByRole("link", { name: "发布对接" })).toHaveAttribute("href", "/stands/own-2")
+    expect(errorToast).not.toHaveBeenCalled()
+  })
+
+  // 产品缺陷：StandsPage.tsx 里身份区和下面的标签页内容是兄弟节点，都用 key={selected.id}，key 重复（React 也报
+  // "two children with the same key"）。身份区该撤掉时 React 找不到它，旧的那块留在页面上，名字和按钮都是旧的。
+  it("removes the banner once the Stand has a name", async () => {
+    backend()
+    const { user } = mount("/stands/own-2")
+
+    const banner = await findBanner()
+    await user.click(banner.getByRole("button", { name: "起名字" }))
+    await user.type(banner.getByRole("textbox", { name: "名称" }), "发布对接{Enter}")
+
+    await screen.findByRole("article", { name: "发布对接" })
+    expect(screen.queryByRole("region", { name: "本对话的 Stand" })).not.toBeInTheDocument()
+    expect(screen.queryByText(otherOwnName)).not.toBeInTheDocument()
+  })
+
+  // 同一个缺陷：从没起名的 Stand 的页面点开别的 Stand，上一个 Stand 的身份区还留在页面上（按钮点了没反应），来回切还会越积越多
+  it("drops an unnamed Stand's banner when another Stand is opened from the list", async () => {
+    backend()
+    const { user } = mount("/stands/own-2")
+
+    await findBanner()
+    await user.click((await findStandList()).getByRole("link", { name: "评审助手" }))
+
+    await screen.findByRole("article", { name: "评审助手" })
+    expect(screen.queryByRole("region", { name: "本对话的 Stand" })).not.toBeInTheDocument()
+  })
+
+  it("keeps the naming form open with the typed name when the PATCH fails", async () => {
+    const { patch } = backend()
+    patch.mockRejectedValue(new ApiError(409, "同名 Stand 已存在"))
+    const { user } = mount("/stands/own-2")
+
+    const banner = await findBanner()
+    await user.click(banner.getByRole("button", { name: "起名字" }))
+    const form = within(banner.getByRole("form", { name: "给它起名字" }))
+    await user.type(form.getByRole("textbox", { name: "名称" }), "评审助手")
+    await user.click(form.getByRole("button", { name: "起名字" }))
+
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("同名 Stand 已存在"))
+    expect(form.getByRole("textbox", { name: "名称" })).toHaveValue("评审助手")
+    expect(screen.getByRole("heading", { name: otherOwnName, level: 1 })).toBeInTheDocument()
+    expect(hrefs((await findStandList()).getAllByRole("link"))).toEqual(["/stands", "/stands/root", "/stands/review", "/stands/ops"])
+  })
+
+  it("binds its conversation to an existing Stand from its page, changing only stand_id on the takeover CC", async () => {
+    const { put, patch, remove } = backend()
+    const { user } = mount("/stands/own-2")
+
+    const banner = await findBanner()
+    await user.click(banner.getByRole("button", { name: "绑定已有 Stand" }))
+    const choices = within(banner.getByRole("radiogroup", { name: "绑定已有 Stand" }))
+    // 候选只有全局和专职 Stand：没有任何对话没起名的 Stand
+    expect(choices.getAllByRole("radio").map(input => input.closest("label")?.textContent)).toEqual(["全局 Stand", "评审助手", "值班助手"])
+    await user.click(choices.getByRole("radio", { name: "值班助手" }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const take = rules.find(({ id }) => id === "cc_take_2")!
+    expect(put.mock.calls[0]).toEqual(["/api/cc/cc_take_2", { ...take, stand_id: "ops" }])
+    expect(patch).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    // 它还是没起名，只是对话换人处理了
+    expect(await banner.findByText("已交给 值班助手")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: otherOwnName, level: 1 })).toBeInTheDocument()
+  })
+
+  it("checks the Stand the conversation is already handed to in the bind list", async () => {
+    backend()
+    const { user } = mount("/stands/own-1")
+
+    const banner = await findBanner()
+    await banner.findByText("已交给 评审助手")
+    await user.click(banner.getByRole("button", { name: "绑定已有 Stand" }))
+    const choices = within(banner.getByRole("radiogroup", { name: "绑定已有 Stand" }))
+    expect(choices.getByRole("radio", { name: "评审助手" })).toBeChecked()
+    expect(choices.getByRole("radio", { name: "值班助手" })).not.toBeChecked()
+  })
+
+  it("treats an own Stand that has a name as a regular Stand: listed, counted, no banner", async () => {
+    backend({ standInfos: named, items: [...inbox, round("own-round", { subscription_id: "sub-2", subscription: "发布群", stand_id: "own-2", cc_id: "cc_take_2", updated_at: at(0, 50), reply_draft: "发布窗口周四" })] })
+    const { user } = mount("/stands")
+
+    const list = await findStandList()
+    expect(list.getAllByRole("link").map(link => link.textContent)).toEqual(["动态", "全局 Stand全局", "发布对接", "评审助手", "值班助手"])
+    const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
+    await waitFor(() => expect(table.getByRole("link", { name: /发布对接/ })).toHaveTextContent("运行 1"))
+    expect(hrefs(table.getAllByRole("link"))).toEqual(["/stands/root", "/stands/own-2", "/stands/review", "/stands/ops"])
+    expect(table.getByRole("link", { name: /发布对接/ })).toHaveTextContent("盯发布窗口")
+
+    await user.click(list.getByRole("link", { name: "发布对接" }))
+    const page = within(await screen.findByRole("article", { name: "发布对接" }))
+    expect(page.getByRole("heading", { name: "发布对接", level: 1 })).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "本对话的 Stand" })).not.toBeInTheDocument()
+    expect(dashed(screen.getByRole("article", { name: "发布对接" }))).toBe(0)
+    expect(list.getByRole("link", { name: "发布对接" })).toHaveAttribute("aria-current", "page")
   })
 })
 
@@ -228,8 +436,8 @@ describe("/stands overview", () => {
 
     const table = within(await screen.findByRole("region", { name: "Stand 活动列表" }))
     await waitFor(() => expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 3"))
-    // 热力图把所有 Stand 的运行加在一起：今天 4 次，昨天 1 次
-    expect(screen.getByRole("button", { name: `${standActivityDateLabel(today, 0)}（今天），运行 4 次` })).toHaveAttribute("aria-pressed", "true")
+    // 热力图把所有 Stand 的运行加在一起，没记下 Stand 的旧轮次算在对话自己的 Stand 名下：今天 5 次，昨天 1 次
+    expect(screen.getByRole("button", { name: `${standActivityDateLabel(today, 0)}（今天），运行 5 次` })).toHaveAttribute("aria-pressed", "true")
     await user.click(screen.getByRole("button", { name: `${standActivityDateLabel(today, -1)}，运行 1 次` }))
 
     expect(table.getByRole("link", { name: /评审助手/ })).toHaveTextContent("运行 1")

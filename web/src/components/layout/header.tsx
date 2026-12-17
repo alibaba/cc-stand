@@ -10,7 +10,7 @@ import { ThemeToggle } from "@/components/layout/theme-toggle"
 import { CcStandMark } from "@/components/cc-stand-mark"
 
 const NAV = [
-  { to: "/", label: "对话", icon: Inbox, match: (p: string) => p === "/" || p.startsWith("/subscriptions") || p.startsWith("/runtime") },
+  { to: "/", label: "对话", icon: Inbox, match: (p: string) => p === "/" || p === "/conversation-defaults" || p.startsWith("/subscriptions") || p.startsWith("/stand-chats/") },
   { to: "/knowledge", label: "知识库", icon: LibraryBig, match: (p: string) => p === "/knowledge" || p.startsWith("/knowledge/") },
 ]
 type NavItem = typeof NAV[number]
@@ -94,7 +94,7 @@ export function Header() {
   )
 }
 
-/** 主导航的另一种摆法：左侧一列。核心是 Stand、对话、知识库；插件在分隔线下面；底部留给全局工具（用量、设置）。
+/** 主导航的另一种摆法：左侧一列。核心是 Stand、对话、知识库；插件在分隔线下面；底部留给全局工具（设置）。
  * 窄体（默认）只有图标，宽体图标和名字横排。 */
 export function NavRail() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -147,7 +147,7 @@ export function NavRail() {
         <Plus className="size-5 shrink-0" aria-hidden />
         {wide && "添加插件"}
       </Link>
-      {/* 底部两个按钮宽窄两种下都和用量、设置对齐（距左 12px），切换时不跳 */}
+      {/* 底部两个按钮宽窄两种下都和设置对齐（距左 12px），切换时不跳 */}
       <button type="button" onClick={() => setTheme(nextTheme.value)} aria-label={`主题：${currentTheme.label}，点按切换到${nextTheme.label}`}
         title={`${currentTheme.label}（点按切换到${nextTheme.label}）`} className={cn(bottomButton, "mt-auto")}>
         <currentTheme.icon className="size-4" aria-hidden />

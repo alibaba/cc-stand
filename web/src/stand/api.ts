@@ -4,15 +4,15 @@ import { api } from "@/api/client"
 import { missionRecordsQuery } from "@/api/missions"
 import { useInbox, useSubscriptions, useUpdateSubscription } from "@/api/queries"
 import {
-  ROOT_STAND_ID, standKeys, useCCList, useCreateTreeNode, useDeleteCC, usePatchStand as usePatchStandInfo, usePutCC,
-  useStands as useStandInfos, type CCRule, type StandInfo,
+  ROOT_STAND_ID, standKeys, useCCDefaults, useCCList, useCreateTreeNode, useDeleteCC, usePatchStand as usePatchStandInfo, usePutCC, usePutCCDefault,
+  useStands as useStandInfos, type CCDefaultKind, type CCRule, type StandInfo,
 } from "@/api/stands"
-import type { StandCharacter } from "@/components/stand-avatar"
+import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
 import { toMillis } from "@/lib/time"
 import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import type { ActivityEntry, ActivityStatus } from "./activity"
-import { ruleToTrigger, triggerToRule } from "./cc"
+import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
 import type { PluginEntry } from "./plugins"
 
@@ -25,14 +25,23 @@ const noRecord = {}
 const noSubscriptions: Subscription[] = []
 const noInbox: InboxItem[] = []
 
+// 本对话的 Stand 还没有名字：从一组叫法与形象里按对话 id 固定挑一个，同一对话始终一致
+const placeholderNames = ["一个无名的 Stand", "还没起名的 Stand", "等你命名的 Stand", "路过的 Stand", "安静的 Stand"]
+function seeded(id: string, size: number) {
+  return Array.from(id).reduce((sum, char) => (sum * 31 + char.codePointAt(0)!) % 9973, 7) % size
+}
+
 function toStand(info: StandInfo): Stand {
   const global = info.id === ROOT_STAND_ID
+  const seed = info.conversation_id ?? info.id
   return {
     id: info.id,
-    name: global ? "全局 Stand" : info.name,
+    name: global ? "全局 Stand" : info.placeholder ? placeholderNames[seeded(seed, placeholderNames.length)] : info.name,
     description: info.description ?? "",
-    character: (info.character || (global ? "core" : undefined)) as StandCharacter | undefined,
+    character: (info.character || (global ? "core" : info.placeholder ? standCharacters[seeded(`${seed}:face`, standCharacters.length)] : undefined)) as StandCharacter | undefined,
     global: global || undefined,
+    placeholder: info.placeholder || undefined,
+    conversationId: info.conversation_id || undefined,
     path: info.path,
     parentId: info.parent_id,
     proxyAgent: info.proxy_agent || undefined,
@@ -41,7 +50,7 @@ function toStand(info: StandInfo): Stand {
   }
 }
 
-/** 全部 Stand，按目录；全局 Stand 是根目录（路径为空），排在最前 */
+/** 全部 Stand（含各对话自己的），按目录；全局 Stand 是根目录（路径为空），排在最前。列表里只放专职的，用 isNamedStand 筛 */
 export function useStands(): Stand[] {
   const { stands } = useStandInfos()
   return useMemo(() => stands.length === 0 ? noStands
@@ -57,10 +66,12 @@ function useSubscriptionList() {
 }
 
 export type ConversationCc = {
-  /** 接管 CC：整个对话交给它；没有时这个对话直接处理 */
+  /** 接管 CC：整个对话交给谁。每个对话都有一条，刚建好还没读到时为空 */
   takeover?: ConversationTrigger
   /** 叠加的 CC：命中的消息另外交给别的 Stand */
   rules: ConversationTrigger[]
+  /** 这个对话自己的 Stand：没起名时只服务这个对话；交给别的 Stand 后解除绑定就回到它 */
+  ownStand?: Stand
 }
 
 /** 全部对话的 CC（接管的和叠加的），按对话 id */
@@ -80,32 +91,40 @@ export function useAllCcRules(): Record<string, ConversationTrigger[]> {
 
 const noRules: ConversationTrigger[] = []
 
-/** 某个对话的 CC：交给了谁（接管 CC），另外叠加了哪些 */
+/** 某个对话的 CC：交给了谁（接管 CC），另外叠加了哪些，以及它自己的 Stand */
 export function useConversationStand(subscriptionId: string): ConversationCc {
   const rules = useAllCcRules()[subscriptionId] ?? noRules
-  return useMemo(() => ({ takeover: rules.find(rule => rule.takeover), rules: rules.filter(rule => !rule.takeover) }), [rules])
+  const stands = useStands()
+  return useMemo(() => ({
+    takeover: rules.find(rule => rule.takeover), rules: rules.filter(rule => !rule.takeover),
+    ownStand: subscriptionId ? stands.find(stand => stand.conversationId === subscriptionId) : undefined,
+  }), [rules, stands, subscriptionId])
 }
 
-/** 每一轮处理是谁按哪条 CC 做的，按收件箱轮次 id；对话自己处理的轮次不在里面 */
+/** 每一轮处理是谁按哪条 CC 做的，按收件箱轮次 id。没记下 Stand 的旧轮次算在这个对话自己的 Stand 名下 */
 export function useStandRounds(): Record<string, StandRound> {
   const inbox = useInbox().data ?? noInbox
   const allRules = useAllCcRules()
+  const stands = useStands()
   return useMemo(() => {
+    const ownStandIds = new Map(stands.filter(stand => stand.conversationId).map(stand => [stand.conversationId!, stand.id]))
     const rounds: Record<string, StandRound> = {}
     for (const item of inbox) {
-      if (!item.stand_id) continue
+      const standId = item.stand_id || ownStandIds.get(item.subscription_id)
+      if (!standId) continue
       const rule = item.cc_id ? allRules[item.subscription_id]?.find(({ id }) => id === item.cc_id) : undefined
       rounds[item.id] = {
-        standIds: [item.stand_id], ruleId: item.cc_id ?? "", subscriptionId: item.subscription_id, at: item.created_at,
+        standIds: [standId], ruleId: item.cc_id ?? "", subscriptionId: item.subscription_id, at: item.created_at,
         trigger: rule ? conversationTriggerLabel(rule) : "",
       }
     }
     return rounds
-  }, [inbox, allRules])
+  }, [inbox, allRules, stands])
 }
 
 function replyStatus(item: InboxItem): ActivityStatus {
-  if (item.status === "draft" || item.status === "pending_reply") return "pending"
+  // 待你处理只算等你批准的草稿；「对你说」是 Stand 给你的回话，看过就行
+  if (item.status === "draft") return "pending"
   if (item.status === "queued" || item.status === "processing") return "active"
   if (item.status === "failed") return "failed"
   return "done"
@@ -164,12 +183,12 @@ export function useCreateStand() {
   })
 }
 
-/** 改 Stand 的形象和用的 Agent；Agent 传空串表示用全局默认 */
+/** 改 Stand 的名字、形象和用的 Agent；Agent 传空串表示用全局默认。给本对话的 Stand 起名，它就成为正式 Stand */
 export function usePatchStand() {
   const patch = usePatchStandInfo()
-  return ({ standId, character, proxyAgent, executionAgent }: { standId: string; character?: StandCharacter; proxyAgent?: string; executionAgent?: string },
+  return ({ standId, name, character, proxyAgent, executionAgent }: { standId: string; name?: string; character?: StandCharacter; proxyAgent?: string; executionAgent?: string },
     options?: { onSuccess?: () => void }) =>
-    patch.mutate({ id: standId, character, proxy_agent: proxyAgent, execution_agent: executionAgent }, {
+    patch.mutate({ id: standId, name, character, proxy_agent: proxyAgent, execution_agent: executionAgent }, {
       onSuccess: options?.onSuccess,
       onError: (error) => errorToast(error instanceof Error ? error.message : "保存失败"),
     })
@@ -204,4 +223,22 @@ export function usePauseConversation() {
   const update = useUpdateSubscription()
   return ({ subscriptionId, paused }: { subscriptionId: string; paused: boolean }) =>
     update.mutate({ id: subscriptionId, patch: { enabled: !paused } })
+}
+
+/** 新对话的默认规则：和 CC 同一份草稿，standIds 为空表示交给新对话自己的 Stand */
+export type DefaultRule = Omit<ConversationTrigger, "id">
+
+export function useDefaultRules(): Partial<Record<CCDefaultKind, DefaultRule>> | undefined {
+  const defaults = useCCDefaults().data
+  return useMemo(() => defaults && { direct: defaultToTrigger(defaults.direct), group_mentions: defaultToTrigger(defaults.group_mentions) }, [defaults])
+}
+
+export function useSaveDefaultRule() {
+  const put = usePutCCDefault()
+  const stored = useCCDefaults().data
+  return ({ kind, rule }: { kind: CCDefaultKind; rule: DefaultRule }, options?: { onSuccess?: () => void }) =>
+    put.mutate({ kind, rule: triggerToDefault(rule, stored?.[kind]) }, {
+      onSuccess: options?.onSuccess,
+      onError: (error) => errorToast(error instanceof Error ? error.message : "保存失败"),
+    })
 }

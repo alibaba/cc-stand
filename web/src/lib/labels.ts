@@ -1,12 +1,9 @@
 import { match as pinyinMatch } from "pinyin-pro"
 import type {
-  ExecutionPolicy,
   InboxItem,
   InboxStatus,
-  ReplyMode,
   SendPolicy,
   Subscription,
-  SubscriptionMode,
 } from "@/types/api"
 
 const AGENT_TYPE_LABELS: Record<string, string> = {
@@ -158,41 +155,6 @@ export function statusTone(status: InboxStatus): {
         dot: "bg-primary",
       }
   }
-}
-
-export const MODE_OPTIONS: { value: SubscriptionMode; label: string }[] = [
-  { value: "transparent", label: "透明裸传" },
-  { value: "translate_with_source", label: "转译带来源" },
-  { value: "translate_private", label: "转译隐藏来源" },
-]
-
-export const MODE_DESCRIPTIONS: Record<SubscriptionMode, string> = {
-  transparent: "原样转发消息，不做任何处理",
-  translate_with_source: "Agent 处理后转发，保留原始发送者信息",
-  translate_private: "Agent 处理后转发，隐藏原始发送者",
-}
-
-export function modeLabel(mode: SubscriptionMode): string {
-  return MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode
-}
-
-export const EXECUTION_POLICY_OPTIONS: {
-  value: ExecutionPolicy
-  label: string
-  description?: string
-}[] = [
-  { value: "auto", label: "自主选择", description: "Proxy 直接处理或按需委派" },
-  { value: "required", label: "始终委派", description: "工程任务交给 Execution Session" },
-  { value: "disabled", label: "仅 Proxy", description: "禁用 Execution Session" },
-]
-
-export const REPLY_MODE_OPTIONS: { value: ReplyMode; label: string }[] = [
-  { value: "result_only", label: "仅回复" },
-  { value: "full", label: "完整透传" },
-]
-
-export function replyModeLabel(mode: ReplyMode): string {
-  return REPLY_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode
 }
 
 export function sendPolicyLabel(policy: SendPolicy): string {
