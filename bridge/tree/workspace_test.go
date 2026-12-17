@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -537,9 +538,14 @@ func TestRepairKeepsStandAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// id 丢了，但 Agent 配置还在
+	// id 丢了，但 Agent 配置和形象还在
 	metadata := filepath.Join(dataDir, "workspace", parent.Path, ".stand", "stand.yaml")
-	if err := os.WriteFile(metadata, []byte("proxy_agent: codex\n"), 0o644); err != nil {
+	if err := os.WriteFile(metadata, []byte("proxy_agent: codex\ncharacter: fox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 根的 id 写错了，配置也要留着
+	rootMetadata := filepath.Join(dataDir, "workspace", ".stand", "stand.yaml")
+	if err := os.WriteFile(rootMetadata, []byte("id: wrong\nexecution_agent: claude\ncharacter: owl\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	child, err := workspace.CreateStand(parent.Path, "child", "")
@@ -547,7 +553,152 @@ func TestRepairKeepsStandAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	repaired, err := workspace.Stand(child.ParentID)
-	if err != nil || !generatedStandID.MatchString(repaired.ID) || repaired.ProxyAgent != "codex" {
+	if err != nil || !generatedStandID.MatchString(repaired.ID) || repaired.ProxyAgent != "codex" || repaired.Character != "fox" {
 		t.Fatalf("repaired stand = %#v, %v", repaired, err)
+	}
+	assertStoredStandID(t, filepath.Join(dataDir, "workspace"), RootID)
+	root, err := workspace.Stand(RootID)
+	if err != nil || root.ExecutionAgent != "claude" || root.Character != "owl" {
+		t.Fatalf("repaired root = %#v, %v", root, err)
+	}
+}
+
+func TestUpdateStand(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	created, err := workspace.CreateStand("", "team", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(value string) *string { return &value }
+	stored := func() standMetadata {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dataDir, "workspace", "team", ".stand", "stand.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var metadata standMetadata
+		if err := yaml.Unmarshal(data, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		return metadata
+	}
+
+	// 只改形象：id 不动，写进 stand.yaml，去掉首尾空白
+	updated, err := workspace.UpdateStand(created.ID, StandPatch{Character: text(" fox ")})
+	if err != nil || updated.ID != created.ID || updated.Character != "fox" || updated.ProxyAgent != "" {
+		t.Fatalf("after character = %#v, %v", updated, err)
+	}
+	if got := stored(); got != (standMetadata{ID: created.ID, Character: "fox"}) {
+		t.Fatalf("stored = %#v", got)
+	}
+	// 只改 Agent：形象留着
+	updated, err = workspace.UpdateStand(created.ID, StandPatch{ProxyAgent: text("codex"), ExecutionAgent: text("claude")})
+	if err != nil || updated.Character != "fox" || updated.ProxyAgent != "codex" || updated.ExecutionAgent != "claude" {
+		t.Fatalf("after agents = %#v, %v", updated, err)
+	}
+	// 再改形象：Agent 留着
+	if _, err := workspace.UpdateStand(created.ID, StandPatch{Character: text("owl")}); err != nil {
+		t.Fatal(err)
+	}
+	want := Stand{ID: created.ID, Name: "team", Path: "team", ParentID: RootID, ProxyAgent: "codex", ExecutionAgent: "claude", Character: "owl"}
+	if got, err := workspace.Stand(created.ID); err != nil || got != want {
+		t.Fatalf("Stand = %#v, %v", got, err)
+	}
+	stands, err := workspace.Stands()
+	if err != nil || standAtPath(stands, "team") != want {
+		t.Fatalf("Stands = %#v, %v", stands, err)
+	}
+	// 空串清掉，stand.yaml 里不留这一项
+	updated, err = workspace.UpdateStand(created.ID, StandPatch{Character: text(""), ProxyAgent: text("")})
+	if err != nil || updated.Character != "" || updated.ProxyAgent != "" || updated.ExecutionAgent != "claude" {
+		t.Fatalf("after clear = %#v, %v", updated, err)
+	}
+	if got := stored(); got != (standMetadata{ID: created.ID, ExecutionAgent: "claude"}) {
+		t.Fatalf("stored after clear = %#v", got)
+	}
+	data, err := os.ReadFile(filepath.Join(dataDir, "workspace", "team", ".stand", "stand.yaml"))
+	if err != nil || strings.Contains(string(data), "character") {
+		t.Fatalf("stand.yaml after clear = %q, %v", data, err)
+	}
+	if _, err := workspace.UpdateStand("stand_missing", StandPatch{Character: text("fox")}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing stand error = %v", err)
+	}
+}
+
+func TestRecent(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	root := filepath.Join(dataDir, "workspace")
+	files, err := workspace.Recent(10)
+	if err != nil || files == nil || len(files) != 0 {
+		t.Fatalf("empty workspace Recent = %#v, %v", files, err)
+	}
+	if _, err := workspace.CreateStand("", "team", "团队的说明"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("team", "docs"); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	base := time.Date(2026, 12, 16, 10, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	// 写文件并把修改时间定在 base 之后第 minutes 分钟
+	write := func(path string, minutes int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("内容"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at := base.Add(time.Duration(minutes) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "team", "AGENTS.md"), 1)
+	write(filepath.Join(root, "team", "docs", "深.md"), 4)
+	write(filepath.Join(root, "notes.md"), 3)
+	write(filepath.Join(root, "b.md"), 2)
+	write(filepath.Join(root, "a.md"), 2)
+	// 下面这些都不该出现
+	write(filepath.Join(root, "USER.md"), 9)
+	write(filepath.Join(dataDir, "self.md"), 9)
+	write(filepath.Join(root, "team", "data.txt"), 9)
+	write(filepath.Join(root, ".hidden.md"), 9)
+	write(filepath.Join(root, ".git", "x.md"), 9)
+	write(filepath.Join(root, "team", ".stand", "inner.md"), 9)
+	write(filepath.Join(root, "team", "docs", ".cache", "y.md"), 9)
+	write(filepath.Join(outside, "secret.md"), 9)
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "team", "docs"), filepath.Join(root, "inside")); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err = workspace.Recent(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, file := range files {
+		paths = append(paths, file.Path)
+	}
+	// 新的在前，同一时间按路径排
+	wantPaths := []string{filepath.Join("team", "docs", "深.md"), "notes.md", "a.md", "b.md", filepath.Join("team", "AGENTS.md")}
+	if !reflect.DeepEqual(paths, wantPaths) {
+		t.Fatalf("Recent paths = %v, want %v", paths, wantPaths)
+	}
+	first := files[0]
+	if first.Name != "深.md" || !first.ModifiedAt.Equal(base.Add(4*time.Minute)) || first.ModifiedAt.Location() != time.UTC {
+		t.Fatalf("first recent file = %#v", first)
+	}
+	// 只有根下的 USER.md 不算，子目录里同名的照常算
+	write(filepath.Join(root, "team", "USER.md"), 5)
+	files, err = workspace.Recent(2)
+	if err != nil || len(files) != 2 || files[0].Path != filepath.Join("team", "USER.md") || files[1].Path != wantPaths[0] {
+		t.Fatalf("Recent(2) = %#v, %v", files, err)
 	}
 }

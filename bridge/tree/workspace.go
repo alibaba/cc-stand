@@ -33,6 +33,7 @@ type standMetadata struct {
 	ID             string `yaml:"id"`
 	ProxyAgent     string `yaml:"proxy_agent,omitempty"`
 	ExecutionAgent string `yaml:"execution_agent,omitempty"`
+	Character      string `yaml:"character,omitempty"`
 }
 
 // New returns a workspace rooted at dataDir/workspace. The directory is initialized on first use.
@@ -325,6 +326,61 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 	return w.entryAt(newRel)
 }
 
+func (w *workspace) Recent(limit int) ([]RecentFile, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, err
+	}
+	files := make([]RecentFile, 0)
+	// WalkDir 不跟符号链接：链接到的目录不进去，链接到的文件不算普通文件，所以走不出 workspace/。
+	err := filepath.WalkDir(w.root, func(abs string, dirEntry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		name := dirEntry.Name()
+		if dirEntry.IsDir() {
+			if abs != w.root && strings.HasPrefix(name, ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") || !dirEntry.Type().IsRegular() || filepath.Ext(name) != ".md" {
+			return nil
+		}
+		rel, err := filepath.Rel(w.root, abs)
+		if err != nil {
+			return err
+		}
+		// 根下的 USER.md 落在 self.md，树里同名的文件 List 也不列。
+		if rel == "USER.md" {
+			return nil
+		}
+		info, err := dirEntry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		files = append(files, RecentFile{Path: rel, Name: name, ModifiedAt: info.ModTime().UTC()})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tree: list recent files: %w", err)
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].ModifiedAt.Equal(files[j].ModifiedAt) {
+			return files[i].Path < files[j].Path
+		}
+		return files[i].ModifiedAt.After(files[j].ModifiedAt)
+	})
+	if limit > 0 && len(files) > limit {
+		files = files[:limit]
+	}
+	return files, nil
+}
+
 func (w *workspace) Stands() ([]Stand, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -524,8 +580,11 @@ func (w *workspace) stands() ([]Stand, error) {
 				}
 			}
 		}
-		stand := Stand{ID: id, Name: name, Path: rel, ParentID: parentID}
-		stand.ProxyAgent, stand.ExecutionAgent = w.readStandAgents(rel)
+		config := w.readStandConfig(rel)
+		stand := Stand{
+			ID: id, Name: name, Path: rel, ParentID: parentID,
+			ProxyAgent: config.ProxyAgent, ExecutionAgent: config.ExecutionAgent, Character: config.Character,
+		}
 		if id != "" {
 			if previous, exists := ids[id]; exists {
 				return fmt.Errorf("tree: duplicate stand id %q at %s and %s", id, previous, rel)
@@ -634,7 +693,10 @@ func (w *workspace) repairStandID(abs string) error {
 		if storedID == RootID {
 			return nil
 		}
-		return writeStandMetadata(abs, RootID)
+		// 补 id 时保留原来写着的配置。
+		metadata := w.readStandConfig(rel)
+		metadata.ID = RootID
+		return writeStandMetadataFull(abs, metadata)
 	}
 	if id != "" {
 		return nil
@@ -643,9 +705,10 @@ func (w *workspace) repairStandID(abs string) error {
 	if err != nil {
 		return err
 	}
-	// 补 id 时保留原来写着的 Agent 配置。
-	proxyAgent, executionAgent := w.readStandAgents(rel)
-	return writeStandMetadataFull(abs, standMetadata{ID: id, ProxyAgent: proxyAgent, ExecutionAgent: executionAgent})
+	// 补 id 时保留原来写着的配置。
+	metadata := w.readStandConfig(rel)
+	metadata.ID = id
+	return writeStandMetadataFull(abs, metadata)
 }
 
 func (w *workspace) nearestParentID(parentAbs string) string {
@@ -870,24 +933,28 @@ func (w *workspace) AgentsChain(standID string) ([]Doc, error) {
 	return docs, nil
 }
 
-// readStandAgents 读 .stand/stand.yaml 里的 Agent 配置；读不到按默认处理。
-func (w *workspace) readStandAgents(rel string) (proxyAgent, executionAgent string) {
+// readStandConfig 读 .stand/stand.yaml 里 id 以外的配置（Agent、形象）；读不到按默认处理。
+func (w *workspace) readStandConfig(rel string) standMetadata {
 	metadataAbs, err := w.resolveExisting(joinRel(joinRel(rel, standDirName), standFileName))
 	if err != nil {
-		return "", ""
+		return standMetadata{}
 	}
 	data, err := os.ReadFile(metadataAbs)
 	if err != nil {
-		return "", ""
+		return standMetadata{}
 	}
 	var metadata standMetadata
 	if yaml.Unmarshal(data, &metadata) != nil {
-		return "", ""
+		return standMetadata{}
 	}
-	return strings.TrimSpace(metadata.ProxyAgent), strings.TrimSpace(metadata.ExecutionAgent)
+	return standMetadata{
+		ProxyAgent:     strings.TrimSpace(metadata.ProxyAgent),
+		ExecutionAgent: strings.TrimSpace(metadata.ExecutionAgent),
+		Character:      strings.TrimSpace(metadata.Character),
+	}
 }
 
-func (w *workspace) UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (Stand, error) {
+func (w *workspace) UpdateStand(standID string, patch StandPatch) (Stand, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.ensureRoot(); err != nil {
@@ -901,16 +968,18 @@ func (w *workspace) UpdateStandAgents(standID string, proxyAgent, executionAgent
 	if err != nil {
 		return Stand{}, err
 	}
-	metadata := standMetadata{ID: stand.ID, ProxyAgent: stand.ProxyAgent, ExecutionAgent: stand.ExecutionAgent}
-	if proxyAgent != nil {
-		metadata.ProxyAgent = strings.TrimSpace(*proxyAgent)
+	if patch.ProxyAgent != nil {
+		stand.ProxyAgent = strings.TrimSpace(*patch.ProxyAgent)
 	}
-	if executionAgent != nil {
-		metadata.ExecutionAgent = strings.TrimSpace(*executionAgent)
+	if patch.ExecutionAgent != nil {
+		stand.ExecutionAgent = strings.TrimSpace(*patch.ExecutionAgent)
 	}
+	if patch.Character != nil {
+		stand.Character = strings.TrimSpace(*patch.Character)
+	}
+	metadata := standMetadata{ID: stand.ID, ProxyAgent: stand.ProxyAgent, ExecutionAgent: stand.ExecutionAgent, Character: stand.Character}
 	if err := writeStandMetadataFull(abs, metadata); err != nil {
 		return Stand{}, err
 	}
-	stand.ProxyAgent, stand.ExecutionAgent = metadata.ProxyAgent, metadata.ExecutionAgent
 	return stand, nil
 }

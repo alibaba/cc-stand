@@ -10,7 +10,10 @@
 //   - 目录操作（建、改名、移动）串行。
 package tree
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var (
 	ErrNotFound    = errors.New("tree: not found")
@@ -50,6 +53,22 @@ type Stand struct {
 	// 来自 .stand/stand.yaml，空表示用默认 Agent。
 	ProxyAgent     string `json:"proxy_agent,omitempty"`
 	ExecutionAgent string `json:"execution_agent,omitempty"`
+	// 来自 .stand/stand.yaml，Stand 的形象（头像）标识；空表示没选。
+	Character string `json:"character,omitempty"`
+}
+
+// StandPatch 是对 .stand/stand.yaml 里配置的一次修改；nil 表示不改，空串表示清掉（用默认）。
+type StandPatch struct {
+	ProxyAgent     *string
+	ExecutionAgent *string
+	Character      *string
+}
+
+// RecentFile 是 Recent 返回的一项。
+type RecentFile struct {
+	Path       string    `json:"path"` // 相对 workspace/
+	Name       string    `json:"name"`
+	ModifiedAt time.Time `json:"modified_at"` // UTC
 }
 
 // Doc 是读出来的一份文件。
@@ -74,12 +93,15 @@ type Workspace interface {
 	Rename(path, newName string) (Entry, error)
 	// Move 把一项移到另一个目录下；Stand 的 id 不变；不能移进自己的子目录。
 	Move(path, newParentPath string) (Entry, error)
+	// Recent 列整棵树里最近改过的 .md 文件，新的在前，最多 limit 个（limit <= 0 不限）；
+	// 可见范围和 List 一致，不跟符号链接，不含落在 self.md 的 USER.md。
+	Recent(limit int) ([]RecentFile, error)
 	// Stands 列全部 Stand（含根），按路径排序。
 	Stands() ([]Stand, error)
 	// Stand 按 id 查；不存在返回 ErrNotFound。
 	Stand(id string) (Stand, error)
-	// UpdateStandAgents 改 Stand 用的 Agent（写 .stand/stand.yaml）；nil 表示不改，空串表示用默认。
-	UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (Stand, error)
+	// UpdateStand 改 Stand 的配置（写 .stand/stand.yaml）：用的 Agent、形象。
+	UpdateStand(standID string, patch StandPatch) (Stand, error)
 	// AgentsChain 按从根到这个 Stand 的顺序，返回沿途每个 Stand 的 AGENTS.md（没有的跳过）。
 	AgentsChain(standID string) ([]Doc, error)
 	// Abs 把一个 Stand 底下的相对目录换成绝对路径（给 Agent 当工作目录用），会校验不越出该 Stand。

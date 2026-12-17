@@ -501,27 +501,37 @@ Request:
 
 Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法返回 400，目标不存在返回 404，名称冲突返回 409。
 
-### GET `/api/stands`
+### GET `/api/tree/recent?limit=`
 
-列出全部 Stand（含根 Stand），并统计指向各 Stand 的 CC 数量。
+列出 workspace 里最近改过的 Markdown 文件，按修改时间从新到旧；同一时间按路径升序。`limit` 默认 20，收敛到 1–100，不是整数返回 400。只含磁盘上真实的 `.md` 文件，跳过点开头的目录和文件，不含根目录的 `USER.md`，不跟符号链接。
 
 Response:
 
 ```json
-{"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","cc_count":2}]}
+{"files":[{"path":"评审/笔记.md","name":"笔记.md","modified_at":"2026-12-16T10:00:00Z"}]}
+```
+
+### GET `/api/stands`
+
+列出全部 Stand（含根 Stand），并统计指向各 Stand 的 CC 数量。`character` 是头像形象，没设时省略；`description` 是该 Stand `AGENTS.md` 的第一行正文（跳过标题和空行，去掉行首的列表、引用标记，最多 120 个字符），没有时省略。
+
+Response:
+
+```json
+{"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","character":"coding","cc_count":2,"description":"准备评审材料"}]}
 ```
 
 ### PATCH `/api/stands/{id}`
 
-改 Stand 用的 Agent，写进该 Stand 的 `.stand/stand.yaml`。字段不传表示不改，传空串表示用默认；名字必须是已配置的 Agent 或已注册的 Agent 类型。写操作要求本人或具备全局权限的 Agent 控制权限。
+改 Stand 用的 Agent 和头像形象，写进该 Stand 的 `.stand/stand.yaml`。字段不传表示不改；Agent 传空串表示用默认，名字必须是已配置的 Agent 或已注册的 Agent 类型；`character` 传空串表示清掉，须匹配 `[a-z0-9_-]{0,32}`。写操作要求本人或具备全局权限的 Agent 控制权限。
 
 Request:
 
 ```json
-{"proxy_agent":"subscription_proxy","execution_agent":""}
+{"proxy_agent":"subscription_proxy","execution_agent":"","character":"coding"}
 ```
 
-Response: 改后的 Stand（不含 `cc_count`）。Agent 名不认识返回 400，Stand 不存在返回 404。
+Response: 改后的 Stand（不含 `cc_count`、`description`）。Agent 名不认识或 `character` 不合规返回 400，Stand 不存在返回 404。
 
 ### POST `/api/stands/{id}/chat`
 

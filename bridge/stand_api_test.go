@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 type apiFakeWorkspace struct {
 	entries         []tree.Entry
 	stands          []tree.Stand
+	recent          []tree.RecentFile
 	content         []byte
 	etag            string
 	createdFolder   tree.Entry
@@ -31,6 +33,8 @@ type apiFakeWorkspace struct {
 	renameErr       error
 	standsErr       error
 	standErr        error
+	recentErr       error
+	lastLimit       int
 	lastPath        string
 	lastParent      string
 	lastName        string
@@ -74,6 +78,11 @@ func (f *apiFakeWorkspace) Move(path, newParentPath string) (tree.Entry, error) 
 	return f.moved, f.moveErr
 }
 
+func (f *apiFakeWorkspace) Recent(limit int) ([]tree.RecentFile, error) {
+	f.lastLimit = limit
+	return f.recent, f.recentErr
+}
+
 func (f *apiFakeWorkspace) Stands() ([]tree.Stand, error) {
 	return f.stands, f.standsErr
 }
@@ -98,7 +107,7 @@ func (f *apiFakeWorkspace) AgentsChain(standID string) ([]tree.Doc, error) {
 	return nil, nil
 }
 
-func (f *apiFakeWorkspace) UpdateStandAgents(standID string, proxyAgent, executionAgent *string) (tree.Stand, error) {
+func (f *apiFakeWorkspace) UpdateStand(standID string, patch tree.StandPatch) (tree.Stand, error) {
 	return tree.Stand{}, tree.ErrNotFound
 }
 
@@ -238,6 +247,33 @@ func TestTreeAPIFile(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=README.md", `{"content":"new"}`, nil), http.StatusServiceUnavailable)
 }
 
+func TestTreeAPIRecent(t *testing.T) {
+	server, _, workspace := newStandAPIFixture(t, true)
+	handler := server.Handler()
+	workspace.recent = []tree.RecentFile{{Path: "资料/笔记.md", Name: "笔记.md", ModifiedAt: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}}
+	recorder := standAPIRequest(handler, http.MethodGet, "/api/tree/recent", "", nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	if got, want := strings.TrimSpace(recorder.Body.String()), `{"files":[{"path":"资料/笔记.md","name":"笔记.md","modified_at":"2026-12-16T10:00:00Z"}]}`; got != want {
+		t.Fatalf("recent response = %s, want %s", got, want)
+	}
+	for query, limit := range map[string]int{"": 20, "?limit=5": 5, "?limit=0": 1, "?limit=-3": 1, "?limit=100": 100, "?limit=1000": 100} {
+		requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/tree/recent"+query, "", nil), http.StatusOK)
+		if workspace.lastLimit != limit {
+			t.Fatalf("limit for %q = %d, want %d", query, workspace.lastLimit, limit)
+		}
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/tree/recent?limit=nope", "", nil), http.StatusBadRequest)
+	workspace.recent = nil
+	recorder = standAPIRequest(handler, http.MethodGet, "/api/tree/recent", "", nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	if got := strings.TrimSpace(recorder.Body.String()); got != `{"files":[]}` {
+		t.Fatalf("empty recent response = %s", got)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/recent", "", nil), http.StatusMethodNotAllowed)
+	server.SetWorkspace(nil)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/tree/recent", "", nil), http.StatusServiceUnavailable)
+}
+
 func TestTreeAPINodes(t *testing.T) {
 	server, _, workspace := newStandAPIFixture(t, true)
 	handler := server.Handler()
@@ -339,6 +375,148 @@ func TestStandAndPluginAPIs(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/plugins", "", nil), http.StatusMethodNotAllowed)
 	server.SetWorkspace(nil)
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/stands", "", nil), http.StatusServiceUnavailable)
+}
+
+func TestStandDescriptionFirstBodyLine(t *testing.T) {
+	for name, test := range map[string]struct {
+		content string
+		want    string
+	}{
+		"empty":          {"", ""},
+		"only headings":  {"# 评审\n\n## 它是谁\n", ""},
+		"after heading":  {"# 评审\r\n\r\n  负责代码评审。  \r\n第二行\n", "负责代码评审。"},
+		"list marker":    {"\n- 先看改动范围\n- 再看测试\n", "先看改动范围"},
+		"star marker":    {"* 只读不写", "只读不写"},
+		"quote marker":   {"> 引用的一句话", "引用的一句话"},
+		"nested markers": {"> - 引用里的列表", "引用里的列表"},
+		"quoted heading": {"> # 标题\n正文", "正文"},
+		"not a marker":   {"-5 度以下不开工", "-5 度以下不开工"},
+		"truncated":      {strings.Repeat("界", 121), strings.Repeat("界", 120)},
+		"exact":          {"- " + strings.Repeat("a", 120), strings.Repeat("a", 120)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := firstBodyLine(test.content, standDescriptionMaxRunes); got != test.want {
+				t.Fatalf("firstBodyLine(%q) = %q, want %q", test.content, got, test.want)
+			}
+		})
+	}
+}
+
+// 真实的 workspace：列表里的简介取自各 Stand 的 AGENTS.md，没有或没正文就不带这一项。
+func TestStandsAPIDescription(t *testing.T) {
+	server, _, _ := newStandAPIFixture(t, false)
+	handler := server.Handler()
+	for _, body := range []string{
+		`{"parent":"","name":"评审","kind":"stand","agents":"# 评审\n\n- 负责代码评审，只提意见不改代码。\n\n## 边界\n"}`,
+		`{"parent":"评审","name":"子","kind":"stand","agents":"# 子\n"}`,
+		`{"parent":"","name":"长","kind":"stand","agents":"` + strings.Repeat("界", 130) + `"}`,
+	} {
+		requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", body, nil), http.StatusOK)
+	}
+	recorder := standAPIRequest(handler, http.MethodGet, "/api/stands", "", nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	response := decodeStandAPIResponse[struct {
+		Stands []map[string]any `json:"stands"`
+	}](t, recorder)
+	descriptions := make(map[string]any)
+	for _, stand := range response.Stands {
+		description, ok := stand["description"]
+		if !ok {
+			description = nil
+		}
+		descriptions[stand["path"].(string)] = description
+	}
+	want := map[string]any{"": nil, "评审": "负责代码评审，只提意见不改代码。", "评审/子": nil, "长": strings.Repeat("界", 120)}
+	if !reflect.DeepEqual(descriptions, want) {
+		t.Fatalf("descriptions = %#v, want %#v", descriptions, want)
+	}
+}
+
+// 真实的 workspace：PATCH 改形象，和 Agent 互不影响；不合规的拒绝。
+func TestStandAPIPatchCharacter(t *testing.T) {
+	server, _, _ := newStandAPIFixture(t, false)
+	handler := server.Handler()
+	recorder := standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"parent":"","name":"评审","kind":"stand"}`, nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	id := decodeStandAPIResponse[tree.Stand](t, recorder).ID
+	listed := func() tree.Stand {
+		t.Helper()
+		recorder := standAPIRequest(handler, http.MethodGet, "/api/stands", "", nil)
+		requireStandAPIStatus(t, recorder, http.StatusOK)
+		for _, stand := range decodeStandAPIResponse[struct {
+			Stands []standView `json:"stands"`
+		}](t, recorder).Stands {
+			if stand.ID == id {
+				return stand.Stand
+			}
+		}
+		t.Fatalf("stand %s not listed: %s", id, recorder.Body.String())
+		return tree.Stand{}
+	}
+	if strings.Contains(standAPIRequest(handler, http.MethodGet, "/api/stands", "", nil).Body.String(), "character") {
+		t.Fatal("stand without character lists the field")
+	}
+
+	events := make(chan sseMessage, 4)
+	server.clientsMu.Lock()
+	server.clients[events] = true
+	server.clientsMu.Unlock()
+	// 只带 character：不要求也不校验 Agent
+	recorder = standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"character":" fox_01 "}`, nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	if got := decodeStandAPIResponse[tree.Stand](t, recorder); got.ID != id || got.Character != "fox_01" || got.Path != "评审" {
+		t.Fatalf("patched stand = %#v", got)
+	}
+	if event := <-events; event.Event != "tree_changed" {
+		t.Fatalf("event = %q", event.Event)
+	}
+	server.clientsMu.Lock()
+	delete(server.clients, events)
+	server.clientsMu.Unlock()
+	if got := listed(); got.Character != "fox_01" {
+		t.Fatalf("listed stand = %#v", got)
+	}
+
+	// 改 Agent 不动形象，改形象不动 Agent
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"proxy_agent":"subscription_proxy"}`, nil), http.StatusOK)
+	if got := listed(); got.Character != "fox_01" || got.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("after agent patch = %#v", got)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"character":"owl-2"}`, nil), http.StatusOK)
+	if got := listed(); got.Character != "owl-2" || got.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("after character patch = %#v", got)
+	}
+
+	for name, body := range map[string]string{
+		"uppercase": `{"character":"Fox"}`,
+		"space":     `{"character":"a b"}`,
+		"chinese":   `{"character":"狐"}`,
+		"too long":  `{"character":"` + strings.Repeat("a", 33) + `"}`,
+		"newline":   `{"character":"fox\nowl"}`,
+		"not text":  `{"character":1}`,
+		// 形象不合规时整个请求都不生效
+		"with agent": `{"proxy_agent":"","character":"Fox"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, body, nil), http.StatusBadRequest)
+		})
+	}
+	if got := listed(); got.Character != "owl-2" || got.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("after rejected patches = %#v", got)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"character":"`+strings.Repeat("a", 32)+`"}`, nil), http.StatusOK)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"character":"fox"}`, map[string]string{ProxySubscriptionHeader: "sub-1"}), http.StatusForbidden)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/stand_nope", `{"character":"fox"}`, nil), http.StatusNotFound)
+
+	// 空串清掉，返回里不再带这一项
+	recorder = standAPIRequest(handler, http.MethodPatch, "/api/stands/"+id, `{"character":""}`, nil)
+	requireStandAPIStatus(t, recorder, http.StatusOK)
+	if strings.Contains(recorder.Body.String(), "character") {
+		t.Fatalf("cleared stand = %s", recorder.Body.String())
+	}
+	if got := listed(); got.Character != "" || got.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("after clear = %#v", got)
+	}
 }
 
 func apiCCBody(id, standID, sourceRef string, takeover bool) string {
