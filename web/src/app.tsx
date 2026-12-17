@@ -103,15 +103,12 @@ const standActivityRoute = createRoute({
   component: StandsPage,
 })
 
-// 知识库：不带参数是「最近」；path 是相对 workspace 根目录的文件夹或文档，"/" 为根目录；
-// conversation（加 file）是某个对话的记忆
+// 知识库：不带 path 是「最近」；path 是相对 workspace 根目录的文件夹或文档，"/" 为根目录
 const knowledgeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge",
-  validateSearch: (search: Record<string, unknown>): { path?: string; conversation?: string; file?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { path?: string } => ({
     path: typeof search.path === "string" && search.path ? search.path : undefined,
-    conversation: typeof search.conversation === "string" && search.conversation ? search.conversation : undefined,
-    file: typeof search.file === "string" && search.file ? search.file : undefined,
   }),
   component: KnowledgePage,
 })

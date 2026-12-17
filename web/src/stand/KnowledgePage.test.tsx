@@ -7,7 +7,6 @@ import { toast } from "sonner"
 import { ApiError, api } from "@/api/client"
 import type { RecentFile, StandInfo, TreeEntry } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
-import type { Subscription } from "@/types/api"
 import { KnowledgePage } from "./KnowledgePage"
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -20,27 +19,17 @@ const stands: StandInfo[] = [
   { id: "review", name: "评审助手", path: "team/评审助手", parent_id: "team", cc_count: 0 },
 ]
 
-const subscription: Subscription = {
-  id: "sub-1", name: "产品评审群", platform: "dingtalkdws", source: { type: "group", target: "cid-1" },
-  mode: "transparent", send_policy: "approval", rules: "", execution_rules: "", reply_rules: "", enabled: true,
-}
-
-type Memory = Record<string, { content: string; modified: string }>
-
-/** 带状态的假后端：一棵 workspace 树（目录、文件带 ETag）和对话的记忆 */
+/** 带状态的假后端：一棵 workspace 树（目录、文件带 ETag）；没登记的请求直接报错 */
 function backend(init: {
   dirs?: Record<string, TreeEntry[]>
   files?: Record<string, string>
   recent?: RecentFile[]
-  subscriptions?: Subscription[]
-  memory?: Record<string, Memory>
 } = {}) {
   let version = 1
   // 用例之间共用同一份初始数据：这里复制一份再改
   const state = {
     dirs: structuredClone({ "": [], ...init.dirs }) as Record<string, TreeEntry[]>,
     files: Object.fromEntries(Object.entries(init.files ?? {}).map(([path, content]) => [path, { content, etag: `"v1-${path}"` }])),
-    memory: structuredClone(init.memory ?? {}),
   }
   const write = (path: string, content: string) => {
     state.files[path] = { content, etag: `"v${++version}-${path}"` }
@@ -53,7 +42,6 @@ function backend(init: {
   const get = vi.spyOn(api, "get").mockImplementation(async (raw) => {
     const { pathname, path } = target(raw)
     if (pathname === "/api/stands") return { stands }
-    if (pathname === "/api/subscriptions") return init.subscriptions ?? []
     if (pathname === "/api/prompt-profiles") return { roles: [], risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [] }
     if (pathname === "/api/tree/recent") return { files: init.recent ?? [] }
     if (pathname === "/api/tree") {
@@ -63,14 +51,6 @@ function backend(init: {
     if (pathname === "/api/tree/file") {
       if (!state.files[path]) throw new ApiError(404, "文件不存在")
       return { path, ...state.files[path] }
-    }
-    const memory = /^\/api\/subscriptions\/([^/]+)\/memory(?:\/(.+))?$/.exec(pathname)
-    if (memory) {
-      const files = state.memory[memory[1]] ?? {}
-      if (!memory[2]) return Object.entries(files).map(([name, file]) => ({ name, size: file.content.length, modified: file.modified }))
-      const name = decodeURIComponent(memory[2])
-      if (!files[name]) throw new ApiError(404, "记忆不存在")
-      return { name, content: files[name].content }
     }
     throw new Error(`Unexpected GET ${raw}`)
   })
@@ -82,12 +62,7 @@ function backend(init: {
     const etag = write(path, (body as { content: string }).content)
     return { body: { path, etag }, etag }
   })
-  const put = vi.spyOn(api, "put").mockImplementation(async (raw, body) => {
-    const memory = /^\/api\/subscriptions\/([^/]+)\/memory\/(.+)$/.exec(raw)
-    if (!memory) throw new Error(`Unexpected PUT ${raw}`)
-    ;(state.memory[memory[1]] ??= {})[decodeURIComponent(memory[2])] = { content: (body as { content: string }).content, modified: "2026-12-16T09:00:00Z" }
-    return { status: "ok" }
-  })
+  const put = vi.spyOn(api, "put").mockImplementation(async (raw) => { throw new Error(`Unexpected PUT ${raw}`) })
   const post = vi.spyOn(api, "post").mockImplementation(async (raw, body) => {
     if (raw === "/api/tree/nodes") {
       const { parent, name, kind } = body as { parent: string; name: string; kind: "folder" | "stand" }
@@ -117,14 +92,11 @@ function mount(url: string) {
     createRoute({
       getParentRoute: () => rootRoute, path: "/knowledge", component: KnowledgePage,
       // 和 app.tsx 里知识库路由的写法一致
-      validateSearch: (search: Record<string, unknown>): { path?: string; conversation?: string; file?: string } => ({
+      validateSearch: (search: Record<string, unknown>): { path?: string } => ({
         path: typeof search.path === "string" && search.path ? search.path : undefined,
-        conversation: typeof search.conversation === "string" && search.conversation ? search.conversation : undefined,
-        file: typeof search.file === "string" && search.file ? search.file : undefined,
       }),
     }),
     createRoute({ getParentRoute: () => rootRoute, path: "/stands/$standId", component: () => <p>Stand 页面</p> }),
-    createRoute({ getParentRoute: () => rootRoute, path: "/subscriptions/$subscriptionId", component: () => <p>对话页面</p> }),
   ])
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [url] }) })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -166,15 +138,8 @@ describe("recent documents", () => {
     expect(tree().getByRole("link", { name: "最近" })).toHaveAttribute("aria-current", "page")
   })
 
-  it("does not mark 最近 as the current page while a conversation's memory is open", async () => {
-    backend({ subscriptions: [subscription] })
-    mount("/knowledge?conversation=sub-1")
-    await screen.findByRole("heading", { name: "产品评审群", level: 1 })
-    expect(tree().getByRole("link", { name: "最近" })).not.toHaveAttribute("aria-current")
-  })
-
-  it.each(["/knowledge?path=%2F", "/knowledge?path=notes", "/knowledge?conversation=sub-1&file=MEMORY.md"])("does not mark 最近 as the current page at %s", async (url) => {
-    backend({ dirs: { notes: [] }, subscriptions: [subscription], memory: { "sub-1": { "MEMORY.md": { content: "记忆", modified: "2026-12-16T08:00:00Z" } } } })
+  it.each(["/knowledge?path=%2F", "/knowledge?path=notes"])("does not mark 最近 as the current page at %s", async (url) => {
+    backend({ dirs: { notes: [] } })
     mount(url)
     await screen.findByRole("navigation", { name: "知识库目录" })
     expect(tree().getByRole("link", { name: "最近" })).not.toHaveAttribute("aria-current")
@@ -538,100 +503,5 @@ describe("documents", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "改名" })).not.toBeInTheDocument())
     expect(post).not.toHaveBeenCalled()
-  })
-})
-
-describe("conversation memory", () => {
-  const memory = { "sub-1": {
-    "MEMORY.md": { content: "# 长期记忆\n\n周蕾负责登录页", modified: "2026-12-16T08:00:00Z" },
-    "2026-12-15.md": { content: "评审改到周五", modified: "2026-12-15T08:00:00Z" },
-  } }
-
-  it("lists conversations in the tree without leaving 最近", async () => {
-    backend({ subscriptions: [subscription, { ...subscription, id: "sub-self", name: "self", owner_name: "我" }] })
-    mount("/knowledge")
-
-    const group = within(await screen.findByRole("region", { name: "对话的记忆" }))
-    expect(group.getByRole("link", { name: "产品评审群" })).toHaveAttribute("href", "/knowledge?conversation=sub-1")
-    expect(group.getByRole("link", { name: "我自己" })).toHaveAttribute("href", "/knowledge?conversation=sub-self")
-    expect(screen.getByRole("heading", { name: "最近", level: 1 })).toBeInTheDocument()
-  })
-
-  it("leaves the conversation group out when there are no conversations", async () => {
-    backend()
-    mount("/knowledge")
-    await screen.findByText("还没有文档。Stand 写下的记忆、你放进来的资料都会出现在这里。")
-    expect(screen.queryByRole("region", { name: "对话的记忆" })).not.toBeInTheDocument()
-  })
-
-  it("lists a conversation's memory files instead of 最近", async () => {
-    const { get } = backend({ subscriptions: [subscription], memory })
-    mount("/knowledge?conversation=sub-1")
-
-    expect(await screen.findByRole("heading", { name: "产品评审群", level: 1 })).toBeInTheDocument()
-    const rows = within(await screen.findByRole("list", { name: "对话的记忆" })).getAllByRole("link")
-    expect(rows.map(row => row.getAttribute("href"))).toEqual([
-      "/knowledge?conversation=sub-1&file=MEMORY.md",
-      "/knowledge?conversation=sub-1&file=2026-12-15.md",
-    ])
-    expect(rows[0]).toHaveTextContent(/^MEMORY/)
-    expect(screen.getByRole("link", { name: "对话 · 产品评审群 ›" })).toHaveAttribute("href", "/subscriptions/sub-1")
-    expect(screen.queryByRole("heading", { name: "最近" })).not.toBeInTheDocument()
-    expect(get).not.toHaveBeenCalledWith("/api/tree/recent?limit=30")
-    // 目录里这个对话展开了它的文件
-    expect(await tree().findByRole("link", { name: "2026-12-15" })).toHaveAttribute("href", "/knowledge?conversation=sub-1&file=2026-12-15.md")
-  })
-
-  it("says so when a conversation has no memory yet", async () => {
-    backend({ subscriptions: [subscription] })
-    mount("/knowledge?conversation=sub-1")
-    expect(await screen.findByText("这个对话还没有记忆。在对话的菜单里「初始化记忆」，或等它处理消息时自己记下。")).toBeInTheDocument()
-    expect(await tree().findByText("还没有记忆")).toBeInTheDocument()
-  })
-
-  it("says so when the conversation no longer exists", async () => {
-    backend({ subscriptions: [subscription] })
-    mount("/knowledge?conversation=deleted")
-    expect(await screen.findByText("这个对话不存在，可能已被删除。")).toBeInTheDocument()
-  })
-
-  it("opens one memory file and saves an edit with a plain PUT", async () => {
-    const { get, put, putWithMeta, state } = backend({ subscriptions: [subscription], memory })
-    const { user } = mount("/knowledge?conversation=sub-1&file=MEMORY.md")
-
-    expect(await screen.findByRole("heading", { name: "MEMORY", level: 1 })).toBeInTheDocument()
-    expect(await screen.findByText("周蕾负责登录页")).toBeInTheDocument()
-    expect(get).toHaveBeenCalledWith("/api/subscriptions/sub-1/memory/MEMORY.md")
-    expect(tree().getByRole("link", { name: "MEMORY" })).toHaveAttribute("aria-current", "page")
-
-    await user.click(screen.getByRole("button", { name: "编辑" }))
-    const editor = screen.getByRole("textbox", { name: "编辑MEMORY" })
-    expect(editor).toHaveValue(memory["sub-1"]["MEMORY.md"].content)
-    await user.clear(editor)
-    await user.type(editor, "周蕾负责注册页")
-    await user.click(screen.getByRole("button", { name: "保存" }))
-
-    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/subscriptions/sub-1/memory/MEMORY.md", { content: "周蕾负责注册页" }))
-    expect(put).toHaveBeenCalledTimes(1)
-    // 对话的记忆不走 workspace 树的接口，也没有 ETag
-    expect(putWithMeta).not.toHaveBeenCalled()
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已保存"))
-    expect(await screen.findByText("周蕾负责注册页")).toBeInTheDocument()
-    expect(screen.queryByRole("textbox", { name: "编辑MEMORY" })).not.toBeInTheDocument()
-    expect(state.memory["sub-1"]["MEMORY.md"].content).toBe("周蕾负责注册页")
-  })
-
-  it("keeps the memory editor open and reports a failed save", async () => {
-    const { put } = backend({ subscriptions: [subscription], memory })
-    put.mockRejectedValue(new ApiError(500, "磁盘写不了"))
-    const { user } = mount("/knowledge?conversation=sub-1&file=MEMORY.md")
-
-    await screen.findByText("周蕾负责登录页")
-    await user.click(screen.getByRole("button", { name: "编辑" }))
-    await user.type(screen.getByRole("textbox", { name: "编辑MEMORY" }), "！")
-    await user.click(screen.getByRole("button", { name: "保存" }))
-
-    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("保存失败：磁盘写不了"))
-    expect(screen.getByRole("textbox", { name: "编辑MEMORY" })).toHaveValue(`${memory["sub-1"]["MEMORY.md"].content}！`)
   })
 })

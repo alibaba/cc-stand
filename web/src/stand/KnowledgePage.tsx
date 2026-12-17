@@ -12,7 +12,6 @@ import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
 import { errorToast } from "@/lib/error-toast"
 import { cn } from "@/lib/utils"
 import { GlobalBadge } from "./CcStand"
-import { ConversationMemoryNav, ConversationMemoryView } from "./ConversationMemory"
 import { KnowledgeActionDialog, type KnowledgeAction } from "./KnowledgeDialogs"
 import { folderLabel, whenLabel } from "./knowledge"
 import { ABOUT_YOU_PATH, ancestorPaths, baseName, entryLabel, isMarkdownPath, parentPath, rebasePath } from "./paths"
@@ -22,7 +21,6 @@ import { pageFrame, pageBody, sidebarRow, pageTitle } from "./layout"
 
 // 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「最近」改过的文档；
 // 选中项放在 URL 的 path 参数里（相对 workspace 根目录，"/" 是根目录），以 .md 结尾的是文档。
-// 对话的记忆不在树里，单独一组「对话」（ConversationMemory.tsx）。
 
 const documentTitle = (path: string) => entryLabel(path, baseName(path).replace(/\.md$/i, ""))
 
@@ -33,9 +31,9 @@ function owningStand(path: string, stands: Stand[]) {
 }
 
 export function KnowledgePage() {
-  const search = useSearch({ strict: false }) as { path?: string; conversation?: string; file?: string }
+  const search = useSearch({ strict: false }) as { path?: string }
   const navigate = useNavigate()
-  const recent = search.path === undefined && !search.conversation
+  const recent = search.path === undefined
   const path = (search.path ?? "").replace(/^\/+|\/+$/g, "")
   const [action, setAction] = useState<KnowledgeAction | null>(null)
   const open = (next: string) => void navigate({ to: "/knowledge", search: { path: next || "/" } })
@@ -50,11 +48,9 @@ export function KnowledgePage() {
         <Link to="/knowledge" search={{ path: "/" }} className={`mb-2 ${sidebarRow}`}>
           <LibraryBig className="size-4 shrink-0 text-text-muted" aria-hidden />全部
         </Link>
-        <KnowledgeTree selected={recent || search.conversation ? undefined : path} />
-        <ConversationMemoryNav conversationId={search.conversation} file={search.file} />
+        <KnowledgeTree selected={recent ? undefined : path} />
       </nav>
-      {search.conversation ? <ConversationMemoryView conversationId={search.conversation} file={search.file} />
-        : recent ? <KnowledgeRecent />
+      {recent ? <KnowledgeRecent />
         : isMarkdownPath(path) ? <KnowledgeDocumentView key={path} path={path} onAction={setAction} />
           : <KnowledgeFolderView key={path} path={path} onAction={setAction} />}
       <KnowledgeActionDialog action={action} onClose={() => setAction(null)} onCreated={open}
