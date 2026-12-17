@@ -28,7 +28,7 @@ export function ThemeToggle() {
     <div
       role="radiogroup"
       aria-label="主题"
-      className="relative grid h-7 w-[78px] grid-cols-3 gap-px rounded-md bg-surface-muted p-0.5"
+      className="relative mr-1 grid h-7 w-[78px] grid-cols-3 gap-px rounded-md bg-surface-muted p-0.5"
     >
       <span
         aria-hidden

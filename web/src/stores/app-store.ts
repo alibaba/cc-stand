@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import type { SendPolicyFilter, StatusFilter } from "@/lib/labels"
+import type { SendPolicyFilter } from "@/lib/labels"
 import {
   getStoredInspectorOpen,
   setStoredInspectorOpen,
@@ -14,10 +14,7 @@ import {
 
 // 仅存放本地 UI 状态；服务端数据一律走 TanStack Query。
 interface AppState {
-  statusFilter: StatusFilter
-  setStatusFilter: (filter: StatusFilter) => void
-
-  // 发送策略筛选（订阅级第二维度，与 statusFilter AND 组合）
+  // 发送策略筛选
   sendPolicyFilter: SendPolicyFilter
   setSendPolicyFilter: (filter: SendPolicyFilter) => void
 
@@ -49,9 +46,6 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  statusFilter: "all",
-  setStatusFilter: (statusFilter) => set({ statusFilter }),
-
   sendPolicyFilter: "all",
   setSendPolicyFilter: (sendPolicyFilter) => set({ sendPolicyFilter }),
 

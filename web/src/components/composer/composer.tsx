@@ -3,6 +3,7 @@ import { Bot, ImagePlus, Send, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
+import { cn } from "@/lib/utils"
 import {
   useDirectSend,
   useStartAgentTurn,
@@ -28,12 +29,20 @@ export function UnifiedComposer({
   subscription,
   activeItem,
   queuedMessages = [],
+  agentOnly = false,
+  standView = false,
 }: {
   subscription: Subscription
   /** 当前订阅正在处理的轮次，用于排队提示和显式干预 */
   activeItem: InboxItem | null
   queuedMessages?: QueuedAgentMessage[]
+  agentOnly?: boolean
+  /** 对话页：界面称呼统一为 Stand；全局助理里仍叫 Agent */
+  standView?: boolean
 }) {
+  const agent = standView ? "Stand" : "Agent"
+  const toAgent = standView ? "交给 Stand" : "给 Agent"
+  const inputId = React.useId()
   const [text, setText] = React.useState("")
   const [images, setImages] = React.useState<File[]>([])
   const [pendingDirect, setPendingDirect] = React.useState<ConsoleMessageInput | null>(null)
@@ -90,7 +99,7 @@ export function UnifiedComposer({
         if (currentSubscription.current !== submittedTo) return
         setText("")
         setImages([])
-        toast.success(activeItem ? "已加入队列" : "已交给 Agent")
+        toast.success(activeItem ? "已加入队列" : `已交给 ${agent}`)
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -132,15 +141,15 @@ export function UnifiedComposer({
     if (e.shiftKey) return // Shift+Enter = 换行
     e.preventDefault()
     if (e.metaKey || e.ctrlKey) {
-      stageDirectSend()
+      if (!agentOnly) stageDirectSend()
     } else {
       submitToAgent()
     }
   }
 
   return (
-    <div className="shrink-0 bg-background px-4 pb-3 pt-2 sm:px-6">
-      <div className="mx-auto max-w-[760px]">
+    <div className={cn("shrink-0 bg-background px-4 pb-3 pt-2 sm:px-6", !agentOnly && "max-[1140px]:pb-16")}>
+      <div className="mx-auto max-w-conversation-input">
         {pendingDirect && (
           <div
             role="status"
@@ -160,12 +169,12 @@ export function UnifiedComposer({
           </div>
         )}
         <QueuedMessages messages={queuedMessages} target={activeItem} />
-        <div className="relative rounded-2xl border border-border bg-surface shadow-sm focus-within:border-text-muted">
-          <label htmlFor="unified-composer" className="sr-only">
-            给 Agent 或直发
+        <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50">
+          <label htmlFor={inputId} className="sr-only">
+            {agentOnly ? "问助理" : `${toAgent} 或直发`}
           </label>
           <Textarea
-            id="unified-composer"
+            id={inputId}
             rows={2}
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -179,15 +188,17 @@ export function UnifiedComposer({
               addImages(files)
             }}
             placeholder={
-              activeItem
-                ? "补充任务，或告诉 Agent 接下来做什么…"
-                : "问 Agent 或让它处理；要代发请明确说“发群里”"
+              agentOnly
+                ? "问助理…"
+                : activeItem
+                ? `补充任务，或告诉 ${agent} 接下来做什么…`
+                : standView ? "交给 Stand" : "问 Agent 或让它处理；要代发请明确说“发群里”"
             }
             className="block min-h-[76px] rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 focus-visible:outline-none"
           />
           {images.length > 0 && <div className="px-4 pb-2">
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
-            <p className="mt-1 text-[11px] text-text-muted">给 Agent 可分析图片；直发会发送为文件附件</p>
+            {!agentOnly && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
           </div>}
           <div className="flex items-center justify-between gap-2 px-3 pb-2">
             <div className="flex items-center gap-1">
@@ -195,7 +206,7 @@ export function UnifiedComposer({
             <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
               <ImagePlus className="h-4 w-4" aria-hidden />
             </Button>
-            <Button
+            {!agentOnly && <Button
               variant="ghost"
               size="sm"
               className="h-11 rounded-full px-3 text-text-muted active:bg-surface-muted"
@@ -206,7 +217,7 @@ export function UnifiedComposer({
             >
               <Send className="h-3.5 w-3.5" aria-hidden />
               直发
-            </Button>
+            </Button>}
             </div>
             <Button
               size="sm"
@@ -214,17 +225,19 @@ export function UnifiedComposer({
               onClick={submitToAgent}
               loading={agentTurn.isPending}
               disabled={!hasInput || frozen}
-              aria-label="给 Agent"
+              aria-label={toAgent}
+              title={standView ? "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方" : undefined}
             >
               <Bot className="h-3.5 w-3.5" aria-hidden />
-              给 Agent
+              {toAgent}
             </Button>
           </div>
         </div>
-        <p className="mt-1.5 px-3 text-[11px] text-text-muted">
-          Enter {activeItem ? "排队给 Agent" : "给 Agent（默认不发群）"} · Shift+Enter 换行 ·
+        {/* 对话页里快捷键只在按钮的悬停提示里 */}
+        {!agentOnly && !standView && <p className="mt-1.5 px-3 text-[11px] text-text-muted">
+          Enter {activeItem ? `排队${toAgent}` : `${toAgent}（默认不发群）`} · Shift+Enter 换行 ·
           ⌘Enter 直发对方 · 可粘贴图片
-        </p>
+        </p>}
       </div>
     </div>
   )
@@ -252,7 +265,7 @@ export function InstructionComposer({
   }
 
   return (
-    <div className="shrink-0 border-t border-border bg-surface px-4 py-3">
+    <div className="shrink-0 bg-surface px-4 py-3">
       <label
         htmlFor="instruction-composer"
         className="mb-1 block text-xs font-medium text-text-muted"

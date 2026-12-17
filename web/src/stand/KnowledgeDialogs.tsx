@@ -10,7 +10,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { NewStandDialog } from "@/components/stand/new-stand-dialog"
+import { NewStandDialog } from "./NewStandDialog"
 import { toast } from "sonner"
 import { baseName, isMarkdownPath, joinPath, parentPath, treeErrorToast, withMarkdownExt } from "./paths"
 
@@ -22,7 +22,7 @@ const placeLabel = (path: string) => (path ? path : "根目录")
 
 /**
  * 知识库的新建、改名、移动对话框。新建文件不调接口：只定下路径并打开，第一次保存时才建出文件。
- * 新建 Stand 用公共的 NewStandDialog。
+ * 新建 Stand 用公共的 NewStandDialog，建在当前目录下。
  */
 export function KnowledgeActionDialog({
   action,
@@ -42,8 +42,8 @@ export function KnowledgeActionDialog({
       <NewStandDialog
         open
         onOpenChange={(open) => !open && onClose()}
-        defaultParent={action.parent}
-        onCreated={(stand) => onCreated(stand.path)}
+        parent={action.parent}
+        onCreated={(_id, path) => onCreated(path)}
       />
     )
   }

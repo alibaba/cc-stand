@@ -1,5 +1,6 @@
 import * as React from "react"
 import * as TooltipPrimitive from "@radix-ui/react-tooltip"
+import { floatingPanelClass } from "./styles"
 import { cn } from "@/lib/utils"
 
 const TooltipProvider = TooltipPrimitive.Provider
@@ -15,7 +16,8 @@ const TooltipContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-md",
+        floatingPanelClass,
+        "z-50 px-2 py-1 text-xs",
         className,
       )}
       {...props}

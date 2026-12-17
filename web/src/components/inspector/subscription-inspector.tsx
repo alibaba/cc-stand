@@ -67,10 +67,8 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { codexThreadURL } from "@/lib/codex"
 import { isIMEComposing } from "@/lib/ime"
 import { DEFAULT_REPLY_DISCLAIMER_TEXT } from "@/lib/reply-disclaimer"
-import { useAppStore } from "@/stores/app-store"
 import { AddSubscriptionDialog } from "@/components/sidebar/add-subscription-dialog"
 import { SubscriptionCleanupDialog } from "@/components/inspector/subscription-cleanup-dialog"
-import { ConversationCCPanel } from "@/components/cc/conversation-cc-panel"
 import { ComboboxSelect } from "@/components/combobox-select"
 import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
 import { ReactionScopeControl } from "@/components/reaction-scope-control"
@@ -314,7 +312,6 @@ export function SubscriptionInspector({
   subscription: Subscription
 }) {
   const navigate = useNavigate()
-  const inspectorOpen = useAppStore((s) => s.inspectorOpen)
   const update = useUpdateSubscription()
   const remove = useDeleteSubscription()
   const inbox = useSubscriptionInbox(subscription.id)
@@ -421,7 +418,7 @@ export function SubscriptionInspector({
     if (mode === "inherit") {
       patch(
         { reply_disclaimer: undefined, reply_disclaimer_text: "" },
-        "AI 发送标识",
+        "stand 署名",
       )
       return
     }
@@ -433,11 +430,11 @@ export function SubscriptionInspector({
       setReplyDisclaimerText(nextText)
       patch(
         { reply_disclaimer: true, reply_disclaimer_text: nextText },
-        "AI 发送标识",
+        "stand 署名",
       )
       return
     }
-    patch({ reply_disclaimer: false }, "AI 发送标识")
+    patch({ reply_disclaimer: false }, "stand 署名")
   }
 
   const openItems = (inbox.data ?? [])
@@ -446,15 +443,12 @@ export function SubscriptionInspector({
   const current = openItems[0]
 
   return (
-    <aside
-    className={cn(
-      "w-[380px] shrink-0 flex-col overflow-y-auto border-l border-border bg-surface",
-      inspectorOpen ? "flex" : "hidden",
-    )}
+    <section
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       aria-label="订阅配置面板"
     >
       {/* 订阅启用/暂停状态栏 */}
-      <section className="flex items-center justify-between border-b border-border px-4 py-2.5">
+      <section className="flex items-center justify-between px-4 py-2.5">
         <div className="flex items-center gap-2">
           <span className={cn(
             "h-2 w-2 rounded-full",
@@ -509,15 +503,10 @@ export function SubscriptionInspector({
         )}
       </section>
 
-      {/* CC：交给哪个 Stand、叠加的 CC */}
-      <ConversationCCPanel subscription={subscription} />
-
-      {/* 当前处理状态 */}
-      <section className="border-b border-border p-4">
+      <section className="p-4">
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-text-subtle">
           当前处理
         </h2>
-
         {current ? (
           <div className="space-y-2 rounded-lg border border-border bg-surface-muted/50 p-2.5">
             <div className="flex items-center gap-2">
@@ -559,7 +548,7 @@ export function SubscriptionInspector({
       <AgentSessionSection subscriptionId={subscription.id} />
 
       {/* 触发 / 发送策略 / 实例规则 —— 当前订阅长期生效 */}
-      <section className="space-y-4 border-b border-border p-4">
+      <section className="space-y-4 p-4">
         <ConfigField
           label="触发范围"
           tooltip="选择处理谁发的消息：他人（默认）、所有人、仅自己；暂不触发只展示消息，不唤醒 Agent。"
@@ -707,11 +696,11 @@ export function SubscriptionInspector({
         </ConfigField>
 
         <ConfigField
-          label="AI 发送标识"
-          tooltip="可覆盖全局 AI 发送标识。开启时使用钉钉“通过 AI 发送”角标；文本为空时不额外追加订阅专属后缀。"
+          label="stand 署名"
+          tooltip="可覆盖全局 stand 署名。开启时使用钉钉“通过 AI 发送”角标；文本为空时不额外追加订阅专属后缀。"
         >
           <Segmented<ReplyDisclaimerMode>
-            aria-label="AI 发送标识"
+            aria-label="stand 署名"
             value={currentReplyDisclaimerMode}
             onChange={patchReplyDisclaimerMode}
             options={[
@@ -1110,7 +1099,7 @@ export function SubscriptionInspector({
         onOpenChange={setForkOpen}
         forkSource={subscription}
       />
-    </aside>
+    </section>
   )
 }
 
@@ -1217,7 +1206,7 @@ export function AgentSessionSection({
   }
 
   return (
-    <section className="border-b border-border p-4">
+    <section className="p-4">
       <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-text-subtle">
         Agent Session
       </h3>
@@ -1497,7 +1486,7 @@ function AgentKnowledgeSection({
   const subscriptionId = subscription.id
 
   return (
-    <section className="border-b border-border p-4">
+    <section className="p-4">
       <Collapsible.Root
         open={open}
         onOpenChange={(next) => {

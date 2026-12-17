@@ -24,7 +24,7 @@
       "title": "读取仓库规则",
       "route": "/subscriptions/sub-code-review",
       "plot": "已接入的评审工具读取该仓库的导入约定。",
-      "operation": "展开执行规则，核对本次评审范围。",
+      "operation": "在会话菜单里点「对话设置」，查看「执行规则」，核对本次评审范围。",
       "caption": "允许跳过空白页，但要继续导入其余页面。",
       "focus": "rules",
       "mutation": "showFrame",

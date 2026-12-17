@@ -61,8 +61,7 @@ export function ExternalOrgSecurityNotice({
 }
 
 /**
- * 缺少跨组织数据授权时的提示条。v2.2 起授权统一走顶部「刷新连接」（固定
- * 24 小时、账号级、只读），这里不再提供独立的授权按钮入口。
+ * 缺少跨组织数据授权时的提示条。授权通过钉钉连接器发起（24 小时、账号级、只读）。
  */
 export function CrossOrgAuthorizeBar({
   subscription,
@@ -89,7 +88,7 @@ export function CrossOrgAuthorizeBar({
           <p className="text-text-muted">
             {issue?.message ?? "跨组织未授权（会话属于其他组织）"}
           </p>
-          <p className="text-text-muted">请通过顶部「刷新连接」修复</p>
+          <p className="text-text-muted">请在设置中的钉钉连接器修复订阅连接</p>
           <p className="text-text-muted">
             授权生效后，这段时间拉不到的消息会在后续轮询里自动补齐。
           </p>

@@ -1,11 +1,12 @@
+import * as React from "react"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const {
   useConfig,
-  useCheckVersion,
+  useVersionStatus,
   useDeleteDwsProfile,
   useDwsAuthorization,
   useDwsStatus,
@@ -16,6 +17,7 @@ const {
   useOverrideSelf,
   usePromptPreview,
   usePromptProfiles,
+  useRepairPreview,
   useSessionShortcuts,
   useOpenSessionTerminal,
   useStatus,
@@ -25,7 +27,7 @@ const {
   useUpdateGlobalSettings,
 } = vi.hoisted(() => ({
   useConfig: vi.fn(),
-  useCheckVersion: vi.fn(),
+  useVersionStatus: vi.fn(),
   useDeleteDwsProfile: vi.fn(),
   useDwsAuthorization: vi.fn(),
   useDwsStatus: vi.fn(),
@@ -36,6 +38,7 @@ const {
   useOverrideSelf: vi.fn(),
   usePromptPreview: vi.fn(),
   usePromptProfiles: vi.fn(),
+  useRepairPreview: vi.fn(() => ({})),
   useSessionShortcuts: vi.fn(),
   useOpenSessionTerminal: vi.fn(),
   useStatus: vi.fn(),
@@ -48,7 +51,7 @@ const {
 vi.mock("@/api/queries", () => ({
   queryKeys: { config: ["config"] },
   useConfig,
-  useCheckVersion,
+  useVersionStatus,
   useDeleteDwsProfile,
   useDwsAuthorization,
   useDwsStatus,
@@ -59,6 +62,7 @@ vi.mock("@/api/queries", () => ({
   useOverrideSelf,
   usePromptPreview,
   usePromptProfiles,
+  useRepairPreview,
   useSessionShortcuts,
   useOpenSessionTerminal,
   useStatus,
@@ -72,12 +76,13 @@ vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
 vi.mock("@/components/dws-device-login", () => ({
   DwsDeviceLogin: ({ label = "登录 DWS" }: { label?: string }) => <button>{label}</button>,
 }))
+vi.mock("@/stand/api", () => ({ useStands: () => [] }))
 
 import type { AgentConfig, Config, VersionCheckResponse } from "@/types/api"
 import {
   AgentsConfigCard,
   CrossSubscriptionCoordinationCard,
-  DefaultSubscriptionsCard,
+  DefaultSubscriptionRules,
   DwsCard,
   PromptProfileCard,
   ServiceInfoCard,
@@ -86,6 +91,7 @@ import {
 } from "@/routes/settings"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AgentModelSelect } from "@/components/agent-model-select"
+import { errorToast } from "@/lib/error-toast"
 
 // 显式类型标注：AgentConfig 若新增必填字段，测试 fixture 会被 tsc 立即拦下，
 // 避免测试通过但生产渲染路径依赖字段缺失。
@@ -146,6 +152,21 @@ function renderAgentsCard(config: Config, registeredAgents: string[] = []) {
   )
 }
 
+// 模型输入是受控的，每次改动都经 onChange 回到上层；用带状态的外壳接住，
+// 才能像设置页里那样逐步输入、失焦提交。
+function ModelField({ agentType, initial, onChange, onCommit }: {
+  agentType: string
+  initial: string
+  onChange?: (value: string) => void
+  onCommit?: (value: string) => void
+}) {
+  const [model, setModel] = React.useState(initial)
+  return (
+    <AgentModelSelect id="model" agentType={agentType} value={model}
+      onChange={(next) => { setModel(next); onChange?.(next) }} onCommit={onCommit} />
+  )
+}
+
 describe("DeepSeek model selection", () => {
   afterEach(cleanup)
 
@@ -153,14 +174,15 @@ describe("DeepSeek model selection", () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
     const model = '["synthetic-provider", "synthetic-model"]'
-    render(<AgentModelSelect id="deepseek-model" agentType="deepseek" value={model} onChange={onChange} />)
+    render(<ModelField agentType="deepseek" initial={model} onChange={onChange} />)
     expect(screen.getByText(/完整 ACP 模型 ID/)).toBeVisible()
     const input = screen.getByPlaceholderText("输入完整 ACP 模型 ID")
     expect(input).toHaveValue(model)
     await user.clear(input)
     await user.paste(model)
     await user.tab()
-    expect(onChange).toHaveBeenCalledWith(model)
+    expect(onChange).toHaveBeenLastCalledWith(model)
+    expect(input).toHaveValue(model)
   })
 
   it("preserves padded incoming IDs on mount and when the profile changes", () => {
@@ -177,13 +199,15 @@ describe("DeepSeek model selection", () => {
     const onChange = vi.fn()
     const onCommit = vi.fn()
     const model = String.raw`  ["synthetic-provider",  "synthetic-\\model\"name"]  `
-    render(<AgentModelSelect id="deepseek-commit" agentType="deepseek" value={model.trim()} onChange={onChange} onCommit={onCommit} />)
+    render(<ModelField agentType="deepseek" initial={model.trim()} onChange={onChange} onCommit={onCommit} />)
     const input = screen.getByPlaceholderText("输入完整 ACP 模型 ID")
     await user.clear(input)
     await user.paste(model)
+    // 回车提交之后再失焦，不会重复提交
     if (action === "Enter") await user.keyboard("{Enter}")
-    else await user.tab()
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(model)
+    await user.tab()
+    expect(input).toHaveValue(model)
+    expect(onChange).toHaveBeenLastCalledWith(model)
     expect(onCommit).toHaveBeenCalledExactlyOnceWith(model)
   })
 
@@ -192,9 +216,14 @@ describe("DeepSeek model selection", () => {
     const onChange = vi.fn()
     const onCommit = vi.fn()
     const model = String.raw`  ["synthetic-provider",  "synthetic-\\model\"name"]  `
-    render(<AgentModelSelect id="deepseek-unchanged" agentType="deepseek" value={model} onChange={onChange} onCommit={onCommit} />)
+    render(<ModelField agentType="deepseek" initial={model} onChange={onChange} onCommit={onCommit} />)
+    const input = screen.getByPlaceholderText("输入完整 ACP 模型 ID")
     await user.tab()
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(model)
+    expect(input).toHaveFocus()
+    await user.tab()
+    expect(input).not.toHaveFocus()
+    expect(input).toHaveValue(model)
+    expect(onChange).not.toHaveBeenCalled()
     expect(onCommit).not.toHaveBeenCalled()
   })
 
@@ -204,20 +233,30 @@ describe("DeepSeek model selection", () => {
     const onCommit = vi.fn()
     const model = "  synthetic-model  "
     const next = "  another-synthetic-model  "
-    render(<AgentModelSelect id="legacy-model" agentType={agentType} value={model} onChange={onChange} onCommit={onCommit} />)
-    const input = screen.getByPlaceholderText("输入供应商模型名")
+    render(<ModelField agentType={agentType} initial={model} onChange={onChange} onCommit={onCommit} />)
+    const input = screen.getByPlaceholderText("输入或选择模型")
+    expect(screen.queryByText(/完整 ACP 模型 ID/)).not.toBeInTheDocument()
+    // 传入值带首尾空格：不改动、只是经过输入框，会被整理掉，但不算一次提交
+    await user.tab()
+    await user.tab()
     expect(input).toHaveValue(model.trim())
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(model.trim())
+    expect(onCommit).not.toHaveBeenCalled()
     await user.clear(input)
     await user.paste(next)
     await user.tab()
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(next.trim())
+    expect(input).toHaveValue(next.trim())
+    expect(onChange).toHaveBeenLastCalledWith(next.trim())
     expect(onCommit).toHaveBeenCalledExactlyOnceWith(next.trim())
   })
 
-  it("keeps the native default when the model is empty", () => {
+  it("keeps the native default when the model is empty", async () => {
+    const user = userEvent.setup()
     render(<AgentModelSelect id="deepseek-default" agentType="deepseek" value="" onChange={vi.fn()} />)
-    expect(screen.getByRole("combobox")).toHaveTextContent("留空使用 agent 默认模型")
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
+    const input = screen.getByRole("combobox")
+    expect(input).toHaveValue("")
+    await user.click(input)
+    expect(screen.getByRole("option", { name: "默认模型" })).toHaveAttribute("aria-selected", "true")
     expect(screen.getByText(/完整 ACP 模型 ID/)).toBeVisible()
   })
 })
@@ -299,10 +338,11 @@ describe("CrossSubscriptionCoordinationCard", () => {
       </TooltipProvider>,
     )
 
-    expect(screen.getByText("全局默认已关闭")).toBeInTheDocument()
-    expect(screen.getByText(/通过内部消息沟通/)).toBeInTheDocument()
-    expect(screen.getByText(/不按 Agent 角色区分/)).toBeInTheDocument()
-    await user.click(screen.getByRole("switch", { name: "跨订阅协作全局开关" }))
+    expect(screen.getByRole("heading", { name: "跨会话协作" })).toBeInTheDocument()
+    expect(screen.getByText(/仍可接收协作请求并回传/)).toBeInTheDocument()
+    const toggle = screen.getByRole("switch", { name: "默认允许主动跨会话协作" })
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
 
     expect(mutate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -324,7 +364,7 @@ describe("ServiceInfoCard", () => {
       data: { version: "v2.3.0", pid: 42, server_addr: ":8420", data_dir: "/tmp/data" },
       refetch: vi.fn(),
     })
-    useCheckVersion.mockReturnValue({
+    useVersionStatus.mockReturnValue({
       data: versionCheckResponse({
         update_action: "source_restart",
         can_apply_update: false,
@@ -354,7 +394,7 @@ describe("ServiceInfoCard", () => {
       data: { version: "v2.3.0", pid: 42 },
       refetch: vi.fn(),
     })
-    useCheckVersion.mockReturnValue({
+    useVersionStatus.mockReturnValue({
       data: versionCheckResponse({
         update_action: "apply",
         can_apply_update: true,
@@ -551,24 +591,32 @@ describe("PromptProfileCard", () => {
 describe("Agent type display labels", () => {
   afterEach(cleanup)
 
-  it("labels Pi in configured profiles and the registered type selector", () => {
+  it("labels Pi in the registered type selector", () => {
     renderAgentsCard(baseConfig({
       agents: { pi_profile: { ...emptyAgent, type: "pi" } },
     }), ["pi"])
 
-    expect(screen.getByRole("button", { name: /pi_profile/ })).toHaveTextContent("Pi")
     expect(screen.getByRole("combobox", { name: "Agent 类型" })).toHaveTextContent("Pi")
   })
 })
 
 // key 变动护栏：删除/重命名如果放开被引用的 agent，会让上游（subscriptions
 // 或 a2a.backend_agent）指向不存在的 agent，静默破坏运行时。这些用例把每种
-// 引用来源单独钉住。
+// 引用来源单独钉住。重命名的入口是双击 agent 名：被拦住时不进入编辑，并提示原因。
 describe("AgentsConfigCard key-change guardrail", () => {
+  beforeEach(() => { vi.mocked(errorToast).mockClear() })
   afterEach(cleanup)
 
-  it("disables rename and delete for built-in templates", async () => {
+  async function expectKeyChangeBlocked(agent: string, reason: RegExp) {
     const user = userEvent.setup()
+    await user.dblClick(screen.getByRole("button", { name: new RegExp(agent) }))
+
+    expect(screen.queryByRole("textbox", { name: "Agent 名称" })).not.toBeInTheDocument()
+    expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(reason))
+    expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
+  }
+
+  it("disables rename and delete for built-in templates", async () => {
     renderAgentsCard(
       baseConfig({
         agents: {
@@ -578,15 +626,11 @@ describe("AgentsConfigCard key-change guardrail", () => {
       }),
     )
 
-    // 默认选中排序后的第一个 agent（execution）；先切到 subscription_proxy
-    await user.click(screen.getByRole("button", { name: /subscription_proxy/ }))
-
-    expect(screen.getByRole("button", { name: /重命名/ })).toBeDisabled()
-    expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
+    // 默认选中排序后的第一个 agent（execution）；双击会先切到 subscription_proxy
+    await expectKeyChangeBlocked("subscription_proxy", /内置模板/)
   })
 
   it("disables rename and delete when a subscription still references the agent", async () => {
-    const user = userEvent.setup()
     renderAgentsCard(
       baseConfig({
         agents: { custom_ref: { ...emptyAgent } },
@@ -600,16 +644,12 @@ describe("AgentsConfigCard key-change guardrail", () => {
       }),
     )
 
-    await user.click(screen.getByRole("button", { name: /custom_ref/ }))
-
-    expect(screen.getByRole("button", { name: /重命名/ })).toBeDisabled()
-    expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
+    await expectKeyChangeBlocked("custom_ref", /线上答疑仍显式引用该 agent/)
   })
 
   // 回归：a2a.backend_agent 同样按 key 名引用 agents map，之前 referencingSubs
   // 只覆盖 subscriptions 两个字段导致此路径悬空。
   it("disables rename and delete when a2a.backend_agent references the agent", async () => {
-    const user = userEvent.setup()
     renderAgentsCard(
       baseConfig({
         agents: { bridge_backend: { ...emptyAgent } },
@@ -617,10 +657,7 @@ describe("AgentsConfigCard key-change guardrail", () => {
       }),
     )
 
-    await user.click(screen.getByRole("button", { name: /bridge_backend/ }))
-
-    expect(screen.getByRole("button", { name: /重命名/ })).toBeDisabled()
-    expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
+    await expectKeyChangeBlocked("bridge_backend", /a2a\.backend_agent 仍显式引用该 agent/)
   })
 
   it("allows rename and delete when nothing references the agent", async () => {
@@ -635,14 +672,16 @@ describe("AgentsConfigCard key-change guardrail", () => {
       }),
     )
 
-    await user.click(screen.getByRole("button", { name: /free_agent/ }))
+    await user.dblClick(screen.getByRole("button", { name: /free_agent/ }))
 
-    expect(screen.getByRole("button", { name: /重命名/ })).toBeEnabled()
+    expect(screen.getByRole("textbox", { name: "Agent 名称" })).toHaveValue("free_agent")
+    expect(errorToast).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: /删除/ })).toBeEnabled()
   })
 })
 
 // 重命名输入校验：非空 / 合法字符集 / 不撞内置名 / 不撞已有名。合法值放行。
+// 重命名就地改 agent 名，回车提交；校验不过时回车不提交。
 describe("AgentsConfigCard rename validation", () => {
   afterEach(cleanup)
 
@@ -656,50 +695,57 @@ describe("AgentsConfigCard rename validation", () => {
         },
       }),
     )
-    await user.click(screen.getByRole("button", { name: new RegExp(agent) }))
-    await user.click(screen.getByRole("button", { name: /重命名/ }))
+    await user.dblClick(screen.getByRole("button", { name: new RegExp(agent) }))
     return user
   }
 
   it("rejects empty and invalid names", async () => {
     const user = await openRenameFor("editable")
 
-    const input = screen.getByPlaceholderText(/新的 agent 名/)
+    const input = screen.getByRole("textbox", { name: "Agent 名称" })
     // 输入非法字符
     await user.clear(input)
     await user.type(input, "1bad")
     expect(screen.getByText(/只允许字母、数字、下划线、连字符/)).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^确认重命名$/ })).toBeDisabled()
+    await user.keyboard("{Enter}")
+    expect(useUpdateConfig().mutate).not.toHaveBeenCalled()
 
     // 清空 → 名称不能为空
     await user.clear(input)
     expect(screen.getByText("名称不能为空")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^确认重命名$/ })).toBeDisabled()
+    await user.keyboard("{Enter}")
+    expect(useUpdateConfig().mutate).not.toHaveBeenCalled()
   })
 
   it("rejects built-in names and existing keys", async () => {
     const user = await openRenameFor("editable", { taken: { ...emptyAgent } })
 
-    const input = screen.getByPlaceholderText(/新的 agent 名/)
+    const input = screen.getByRole("textbox", { name: "Agent 名称" })
     await user.clear(input)
     await user.type(input, "subscription_proxy")
     expect(screen.getByText("不能使用内置模板名")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^确认重命名$/ })).toBeDisabled()
+    await user.keyboard("{Enter}")
+    expect(useUpdateConfig().mutate).not.toHaveBeenCalled()
 
     await user.clear(input)
     await user.type(input, "taken")
     expect(screen.getByText("已存在同名 agent")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^确认重命名$/ })).toBeDisabled()
+    await user.keyboard("{Enter}")
+    expect(useUpdateConfig().mutate).not.toHaveBeenCalled()
   })
 
   it("enables submit for a valid new name", async () => {
     const user = await openRenameFor("editable")
 
-    const input = screen.getByPlaceholderText(/新的 agent 名/)
+    const input = screen.getByRole("textbox", { name: "Agent 名称" })
     await user.clear(input)
     await user.type(input, "new_name")
     expect(screen.queryByText(/只允许|不能|已存在|不能为空/)).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /^确认重命名$/ })).toBeEnabled()
+    await user.keyboard("{Enter}")
+    expect(useUpdateConfig().mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agents: { new_name: { ...emptyAgent } } }),
+      expect.any(Object),
+    )
   })
 })
 
@@ -808,6 +854,39 @@ describe("DwsCard", () => {
     expect(mutate).toHaveBeenCalledWith(undefined, expect.any(Object))
   })
 
+  it("names the login button exactly as shown when telling a signed-out user to log in", () => {
+    useDwsStatus.mockReturnValue({
+      data: {
+        installed: true,
+        bin: "/tmp/dws",
+        authenticated: false,
+        version_ok: true,
+        minimum_version: "1.0.55",
+        auth_error: { kind: "not_authenticated", message: "DWS 登录态已失效。" },
+        self_ok: false,
+        install_command: "install dws",
+        login_command: "dws auth login",
+      },
+      isLoading: false,
+      isFetching: false,
+      isError: false,
+      refetch: vi.fn(),
+    })
+    useFixDws.mockReturnValue({ mutate: vi.fn(), isPending: false })
+    useDwsInstall.mockReturnValue({ mutate: vi.fn(), isPending: false })
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <DwsCard />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+
+    const login = screen.getByRole("button", { name: "登录" })
+    expect(screen.getByText(/请点击上方/)).toHaveTextContent(`请点击上方「${login.textContent}」，可扫码或打开授权链接`)
+  })
+
   it("manages one profile and requires confirmation before recommended authorization", async () => {
     const user = userEvent.setup()
     const grant = vi.fn()
@@ -905,12 +984,11 @@ describe("DwsCard", () => {
       </QueryClientProvider>,
     )
 
-    expect(screen.getByText("DWS 已登录：Tester")).toBeInTheDocument()
+    expect(screen.getByText("已连接")).toBeInTheDocument()
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-    const organizationHeading = screen.getByRole("heading", { name: "示例组织" })
-    expect(screen.getByLabelText("序号 1")).toHaveTextContent("01")
-    expect(organizationHeading.parentElement).not.toHaveTextContent("当前")
-    expect(screen.getByText(/测试账号/)).toHaveTextContent("corp-a:user-a")
+    const accountHeading = screen.getByRole("heading", { name: "测试账号" })
+    expect(accountHeading.parentElement).toHaveTextContent("示例组织")
+    expect(accountHeading.parentElement).not.toHaveTextContent("当前")
     expect(screen.queryByText("待处理")).not.toBeInTheDocument()
     expect(screen.queryByText("已全部授权")).not.toBeInTheDocument()
     expect(screen.queryByRole("note", { name: "授权风险说明" })).not.toBeInTheDocument()
@@ -958,6 +1036,7 @@ describe("DwsCard", () => {
   it.each([
     {
       name: "null profiles",
+      accounts: [],
       details: {
         summary: {
           state: "unavailable",
@@ -976,6 +1055,7 @@ describe("DwsCard", () => {
     },
     {
       name: "null profile items",
+      accounts: ["账号名称不可用"],
       details: {
         summary: {
           state: "unavailable",
@@ -1009,7 +1089,7 @@ describe("DwsCard", () => {
         }],
       },
     },
-  ])("keeps inline authorization usable for $name", ({ details }) => {
+  ])("keeps inline authorization usable for $name", ({ details, accounts }) => {
     useDwsStatus.mockReturnValue({
       data: {
         installed: true,
@@ -1044,7 +1124,8 @@ describe("DwsCard", () => {
     )
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-    expect(screen.getByText("DWS Profile")).toBeInTheDocument()
+    const profileList = screen.getByRole("list", { name: "DWS profiles" })
+    expect(within(profileList).queryAllByRole("heading").map((heading) => heading.textContent)).toEqual(accounts)
     expect(screen.queryByText("待处理")).not.toBeInTheDocument()
     expect(screen.queryByRole("note", { name: "授权风险说明" })).not.toBeInTheDocument()
   })
@@ -1127,7 +1208,7 @@ describe("DwsCard", () => {
     )
 
     expect(screen.queryByText("全部 DWS 能力已授权")).not.toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "删除" }))
+    await user.click(screen.getByRole("button", { name: "删除账号 测试账号" }))
     expect(screen.getByLabelText("删除命令 corp-a:user-a")).toHaveTextContent(
       "dws auth logout --yes --format json --profile corp-a:user-a",
     )
@@ -1251,21 +1332,19 @@ describe("DwsCard", () => {
 
     const profileList = screen.getByRole("list", { name: "DWS profiles" })
     expect(within(profileList).getAllByRole("listitem")).toHaveLength(2)
-    const primaryRow = screen.getByRole("heading", { name: "主组织" }).closest('[role="listitem"]') as HTMLElement
-    const expiredRow = screen.getByRole("heading", { name: "当前协作组织" }).closest('[role="listitem"]') as HTMLElement
-    expect(within(primaryRow).getByLabelText("序号 1")).toHaveTextContent("01")
-    expect(within(expiredRow).getByLabelText("序号 2")).toHaveTextContent("02")
-    expect(primaryRow).toHaveTextContent("主账号 · corp-primary:user-a")
-    expect(expiredRow).toHaveTextContent("协作账号 · corp-current:user-b")
+    const primaryRow = screen.getByRole("heading", { name: "主账号" }).closest('[role="listitem"]') as HTMLElement
+    const expiredRow = screen.getByRole("heading", { name: "协作账号" }).closest('[role="listitem"]') as HTMLElement
+    expect(primaryRow).toHaveTextContent("主组织")
+    expect(expiredRow).toHaveTextContent("当前协作组织")
     expect(within(primaryRow).queryByText("Primary")).not.toBeInTheDocument()
     expect(primaryRow).not.toHaveTextContent("仍被 2 个订阅使用")
-    expect(within(primaryRow).getByRole("button", { name: "删除" })).toBeDisabled()
+    expect(within(primaryRow).getByRole("button", { name: "删除账号 主账号" })).toBeDisabled()
     await user.hover(within(primaryRow).getByLabelText("删除不可用：仍被 2 个订阅使用"))
     expect(await screen.findByRole("tooltip")).toHaveTextContent("仍被 2 个订阅使用")
     expect(within(expiredRow).queryByText("当前", { selector: "span" })).not.toBeInTheDocument()
     expect(expiredRow).toHaveTextContent("已失效")
     expect(within(expiredRow).getByRole("button", { name: "申请授权" })).toBeDisabled()
-    expect(within(expiredRow).getByRole("button", { name: "删除" })).toBeEnabled()
+    expect(within(expiredRow).getByRole("button", { name: "删除账号 协作账号" })).toBeEnabled()
     expect(screen.queryByText("待处理")).not.toBeInTheDocument()
   })
 
@@ -1313,8 +1392,9 @@ describe("DwsCard", () => {
       </QueryClientProvider>,
     )
 
-    expect(screen.getByRole("button", { name: "重新登录 DWS" })).toBeInTheDocument()
-    expect(screen.getByText("DWS Profile")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "登录" })).toBeInTheDocument()
+    expect(within(screen.getByRole("list", { name: "DWS profiles" })).queryAllByRole("listitem")).toHaveLength(0)
+    expect(screen.getByText("暂无已连接账号。")).toBeInTheDocument()
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
@@ -1465,28 +1545,36 @@ describe("waitForServerVersion", () => {
 })
 
 describe("Agent Profile global defaults", () => {
+  beforeEach(() => { vi.mocked(errorToast).mockClear() })
   afterEach(cleanup)
 
-  it.each(["Proxy", "Execution"])("sets the selected saved profile as the %s default without rewriting subscriptions", async (role) => {
+  it.each([
+    ["Proxy", "消息处理"],
+    ["Execution", "任务执行"],
+  ])("sets a saved profile as the %s default without rewriting subscriptions", async (role, label) => {
     const user = userEvent.setup()
     const config = baseConfig({ agents: { custom: { ...emptyAgent } }, default_proxy_agent: "subscription_proxy", default_execution_agent: "execution" })
     renderAgentsCard(config)
-    await user.click(screen.getByRole("button", { name: `设为 ${role} 全局默认` }))
+    await user.click(screen.getByRole("combobox", { name: label }))
+    await user.click(screen.getByRole("option", { name: "custom" }))
     expect(useUpdateConfig().mutate).toHaveBeenCalledWith(
       { ...config, [role === "Proxy" ? "default_proxy_agent" : "default_execution_agent"]: "custom" },
       expect.any(Object),
     )
   })
 
-  it("protects a custom default from deletion and rename", () => {
+  it("protects a custom default from deletion and rename", async () => {
+    const user = userEvent.setup()
     renderAgentsCard(baseConfig({ agents: { custom: { ...emptyAgent } }, default_proxy_agent: "custom" }))
-    expect(screen.getByRole("button", { name: "Proxy 全局默认" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: /重命名/ })).toBeDisabled()
+    expect(screen.getByRole("combobox", { name: "消息处理" })).toHaveTextContent("custom")
+    await user.dblClick(screen.getByRole("button", { name: "custom" }))
+    expect(screen.queryByRole("textbox", { name: "Agent 名称" })).not.toBeInTheDocument()
+    expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(/正在作为全局默认/))
     expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
   })
 })
 
-describe("DefaultSubscriptionsCard reply rules", () => {
+describe("DefaultSubscriptionRules reply rules", () => {
   afterEach(cleanup)
 
   const rule = (reply_rules = "") => ({
@@ -1501,7 +1589,7 @@ describe("DefaultSubscriptionsCard reply rules", () => {
     useUpdateConfig.mockReturnValue({ mutate, isPending: false })
     render(
       <TooltipProvider>
-        <DefaultSubscriptionsCard />
+        <DefaultSubscriptionRules />
       </TooltipProvider>,
     )
     return mutate
@@ -1555,7 +1643,6 @@ describe("DefaultSubscriptionsCard reply rules", () => {
 
   it("reports an error when the server drops reply_rules", async () => {
     const user = userEvent.setup()
-    const { errorToast } = await import("@/lib/error-toast")
     const config = baseConfig({
       runtime: { default_subscriptions: { direct: rule(), group_mentions: rule() } },
     })

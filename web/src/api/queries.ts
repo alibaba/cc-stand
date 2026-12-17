@@ -107,6 +107,16 @@ export function useCheckVersion() {
   })
 }
 
+export function useVersionStatus() {
+  return useQuery({
+    queryKey: ["version", "check"],
+    queryFn: () => api.get<VersionCheckResponse>("/api/version/check"),
+    staleTime: 30 * 60_000,
+    refetchInterval: 30 * 60_000,
+    retry: false,
+  })
+}
+
 export function useApplyVersionUpdate() {
   return useMutation({
     mutationFn: (updateToken?: string) =>

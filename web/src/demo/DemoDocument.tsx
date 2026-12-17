@@ -148,7 +148,7 @@ function DocsOverview() {
       <h2 data-intro>快速开始</h2>
       <p>准备好 Node.js、个人钉钉账号和一个已登录的 Agent。在终端运行以下命令，打开本机控制台。</p>
       {quickStart && <CodeBlock title="终端" text={quickStart} className="docs-code" />}
-      <p>不带参数运行会同时启动控制台和后台服务。在「设置 → DWS 可用性」中登录个人钉钉账号，确认 Agent 和默认订阅范围。</p>
+      <p>不带参数运行会同时启动控制台和后台服务。点左下角的「全局设置」，在「服务与连接」中登录个人钉钉账号，再到「Agent」和「新对话」确认所用的 Agent 和自动建立对话的范围。</p>
       <h2 data-intro>按场景学习</h2>
       <p>选择一个场景，跟随演示逐步操作。演示使用模拟数据，无需登录，也不会发送真实消息。</p>
       <div className="docs-scenarios">

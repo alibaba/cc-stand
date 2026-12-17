@@ -44,14 +44,13 @@ describe("CrossOrgAuthorizeBar", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  // v2.2：授权统一走顶部「刷新连接」，提示条不再提供独立授权按钮入口。
-  it("shows the two-line copy guiding to the top refresh entry, without a grant button", () => {
+  it("guides users to the connector in settings without a grant button", () => {
     render(<CrossOrgAuthorizeBar subscription={unauthorized} />)
 
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toContain("跨组织未授权，消息暂时拉不到")
     expect(alert.textContent).toContain("跨组织未授权（会话属于其他组织）")
-    expect(alert.textContent).toContain("请通过顶部「刷新连接」修复")
+    expect(alert.textContent).toContain("请在设置中的钉钉连接器修复订阅连接")
     expect(alert.textContent).toContain("自动补齐")
     expect(screen.queryByRole("button")).toBeNull()
     expect(screen.queryByRole("checkbox")).toBeNull()

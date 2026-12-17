@@ -4,8 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { InboxItem, MissionRecord } from "@/types/api"
-import { MissionDetail, MissionPanel } from "./mission-panel"
-import { MissionContextBar } from "./mission-context-bar"
+import { MissionDetail, MissionPanelBody } from "./mission-panel"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 
 vi.mock("@tanstack/react-router", () => ({
@@ -40,34 +39,9 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("Mission conversation context", () => {
-  it("shows the selected record in the context bar and opens the side panel", () => {
-    const onOpen = vi.fn(), onList = vi.fn()
-    render(<MissionContextBar record={record} count={2} onOpen={onOpen} onList={onList} />)
-    expect(screen.getByText(record.progress!)).toBeVisible()
-    fireEvent.click(screen.getByRole("button", { name: `查看事项：${record.goal}` }))
-    expect(onOpen).toHaveBeenCalledWith(record.id)
-    fireEvent.click(screen.getByRole("button", { name: "切换关联事项" }))
-    expect(onList).toHaveBeenCalledOnce()
-    expect(api.get).not.toHaveBeenCalled()
-  })
-
-  it("hides empty context and lets the user choose among multiple records", () => {
-    const props = { count: 0, onOpen: vi.fn(), onList: vi.fn() }
-    const view = render(<MissionContextBar {...props} />)
-    expect(screen.queryByLabelText("对话事项上下文")).not.toBeInTheDocument()
-    view.rerender(<MissionContextBar {...props} loading />)
-    expect(screen.queryByLabelText("对话事项上下文")).not.toBeInTheDocument()
-    view.rerender(<MissionContextBar {...props} count={3} />)
-    expect(screen.getByText("选择要查看的事项")).toBeVisible()
-    view.rerender(<MissionContextBar {...props} record={{ ...record, archived_at: record.updated_at }} />)
-    expect(screen.getByRole("button", { name: `查看事项：${record.goal}` })).toBeVisible()
-    view.rerender(<MissionContextBar {...props} error />)
-    expect(screen.getByText("事项加载失败，点击重试")).toBeVisible()
-  })
-
   it("scopes the side list, supports archived lookup and selects without nested details", async () => {
     const select = vi.fn()
-    renderWithQuery(<MissionPanel subscriptionId="b" view={{ kind: "list" }} onSelect={select} onList={vi.fn()} onClose={vi.fn()} />)
+    renderWithQuery(<MissionPanelBody subscriptionId="b" view={{ kind: "list" }} onSelect={select} />)
     fireEvent.change(screen.getByLabelText("事项范围"), { target: { value: "received" } })
     fireEvent.click(screen.getByLabelText("包含已归档"))
     fireEvent.click(await screen.findByRole("button", { name: `选择事项：${record.goal}` }))

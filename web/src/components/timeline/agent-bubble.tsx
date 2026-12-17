@@ -54,6 +54,7 @@ import { AgentMarkdown } from "@/components/ui/agent-markdown"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { Textarea } from "@/components/ui/input"
 import { ActionPlanPreview } from "@/components/timeline/action-plan-preview"
+import { MyBubble } from "@/components/timeline/message-bubble"
 
 /**
  * Agent 气泡（D2/D6）：已受理的活动轮次、失败和 Agent 产出都可见。
@@ -374,10 +375,21 @@ export function AgentBubble({
   item,
   processItem,
   onOpenMission,
+  replyContext,
+  signature,
+  agentName,
+  headerAction,
 }: {
   item: InboxItem
   processItem?: InboxItem
+  replyContext?: { destination: string; author?: string }
   onOpenMission?: (id: string) => void
+  /** 替换头部的「Agent」身份，例如由哪个 Stand 处理 */
+  signature?: React.ReactNode
+  /** 替身名称：用于折叠记录和「代你发出」标注 */
+  agentName?: string
+  /** 头部最前的附加操作，例如点击打开对应 CC */
+  headerAction?: React.ReactNode
 }) {
   const approve = useApproveItem()
   const reply = useReplyItem()
@@ -457,8 +469,14 @@ export function AgentBubble({
   const resultTone = agentResultTone(item.status, rewriteOpen)
   const vars = { id: item.id, subscriptionId: item.subscription_id }
 
+  const replyAction = item.action_plan?.actions.length === 1 ? item.action_plan.actions[0] : undefined
+  const sentReply = item.status === "sent" && replyAction?.type === "reply"
+    && item.action_attempts?.some((attempt) => attempt.action_id === replyAction.action_id
+      && attempt.status === "sent" && attempt.remote_message_id && !attempt.recall_status)
+    ? replyAction.content?.trim()
+    : undefined
   const hasProcessDetails =
-    steps.length > 0 || allInstructions.length > 0 || (currentRoundEvents?.length ?? 0) > 0 || !!traceItem.decision
+    !!sentReply || steps.length > 0 || allInstructions.length > 0 || (currentRoundEvents?.length ?? 0) > 0 || !!traceItem.decision
   const showInlineProcess = isRunning && hasProcessDetails
   const isCompactComplete = !isRunning
 
@@ -575,8 +593,10 @@ export function AgentBubble({
               hasProcessDetails ? "cursor-pointer" : "cursor-default",
             )}
           >
-            <Bot className="h-3 w-3 text-decision" aria-hidden />
-            <span className="text-xs font-medium text-decision">Agent</span>
+            {signature ?? <>
+              <Bot className="h-3 w-3 text-decision" aria-hidden />
+              <span className="text-xs font-medium text-decision">Agent</span>
+            </>}
             <time className="text-[11px] text-text-subtle">{formatTime(agentOutputTime(item))}</time>
             {hasProcessDetails && (
               <span className="ml-auto text-text-subtle">
@@ -672,6 +692,18 @@ export function AgentBubble({
     )
   }
 
+  if (sentReply && !expanded) return (
+    <article className="space-y-3" aria-label="Agent 处理气泡">
+      <button type="button" aria-expanded={false} onClick={() => setExpanded(true)}
+        className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-text-muted hover:text-text-primary">
+        <ChevronRight className="size-3.5" aria-hidden />
+        {agentName ?? "Agent"} 处理记录
+      </button>
+      <MyBubble content={sentReply} at={item.sent_at}
+        annotation={<span className="mt-1 px-1 text-[11px] text-primary" role="status">{agentName ? `已发送 · ${agentName} 代你发出` : "已发送"}</span>} />
+    </article>
+  )
+
   return (
     <div className="flex flex-col items-end">
       <article
@@ -683,28 +715,34 @@ export function AgentBubble({
         )}
         aria-label="Agent 处理气泡"
       >
-        {/* 头部：身份 + 状态 */}
+        {/* 头部：身份 + 状态；headerAction 放在最前，例如可点击的 CC 触发器 */}
+        <div className={cn(headerAction && cn("flex items-center gap-1.5", isCompactComplete ? "mb-1 justify-end px-1" : "pl-3"))}>
+        {headerAction}
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
+          aria-label={sentReply ? "Agent 处理记录" : undefined}
           className={cn(
-            "flex w-full items-center gap-2 text-left transition-colors focus-visible:outline-none focus-visible:text-primary",
+            "flex w-full min-w-0 items-center gap-2 text-left transition-colors focus-visible:outline-none focus-visible:text-primary",
+            headerAction && (isCompactComplete ? "mb-0 w-auto px-0" : "flex-1 pl-2"),
             isCompactComplete
               ? "mb-1 justify-end px-1 text-[11px] text-text-subtle"
               : "px-3 pt-2 pb-1",
             hasProcessDetails ? "cursor-pointer" : "cursor-default",
           )}
         >
-          <Bot className={cn(isCompactComplete ? resultTone.icon : "text-primary", isCompactComplete ? "h-3 w-3" : "h-3.5 w-3.5")} aria-hidden />
-          <span
-            className={cn(
-              "font-medium text-text-secondary",
-              isCompactComplete ? "text-[11px]" : "text-xs",
-            )}
-          >
-            Agent
-          </span>
+          {signature ?? <>
+            <Bot className={cn(isCompactComplete ? resultTone.icon : "text-primary", isCompactComplete ? "h-3 w-3" : "h-3.5 w-3.5")} aria-hidden />
+            <span
+              className={cn(
+                "font-medium text-text-secondary",
+                isCompactComplete ? "text-[11px]" : "text-xs",
+              )}
+            >
+              Agent
+            </span>
+          </>}
           {!isCompactComplete && (
             <Badge role="status" aria-label={`Agent 状态：${statusText}`} className={cn("text-[11px]", tone.bg, tone.text)}>
               {isRunning && <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden />}
@@ -729,6 +767,7 @@ export function AgentBubble({
             </span>
           )}
         </button>
+        </div>
 
         {isRunning && currentRoundEvents.length === 0 && !hasAgentOutput(traceItem) && (
           <p className="px-3 pb-2 text-xs text-text-muted">
@@ -814,6 +853,11 @@ export function AgentBubble({
           <div className={cn("relative rounded-lg px-4 pb-7 pt-3", resultTone.bubble)}>
             {statusCorner}
             {compactProcessTrace}
+            {replyContext && item.action_plan.actions.some((action) => action.type === "reply") && (
+              <p className="mb-2 text-xs text-text-muted">
+                {replyContext.author && `${replyContext.author} · `}回复至 {replyContext.destination}
+              </p>
+            )}
             <ActionPlanPreview
               plan={item.action_plan}
               attempts={item.action_attempts ?? []}

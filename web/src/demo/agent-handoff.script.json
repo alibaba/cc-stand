@@ -1,6 +1,6 @@
 {
   "id": "agent-handoff",
-  "name": "「给 Agent」与「直发」",
+  "name": "「交给 Stand」与「直发」",
   "subtitle": "让 Agent 整理会前准备事项，自己补充分工",
   "goal": "区分对外消息与给 Agent 的私有指令。",
   "trigger": "周杨想知道周五的月度例会要准备什么。",
@@ -22,11 +22,11 @@
       "incoming": "这周轮到我汇报了。能帮我划下重点吗？材料最晚什么时候交？"
     },
     {
-      "title": "选择「给 Agent」",
+      "title": "选择「交给 Stand」",
       "route": "/subscriptions/sub-agent-handoff",
       "plot": "你想把会议时间、汇报内容和提交期限整理成一条消息。",
-      "operation": "在输入框中写下要求，点击「给 Agent」。",
-      "caption": "点「给 Agent」，这句话不会发给周杨。",
+      "operation": "在输入框中写下要求，点击「交给 Stand」。",
+      "caption": "点「交给 Stand」，这句话不会发给周杨。",
       "focus": "agentButton",
       "mutation": "showFrame",
       "decision": "等待你交代任务。"
@@ -47,8 +47,8 @@
       "route": "/subscriptions/sub-agent-handoff",
       "plot": "议程写明了例会时间，材料要求列出了汇报内容和提交期限。",
       "operation": "核对会议时间、材料页数和截止时间。",
-      "caption": "点铅笔，补上你能帮忙的部分。",
-      "focus": "pencil",
+      "caption": "点草稿正文，补上你能帮忙的部分。",
+      "focus": "reply",
       "mutation": "showFrame",
       "decision": "已核对会议议程和材料要求。",
       "draft": "周五上午 10 点开会。准备两页就行，一页讲本月进展，一页讲下月计划。周四下午 5 点前交。"

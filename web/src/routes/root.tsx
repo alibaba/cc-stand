@@ -6,7 +6,10 @@ import { Toaster } from "sonner"
 import { startEventStream } from "@/api/events"
 import { useAppStore } from "@/stores/app-store"
 import { applyResolvedTheme, applyTheme, resolveTheme } from "@/lib/theme"
-import { Header } from "@/components/layout/header"
+import { GlobalTools, type GlobalToolSelection } from "@/components/layout/global-tool-toggle"
+import { Header, NavRail } from "@/components/layout/header"
+import { GlobalAssistant } from "@/components/layout/global-assistant"
+import { useNavLayout } from "@/stand/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CopyableError } from "@/components/ui/copyable-error"
 
@@ -14,6 +17,9 @@ export function RootLayout() {
   const queryClient = useQueryClient()
   const sseConnected = useAppStore((s) => s.sseConnected)
   const theme = useAppStore((s) => s.theme)
+  const [globalTool, setGlobalTool] = React.useState<GlobalToolSelection | null>(null)
+  // 主导航可以放在左侧一列，设置里切换
+  const rail = useNavLayout((state) => state.rail)
 
   React.useEffect(() => startEventStream(queryClient), [queryClient])
 
@@ -29,8 +35,9 @@ export function RootLayout() {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
-        <Header />
+      <div className={rail ? "flex h-dvh min-h-0 overflow-hidden" : "flex h-dvh min-h-0 flex-col overflow-hidden"}>
+        {rail ? <NavRail /> : <Header />}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {!sseConnected && (
           <CopyableError
             copyText="事件流连接已断开，正在自动重连；期间状态可能不是最新。"
@@ -45,6 +52,9 @@ export function RootLayout() {
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <Outlet />
         </main>
+        </div>
+        <GlobalTools active={globalTool} onChange={setGlobalTool} />
+        <GlobalAssistant showConversationLink />
       </div>
       <Toaster position="bottom-right" richColors closeButton />
     </TooltipProvider>

@@ -2,29 +2,29 @@
   "id": "group-support",
   "name": "全天候群聊答疑",
   "subtitle": "问清缺失的信息，再给出有用的答复",
-  "goal": "帮助群友恢复订阅。",
+  "goal": "帮助群友恢复暂停的对话。",
   "trigger": "陈冬在答疑群发了一张设置页截图，问为什么收不到消息。",
   "outcome": "你补充了测试方法。下次遇到同样的问题，草稿也带上了验证步骤。",
   "conversation": "产品答疑群",
   "sender": "陈冬",
-  "rules": "有人 @我时，先核对订阅状态。缺少信息时只追问必要的内容。",
+  "rules": "有人 @我时，先核对对话的状态。缺少信息时只追问必要的内容。",
   "steps": [
     {
       "title": "群里有人求助",
       "route": "/subscriptions/sub-group-support",
       "plot": "陈冬在答疑群发了一张设置页截图，问为什么收不到消息。",
       "operation": "查看截图中能确认的内容。",
-      "caption": "能看到连接正常，但看不到订阅状态。",
+      "caption": "能看到连接正常，但看不到对话的状态。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "@林岚 订阅一直没动静，哪里配错了吗？[截图：设置页，钉钉已连接]",
-      "decision": "截图只有账号连接信息，缺少具体订阅的状态。"
+      "incoming": "@林岚 对话一直没动静，哪里配错了吗？[截图：全局设置，钉钉已连接]",
+      "decision": "截图只有账号连接信息，缺少具体对话的状态。"
     },
     {
       "title": "选择触发范围",
       "route": "/subscriptions/sub-group-support",
       "plot": "先限定谁发的消息能唤醒 Agent。",
-      "operation": "打开订阅配置，把「触发范围」设为「他人」。",
+      "operation": "在会话菜单里点「对话设置」，把「触发范围」设为「他人」。",
       "caption": "选「他人」，排除自己发的消息。",
       "focus": "scope",
       "mutation": "showFrame",
@@ -43,48 +43,48 @@
     {
       "title": "请对方补一张图",
       "route": "/subscriptions/sub-group-support",
-      "plot": "全局设置只能说明账号连接正常，无法判断某条订阅有没有暂停。",
+      "plot": "全局设置只能说明账号连接正常，无法判断某个对话有没有暂停。",
       "operation": "核对追问的范围，批准后发回原群。",
-      "caption": "请对方只截订阅顶部的状态。",
+      "caption": "请对方只截对话顶部的状态。",
       "focus": "plan",
       "mutation": "showFrame",
-      "draft": "请点开左侧那条订阅，截一下顶部的状态就好。",
-      "decision": "需要订阅状态才能判断收不到消息的原因。"
+      "draft": "请点开左侧那个对话，截一下顶部的状态就好。",
+      "decision": "需要对话的状态才能判断收不到消息的原因。"
     },
     {
       "title": "查看陈冬补发的截图",
       "route": "/subscriptions/sub-group-support",
-      "plot": "陈冬补发了详情图，顶部标着「已暂停」。",
-      "operation": "查看陈冬这条订阅的状态。",
-      "caption": "陈冬的截图显示，这条订阅已暂停。",
+      "plot": "陈冬补发了截图，对话标题旁标着「暂停」。",
+      "operation": "查看陈冬这个对话的状态。",
+      "caption": "陈冬的截图显示，这个对话已暂停。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "@林岚 是这里吗？[截图：订阅详情，状态为已暂停]",
-      "decision": "详情页显示订阅已暂停。"
+      "incoming": "@林岚 是这里吗？[截图：对话标题旁标着暂停]",
+      "decision": "截图显示对话已暂停。"
     },
     {
       "title": "核对答复，发回原群",
       "route": "/subscriptions/sub-group-support",
-      "plot": "Agent 根据陈冬补发的截图，拟好了恢复订阅的操作说明。",
+      "plot": "Agent 根据陈冬补发的截图，拟好了恢复对话的操作说明。",
       "operation": "核对草稿中的操作步骤，确认后发回原群。",
       "caption": "核对恢复步骤，再发到群里。",
       "focus": "plan",
       "mutation": "showFrame",
-      "draft": "这条订阅暂停了。打开订阅配置，重新启用它就可以了。",
-      "decision": "账号连接正常，恢复订阅即可。"
+      "draft": "这个对话暂停了。打开对话设置，点「启用」就可以了。",
+      "decision": "账号连接正常，启用对话即可。"
     },
     {
       "title": "下次答得更完整",
       "route": "/subscriptions/sub-group-support",
       "plot": "你补充了测试方法。下次遇到同样的问题，草稿也带上了验证步骤。",
-      "operation": "打开 Agent 知识，核对本群记忆与新草稿。",
+      "operation": "在对话设置里展开「Agent 知识」，核对本群记忆与新草稿。",
       "caption": "将验证方法写入本群知识后，下一次就能用上。",
       "focus": "plan",
       "mutation": "showFrame",
       "self": "恢复后，记得再发一条测试消息验证。",
-      "memory": "恢复订阅后，请对方再发一条符合触发条件的消息验证。",
-      "incoming": "@林岚 另一条订阅也暂停了，恢复后怎么确认？",
-      "draft": "重新启用后，请让同事在群里 @你 发条测试消息，看看工作台有没有收到。",
+      "memory": "启用对话后，请对方再发一条符合触发条件的消息验证。",
+      "incoming": "@林岚 另一个对话也暂停了，启用后怎么确认？",
+      "draft": "重新启用后，请让同事在群里 @你 发条测试消息，看看对话里有没有收到。",
       "decision": "已按群内排查手册补上验证步骤。"
     }
   ]

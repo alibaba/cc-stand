@@ -1,6 +1,6 @@
 import React from "react"
 import ReactDOM from "react-dom/client"
-import { createHashHistory } from "@tanstack/react-router"
+import { createBrowserHistory } from "@tanstack/react-router"
 import { App, createAppRouter } from "@/app"
 import { demoPlayer } from "./controller"
 import { applyTheme, type Theme } from "@/lib/theme"
@@ -18,6 +18,27 @@ import "./player.css"
 function setDemoTheme(theme: Theme) {
   useAppStore.setState({ theme })
   applyTheme(theme)
+}
+
+// 演示自己的参数（player、step、theme）在查询串里，控制台的路由在 # 后面。自带的 hash history 会把查询串
+// 拼到路由后面，知识库的 ?path=、对话的 ?side= 在前进后退时会被拼坏，这里只读 # 后面的部分。
+function createDemoHistory() {
+  return createBrowserHistory({
+    parseLocation: () => {
+      const href = location.hash.slice(1) || "/"
+      const search = href.indexOf("?")
+      // 播放器直接改 hash 换页，那一条历史记录没有路由的 state。
+      const key = Math.random().toString(36).slice(2)
+      return {
+        href,
+        pathname: search < 0 ? href : href.slice(0, search),
+        search: search < 0 ? "" : href.slice(search),
+        hash: "",
+        state: history.state ?? { __TSR_index: 0, key, __TSR_key: key },
+      }
+    },
+    createHref: (href) => `${location.pathname}${location.search}#${href}`,
+  })
 }
 
 function PlayerThemeSync() {
@@ -57,7 +78,7 @@ if (!playerScript && (isHelpPage || params.has("doc") || params.has("design"))) 
   demoPlayer.selectScript(playerScript ?? demoScripts[0], Number.isInteger(step) ? step : 0)
   if (!statePreview && params.has("autoplay")) demoPlayer.play()
 
-  const router = createAppRouter(createHashHistory())
+  const router = createAppRouter(createDemoHistory())
   router.subscribe("onResolved", ({ toLocation }) => {
     const { script, stepIndex } = demoPlayer.getSnapshot()
     if (script.steps[stepIndex].route.split("?")[0] !== toLocation.pathname) demoPlayer.explore()

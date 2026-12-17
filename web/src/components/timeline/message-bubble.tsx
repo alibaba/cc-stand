@@ -55,7 +55,7 @@ export function TheirBubble({
         ) : null}
         {time ? <time>{time}</time> : null}
       </div>
-      <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-text-primary">
+      <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-lg bg-surface-muted px-3 py-2 text-sm leading-relaxed text-text-primary">
         {message.quoted_message ? <QuotedBlock quote={message.quoted_message} /> : null}
         {content ? <div>{content}</div> : null}
         <ImageAttachments images={images} />

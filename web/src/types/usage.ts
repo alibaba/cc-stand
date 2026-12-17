@@ -12,6 +12,7 @@ export interface UsageRecord {
   status: string; at: string; updated_at: string; partial: boolean; tokens: TokenCounts
 }
 export interface UsageResponse {
+  activity?: { date: string; total: number | null; turns: number }[]
   collection?: { pending: number; dropped: number; failed: number; last_success: string }
   retention_days: number
   agent_types: { type: string; supported: boolean; reason: string; instances: { name: string; historical: boolean }[] }[]
