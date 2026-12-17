@@ -31,8 +31,8 @@ function loadLauncher(): LauncherState {
   }
 }
 
-// 左下角是全局工具（设置），贴左边时停在它上方
-const leftToolsHeight = 64
+// 左下角是全局工具（设置，底边 16px、高 36px），贴左边时停在它上方
+const leftToolsHeight = edge + 36 + 8
 
 function clampBottom(bottom: number, side: LauncherState["side"]) {
   return Math.min(Math.max(bottom, side === "left" ? leftToolsHeight : edge), window.innerHeight - fabSize - edge)
