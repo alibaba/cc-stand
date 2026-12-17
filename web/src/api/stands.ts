@@ -1,0 +1,291 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api } from "@/api/client"
+import type { SendPolicy } from "@/types/api"
+
+// Stand、知识库（workspace 树）、CC、动态的接口。字段与后端一致（snake_case），
+// 模型说明见仓库 docs/workspace-tree-design.md。
+
+export type TreeEntryKind = "stand" | "folder" | "file"
+
+export interface TreeEntry {
+  kind: TreeEntryKind
+  name: string
+  /** 相对 workspace 根目录，根为 "" */
+  path: string
+  /** 只有 Stand 有 */
+  id?: string
+}
+
+export interface TreeFile {
+  path: string
+  content: string
+  etag: string
+}
+
+export interface StandInfo {
+  id: string
+  /** 目录名；根为 "root" */
+  name: string
+  /** 相对 workspace 根目录，根为 "" */
+  path: string
+  /** 最近的祖先 Stand；根为 "" */
+  parent_id: string
+  proxy_agent?: string
+  execution_agent?: string
+  cc_count: number
+}
+
+export const ROOT_STAND_ID = "root"
+
+export type CCState = "active" | "paused"
+
+/** 允许的对外动作；与后端 ccActionTypes 一致 */
+export const CC_ACTION_TYPES = [
+  "reply",
+  "react",
+  "react_text",
+  "unreact",
+  "todo_create",
+  "todo_update",
+  "todo_done",
+  "recall",
+  "attachment",
+] as const
+export type CCActionType = (typeof CC_ACTION_TYPES)[number]
+
+export interface CCWhen {
+  trigger_scope?: "all" | "others" | "me" | "none"
+  trigger_keywords?: string[]
+  trigger_match?: unknown
+  reaction_emoji?: string
+}
+
+export interface CCBoundary {
+  /** 不写：全部允许；空列表：只整理信息，不对外动作 */
+  allowed_actions?: CCActionType[] | null
+  /** 不写：请求批准 */
+  send_policy?: SendPolicy | ""
+}
+
+export interface CCRule {
+  id: string
+  stand_id: string
+  /** Stand 底下的工作子目录 */
+  folder: string
+  takeover?: boolean
+  state: CCState
+  source: { kind: "conversation"; ref: string }
+  when?: CCWhen
+  prompt?: string
+  boundary?: CCBoundary | null
+  created_by?: string
+  created_at?: number
+  updated_at?: number
+}
+
+export interface CCFilter {
+  source_ref?: string
+  stand_id?: string
+  takeover?: boolean
+}
+
+export interface ActivityEntry {
+  id: string
+  item_id: string
+  subscription_id: string
+  stand_id?: string
+  cc_id?: string
+  status: string
+  title: string
+  at: string
+}
+
+export interface ActivityFilter {
+  subscription_id?: string
+  stand_id?: string
+  limit?: number
+}
+
+export const standKeys = {
+  all: ["stand-workspace"] as const,
+  stands: ["stand-workspace", "stands"] as const,
+  tree: ["stand-workspace", "tree"] as const,
+  treeDir: (path: string) => ["stand-workspace", "tree", "dir", path] as const,
+  treeFile: (path: string) => ["stand-workspace", "tree", "file", path] as const,
+  cc: ["stand-workspace", "cc"] as const,
+  ccList: (filter: CCFilter) => ["stand-workspace", "cc", "list", filter] as const,
+  activity: ["stand-workspace", "activity"] as const,
+  activityList: (filter: ActivityFilter) => ["stand-workspace", "activity", filter] as const,
+  plugins: ["stand-workspace", "plugins"] as const,
+}
+
+const enc = encodeURIComponent
+
+function query(params: Record<string, string | number | boolean | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === "") continue
+    search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ""
+}
+
+const noStands: StandInfo[] = []
+const noEntries: TreeEntry[] = []
+const noRules: CCRule[] = []
+const noActivity: ActivityEntry[] = []
+
+export function useStands() {
+  const result = useQuery({
+    queryKey: standKeys.stands,
+    queryFn: () => api.get<{ stands: StandInfo[] }>("/api/stands"),
+  })
+  return { ...result, stands: result.data?.stands ?? noStands }
+}
+
+export function useStandById(standId: string | undefined) {
+  const { stands, ...rest } = useStands()
+  return { ...rest, stand: stands.find((s) => s.id === standId) }
+}
+
+/** Stand 的显示名：根 Stand 显示为「根」 */
+export function standLabel(stand: Pick<StandInfo, "id" | "name"> | undefined): string {
+  if (!stand) return "未知 Stand"
+  return stand.id === ROOT_STAND_ID ? "根" : stand.name
+}
+
+export function useTreeDir(path: string, enabled = true) {
+  const result = useQuery({
+    queryKey: standKeys.treeDir(path),
+    queryFn: () => api.get<{ entries: TreeEntry[] }>(`/api/tree${query({ path })}`),
+    enabled,
+  })
+  return { ...result, entries: result.data?.entries ?? noEntries }
+}
+
+export function useTreeFile(path: string | undefined) {
+  return useQuery({
+    queryKey: standKeys.treeFile(path ?? ""),
+    queryFn: () => api.get<TreeFile>(`/api/tree/file${query({ path })}`),
+    enabled: !!path,
+    retry: false,
+  })
+}
+
+function useInvalidateAll() {
+  const client = useQueryClient()
+  return () => client.invalidateQueries({ queryKey: standKeys.all })
+}
+
+/** 写文件；ifMatch 为读到的 ETag，不符时后端返回 409 */
+export function useSaveTreeFile() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: ({ path, content, ifMatch }: { path: string; content: string; ifMatch?: string }) =>
+      api
+        .putWithMeta<{ path: string; etag: string }>(
+          `/api/tree/file${query({ path })}`,
+          { content },
+          ifMatch ? { "If-Match": ifMatch } : undefined,
+        )
+        .then((res) => res.body),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCreateTreeNode() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { parent: string; name: string; kind: "folder" | "stand"; agents?: string }) =>
+      api.post<TreeEntry & { parent_id?: string }>("/api/tree/nodes", input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useMoveTreeNode() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { path: string; new_parent: string }) => api.post<TreeEntry>("/api/tree/move", input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useRenameTreeNode() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { path: string; new_name: string }) => api.post<TreeEntry>("/api/tree/rename", input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCCList(filter: CCFilter, enabled = true) {
+  const result = useQuery({
+    queryKey: standKeys.ccList(filter),
+    queryFn: () =>
+      api.get<{ cc: CCRule[] }>(
+        `/api/cc${query({
+          source_kind: filter.source_ref ? "conversation" : undefined,
+          source_ref: filter.source_ref,
+          stand_id: filter.stand_id,
+          takeover: filter.takeover,
+        })}`,
+      ),
+    enabled,
+  })
+  return { ...result, rules: result.data?.cc ?? noRules }
+}
+
+/** 一个对话的全部 CC：接管 CC（最多一条）和叠加 CC */
+export function useConversationCC(subscriptionId: string) {
+  const { rules, ...rest } = useCCList({ source_ref: subscriptionId }, !!subscriptionId)
+  return {
+    ...rest,
+    takeover: rules.find((r) => r.takeover),
+    stacked: rules.filter((r) => !r.takeover),
+  }
+}
+
+export function usePutCC() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (rule: CCRule) => api.put<CCRule>(`/api/cc/${enc(rule.id)}`, rule),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteCC() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (id: string) => api.delete<{ status: string }>(`/api/cc/${enc(id)}`),
+    onSuccess: invalidate,
+  })
+}
+
+/** 新 CC 的 id：前端生成，后端按路径里的 id 存 */
+export function newCCId(): string {
+  const random =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+      : Math.random().toString(16).slice(2, 14)
+  return `cc_${random}`
+}
+
+export function useActivity(filter: ActivityFilter = {}) {
+  const result = useQuery({
+    queryKey: standKeys.activityList(filter),
+    queryFn: () =>
+      api.get<{ entries: ActivityEntry[] }>(
+        `/api/activity${query({ subscription_id: filter.subscription_id, stand_id: filter.stand_id, limit: filter.limit })}`,
+      ),
+  })
+  return { ...result, entries: result.data?.entries ?? noActivity }
+}
+
+export function usePlugins() {
+  const result = useQuery({
+    queryKey: standKeys.plugins,
+    queryFn: () => api.get<{ plugins: unknown[] }>("/api/plugins"),
+  })
+  return { ...result, plugins: result.data?.plugins ?? [] }
+}

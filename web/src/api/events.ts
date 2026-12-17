@@ -4,6 +4,7 @@ import { createEventInvalidator } from "./event-invalidation"
 import { errorToast } from "@/lib/error-toast"
 import { notifyMemoryInitResult } from "@/lib/memory-init-toast"
 import { queryKeys, type MemoryInitResult } from "@/api/queries"
+import { standKeys } from "@/api/stands"
 import { useAppStore } from "@/stores/app-store"
 import { showNotification } from "@/lib/notifications"
 import type {
@@ -66,6 +67,16 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   source.addEventListener("subscriptions_changed", () => {
     invalidate({ queryKey: queryKeys.subscriptions })
+  })
+
+  // 知识库树和 CC 变化：Stand 列表带 CC 数，也一起刷新
+  source.addEventListener("tree_changed", () => {
+    invalidate({ queryKey: standKeys.tree })
+    invalidate({ queryKey: standKeys.stands })
+  })
+  source.addEventListener("cc_changed", () => {
+    invalidate({ queryKey: standKeys.cc })
+    invalidate({ queryKey: standKeys.stands })
   })
 
   source.addEventListener("config_changed", () => {
