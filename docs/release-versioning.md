@@ -1,6 +1,6 @@
 # cc-stand 版本与发布流程
 
-维护者先通过 PR 合入版本和发布说明，再给已验证的主分支提交打 tag。GitHub Actions 创建 GitHub Release 后，正式版会自动发布到公共 npm，随后更新官网。GitHub Packages 保持独立发布。
+维护者先通过 PR 合入版本和发布说明，再给发版分支上已验证的提交打 tag。发版分支是 `main`，或某个大版本的维护分支（如 `release/3.x`）。GitHub Actions 创建 GitHub Release 后，正式版会自动发布到公共 npm，随后更新官网。GitHub Packages 保持独立发布。
 
 ## 版本来源
 
@@ -15,8 +15,10 @@ VERSION := v2.0.0
 - Go 二进制、release 文件名、git tag 和 `dist/desktop/<version>/` 使用带 `v` 的版本，例如 `v2.0.1`。
 - Tauri、Cargo、Web 和 npm package metadata 使用无 `v` 的 semver，例如 `2.0.1`。
 - 不要手动分别改多个 package 文件；用同步脚本统一更新。
-- `main` 上的 `VERSION` 必须等于最新已发布 tag。发版提交只留在 release 分支不写回 `main`，
-  会让 `main` 长期显示旧版本，也会丢掉该版本的 release notes 和依赖 pin。
+- 发版 tag 所在分支的 `VERSION` 必须等于该 tag。版本 PR 合入发版分支后再打 tag，
+  版本文件、release notes 和依赖 pin 都留在该分支上。
+- `main` 开发下一个大版本期间，`VERSION` 承载开发版本号（如 `v4.0.0-alpha.1`），不要求等于已发布 tag。
+  应用内更新判定只读取 npm 与 GitHub 的已发布清单，与 `main` 的 `VERSION` 无关。
 
 ## 应用内更新判定与本地后缀构建
 
@@ -132,11 +134,12 @@ make desktop-package-win-x64
 
 ## 打 tag
 
-在版本 PR 中一并提交版本文件、依赖更新和 `docs/releases/<tag>.md`。合并后，确认 `origin/main` 上准备打 tag 的提交通过了 [CI](./testing.md#github-actions)，并核对版本和发布说明。以下命令从该提交读取版本，推送 tag 会触发正式发布。
+在版本 PR 中一并提交版本文件、依赖更新和 `docs/releases/<tag>.md`。合并后，确认发版分支上准备打 tag 的提交通过了 [CI](./testing.md#github-actions)，并核对版本和发布说明。以下命令从该提交读取版本，推送 tag 会触发正式发布；从维护分支发补丁版时，将 `branch` 改为对应分支。
 
 ```bash
-git fetch origin main --tags
-commit=$(git rev-parse origin/main)
+branch=main
+git fetch origin "$branch" --tags
+commit=$(git rev-parse "origin/$branch")
 tag=$(git show "$commit":Makefile | awk '$1 == "VERSION" {print $3; exit}')
 git log -1 --oneline "$commit"
 git show "$commit:docs/releases/$tag.md"
