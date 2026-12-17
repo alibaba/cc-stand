@@ -13,6 +13,10 @@ import { RuntimePage } from "@/routes/runtime"
 import { UsagePage } from "@/routes/usage"
 import { SettingsPage } from "@/routes/settings"
 import { DashboardPage } from "@/components/dashboard/dashboard-page"
+import { StandsPage } from "@/routes/stands"
+import { StandPage } from "@/routes/stand"
+import { KnowledgePage } from "@/routes/knowledge"
+import { ActivityPage } from "@/routes/activity"
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -55,6 +59,26 @@ const runtimeSessionRoute = createRoute({
 
 const usageRoute = createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage })
 
+const standsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/stands", component: StandsPage })
+const standRoute = createRoute({ getParentRoute: () => rootRoute, path: "/stands/$standId", component: StandPage })
+const knowledgeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/knowledge",
+  validateSearch: (search: Record<string, unknown>): { path?: string } => ({
+    path: typeof search.path === "string" && search.path ? search.path : undefined,
+  }),
+  component: KnowledgePage,
+})
+const activityRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/activity",
+  validateSearch: (search: Record<string, unknown>): { subscription?: string; stand?: string } => ({
+    subscription: typeof search.subscription === "string" && search.subscription ? search.subscription : undefined,
+    stand: typeof search.stand === "string" && search.stand ? search.stand : undefined,
+  }),
+  component: ActivityPage,
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -82,6 +106,10 @@ const routeTree = rootRoute.addChildren([
   runtimeSessionRoute,
   settingsRoute,
   usageRoute,
+  standsRoute,
+  standRoute,
+  knowledgeRoute,
+  activityRoute,
 ])
 
 export function createAppRouter(history?: RouterHistory) {

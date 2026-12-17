@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BarChart3, Activity, BookOpen, Inbox, RefreshCw, Settings, Wifi, WifiOff } from "lucide-react"
+import { BarChart3, Activity, BookOpen, Bot, History, Inbox, RefreshCw, Settings, Wifi, WifiOff } from "lucide-react"
 import * as React from "react"
 import { dwsRepairLabel, isDwsCoreHealthy } from "@/lib/dws-health"
 import {
@@ -27,6 +27,9 @@ import {
 
 const NAV = [
   { to: "/", label: "对话", icon: Inbox, match: (p: string) => p === "/" || p.startsWith("/subscriptions") },
+  { to: "/stands", label: "Stand", icon: Bot, match: (p: string) => p.startsWith("/stands") },
+  { to: "/knowledge", label: "知识库", icon: BookOpen, match: (p: string) => p.startsWith("/knowledge") },
+  { to: "/activity", label: "动态", icon: History, match: (p: string) => p.startsWith("/activity") },
   { to: "/runtime", label: "运行时", icon: Activity, match: (p: string) => p.startsWith("/runtime") },
   { to: "/settings", label: "设置", icon: Settings, match: (p: string) => p.startsWith("/settings") },
   { to: "/usage", label: "用量", icon: BarChart3, match: (p: string) => p.startsWith("/usage") },
