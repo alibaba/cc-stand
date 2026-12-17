@@ -97,10 +97,14 @@ scan_rule() {
 	err="$TMP_ROOT/error-$rule"
 	: >"$findings"
 
-	# xargs -0 keeps paths with spaces intact; -H always prefixes the file name;
-	# -I skips binary files; -e keeps patterns that start with - literal.
-	xargs -0 grep -I -n -H -E -e "$pattern" <"$files" >"$findings" 2>"$err" || status=$?
-	if [ "${status:-0}" -gt 1 ]; then
+	# GNU xargs maps both "no matches" and grep errors to 123. Normalize
+	# only grep's no-match status inside each batch, before xargs sees it.
+	if ! xargs -0 sh -c '
+		pattern=$1
+		shift
+		[ "$#" -gt 0 ] || exit 0
+		grep -I -n -H -E -e "$pattern" -- "$@" || [ "$?" -eq 1 ]
+	' sh "$pattern" <"$files" >"$findings" 2>"$err"; then
 		fail "cannot scan the public tree for rule $rule"
 		print_indented "$err"
 		return
@@ -194,8 +198,9 @@ check_docs_links() {
 	hits="$TMP_ROOT/dangling-links"
 	err="$TMP_ROOT/dangling-links-error"
 	pattern='\]\((\.\./)?(docs/)?(verification|reviews)/'
+	status=0
 	git -c core.quotePath=false grep -n -I -E -e "$pattern" -- '*.md' >"$hits" 2>"$err" || status=$?
-	case "${status:-0}" in
+	case "$status" in
 		0)
 			fail "Markdown still links to the removed internal review/verification records"
 			print_indented "$hits"
