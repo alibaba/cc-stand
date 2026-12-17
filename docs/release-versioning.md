@@ -156,7 +156,7 @@ git push origin "refs/tags/$tag"
 1. [Release](../.github/workflows/release.yml) 先检查 tag、各组件版本和发布说明，记录提交 ID。随后并行构建 Linux、macOS、Windows 的 amd64 和 arm64 二进制。
 2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
 3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
-4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从默认分支构建官网、文档和演示，复用已发布稳定版的文件与清单。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从官网来源分支构建官网、文档和演示，复用已发布稳定版的文件与清单。官网来源分支由仓库变量 `PAGES_SOURCE_BRANCH` 指定，未设置时为默认分支。`main` 开发下一个大版本期间，将其设为当前维护分支（如 `release/3.x`），官网就只展示已发布版本的内容；来源分支上相关路径的推送也会触发官网构建。新的大版本发布后，删除该变量或改回 `main`。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
 
 ### 官网搜索收录
 
