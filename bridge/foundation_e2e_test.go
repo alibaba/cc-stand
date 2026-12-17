@@ -68,6 +68,15 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 		t.Fatalf("takeover cc = %+v %v", rule, ok)
 	}
 
+	// 改 Stand 用的 Agent：写进 stand.yaml；不认识的 Agent 拒绝；普通订阅 Agent 不能改
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+stand.ID, `{"proxy_agent":"subscription_proxy"}`, nil), http.StatusOK)
+	if got, err := server.workspace.Stand(stand.ID); err != nil || got.ProxyAgent != "subscription_proxy" {
+		t.Fatalf("stand after patch = %+v, %v", got, err)
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+stand.ID, `{"proxy_agent":"no-such-agent"}`, nil), http.StatusBadRequest)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/"+stand.ID, `{"proxy_agent":""}`, map[string]string{ProxySubscriptionHeader: "sub-1"}), http.StatusForbidden)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPatch, "/api/stands/stand_nope", `{"proxy_agent":""}`, nil), http.StatusNotFound)
+
 	// 工作子目录不能落进另一个 Stand
 	if _, err := os.Stat(filepath.Join(dataDir, "workspace", "评审")); err != nil {
 		t.Fatal(err)

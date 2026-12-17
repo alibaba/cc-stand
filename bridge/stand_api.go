@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
@@ -40,13 +42,56 @@ func (s *Server) handleStands(_ http.ResponseWriter, r *http.Request) (any, erro
 
 func (s *Server) handleStandByID(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, rest := splitAPIPath(r.URL.Path, "/api/stands/")
-	if id == "" || rest != "chat" {
+	if id == "" {
+		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
+	}
+	if rest == "" {
+		if r.Method != http.MethodPatch {
+			return nil, methodNotAllowed()
+		}
+		return s.patchStand(r, id)
+	}
+	if rest != "chat" {
 		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
 	}
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
 	}
 	return nil, httpError{status: http.StatusNotImplemented, msg: "not implemented"}
+}
+
+// patchStand 改 Stand 用的 Agent；字段不传表示不改，传空串表示用默认。
+func (s *Server) patchStand(r *http.Request, id string) (any, error) {
+	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		return nil, err
+	}
+	var body struct {
+		ProxyAgent     *string `json:"proxy_agent"`
+		ExecutionAgent *string `json:"execution_agent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+	}
+	agents := s.configSnapshot().Agents
+	for _, name := range []*string{body.ProxyAgent, body.ExecutionAgent} {
+		if name == nil || strings.TrimSpace(*name) == "" {
+			continue
+		}
+		if _, ok := agents[strings.TrimSpace(*name)]; !ok && !agentTypeRegistered(strings.TrimSpace(*name)) {
+			return nil, httpError{status: http.StatusBadRequest, msg: "unknown agent " + strings.TrimSpace(*name)}
+		}
+	}
+	workspace, err := s.workspaceOrError()
+	if err != nil {
+		return nil, err
+	}
+	stand, err := workspace.UpdateStandAgents(id, body.ProxyAgent, body.ExecutionAgent)
+	if err != nil {
+		return nil, treeAPIError(err)
+	}
+	s.reloadCCs()
+	s.Broadcast("tree_changed", map[string]any{"paths": []string{stand.Path}})
+	return stand, nil
 }
 
 func (s *Server) handlePlugins(_ http.ResponseWriter, r *http.Request) (any, error) {

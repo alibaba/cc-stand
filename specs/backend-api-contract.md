@@ -511,6 +511,18 @@ Response:
 {"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","cc_count":2}]}
 ```
 
+### PATCH `/api/stands/{id}`
+
+改 Stand 用的 Agent，写进该 Stand 的 `.stand/stand.yaml`。字段不传表示不改，传空串表示用默认；名字必须是已配置的 Agent 或已注册的 Agent 类型。写操作要求本人或具备全局权限的 Agent 控制权限。
+
+Request:
+
+```json
+{"proxy_agent":"subscription_proxy","execution_agent":""}
+```
+
+Response: 改后的 Stand（不含 `cc_count`）。Agent 名不认识返回 400，Stand 不存在返回 404。
+
 ### POST `/api/stands/{id}/chat`
 
 Stand 对话入口预留；当前固定返回 501。

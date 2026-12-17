@@ -155,6 +155,16 @@ export function standLabel(stand: Pick<StandInfo, "id" | "name"> | undefined): s
   return stand.id === ROOT_STAND_ID ? "根" : stand.name
 }
 
+/** 改 Stand 用的 Agent；字段不传表示不改，空串表示用默认 */
+export function usePatchStand() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, ...patch }: { id: string; proxy_agent?: string; execution_agent?: string }) =>
+      api.patch<Omit<StandInfo, "cc_count">>(`/api/stands/${enc(id)}`, patch),
+    onSuccess: () => client.invalidateQueries({ queryKey: standKeys.all }),
+  })
+}
+
 export function useTreeDir(path: string, enabled = true) {
   const result = useQuery({
     queryKey: standKeys.treeDir(path),
