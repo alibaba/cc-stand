@@ -144,7 +144,7 @@ jobs:
           set -euo pipefail
           cd dist
           # macOS ships sha256sum with coreutils only; use the cross-platform shasum.
-          shasum -a 256 *.tar.gz *.zip > checksums.txt
+          shasum -a 256 -- *.tar.gz *.zip > checksums.txt
           npm pack ../npm --pack-destination .
 
       - name: Resolve release tag

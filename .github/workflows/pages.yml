@@ -83,7 +83,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Include co-authors credited in the initial public release.
-          gh api graphql --paginate --slurp -f query='
+          query=$(cat <<'GRAPHQL'
             query($endCursor: String) {
               repository(owner: "alibaba", name: "cc-stand") {
                 defaultBranchRef {
@@ -101,7 +101,10 @@ jobs:
                   }
                 }
               }
-            }' | node web/scripts/contributors.mjs > build/release-pages/contributors.json
+            }
+          GRAPHQL
+          )
+          gh api graphql --paginate --slurp -f query="$query" | node web/scripts/contributors.mjs > build/release-pages/contributors.json
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
