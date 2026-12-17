@@ -40,9 +40,23 @@ jobs:
             exit 1
           fi
           if [[ "$GITHUB_REPOSITORY" == "alibaba/cc-stand" ]]; then
-            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)
-            if [[ "$base" != "$GITHUB_SHA" ]]; then
-              echo "Release tags must point to a commit on main." >&2
+            # Releases come from main or from a maintenance branch such as release/3.x.
+            on_branch() {
+              [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$1" --jq .merge_base_commit.sha)" == "$GITHUB_SHA" ]]
+            }
+            allowed=false
+            if on_branch main; then
+              allowed=true
+            else
+              while IFS= read -r branch; do
+                if on_branch "$branch"; then
+                  allowed=true
+                  break
+                fi
+              done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/branches" --jq '.[].name | select(startswith("release/"))')
+            fi
+            if [[ "$allowed" != true ]]; then
+              echo "Release tags must point to a commit on main or a release/* branch." >&2
               exit 1
             fi
           fi
