@@ -196,12 +196,14 @@ describe("SettingsPage tabs", () => {
     expect(panel.queryByText(/会话|session/i)).not.toBeInTheDocument()
   })
 
-  it("offers only 调试模式 in the debug tab, without a 运行会话 link", async () => {
+  it("offers only 展开全部处理过程 in the debug tab, saying it only changes the display, without a 运行会话 link", async () => {
     const user = renderSettings()
 
     await user.click(screen.getByRole("tab", { name: "调试" }))
     const panel = within(screen.getByRole("tabpanel", { name: "调试" }))
-    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["调试模式"])
+    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["展开全部处理过程"])
+    expect(panel.getByText(/不用逐个点开「处理过程」/)).toBeInTheDocument()
+    expect(panel.getByText(/只改显示，不影响 Stand 怎么处理/)).toBeInTheDocument()
     expect(panel.queryByRole("link")).not.toBeInTheDocument()
     expect(panel.queryByText(/运行会话/)).not.toBeInTheDocument()
   })

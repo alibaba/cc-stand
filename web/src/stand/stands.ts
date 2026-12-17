@@ -106,7 +106,7 @@ export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "con
   return trigger.senderScope && trigger.senderScope !== "others" ? `${what} · ${senderScopeLabels[trigger.senderScope]}` : what
 }
 
-/** 调试模式：对话里显示 Stand 完整的处理过程（ACP 事件流）。全局设置里开关，存在本机。 */
+/** 展开全部处理过程（设置里「调试」那一类）：气泡里收着的处理过程（ACP 事件流）一律摊开。只改显示，存在本机。 */
 export const useDebugMode = create<{ debug: boolean; setDebug: (debug: boolean) => void }>()(persist((set) => ({
   debug: false,
   setDebug: (debug) => set({ debug }),

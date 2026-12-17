@@ -74,7 +74,7 @@ if (!playerScript && (isHelpPage || params.has("doc") || params.has("design"))) 
   useAppStore.setState({ setTheme: setDemoTheme })
   setDemoTheme(theme === "dark" || theme === "light" || theme === "system" ? theme : useAppStore.getState().theme)
 
-  // 调试模式存在本机，会改变气泡的样子：演示每次都从关闭开始，只有对应的界面预览打开它。
+  // 「展开全部处理过程」存在本机，会改变气泡的样子：演示每次都从关闭开始，只有对应的界面预览打开它。
   useDebugMode.setState({ debug: false })
 
   // 静态界面预览没有播放栏，也要在控制台首次查询前装入对应数据。

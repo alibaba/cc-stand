@@ -14,7 +14,7 @@ const resultLabel: Partial<Record<InboxItem["status"], string>> = {
 }
 
 // Stand 的「动态」标签：热力图当日期选择器，下面是选中日期里它做的每一件事；点开一件看触发消息、回复和产出，
-// 完整的处理过程只在调试模式下显示。原来的运行记录并在这里。
+// 完整的处理过程只在打开「展开全部处理过程」时显示。原来的运行记录并在这里。
 export function StandActivityTab({ standId }: { standId: string }) {
   const [today] = useState(() => new Date())
   const { selection, setSelection } = useStandActivityRange()
@@ -84,7 +84,7 @@ function RunRow({ title, subtitle, result, time, children }: { title: string; su
   )
 }
 
-/** 调试模式：这一轮完整的处理过程 */
+/** 打开「展开全部处理过程」时：这一轮完整的处理过程 */
 function RunTrace({ item, executionSessions }: { item: InboxItem; executionSessions: Parameters<typeof buildExecutionSessions>[1] }) {
   const [conversation] = buildConversationSessions([item])
   const execution = buildExecutionSessions([item], executionSessions)
