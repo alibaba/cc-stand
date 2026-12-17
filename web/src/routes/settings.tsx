@@ -24,7 +24,7 @@ import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
 import { dwsRepairLabel, isDwsCoreHealthy } from "@/lib/dws-health"
 import { useStands } from "@/stand/api"
-import { useDebugMode, useNavLayout } from "@/stand/stands"
+import { useNavLayout, useProcessView } from "@/stand/stands"
 import { DwsRepairProgress } from "@/components/dws-repair-progress"
 import {
   useApplyVersionUpdate,
@@ -44,6 +44,7 @@ import {
 } from "@/api/queries"
 import { desktopBridge } from "@/lib/desktop-bridge"
 import { cn } from "@/lib/utils"
+import { Segmented } from "@/components/ui/segmented"
 import { copyToClipboard } from "@/lib/clipboard"
 import { DEFAULT_REPLY_DISCLAIMER_TEXT } from "@/lib/reply-disclaimer"
 import { AgentModelSelect } from "@/components/agent-model-select"
@@ -78,7 +79,6 @@ const SETTINGS_TABS = [
   { id: "notifications", label: "通知" },
   { id: "signature", label: "署名" },
   { id: "appearance", label: "外观" },
-  { id: "debug", label: "调试" },
   { id: "about", label: "关于" },
 ] as const
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"]
@@ -140,7 +140,6 @@ export function SettingsPage({ embedded = false, initialSection }: { embedded?: 
               {id === "notifications" && <NotificationSettings />}
               {id === "signature" && <ReplyDisclaimerCard />}
               {id === "appearance" && <AppearanceCard />}
-              {id === "debug" && <DebugCard />}
               {id === "about" && <div className="space-y-4">
                 <h2 className="text-sm font-medium text-text-primary">关于 cc-stand</h2>
                 <ServiceInfoCard />
@@ -1606,35 +1605,30 @@ function cloneConfig(config: Config): Config {
   }
 }
 
-/** 外观：导航放在哪；存在本机 */
+/** 外观：导航放在哪、气泡里的处理过程默认收起还是展开；都存在本机，只改显示 */
 function AppearanceCard() {
   const rail = useNavLayout((state) => state.rail)
   const setRail = useNavLayout((state) => state.setRail)
+  const expanded = useProcessView((state) => state.expanded)
+  const setExpanded = useProcessView((state) => state.setExpanded)
+  const row = "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm"
   return (
     <div className="space-y-2">
-      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
-        <span>导航放在左侧<span className="ml-2 text-xs text-text-muted">Stand、对话、知识库排成左侧一列，代替顶部标签</span></span>
-        <Switch checked={rail} onCheckedChange={setRail} aria-label="导航放在左侧" />
-      </label>
-    </div>
-  )
-}
-
-/** 展开全部处理过程：气泡里收着的处理过程一律摊开，排查问题时用；只改显示 */
-function DebugCard() {
-  const debug = useDebugMode((state) => state.debug)
-  const setDebug = useDebugMode((state) => state.setDebug)
-  return (
-    <div className="space-y-2">
-      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
-        <span className="min-w-0 space-y-0.5">
-          <span className="block">展开全部处理过程</span>
+      <div className={row}>
+        <span className="pt-1.5">导航位置</span>
+        <Segmented aria-label="导航位置" value={rail ? "rail" : "top"} onChange={(value) => setRail(value === "rail")}
+          options={[{ value: "top", label: "顶部" }, { value: "rail", label: "左侧" }]} />
+      </div>
+      <div className={row}>
+        <span className="min-w-0 flex-1 space-y-0.5 pt-1.5">
+          <span className="block">处理过程</span>
           <span className="block text-xs text-text-muted">
-            打开后，对话、Stand 的动态和对话窗里，每一轮都直接显示 Stand 的思考、运行的命令和工具调用，不用逐个点开「处理过程」。只改显示，不影响 Stand 怎么处理。排查问题时用。
+            每一轮 Stand 的思考、运行的命令和工具调用，默认收在气泡的「处理过程」里，点开才看；选「展开」就每一轮直接摊开。
           </span>
         </span>
-        <Switch checked={debug} onCheckedChange={setDebug} aria-label="展开全部处理过程" />
-      </label>
+        <Segmented aria-label="处理过程" value={expanded ? "expanded" : "collapsed"} onChange={(value) => setExpanded(value === "expanded")}
+          options={[{ value: "collapsed", label: "收起" }, { value: "expanded", label: "展开" }]} />
+      </div>
     </div>
   )
 }

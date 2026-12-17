@@ -1,20 +1,17 @@
 import { useState, type ReactNode } from "react"
-import { useExecutionSessions } from "@/api/queries"
-import { AgentWindow } from "@/components/runtime/event-stream"
-import { buildConversationSessions, buildExecutionSessions, groupEventsIntoBlocks } from "@/lib/sessions"
-import { formatTime, toMillis } from "@/lib/time"
+import { formatTime } from "@/lib/time"
 import type { InboxItem } from "@/types/api"
 import { replyDraftAction } from "./DraftBubble"
 import { StandActivityCalendar, standActivityRangeLabel } from "./StandActivityCalendar"
 import { dayOffset, standRunCount, useStandActivityRange, useStandRuns } from "./stand-activity"
-import { useDebugMode } from "./stands"
+import { ProcessFold } from "./RoundBubble"
 
 const resultLabel: Partial<Record<InboxItem["status"], string>> = {
   draft: "待你批准", sent: "已回复", ignored: "无需回复", failed: "失败", processing: "处理中", queued: "排队中",
 }
 
 // Stand 的「动态」标签：热力图当日期选择器，下面是选中日期里它做的每一件事；点开一件看触发消息、回复和产出，
-// 完整的处理过程只在打开「展开全部处理过程」时显示。原来的运行记录并在这里。
+// 完整的处理过程收在「处理过程」里，和对话里的气泡一样。原来的运行记录并在这里。
 export function StandActivityTab({ standId }: { standId: string }) {
   const [today] = useState(() => new Date())
   const { selection, setSelection } = useStandActivityRange()
@@ -34,9 +31,6 @@ export function StandActivityTab({ standId }: { standId: string }) {
 }
 
 function StandRuns({ runs: items }: { runs: InboxItem[] }) {
-  const executionSessions = useExecutionSessions()
-  const debug = useDebugMode((state) => state.debug)
-
   if (!items.length) return <p className="py-2 text-sm text-text-muted">这段时间它没有运行</p>
 
   return (
@@ -58,7 +52,7 @@ function StandRuns({ runs: items }: { runs: InboxItem[] }) {
               </div>
             )}
             {item.decision?.reasoning && <p className="text-xs text-text-muted">{item.decision.reasoning}</p>}
-            {debug && <RunTrace item={item} executionSessions={executionSessions.data ?? []} />}
+            <ProcessFold item={item} />
           </RunRow>
         )
       })}
@@ -82,14 +76,4 @@ function RunRow({ title, subtitle, result, time, children }: { title: string; su
       </details>
     </li>
   )
-}
-
-/** 打开「展开全部处理过程」时：这一轮完整的处理过程 */
-function RunTrace({ item, executionSessions }: { item: InboxItem; executionSessions: Parameters<typeof buildExecutionSessions>[1] }) {
-  const [conversation] = buildConversationSessions([item])
-  const execution = buildExecutionSessions([item], executionSessions)
-  const events = [...(conversation?.events ?? []), ...execution.flatMap((session) => session.events)]
-    .sort((a, b) => toMillis(a.at) - toMillis(b.at))
-  const blocks = groupEventsIntoBlocks(events)
-  return blocks.length ? <AgentWindow blocks={blocks} compact fullWidth /> : null
 }

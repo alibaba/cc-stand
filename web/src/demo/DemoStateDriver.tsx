@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react"
-import { useDebugMode } from "@/stand/stands"
+import { useProcessView } from "@/stand/stands"
 import { useAppStore } from "@/stores/app-store"
 import { ccPanel, demoPlayer, showConversationCc } from "./controller"
 import { demoDesignCases, designPlaylistId } from "./design"
@@ -56,7 +56,7 @@ export function DemoStateDriver() {
       if (!target) (button("返回CC 列表") ?? buttons.find((entry) => entry.textContent === "取消"))?.click()
       return target
     })
-    useDebugMode.setState({ debug: !!definition.debug })
+    useProcessView.setState({ expanded: !!definition.expandProcess })
     later(() => {
       switch (definition.action) {
         case "add-subscription": button("添加对话")?.click(); break
@@ -68,7 +68,7 @@ export function DemoStateDriver() {
           break
         case "tool-events":
           // 展开工具调用，露出它的输入和结果。
-          clickWhenReady(() => Array.from(document.querySelectorAll<HTMLButtonElement>('article[aria-label="Agent 处理气泡"] button[aria-expanded="false"]'))
+          clickWhenReady(() => Array.from(document.querySelectorAll<HTMLButtonElement>('article[aria-label="Stand 处理气泡"] button[aria-expanded="false"], article[aria-label="Agent 处理气泡"] button[aria-expanded="false"]'))
             .find((entry) => /读取文件|运行命令/.test(entry.textContent ?? "")))
           break
         case "name-stand": clickInCcList("起名字"); break
@@ -86,7 +86,7 @@ export function DemoStateDriver() {
       if (paint) cancelAnimationFrame(paint)
       timers.forEach(clearTimeout)
       if (definition.action === "dark") document.documentElement.classList.remove("dark")
-      useDebugMode.setState({ debug: false })
+      useProcessView.setState({ expanded: false })
       if (definition.action === "disconnected") useAppStore.setState({ sseConnected: true })
     }
   }, [definition])

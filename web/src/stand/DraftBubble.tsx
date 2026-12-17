@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react"
-import { ChevronRight, X } from "lucide-react"
+import { X } from "lucide-react"
 import { useApproveItem, useEditActionPlanReply, useIgnoreItem } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { InboxItem } from "@/types/api"
+import { ProcessFold, References } from "./RoundBubble"
 
 /** 对话页里只有一条回复的轮次（待批准、已发送、无需回复）用这个精简气泡；其余情况仍用产品的 Agent 气泡 */
 export function replyDraftAction(item: InboxItem) {
@@ -17,10 +18,12 @@ export function replyDraftAction(item: InboxItem) {
 /** 参考里能跳到调整入口的一条：哪条 CC、Stand 的身份或工作指南…… */
 export type BubbleRef = { label: string; open: () => void }
 
-// 精简的回复气泡：Stand 名 · 时间、回复正文、参考（折叠）。待批准时正文点击即可修改，无需回复是图标、发送是主按钮；
+// 回复气泡：Stand 名 · 时间、回复正文、参考（折叠的列表）、处理过程（折叠）。待批准时正文点击即可修改，无需回复是图标、发送是主按钮；
 // 已发送时正文下附署名，底部是「已发送 · X 代你发出」。
-export function DraftBubble({ item, signature, agentName, refs = [], outboundSignature }: {
+export function DraftBubble({ item, processItem, onOpenMission, signature, agentName, refs = [], outboundSignature }: {
   item: InboxItem
+  processItem?: InboxItem
+  onOpenMission?: (id: string) => void
   signature?: ReactNode
   agentName?: string
   /** 参考里可以跳过去调整的条目 */
@@ -36,7 +39,7 @@ export function DraftBubble({ item, signature, agentName, refs = [], outboundSig
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(action.content ?? "")
   const vars = { id: item.id, subscriptionId: item.subscription_id }
-  const notes = [item.decision?.reasoning, action.review_basis].filter(Boolean)
+  const notes = [item.decision?.reasoning, action.review_basis].filter((line): line is string => Boolean(line))
   const cancel = () => { setDraft(action.content ?? ""); setEditing(false) }
   const pending = item.status === "draft"
   const sent = item.status === "sent"
@@ -79,22 +82,7 @@ export function DraftBubble({ item, signature, agentName, refs = [], outboundSig
         )}
         {!editing && (
           <div className="flex items-center gap-1">
-            {(notes.length > 0 || refs.length > 0) && (
-              <details className="group min-w-0 flex-1 text-xs text-text-muted">
-                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-text-primary [&::-webkit-details-marker]:hidden">
-                  <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />参考
-                </summary>
-                {/* 一条一行列出来：它的理由、依据，然后是草稿不对时该去调整的地方 */}
-                <ul className="mt-1.5 list-disc space-y-1 pl-8">
-                  {notes.map((line, index) => <li key={index} className="whitespace-pre-wrap break-words">{line}</li>)}
-                  {refs.map(ref => (
-                    <li key={ref.label}>
-                      <button type="button" className="text-primary hover:underline" onClick={ref.open}>{ref.label} ›</button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
+            <References notes={notes} refs={refs} />
             {pending ? (
               <div className="ml-auto flex shrink-0 items-center gap-1 self-start">
                 <Button variant="ghost" size="icon" className="size-8 text-text-muted hover:text-text-primary" aria-label="无需回复" title="无需回复" disabled={ignore.isPending} onClick={() => ignore.mutate(vars)}>
@@ -109,6 +97,7 @@ export function DraftBubble({ item, signature, agentName, refs = [], outboundSig
             )}
           </div>
         )}
+        {!editing && <ProcessFold item={item} processItem={processItem} onOpenMission={onOpenMission} />}
       </div>
     </article>
   )
