@@ -13,6 +13,8 @@ body:has(.demo-script-dialog) :is(.demo-director, .demo-coachmark, .demo-tour-sh
 @media (max-width: 760px) {
   body:has(.demo-director) main > div > aside:first-child:has(+ div) { display:none }
 }
+/* 窄屏下对话侧栏是全屏浮层：底部给播放栏留位，靠下的控件（边界里的「外发」）才能滚到播放栏上方。 */
+body:has(.demo-director) [role="dialog"] [role="tabpanel"]:is([aria-label="CC"], [aria-label="动态"]) { padding-bottom: 176px; }
 .demo-director.collapsed { width: auto; }
 .demo-director button, .demo-director select { border: 0; border-radius: 6px; background: transparent; color: #64748b; font: inherit; }
 .demo-director button { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; cursor: pointer; }

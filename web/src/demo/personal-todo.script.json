@@ -4,7 +4,7 @@
   "subtitle": "在单聊里记下待办，出门后用手机查进度",
   "goal": "从方晴的请求创建本人待办，用一人群核对进度并确认完成。",
   "trigger": "方晴请你开通联调账号，你明确要求把这件事记入自己的待办。",
-  "outcome": "全局助手在一人群里汇报核实结果，你确认后完成原待办。",
+  "outcome": "全局 Stand 在一人群里汇报核实结果，你确认后完成原待办。",
   "conversation": "方晴",
   "sender": "方晴",
   "rules": "本人明确要求时创建个人待办，记录来源和完成标准。",
@@ -34,7 +34,7 @@
     {
       "title": "给自己记一条待办",
       "route": "/subscriptions/sub-personal-todo",
-      "plot": "你让 Agent 把方晴的请求整理成待办。",
+      "plot": "你让 Stand 把方晴的请求整理成待办。",
       "operation": "核对任务对象和完成条件。",
       "caption": "这条指令不会发给方晴。",
       "focus": "instruction",
@@ -81,8 +81,8 @@
     {
       "title": "从手机发起查询",
       "route": "/subscriptions/sub-manager",
-      "plot": "出门后，你在预先设为全局助手的一人群里 @自己，工位上的 cc-stand 收到请求。",
-      "operation": "确认这是仅本人加入的「cc-stand 助手」群，触发范围为「仅自己」。",
+      "plot": "出门后，你在预先交给全局 Stand 的一人群里 @自己，工位上的 cc-stand 收到请求。",
+      "operation": "确认这是仅本人加入的「cc-stand 助手」群，只有你自己发的消息会触发。",
       "caption": "在手机的一人群里 @自己，向工位电脑查进度。",
       "focus": "mine",
       "mutation": "showFrame",
@@ -91,12 +91,12 @@
       "incoming": "@林岚 帮我查下给方晴开联调账号的待办，看看她在原对话里怎么说的。"
     },
     {
-      "title": "查看一人群设置",
-      "route": "/subscriptions/sub-manager",
-      "plot": "这一人群已设置为全局助手，触发范围为「仅自己」，发送策略为「替我审批」。",
-      "operation": "在会话菜单里点「对话设置」，展开「高级配置」查看 Agent 角色。",
-      "caption": "这个一人群已设为全局助手。",
-      "focus": "role",
+      "title": "查看一人群交给了谁",
+      "route": "/subscriptions/sub-manager?side=cc",
+      "plot": "这个一人群绑定了全局 Stand，「谁发的」是「仅自己」，「外发」是「替我决定」。",
+      "operation": "点右上角的「CC」，顶部写着这个对话交给了全局 Stand；点开它能看到触发器和边界。",
+      "caption": "这个一人群交给了全局 Stand。",
+      "focus": "handler",
       "mutation": "showFrame",
       "manager": true,
       "decision": "本人要求核对方晴单聊里的最新进度。"
@@ -104,8 +104,8 @@
     {
       "title": "核对待办来源",
       "route": "/subscriptions/sub-manager",
-      "plot": "助手查到唯一匹配的开放待办，根据背景里的来源回查方晴的单聊。",
-      "operation": "核对原消息，确认助手没有仅凭标题判断完成。",
+      "plot": "全局 Stand 查到唯一匹配的开放待办，根据背景里的来源回查方晴的单聊。",
+      "operation": "核对原消息，确认 Stand 没有仅凭标题判断完成。",
       "caption": "沿待办来源找到了方晴的登录反馈。",
       "focus": "agent",
       "mutation": "showFrame",
@@ -115,7 +115,7 @@
     {
       "title": "在一人群收到结果",
       "route": "/subscriptions/sub-manager",
-      "plot": "全局助手把结果回到一人群，询问是否完成这条待办。",
+      "plot": "全局 Stand 把结果回到一人群，询问是否完成这条待办。",
       "operation": "查看群内回复，确认没有向方晴重复发送消息。",
       "caption": "这条确认只发到你的一人群。",
       "focus": "plan",
@@ -127,7 +127,7 @@
     {
       "title": "确认完成原待办",
       "route": "/subscriptions/sub-manager",
-      "plot": "你在手机上确认完成。全局助手再次核对目标，提交完成动作。",
+      "plot": "你在手机上确认完成。全局 Stand 再次核对目标，提交完成动作。",
       "operation": "检查完成动作对应的任务 ID 与创建回执一致。",
       "caption": "完成前，先核对是不是同一条待办。",
       "focus": "todoDone",
@@ -141,7 +141,7 @@
     {
       "title": "核对完成回执",
       "route": "/subscriptions/sub-manager",
-      "plot": "本例的一人群使用「替我审批」。确认后，完成动作成功，助手才发送回执。",
+      "plot": "本例的一人群「外发」是「替我决定」。确认后，完成动作成功，Stand 才发送回执。",
       "operation": "核对完成动作的结果，确认没有重复创建待办。",
       "caption": "原待办已完成，回执发到了一人群。",
       "focus": "todoDone",

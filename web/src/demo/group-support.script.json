@@ -21,24 +21,24 @@
       "decision": "截图只有账号连接信息，缺少具体对话的状态。"
     },
     {
-      "title": "选择触发范围",
-      "route": "/subscriptions/sub-group-support",
-      "plot": "先限定谁发的消息能唤醒 Agent。",
-      "operation": "在会话菜单里点「对话设置」，把「触发范围」设为「他人」。",
-      "caption": "选「他人」，排除自己发的消息。",
-      "focus": "scope",
+      "title": "限定谁发的消息",
+      "route": "/subscriptions/sub-group-support?side=cc&rule=cc-sub-group-support",
+      "plot": "先限定谁发的消息能触发 Stand。",
+      "operation": "点右上角的「CC」，再点顶部这个对话的 Stand，在「触发器」里把「谁发的」选为「他人」。",
+      "caption": "「谁发的」选「他人」，排除自己发的消息。",
+      "focus": "sender",
       "mutation": "showFrame",
       "decision": "陈冬的消息来自其他群成员。"
     },
     {
       "title": "匹配群里的 @",
-      "route": "/subscriptions/sub-group-support",
+      "route": "/subscriptions/sub-group-support?side=cc&rule=cc-sub-group-support",
       "plot": "只在别人 @你时处理消息。",
-      "operation": "在「触发关键词」填入 {me}，匹配钉钉里的 @姓名。",
-      "caption": "用 {me} 匹配别人对你的 @。",
-      "focus": "keywords",
+      "operation": "在「什么消息」里选「有人 @ 我时」，匹配钉钉里的 @姓名。",
+      "caption": "「什么消息」选「有人 @ 我时」，只处理别人对你的 @。",
+      "focus": "condition",
       "mutation": "showFrame",
-      "decision": "已匹配本群的答疑规则。"
+      "decision": "陈冬 @ 了你，符合这个对话的触发器。"
     },
     {
       "title": "请对方补一张图",
@@ -65,27 +65,27 @@
     {
       "title": "核对答复，发回原群",
       "route": "/subscriptions/sub-group-support",
-      "plot": "Agent 根据陈冬补发的截图，拟好了恢复对话的操作说明。",
+      "plot": "Stand 根据陈冬补发的截图，拟好了恢复对话的操作说明。",
       "operation": "核对草稿中的操作步骤，确认后发回原群。",
       "caption": "核对恢复步骤，再发到群里。",
       "focus": "plan",
       "mutation": "showFrame",
-      "draft": "这个对话暂停了。打开对话设置，点「启用」就可以了。",
-      "decision": "账号连接正常，启用对话即可。"
+      "draft": "这个对话暂停了。点对话右上角的「CC」，再点「恢复」就可以了。",
+      "decision": "账号连接正常，恢复对话即可。"
     },
     {
       "title": "下次答得更完整",
       "route": "/subscriptions/sub-group-support",
       "plot": "你补充了测试方法。下次遇到同样的问题，草稿也带上了验证步骤。",
-      "operation": "在对话设置里展开「Agent 知识」，核对本群记忆与新草稿。",
-      "caption": "将验证方法写入本群知识后，下一次就能用上。",
+      "operation": "在「CC」页点这个对话的 Stand 下面的「记忆与配置」，到「知识与技能」核对它的长期记忆，再看新草稿。",
+      "caption": "Stand 把验证方法记进长期记忆后，下一次就能用上。",
       "focus": "plan",
       "mutation": "showFrame",
       "self": "恢复后，记得再发一条测试消息验证。",
-      "memory": "启用对话后，请对方再发一条符合触发条件的消息验证。",
-      "incoming": "@林岚 另一个对话也暂停了，启用后怎么确认？",
-      "draft": "重新启用后，请让同事在群里 @你 发条测试消息，看看对话里有没有收到。",
-      "decision": "已按群内排查手册补上验证步骤。"
+      "memory": "恢复对话后，请对方再发一条符合触发条件的消息验证。",
+      "incoming": "@林岚 另一个对话也暂停了，恢复后怎么确认？",
+      "draft": "恢复后，请让同事在群里 @你 发条测试消息，看看对话里有没有收到。",
+      "decision": "已按这个对话的长期记忆补上验证步骤。"
     }
   ]
 }

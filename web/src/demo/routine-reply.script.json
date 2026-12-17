@@ -16,13 +16,13 @@
       "focus": "subscription"
     },
     {
-      "title": "设置发送策略",
-      "plot": "周杨发来消息后，Agent 会先拟好回复，等你批准后再发送。",
-      "route": "/subscriptions/sub-zhou",
-      "operation": "打开周杨的对话，在会话菜单里点「对话设置」，把「发送策略」选为「请求批准」。",
+      "title": "设置外发方式",
+      "plot": "周杨发来消息后，Stand 会先拟好回复，等你批准后再发送。",
+      "route": "/subscriptions/sub-zhou?side=cc&rule=cc-sub-zhou",
+      "operation": "打开周杨的对话，点右上角的「CC」，再点顶部这个对话的 Stand，在「边界」里把「外发」选为「请求批准」。",
       "mutation": "requireApproval",
-      "caption": "选「请求批准」，草稿等你确认后才会发出。",
-      "focus": "sendPolicy"
+      "caption": "「外发」选「请求批准」，草稿等你确认后才会发出。",
+      "focus": "outbound"
     },
     {
       "title": "收到消息",
@@ -34,17 +34,17 @@
       "focus": "incoming"
     },
     {
-      "title": "Agent 处理",
-      "plot": "Agent 正在核对评审安排，准备回复周杨。",
+      "title": "Stand 处理",
+      "plot": "Stand 正在核对评审安排，准备回复周杨。",
       "route": "/subscriptions/sub-zhou",
-      "operation": "查看 Agent 的处理进度。",
+      "operation": "查看 Stand 的处理进度。",
       "mutation": "processMessage",
-      "caption": "Agent 正在核对时间，你可以随时补充信息。",
+      "caption": "Stand 正在核对时间，你可以随时补充信息。",
       "focus": "agent"
     },
     {
       "title": "草稿待审批",
-      "plot": "Agent 拟好了回复，约周杨今天 16:00 评审。草稿还没发出。",
+      "plot": "Stand 拟好了回复，约周杨今天 16:00 评审。草稿还没发出。",
       "route": "/subscriptions/sub-zhou",
       "operation": "核对时间和措辞，需要修改时点草稿正文。",
       "decision": "回复内容准确，可以进入本人审批。",

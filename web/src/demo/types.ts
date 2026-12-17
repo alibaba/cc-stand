@@ -1,5 +1,6 @@
-import type { DreamSummary, GlobalSettings } from "@/api/queries"
+import type { GlobalSettings } from "@/api/queries"
 import type { CCRule, StandInfo } from "@/api/stands"
+import type { StandChat } from "@/stand/chat"
 import type {
   Config,
   DaemonStatus,
@@ -19,11 +20,11 @@ export interface DemoState {
   config: Config
   settings: GlobalSettings
   daemon: DaemonStatus
-  memory: Record<string, Record<string, string>>
-  dreams: Record<string, DreamSummary[]>
-  // Stand 与知识库：路径相对 workspace 根目录，根为 ""
+  // Stand 与知识库：路径相对 workspace 根目录，根为 ""。每个对话自带一个 Stand（没起名时在 conversations/ 下）和一条接管 CC
   stands: Omit<StandInfo, "description" | "cc_count">[]
   cc: CCRule[]
+  // 和 Stand 直接对话（右下角浮标、对话整页）当前所在的会话，按 Stand id；轮次在 inbox 里，带着 chat_session
+  standChats: Record<string, Pick<StandChat, "session_id" | "started_at">>
   folders: string[]
   files: Record<string, { content: string; modified_at: string }>
 }
