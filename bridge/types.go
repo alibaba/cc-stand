@@ -296,6 +296,8 @@ type InboxItem struct {
 	StandID   string `json:"stand_id,omitempty"`
 	CCID      string `json:"cc_id,omitempty"`
 	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
+	// ChatSession：Stand 对话的轮次属于哪个会话（见 stand_chat.go）；其余轮次为空。
+	ChatSession string `json:"chat_session,omitempty"`
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方

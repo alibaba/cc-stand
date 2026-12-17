@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -42,8 +43,8 @@ func replyingStubAgent(engine **Engine, text string) *stubAgent {
 	}}}
 }
 
-// 接管 CC：对话的轮次改由 Stand 跑——Stand 的 Agent、工作子目录、交办说明和 AGENTS.md；
-// 处理完在工作子目录留记录；撤掉接管 CC 后回到旧体系。
+// 接管 CC：对话的轮次由 Stand 跑——Stand 的 Agent、工作子目录、交办说明和 AGENTS.md；
+// 处理完在工作子目录留记录；接管 CC 从库里拿掉后，引擎不再叠加它的覆盖。
 func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 	var engine *Engine
 	legacy := replyingStubAgent(&engine, "旧体系")
@@ -166,7 +167,8 @@ func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 		return strings.Contains(string(data), "「测试订阅」1 条消息") && strings.Contains(string(data), "回复：Stand 处理")
 	}, "round log in folder memory")
 
-	// 撤掉接管：回到旧体系（旧 Agent、旧发送策略）
+	// 接管 CC 从库里拿掉（没经过接口）：对话配置不再叠加它的覆盖。
+	// 下一个轮询周期开头或下一个轮次开始时会给对话补一条新的，见 TestConversationsFromOtherEntriesGetTakeoverCC。
 	if err := store.DeleteCC(rule.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -176,13 +178,21 @@ func TestTakeoverCCRunsRoundInStand(t *testing.T) {
 	}
 }
 
+// 接管 CC 用不了（这里是工作子目录落进了另一个 Stand）：对话停下，不触发，也不换到别处去。
 func TestTakeoverCCBrokenOrPausedDoesNotTrigger(t *testing.T) {
 	engine, sub := newRoundTestEngine(t, &stubAgent{})
 	ws, err := tree.New(engine.runtimeConfigSnapshot().DataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := CCRule{ID: "cc_gone", StandID: "stand_missing", Folder: "x", Takeover: true,
+	stand, err := ws.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateStand("评审", "子", ""); err != nil {
+		t.Fatal(err)
+	}
+	rule := CCRule{ID: "cc_broken", StandID: stand.ID, Folder: "子", Takeover: true,
 		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}}
 	if err := normalizeCC(&rule); err != nil {
 		t.Fatal(err)
@@ -191,13 +201,89 @@ func TestTakeoverCCBrokenOrPausedDoesNotTrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.SetWorkspace(ws)
-	if live, _ := engine.subscription(sub.ID); live.TriggerScope != dingconfig.TriggerScopeNone {
-		t.Fatalf("broken takeover scope = %q", live.TriggerScope)
+	if live, _ := engine.subscription(sub.ID); live.TriggerScope != dingconfig.TriggerScopeNone || live.CCID != rule.ID {
+		t.Fatalf("broken takeover = scope %q cc %q", live.TriggerScope, live.CCID)
 	}
 	engine.EnqueueMessage(sub, testMessage("m1", "hi"))
 	time.Sleep(50 * time.Millisecond)
 	if got := len(engine.store.ListInbox()); got != 0 {
 		t.Fatalf("broken takeover created %d rounds", got)
+	}
+	if kept, found, _ := engine.store.TakeoverCC(sub.ID); !found || kept.ID != rule.ID {
+		t.Fatalf("broken takeover was replaced: %+v found=%v", kept, found)
+	}
+}
+
+// 接管 CC 指向的 Stand 没了：对话回到它自己的 Stand，换一条系统建的接管 CC；原来暂停着的仍然暂停。
+// 叠加 CC 遇到同样的情况只是保留、不触发。
+func TestTakeoverCCWithMissingStandFallsBackToOwnStand(t *testing.T) {
+	engine, sub := newRoundTestEngine(t, &stubAgent{})
+	paused := sub
+	paused.ID, paused.Name = "sub_paused", "暂停的"
+	paused.Source = dingconfig.SourceConfig{Type: "user", Target: "u2", TargetOpenID: "open-u2"}
+	if err := engine.withConfigMutation(func() error {
+		engine.cfg.Subscriptions = append(engine.cfg.Subscriptions, paused)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := tree.New(engine.runtimeConfigSnapshot().DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []CCRule{
+		{ID: "cc_gone", StandID: "stand_missing", Folder: "x", Takeover: true, Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID},
+			When: CCWhen{TriggerScope: dingconfig.TriggerScopeAll}, Boundary: &CCBoundary{SendPolicy: dingconfig.SendPolicyAlways}},
+		{ID: "cc_gone_paused", StandID: "stand_missing", Folder: "x", Takeover: true, State: CCStatePaused, Source: CCSource{Kind: CCSourceConversation, Ref: paused.ID}},
+		{ID: "cc_stacked_gone", StandID: "stand_missing", Folder: "x", Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID}},
+	} {
+		if err := normalizeCC(&rule); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.store.PutCC(rule, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.store.SetSession(ccSessionKey("cc_gone"), "sess-old"); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+
+	stands, err := ws.Stands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := map[string]tree.Stand{}
+	for _, stand := range stands {
+		own[stand.ConversationID] = stand
+	}
+	fresh, found, err := engine.store.TakeoverCC(sub.ID)
+	if err != nil || !found || fresh.ID == "cc_gone" || fresh.StandID != own[sub.ID].ID || fresh.CreatedBy != CCCreatedBySystem || fresh.State != CCStateActive {
+		t.Fatalf("takeover after its stand vanished = %+v found=%v err=%v; own stand %#v", fresh, found, err, own[sub.ID])
+	}
+	// 触发条件和边界照默认规则，不沿用那条没了着落的 CC
+	if !reflect.DeepEqual(fresh.When, CCWhen{TriggerScope: dingconfig.TriggerScopeOthers}) || fresh.Boundary != nil {
+		t.Fatalf("fallen back cc = %+v (boundary %+v)", fresh, fresh.Boundary)
+	}
+	if _, found, _ := engine.store.GetCC("cc_gone"); found {
+		t.Fatal("takeover cc of a vanished stand was kept")
+	}
+	if got := engine.store.Session(ccSessionKey("cc_gone")); got != "" {
+		t.Fatalf("replaced takeover kept its session %q", got)
+	}
+	live, _ := engine.subscription(sub.ID)
+	if live.CCID != fresh.ID || live.TriggerScope != dingconfig.TriggerScopeOthers || !strings.HasSuffix(live.Proxy.WorkDir, filepath.Join(own[sub.ID].Path, "测试订阅")) {
+		t.Fatalf("live subscription = cc %q scope %q workdir %q", live.CCID, live.TriggerScope, live.Proxy.WorkDir)
+	}
+	pausedCC, found, err := engine.store.TakeoverCC(paused.ID)
+	if err != nil || !found || pausedCC.ID == "cc_gone_paused" || pausedCC.State != CCStatePaused || pausedCC.StandID != own[paused.ID].ID {
+		t.Fatalf("paused takeover after its stand vanished = %+v found=%v err=%v", pausedCC, found, err)
+	}
+	if live, _ := engine.subscription(paused.ID); live.TriggerScope != dingconfig.TriggerScopeNone {
+		t.Fatalf("paused conversation resumed: scope %q", live.TriggerScope)
+	}
+	if _, found, _ := engine.store.GetCC("cc_stacked_gone"); !found {
+		t.Fatal("stacked cc of a vanished stand should be kept (it just does not fire)")
 	}
 }
 
@@ -355,7 +441,7 @@ func TestTakeoverWhenReplacesSubscriptionTriggers(t *testing.T) {
 }
 
 // 叠加 CC：命中的消息另开一个轮次交给 Stand（自己的 Agent、会话、工作子目录和发送策略），
-// 对话自己的轮次照旧由旧 Agent 处理；没命中的消息不开 CC 轮次。
+// 对话自己的轮次照旧由它的接管 CC 处理（这里在对话自己的 Stand 上，用对话的 Agent）；没命中的消息不开叠加轮次。
 func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 	var engine *Engine
 	legacy := replyingStubAgent(&engine, "旧体系")
@@ -412,9 +498,15 @@ func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.SetWorkspace(ws)
+	// 和 server 启动时一样，给对话补上它自己的 Stand 和接管 CC
+	engine.ensureConversationCCs(cfg.Subscriptions, ccSeedSubscription, true)
+	takeover, found, err := store.TakeoverCC(sub.ID)
+	if err != nil || !found || takeover.StandID == stand.ID {
+		t.Fatalf("conversation takeover = %+v found=%v err=%v", takeover, found, err)
+	}
 
-	// 对话本身没有接管：配置不变
-	if live, _ := engine.subscription(sub.ID); live.CCID != "" || live.Proxy.WorkDir != "" || live.ProxyAgent != "subscription_proxy" {
+	// 叠加 CC 不改对话本身：仍然是它自己的接管 CC、对话的 Agent
+	if live, _ := engine.subscription(sub.ID); live.CCID != takeover.ID || live.ProxyAgent != "subscription_proxy" {
 		t.Fatalf("stacked cc must not change the conversation: %+v", live)
 	}
 
@@ -434,8 +526,8 @@ func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 	if ccItem.CCID != rule.ID || ccItem.ReplyDraft != "评审记下了" || len(ccItem.AllMessages()) != 1 {
 		t.Fatalf("stacked round = cc %q draft %q msgs %d", ccItem.CCID, ccItem.ReplyDraft, len(ccItem.AllMessages()))
 	}
-	if mainItem.CCID != "" || mainItem.ReplyDraft != "旧体系" {
-		t.Fatalf("conversation round changed: cc %q draft %q", mainItem.CCID, mainItem.ReplyDraft)
+	if mainItem.CCID != takeover.ID || mainItem.StandID != takeover.StandID || mainItem.ReplyDraft != "旧体系" {
+		t.Fatalf("conversation round changed: cc %q stand %q draft %q", mainItem.CCID, mainItem.StandID, mainItem.ReplyDraft)
 	}
 	if legacy.promptCount() != 1 || standAgent.promptCount() != 1 {
 		t.Fatalf("prompts: legacy %d stand %d", legacy.promptCount(), standAgent.promptCount())
@@ -445,7 +537,7 @@ func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 	}
 	engine.mu.Lock()
 	_, ccRuntime := engine.runtimes[ccSessionKey(rule.ID)]
-	_, mainRuntime := engine.runtimes[sessionKey(sub.ID, "proxy")]
+	_, mainRuntime := engine.runtimes[ccSessionKey(takeover.ID)]
 	engine.mu.Unlock()
 	if !ccRuntime || !mainRuntime {
 		t.Fatalf("runtimes: cc %v main %v", ccRuntime, mainRuntime)

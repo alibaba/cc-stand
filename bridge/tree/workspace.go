@@ -34,6 +34,8 @@ type standMetadata struct {
 	ProxyAgent     string `yaml:"proxy_agent,omitempty"`
 	ExecutionAgent string `yaml:"execution_agent,omitempty"`
 	Character      string `yaml:"character,omitempty"`
+	ConversationID string `yaml:"conversation_id,omitempty"`
+	Placeholder    bool   `yaml:"placeholder,omitempty"`
 }
 
 // New returns a workspace rooted at dataDir/workspace. The directory is initialized on first use.
@@ -76,6 +78,10 @@ func (w *workspace) List(path string) ([]Entry, error) {
 			continue
 		}
 		entryRel := joinRel(rel, name)
+		// 保留目录不出现在根目录的列表里；按路径列它的子目录照常。
+		if isReservedDir(entryRel) {
+			continue
+		}
 		entryAbs, err := w.resolveExisting(entryRel)
 		if err != nil {
 			return nil, err
@@ -171,6 +177,9 @@ func (w *workspace) CreateFolder(parentPath, name string) (Entry, error) {
 		return Entry{}, fmt.Errorf("%w: parent is not a directory", ErrInvalidPath)
 	}
 	entryRel := joinRel(parentRel, name)
+	if err := rejectReservedTarget(entryRel); err != nil {
+		return Entry{}, err
+	}
 	entryAbs, err := w.resolveForCreate(entryRel)
 	if err != nil {
 		return Entry{}, err
@@ -206,6 +215,9 @@ func (w *workspace) CreateStand(parentPath, name, agents string) (Stand, error) 
 		return Stand{}, err
 	}
 	rel := joinRel(parentRel, name)
+	if err := rejectReservedTarget(rel); err != nil {
+		return Stand{}, err
+	}
 	abs, err := w.resolveForCreate(rel)
 	if err != nil {
 		return Stand{}, err
@@ -255,12 +267,18 @@ func (w *workspace) Rename(path, newName string) (Entry, error) {
 	if rel == "" {
 		return Entry{}, fmt.Errorf("%w: cannot rename root", ErrInvalidPath)
 	}
+	if err := rejectReservedSource(rel); err != nil {
+		return Entry{}, err
+	}
 	if err := w.repairStandID(abs); err != nil {
 		return Entry{}, err
 	}
 	newRel := joinRel(filepath.Dir(rel), newName)
 	if filepath.Dir(rel) == "." {
 		newRel = newName
+	}
+	if err := rejectReservedTarget(newRel); err != nil {
+		return Entry{}, err
 	}
 	newAbs, err := w.resolveForCreate(newRel)
 	if err != nil {
@@ -306,13 +324,23 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 	if info.IsDir() && pathInside(abs, parentAbs) {
 		return Entry{}, fmt.Errorf("%w: cannot move a directory into itself", ErrInvalidPath)
 	}
+	if err := rejectReservedSource(rel); err != nil {
+		return Entry{}, err
+	}
+	newRel := joinRel(parentRel, filepath.Base(rel))
+	if err := rejectReservedTarget(newRel); err != nil {
+		return Entry{}, err
+	}
+	// 保留目录底下只能在同一个对话 Stand 内部挪动，外面的东西不能移进去。
+	if top := reservedTop(newRel); top != "" && top != reservedTop(rel) {
+		return Entry{}, fmt.Errorf("%w: cannot move into %s", ErrInvalidPath, ConversationsDir)
+	}
 	if err := w.repairStandID(abs); err != nil {
 		return Entry{}, err
 	}
 	if err := w.repairStandChain(parentAbs); err != nil {
 		return Entry{}, err
 	}
-	newRel := joinRel(parentRel, filepath.Base(rel))
 	newAbs, err := w.resolveForCreate(newRel)
 	if err != nil {
 		return Entry{}, err
@@ -339,18 +367,19 @@ func (w *workspace) Recent(limit int) ([]RecentFile, error) {
 			return walkErr
 		}
 		name := dirEntry.Name()
+		rel, err := filepath.Rel(w.root, abs)
+		if err != nil {
+			return err
+		}
 		if dirEntry.IsDir() {
-			if abs != w.root && strings.HasPrefix(name, ".") {
+			// 点开头的目录和保留目录（对话自己的 Stand）都不进去。
+			if abs != w.root && (strings.HasPrefix(name, ".") || isReservedDir(rel)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if strings.HasPrefix(name, ".") || !dirEntry.Type().IsRegular() || filepath.Ext(name) != ".md" {
 			return nil
-		}
-		rel, err := filepath.Rel(w.root, abs)
-		if err != nil {
-			return err
 		}
 		// 根下的 USER.md 落在 self.md，树里同名的文件 List 也不列。
 		if rel == "USER.md" {
@@ -405,7 +434,16 @@ func (w *workspace) Abs(standID, rel string) (string, error) {
 	if err := w.ensureRoot(); err != nil {
 		return "", err
 	}
-	stand, err := w.stand(standID)
+	stands, err := w.stands()
+	if err != nil {
+		return "", err
+	}
+	return w.absIn(stands, standID, rel)
+}
+
+// absIn 是 Abs 的本体，Stand 的位置取自 stands（一次扫描的结果）。
+func (w *workspace) absIn(stands []Stand, standID, rel string) (string, error) {
+	stand, err := standIn(stands, standID)
 	if err != nil {
 		return "", err
 	}
@@ -429,12 +467,10 @@ func (w *workspace) Abs(standID, rel string) (string, error) {
 	if !pathInside(resolvedStand, candidateAbs) {
 		return "", fmt.Errorf("%w: path escapes stand %s", ErrInvalidPath, standID)
 	}
-	stands, err := w.stands()
-	if err != nil {
-		return "", err
-	}
 	for _, other := range stands {
-		if other.Path == stand.Path {
+		// 只有嵌在这个 Stand 里面的 Stand 才可能把目标路径包进去；扫描不跟符号链接，
+		// 所以「在里面」按相对路径判断就够，别的 Stand 不用逐个去解析。
+		if other.Path == stand.Path || !pathInside(stand.Path, other.Path) {
 			continue
 		}
 		_, otherAbs, err := w.resolve(other.Path, false)
@@ -584,6 +620,7 @@ func (w *workspace) stands() ([]Stand, error) {
 		stand := Stand{
 			ID: id, Name: name, Path: rel, ParentID: parentID,
 			ProxyAgent: config.ProxyAgent, ExecutionAgent: config.ExecutionAgent, Character: config.Character,
+			ConversationID: config.ConversationID, Placeholder: config.Placeholder,
 		}
 		if id != "" {
 			if previous, exists := ids[id]; exists {
@@ -607,6 +644,10 @@ func (w *workspace) stand(id string) (Stand, error) {
 	if err != nil {
 		return Stand{}, err
 	}
+	return standIn(stands, id)
+}
+
+func standIn(stands []Stand, id string) (Stand, error) {
 	for _, stand := range stands {
 		if stand.ID == id && id != "" {
 			return stand, nil
@@ -894,6 +935,12 @@ func (w *workspace) AgentsChain(standID string) ([]Doc, error) {
 	if err != nil {
 		return nil, err
 	}
+	return w.agentsChainIn(stands, standID, nil)
+}
+
+// agentsChainIn 是 AgentsChain 的本体，Stand 的位置取自 stands。read 非空时记着读过的 AGENTS.md
+// （nil 表示没有这个文件），同一批里祖先的规则只读一次。
+func (w *workspace) agentsChainIn(stands []Stand, standID string, read map[string]*Doc) ([]Doc, error) {
 	byID := make(map[string]Stand, len(stands))
 	for _, stand := range stands {
 		byID[stand.ID] = stand
@@ -914,26 +961,79 @@ func (w *workspace) AgentsChain(standID string) ([]Doc, error) {
 	docs := make([]Doc, 0, len(chain))
 	for i := len(chain) - 1; i >= 0; i-- {
 		rel := joinRel(chain[i].Path, "AGENTS.md")
-		abs, err := w.resolveExisting(rel)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
-			continue
+		doc, known := read[rel]
+		if !known {
+			var err error
+			if doc, err = w.readAgents(rel); err != nil {
+				return nil, err
+			}
+			if read != nil {
+				read[rel] = doc
+			}
 		}
-		if err != nil {
-			return nil, err
+		if doc != nil {
+			docs = append(docs, *doc)
 		}
-		data, err := os.ReadFile(abs)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tree: read %s: %w", rel, err)
-		}
-		docs = append(docs, Doc{Path: rel, Content: string(data)})
 	}
 	return docs, nil
 }
 
-// readStandConfig 读 .stand/stand.yaml 里 id 以外的配置（Agent、形象）；读不到按默认处理。
+// readAgents 读一份 AGENTS.md；没有这个文件返回 nil。
+func (w *workspace) readAgents(rel string) (*Doc, error) {
+	abs, err := w.resolveExisting(rel)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tree: read %s: %w", rel, err)
+	}
+	return &Doc{Path: rel, Content: string(data)}, nil
+}
+
+// view 是 View 的实现：一次扫描得到的 Stand 列表，加上这一批里读过的 AGENTS.md。
+type view struct {
+	w      *workspace
+	stands []Stand
+	agents map[string]*Doc
+}
+
+func (w *workspace) View() (View, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return nil, err
+	}
+	stands, err := w.stands()
+	if err != nil {
+		return nil, err
+	}
+	return &view{w: w, stands: stands, agents: map[string]*Doc{}}, nil
+}
+
+func (v *view) Stand(id string) (Stand, error) {
+	return standIn(v.stands, id)
+}
+
+func (v *view) AgentsChain(standID string) ([]Doc, error) {
+	v.w.mu.Lock()
+	defer v.w.mu.Unlock()
+	return v.w.agentsChainIn(v.stands, standID, v.agents)
+}
+
+func (v *view) Abs(standID, rel string) (string, error) {
+	v.w.mu.Lock()
+	defer v.w.mu.Unlock()
+	return v.w.absIn(v.stands, standID, rel)
+}
+
+// readStandConfig 读 .stand/stand.yaml 里 id 以外的配置（Agent、形象、所属对话）；读不到按默认处理。
 func (w *workspace) readStandConfig(rel string) standMetadata {
 	metadataAbs, err := w.resolveExisting(joinRel(joinRel(rel, standDirName), standFileName))
 	if err != nil {
@@ -951,6 +1051,8 @@ func (w *workspace) readStandConfig(rel string) standMetadata {
 		ProxyAgent:     strings.TrimSpace(metadata.ProxyAgent),
 		ExecutionAgent: strings.TrimSpace(metadata.ExecutionAgent),
 		Character:      strings.TrimSpace(metadata.Character),
+		ConversationID: strings.TrimSpace(metadata.ConversationID),
+		Placeholder:    metadata.Placeholder,
 	}
 }
 
@@ -968,6 +1070,37 @@ func (w *workspace) UpdateStand(standID string, patch StandPatch) (Stand, error)
 	if err != nil {
 		return Stand{}, err
 	}
+	before := metadataOf(stand)
+	// 改名：还没起名的对话 Stand 移到根下并转正，其余原地改名。
+	newRel := stand.Path
+	if patch.Name != nil {
+		name := strings.TrimSpace(*patch.Name)
+		if stand.Path == "" {
+			return Stand{}, fmt.Errorf("%w: cannot rename root", ErrInvalidPath)
+		}
+		if err := validateName(name); err != nil {
+			return Stand{}, err
+		}
+		switch {
+		case stand.Placeholder:
+			newRel = name
+		case name != stand.Name:
+			newRel = joinRel(filepath.Dir(stand.Path), name)
+		}
+		if err := rejectReservedTarget(newRel); err != nil {
+			return Stand{}, err
+		}
+	}
+	newAbs := abs
+	if newRel != stand.Path {
+		if newAbs, err = w.resolveForCreate(newRel); err != nil {
+			return Stand{}, err
+		}
+		if err := requireAbsent(newAbs); err != nil {
+			return Stand{}, err
+		}
+		stand.Placeholder = false
+	}
 	if patch.ProxyAgent != nil {
 		stand.ProxyAgent = strings.TrimSpace(*patch.ProxyAgent)
 	}
@@ -977,9 +1110,24 @@ func (w *workspace) UpdateStand(standID string, patch StandPatch) (Stand, error)
 	if patch.Character != nil {
 		stand.Character = strings.TrimSpace(*patch.Character)
 	}
-	metadata := standMetadata{ID: stand.ID, ProxyAgent: stand.ProxyAgent, ExecutionAgent: stand.ExecutionAgent, Character: stand.Character}
-	if err := writeStandMetadataFull(abs, metadata); err != nil {
+	if err := writeStandMetadataFull(abs, metadataOf(stand)); err != nil {
 		return Stand{}, err
 	}
+	if newRel != stand.Path {
+		if err := os.Rename(abs, newAbs); err != nil {
+			// 目录没挪成：把刚写的配置改回去，不留下「已转正却还在原处」的 Stand。
+			_ = writeStandMetadataFull(abs, before)
+			return Stand{}, fmt.Errorf("tree: rename stand %s: %w", stand.Path, err)
+		}
+		stand.Name, stand.Path = filepath.Base(newRel), newRel
+		stand.ParentID = w.nearestParentID(filepath.Dir(newAbs))
+	}
 	return stand, nil
+}
+
+func metadataOf(stand Stand) standMetadata {
+	return standMetadata{
+		ID: stand.ID, ProxyAgent: stand.ProxyAgent, ExecutionAgent: stand.ExecutionAgent, Character: stand.Character,
+		ConversationID: stand.ConversationID, Placeholder: stand.Placeholder,
+	}
 }

@@ -221,6 +221,14 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		}
 	}
 	s.disableDuplicateRoutingSubscriptions()
+	// Stand 和资料的树（<data_dir>/workspace/）；打不开时相关接口返回 503，其余照常。
+	// 先只交给 server：订阅 ID 迁移要用它把 Stand 上记的对话 id 一起改掉；迁移完再接到引擎上。
+	ws, wsErr := tree.New(cfg.Runtime.DataDir)
+	if wsErr != nil {
+		slog.Warn("workspace tree unavailable", "error", wsErr)
+	} else {
+		s.workspace = ws
+	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
 		slog.Error("subscription ID migration failed closed", "error", err)
 		return nil, fmt.Errorf("migrate subscription IDs: %w", err)
@@ -229,11 +237,11 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
 	}
-	// Stand 和资料的树（<data_dir>/workspace/）；打不开时相关接口返回 503，其余照常。
-	if ws, err := tree.New(cfg.Runtime.DataDir); err != nil {
-		slog.Warn("workspace tree unavailable", "error", err)
-	} else {
+	if wsErr == nil {
 		s.SetWorkspace(ws)
+		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
+		// 照它原来的触发条件和发送策略建，行为不变。
+		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
 	}
 	if scheduleStore, err := NewScheduleStore(cfg.Runtime.DataDir); err != nil {
 		slog.Warn("schedule store unavailable", "error", err)
@@ -563,12 +571,20 @@ func (s *Server) migrateSubscriptionIDs() error {
 			return rollback(fmt.Errorf("save config after subscription ID migration: %w", err))
 		}
 		*s.config = *next
-		// 订阅 ID 已经落盘，CC 的来源引用跟着改；失败只记日志，不回滚已完成的迁移。
+		// 订阅 ID 已经落盘，CC 的来源引用和对话 Stand 上记的对话 id 跟着改；失败只记日志，不回滚已完成的迁移。
 		for _, pair := range committed {
 			if n, err := s.engine.Store().RenameCCSource(CCSourceConversation, pair.oldID, pair.newID); err != nil {
 				slog.Error("migrate cc source after subscription ID migration failed", "old", pair.oldID, "new", pair.newID, "error", err)
 			} else if n > 0 {
 				slog.Info("migrated cc source", "old", pair.oldID, "new", pair.newID, "cc", n)
+			}
+			if s.workspace == nil {
+				continue
+			}
+			if n, err := s.workspace.RenameConversation(pair.oldID, pair.newID); err != nil {
+				slog.Error("migrate conversation stand after subscription ID migration failed", "old", pair.oldID, "new", pair.newID, "error", err)
+			} else if n > 0 {
+				slog.Info("migrated conversation stand", "old", pair.oldID, "new", pair.newID, "stands", n)
 			}
 		}
 	}
@@ -740,6 +756,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
 	mux.HandleFunc("/api/cc", s.json(s.handleCC))
 	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
+	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))
+	mux.HandleFunc("/api/cc-defaults/", s.json(s.handleCCDefaultByKind))
 	mux.HandleFunc("/api/activity", s.json(s.handleActivity))
 	mux.HandleFunc("/api/schedules", s.json(s.handleSchedules))
 	mux.HandleFunc("/api/schedules/", s.json(s.handleScheduleByID))
@@ -1148,6 +1166,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		// 确定性换绑直接 409，零 DWS 调用。
 		if err := next.Validate(); err != nil {
 			return nil, err
+		}
+		// 新对话默认规则里允许的动作只有 bridge 认得，和 /api/cc-defaults 用同一套校验。
+		for _, rule := range []dingconfig.DefaultSubscriptionRule{next.Runtime.DefaultSubscriptions.Direct, next.Runtime.DefaultSubscriptions.GroupMentions} {
+			if err := validateCCBoundary(rule.Boundary.AllowedActions, rule.Boundary.SendPolicy); err != nil {
+				return nil, ccAPIError(err)
+			}
 		}
 		if err := validateSubscriptionRoutingUpdates(baseline.Subscriptions, next.Subscriptions); err != nil {
 			return nil, err
@@ -2111,6 +2135,10 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) (an
 		}); err != nil {
 			return nil, err
 		}
+		// 对话一建立就交给 Stand：照这类对话的默认规则建它的接管 CC。
+		if _, err := s.engine.ensureConversationCC(created, ccSeedDefaultRule); err != nil && !errors.Is(err, errCCWorkspaceUnavailable) {
+			slog.Warn("ensure takeover cc for new subscription failed", "subscription_id", created.ID, "error", err)
+		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return s.subscriptionView(created), nil
 	default:
@@ -2544,6 +2572,13 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 				s.engine.discardCCSession(rule.ID)
 				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
 			}
+		}
+		// 对话自己的 Stand：还没起名的一起删掉，起过名的留着。
+		if removed, err := s.engine.removePlaceholderConversationStand(id); err != nil {
+			slog.Warn("remove placeholder conversation stand failed", "subscription_id", id, "error", err)
+		} else if removed != "" {
+			s.reloadCCs()
+			s.Broadcast("tree_changed", map[string]any{"paths": []string{tree.ConversationsDir, removed}})
 		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
@@ -3091,6 +3126,9 @@ func (s *Server) subscriptionLastActiveAt(subID string) time.Time {
 	}
 	last := s.engine.Store().LastMessageTime(subID)
 	for _, item := range s.engine.Store().ListInboxForSubscriptionFor(subID, InboxReadPurposeAggregate) {
+		if item.ChatSession != "" {
+			continue // Stand 对话不算这个对话的活动
+		}
 		candidate := item.UpdatedAt
 		if item.SentAt != nil && item.SentAt.After(candidate) {
 			candidate = *item.SentAt
@@ -3441,8 +3479,8 @@ func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.Subscr
 
 	pending := make([]*InboxItem, 0)
 	for _, item := range s.engine.Store().ListInboxFor(InboxReadPurposeUIList) {
-		if item.SubscriptionID != sub.ID {
-			continue
+		if item.SubscriptionID != sub.ID || item.ChatSession != "" {
+			continue // Stand 对话的轮次记在「我自己」名下，但不属于它的时间线
 		}
 		if item.Status == StatusSent || item.Status == StatusIgnored {
 			continue

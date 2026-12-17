@@ -33,3 +33,15 @@ func currentConfigETag(t testing.TB, server *Server) string {
 	}
 	return etag
 }
+
+// detachStandTree 让这个用例里的对话走旧的订阅路径：摘掉 Stand 树，删掉启动时补的接管 CC。
+// 旧路径是 CC 轮次叠加覆盖的底子，守它本身行为的用例（订阅保存对在途轮次的影响等）用这个。
+func detachStandTree(t testing.TB, server *Server) {
+	t.Helper()
+	for _, sub := range server.configSnapshot().Subscriptions {
+		if _, err := server.engine.store.DeleteCCBySource(CCSourceConversation, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.SetWorkspace(nil)
+}

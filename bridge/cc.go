@@ -12,16 +12,20 @@ import (
 // 一条 CC = 来源 + 什么时候 + 交给谁（Stand 和它底下的工作子目录）+ 提示词 + 边界。
 // 底座只实现「对话来了消息」这一种来源；文档、定时、插件、回调以后加新的 kind，形状不变。
 //
-// 没有接管 CC 的对话完全走旧的订阅体系；对话被交给某个 Stand，就是给它建一条
-// Takeover 为 true 的 CC，这个对话的消息改走 CC 的处理路径。其他 CC 叠加在上面。
+// 每个对话始终有一条 Takeover 为 true 的接管 CC（见 cc_ensure.go），对话的消息整体由它交给的
+// Stand 处理；「交给别的 Stand」就是改这条 CC 的 stand_id。其他 CC 叠加在上面。
 
 const (
 	CCSourceConversation = "conversation"
+	// CCSourceChat：本人在控制台里直接和一个 Stand 说话（见 stand_chat.go）。每个 Stand 一条，系统建，
+	// Ref 是 Stand 的 id；不是用户管理的 CC，不进 CC 列表和 Stand 的 CC 计数，也不能经 /api/cc 改或删。
+	CCSourceChat = "chat"
 
 	CCStateActive = "active"
 	CCStatePaused = "paused"
 
-	CCCreatedByUser = "user"
+	CCCreatedByUser   = "user"
+	CCCreatedBySystem = "system" // 系统为对话补的接管 CC、Stand 对话的 CC
 )
 
 type CCRule struct {
@@ -35,23 +39,19 @@ type CCRule struct {
 	Prompt   string      `yaml:"prompt,omitempty" json:"prompt,omitempty"`
 	Boundary *CCBoundary `yaml:"boundary,omitempty" json:"boundary,omitempty"`
 
-	CreatedBy string `yaml:"created_by,omitempty" json:"created_by,omitempty"` // user / stand:<id>
+	CreatedBy string `yaml:"created_by,omitempty" json:"created_by,omitempty"` // user / system / stand:<id>
 	CreatedAt int64  `yaml:"created_at,omitempty" json:"created_at,omitempty"`
 	UpdatedAt int64  `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
 }
 
 type CCSource struct {
 	Kind string `yaml:"kind" json:"kind"`
-	Ref  string `yaml:"ref" json:"ref"` // conversation：订阅 id
+	Ref  string `yaml:"ref" json:"ref"` // conversation：订阅 id；chat：Stand 的 id
 }
 
 // CCWhen 按 Source.Kind 解释；对话来源沿用现有订阅的消息触发字段。
-type CCWhen struct {
-	TriggerScope    string                   `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
-	TriggerKeywords []string                 `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
-	TriggerMatch    *dingconfig.TriggerMatch `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
-	ReactionEmoji   string                   `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
-}
+// 形状定义在 dingconfig：新对话的默认规则（config.yaml）和 CC 共用它。
+type CCWhen = dingconfig.CCWhen
 
 type CCBoundary struct {
 	// nil：全部允许；空列表：只整理信息，不对外做任何动作。
@@ -62,15 +62,12 @@ type CCBoundary struct {
 }
 
 // EffectiveSendPolicy 是这条 CC 外发时要用的发送策略，不写就是请求批准。
+// Stand 对话一律请求批准：对话里说的话不会自己发出去。
 func (c CCRule) EffectiveSendPolicy() string {
-	if c.Boundary == nil || c.Boundary.SendPolicy == "" {
+	if c.Source.Kind == CCSourceChat || c.Boundary == nil || c.Boundary.SendPolicy == "" {
 		return dingconfig.SendPolicyApproval
 	}
 	return c.Boundary.SendPolicy
-}
-
-func (w CCWhen) isZero() bool {
-	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == ""
 }
 
 // allows 判断这条 CC 是否允许某个对外动作；没写 allowed_actions 就是全部允许。
@@ -133,30 +130,45 @@ func normalizeCC(c *CCRule) error {
 	if c.Source.Ref == "" {
 		return ccInvalid("source.ref is required")
 	}
-	switch c.When.TriggerScope {
-	case "", dingconfig.TriggerScopeAll, dingconfig.TriggerScopeOthers, dingconfig.TriggerScopeMe, dingconfig.TriggerScopeNone:
-	default:
-		return ccInvalid("when.trigger_scope %q is invalid", c.When.TriggerScope)
-	}
-	if c.When.TriggerMatch != nil {
-		if err := dingconfig.ValidateTriggerMatch(c.When.TriggerMatch); err != nil {
-			return ccInvalid("when.trigger_match: %v", err)
-		}
+	if err := validateCCWhen(c.When); err != nil {
+		return err
 	}
 	if c.Boundary != nil {
-		switch c.Boundary.SendPolicy {
-		case "", dingconfig.SendPolicyApproval, dingconfig.SendPolicyAuto, dingconfig.SendPolicyAlways:
-		default:
-			return ccInvalid("boundary.send_policy %q is invalid", c.Boundary.SendPolicy)
-		}
-		for _, a := range c.Boundary.AllowedActions {
-			if !ccActionTypes[ActionType(a)] {
-				return ccInvalid("boundary.allowed_actions has unknown action %q", a)
-			}
+		if err := validateCCBoundary(c.Boundary.AllowedActions, c.Boundary.SendPolicy); err != nil {
+			return err
 		}
 	}
 	if c.CreatedBy == "" {
 		c.CreatedBy = CCCreatedByUser
+	}
+	return nil
+}
+
+// validateCCWhen / validateCCBoundary 校验触发条件和边界；CC 和新对话的默认规则用同一套。
+func validateCCWhen(when CCWhen) error {
+	switch when.TriggerScope {
+	case "", dingconfig.TriggerScopeAll, dingconfig.TriggerScopeOthers, dingconfig.TriggerScopeMe, dingconfig.TriggerScopeNone:
+	default:
+		return ccInvalid("when.trigger_scope %q is invalid", when.TriggerScope)
+	}
+	if when.TriggerMatch != nil {
+		if err := dingconfig.ValidateTriggerMatch(when.TriggerMatch); err != nil {
+			return ccInvalid("when.trigger_match: %v", err)
+		}
+	}
+	return nil
+}
+
+func validateCCBoundary(allowedActions []string, sendPolicy string) error {
+	switch sendPolicy {
+	case "", dingconfig.SendPolicyApproval, dingconfig.SendPolicyAuto, dingconfig.SendPolicyAlways:
+	default:
+		return ccInvalid("boundary.send_policy %q is invalid", sendPolicy)
+	}
+	for _, a := range allowedActions {
+		if !ccActionTypes[ActionType(a)] {
+			return ccInvalid("boundary.allowed_actions has unknown action %q", a)
+		}
 	}
 	return nil
 }
@@ -174,6 +186,7 @@ func validateRelativeFolder(folder string) error {
 }
 
 // CCFilter 列 CC 时的筛选条件，空字段不筛。
+// SourceKind 为空时不含 Stand 对话的内部 CC；要列它们得明确写 CCSourceChat。
 type CCFilter struct {
 	SourceKind string
 	SourceRef  string

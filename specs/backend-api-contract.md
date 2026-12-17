@@ -133,6 +133,11 @@ type InboxItem = {
   events?: AgentEvent[]
   action_plan?: ActionPlan
   action_attempts?: ActionAttempt[]
+  console_origin?: boolean // 控制台发起的轮次：直接输出只在控制台显示
+  stand_id?: string        // 处理这一轮的 Stand
+  cc_id?: string           // 这一轮所属的 CC
+  cc_stacked?: boolean     // 叠加 CC 或 Stand 对话的轮次：不接收对话的新消息
+  chat_session?: string    // 只有 Stand 对话的轮次有：所属会话，见 GET /api/stands/{id}/chat
 }
 
 type InboxStatus =
@@ -348,6 +353,8 @@ Response: `Subscription`
 
 注意：后端会调用 `ApplyDefaults()`，未传字段会填默认值。
 
+对话一建立就有自己的 Stand 和一条接管 CC（见 `GET /api/stands`、`GET /api/cc`）：接管 CC 照这类对话的默认规则建（`source.type` 为 `group` 用 `group_mentions`，其余用 `direct`，见 `/api/cc-defaults`），不看默认规则的 `enabled`，也不看请求体里的 `trigger_*`、`send_policy`。`owner_name` 非空的「我自己」对话例外：接管 CC 交给根 Stand，`when.trigger_scope` 为 `all`，`boundary.send_policy` 为 `auto`。
+
 ### GET `/api/subscriptions/{id}`
 
 读取单个订阅。
@@ -366,7 +373,7 @@ Response: `Subscription`
 
 ### DELETE `/api/subscriptions/{id}`
 
-删除订阅，同时删除 `source.kind=conversation` 且 `source.ref` 指向该订阅的全部 CC。
+删除订阅，同时删除 `source.kind=conversation` 且 `source.ref` 指向该订阅的全部 CC。对话自己的 Stand 还没起名（`placeholder` 为 `true`）时连目录一起删除，已经起名的保留；仍被别的对话的 CC 指着的也保留。
 
 Response:
 
@@ -425,6 +432,8 @@ Response: `InboxItem`
 
 列出 workspace 中指定目录的一层内容；`path` 为相对 workspace 根目录的路径，省略或为空表示根目录。
 
+根目录下的 `conversations` 是保留目录：对话自己的 Stand 起名之前放在 `conversations/<目录名>`。列根目录时不返回它；按路径列它或它底下的目录（如 `path=conversations/张三/memory`）、读写它底下的文件照常。
+
 Response:
 
 ```json
@@ -475,7 +484,7 @@ Response: 新建普通目录时返回 `Entry`；新建 Stand 时返回：
 {"id":"stand-1","name":"评审","path":"评审","parent_id":"root"}
 ```
 
-目标已存在返回 409，父目录不存在返回 404，路径或 `kind` 非法返回 400。
+目标已存在返回 409，父目录不存在返回 404，路径或 `kind` 非法返回 400。在根目录下建名为 `conversations`（不分大小写）的项、或直接在 `conversations` 下建项返回 400；对话 Stand 内部（`conversations/<目录名>/...`）可以建。
 
 ### POST `/api/tree/move`
 
@@ -501,9 +510,11 @@ Request:
 
 Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法返回 400，目标不存在返回 404，名称冲突返回 409。
 
+保留目录 `conversations` 相关的移动和重命名返回 400：把一项改名或移动成根目录下的 `conversations`；移动、重命名 `conversations` 本身或它直接下一层的对话 Stand（给对话 Stand 起名用 `PATCH /api/stands/{id}`）；把外面的东西移进 `conversations` 底下。同一个对话 Stand 内部的移动和重命名不受限。
+
 ### GET `/api/tree/recent?limit=`
 
-列出 workspace 里最近改过的 Markdown 文件，按修改时间从新到旧；同一时间按路径升序。`limit` 默认 20，收敛到 1–100，不是整数返回 400。只含磁盘上真实的 `.md` 文件，跳过点开头的目录和文件，不含根目录的 `USER.md`，不跟符号链接。
+列出 workspace 里最近改过的 Markdown 文件，按修改时间从新到旧；同一时间按路径升序。`limit` 默认 20，收敛到 1–100，不是整数返回 400。只含磁盘上真实的 `.md` 文件，跳过点开头的目录和文件，不含根目录的 `USER.md`，不含保留目录 `conversations` 底下的文件，不跟符号链接。
 
 Response:
 
@@ -513,35 +524,85 @@ Response:
 
 ### GET `/api/stands`
 
-列出全部 Stand（含根 Stand），并统计指向各 Stand 的 CC 数量。`character` 是头像形象，没设时省略；`description` 是该 Stand `AGENTS.md` 的第一行正文（跳过标题和空行，去掉行首的列表、引用标记，最多 120 个字符），没有时省略。
+列出全部 Stand（含根 Stand 和 `conversations` 下各对话自己的 Stand），并统计指向各 Stand 的 CC 数量。`character` 是头像形象，没设时省略；`description` 是该 Stand `AGENTS.md` 的第一行正文（跳过标题和空行，去掉行首的列表、引用标记，最多 120 个字符），没有时省略。
+
+对话自己的 Stand 多两个字段，其余 Stand 省略：`conversation_id` 是它所属对话的订阅 id，起名之后也一直保留；`placeholder` 为 `true` 表示还没起名（目录在 `conversations/<目录名>`，`name` 是由对话名得到的目录名），起名之后省略。
 
 Response:
 
 ```json
-{"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","character":"coding","cc_count":2,"description":"准备评审材料"}]}
+{"stands":[{"id":"root","name":"root","path":"","parent_id":"","cc_count":0},{"id":"stand-1","name":"评审","path":"评审","parent_id":"root","character":"coding","cc_count":2,"description":"准备评审材料"},{"id":"stand_0f3a9c1b2d4e","name":"张三","path":"conversations/张三","parent_id":"root","conversation_id":"sub-1","placeholder":true,"cc_count":1,"description":"负责处理「张三」这个对话。"}]}
 ```
 
 ### PATCH `/api/stands/{id}`
 
-改 Stand 用的 Agent 和头像形象，写进该 Stand 的 `.stand/stand.yaml`。字段不传表示不改；Agent 传空串表示用默认，名字必须是已配置的 Agent 或已注册的 Agent 类型；`character` 传空串表示清掉，须匹配 `[a-z0-9_-]{0,32}`。写操作要求本人或具备全局权限的 Agent 控制权限。
+改 Stand 用的 Agent、头像形象和名字。字段不传表示不改；Agent 传空串表示用默认，名字必须是已配置的 Agent 或已注册的 Agent 类型；`character` 传空串表示清掉，须匹配 `[a-z0-9_-]{0,32}`。Agent 和形象写进该 Stand 的 `.stand/stand.yaml`。写操作要求本人或具备全局权限的 Agent 控制权限。
+
+`name` 是新名字（目录名），去掉首尾空白后不能为空、不能含 `/`、不能以 `.` 开头：
+
+- 还没起名的对话 Stand（`placeholder` 为 `true`）：目录从 `conversations/` 移到 workspace 根目录下、改成这个名字，`placeholder` 清掉；`id`、`conversation_id` 和目录里的文件都不变，引用它的 CC 照常生效。
+- 其余 Stand：原地改名，`id` 不变；和现在的名字相同时不动。
+- 根 Stand 不能改名。
 
 Request:
 
 ```json
-{"proxy_agent":"subscription_proxy","execution_agent":"","character":"coding"}
+{"proxy_agent":"subscription_proxy","execution_agent":"","character":"coding","name":"小张助手"}
 ```
 
-Response: 改后的 Stand（不含 `cc_count`、`description`）。Agent 名不认识或 `character` 不合规返回 400，Stand 不存在返回 404。
+Response: 改后的 Stand（不含 `cc_count`、`description`），例如给对话 Stand 起名后：
 
-### POST `/api/stands/{id}/chat`
+```json
+{"id":"stand_0f3a9c1b2d4e","name":"小张助手","path":"小张助手","parent_id":"root","character":"coding","conversation_id":"sub-1"}
+```
 
-Stand 对话入口预留；当前固定返回 501。
+Agent 名不认识、`character` 不合规、`name` 不合规、`name` 落在保留的 `conversations` 上、或给根 Stand 改名返回 400；Stand 不存在返回 404；目标位置已有同名项返回 409。改名后广播 `tree_changed`，`paths` 含原路径和新路径。
+
+### GET `/api/stands/{id}/chat`
+
+Stand 对话：本人在控制台里选一个 Stand 直接说话，由这个 Stand 处理，和任何钉钉对话的时间线无关。本接口返回这个 Stand 的对话当前所在的会话和其中的轮次（按创建时间从旧到新）。没聊过时后端记下一个空会话再返回：`session_id`、`started_at` 始终有，没有轮次时 `items` 是 `[]`。
 
 Response:
 
 ```json
-{"error":"not implemented"}
+{"session_id":"chat_3f9a1c2b4d5e","started_at":"2026-12-17T10:00:00.123+08:00","items":[]}
 ```
+
+`items` 的每一项是一条 `InboxItem`：`console_origin` 为 `true`，没有钉钉消息（本人说的话在 `instructions`），`stand_id` 是这个 Stand，`cc_id` 是这个 Stand 的对话 CC（见 `GET /api/cc`），`cc_stacked` 为 `true`，`chat_session` 等于所属会话的 `session_id`，`send_policy` 固定为 `approval`，`subscription_id` 是「我自己」对话。Agent 直接输出的答复在 `reply_draft`，状态为 `pending_reply`。
+
+Stand 不存在返回 404 `{"error":"stand not found"}`，下面两个接口相同。
+
+### POST `/api/stands/{id}/chat`
+
+对这个 Stand 说一句。请求体、大小限制和校验与 `POST /api/subscriptions/{id}/agent` 相同，权限也相同：仅供本人操作，带 Agent 身份头的请求、有 Agent 轮次在跑时不带本人凭据的请求返回 403。
+
+Request:
+
+```json
+{"content":"帮我看看这个方案"}
+```
+
+Response: 新建的 `InboxItem`（200，`status` 通常为 `queued`）。处理异步进行，进展和其他轮次一样经 `/api/events` 的 `inbox_created`、`inbox_updated`、`agent_event` 等事件推送。
+
+规则：
+- 这一轮由这个 Stand 处理：用 Stand 的 Agent（没配就用「我自己」对话的）和从根到它的 `AGENTS.md`，工作目录是 Stand 底下的 `对话` 目录（第一次说话时建好，放一份 `MEMORY.md` 和 `memory/`；这个名字已经是另一个 Stand 时用 `对话-<8 位十六进制>`）。同一个会话里的各轮共用一个缓存的 Agent 会话。
+- 账号、平台和默认 Agent 借「我自己」对话（`owner_name` 非空的订阅）的配置，轮次在它的队列里排队：同一时间只跑一轮，它或别的 Stand 对话有轮次在跑时，新的一轮保持 `queued`，轮到再处理。排队中的一句可以用 `POST /api/inbox/{id}/steer` 并进同一个 Stand 对话正在跑的那一轮；并进别的轮次返回 409。
+- 直接输出只在控制台显示。Agent 提交的对外动作（回复、表情、待办、附件、撤回，都作用在「我自己」这个钉钉会话上）一律落成草稿（`status` 为 `draft`，带 `action_plan`），本人 `POST /api/inbox/{id}/approve` 之后才执行。这不看「我自己」对话接管 CC 的 `send_policy`；要求 `auto` / `always` 的续接发送被拒绝；对话里的 Agent 不带「我自己」对话的全局管理权限，不能替本人批准。
+- 不进 `GET /api/subscriptions/{id}/messages` 的 `pending`，不触发「我自己」对话的接管 CC；在 `GET /api/inbox`、`GET /api/activity` 里照常出现，用 `chat_session` 区分。
+
+没有「我自己」对话时返回 409 `{"error":"还没有「我自己」对话，Stand 对话要借它的账号和 Agent 设置；登录钉钉、等它建好后再试"}`，不建轮次（此时 GET 和新开会话照常）。
+
+### POST `/api/stands/{id}/chat/new`
+
+新开会话：换一个 `session_id`，丢掉缓存的 Agent 会话，下一轮冷启动。之前的轮次留在处理记录里（`GET /api/inbox` 仍能看到，`chat_session` 是旧值），只是不再出现在 `GET /api/stands/{id}/chat`；Stand 的文件和 `对话` 目录里的记忆不动，冷启动时照常读到。无请求体，仅供本人操作（同上）。
+
+Response:
+
+```json
+{"session_id":"chat_8b2e4d6f0a1c","started_at":"2026-12-17T11:00:00.456+08:00"}
+```
+
+这个 Stand 的对话还有轮次在 `queued` 或 `processing` 时返回 409 `{"error":"这个对话还有一轮在处理，等它结束或中断后再新开会话"}`，会话不变。
 
 ### GET `/api/plugins`
 
@@ -556,6 +617,10 @@ Response:
 ### GET `/api/cc?source_kind=&source_ref=&stand_id=&takeover=true`
 
 按来源类型、来源订阅、Stand 和是否接管筛选 CC；空筛选字段不参与过滤，`takeover` 只接受 `true` 或 `false`。
+
+每个对话始终恰有一条接管 CC（`takeover` 为 `true`）：对话建立时、服务启动时由后端补齐，`id` 由后端生成（`cc_` 加 12 位十六进制），`created_by` 为 `system`。`GET /api/cc?source_ref={订阅 id}&takeover=true` 取到的就是这个对话当前交给谁。
+
+`source_kind` 不传时不含 Stand 对话的内部 CC（`source.kind` 为 `chat`、`source.ref` 是 Stand 的 id、`created_by` 为 `system`，每个 Stand 最多一条，`id` 为 `cc_chat_` 加 12 位十六进制）；传 `source_kind=chat` 才列出。它们由后端管理：不计入 `GET /api/stands` 的 `cc_count`，对它们 PUT、DELETE 返回 409。
 
 Response: `{"cc":[CCRule]}`。
 
@@ -577,15 +642,56 @@ Request: `CCRule`，例如：
 
 Response: 写入后的 `CCRule`。字段、来源订阅或 Stand 非法返回 400；同一来源已有其他接管 CC 返回 409。写操作要求本人或具备全局权限的 Agent 控制权限。
 
+把对话交给别的 Stand，是用对话那条接管 CC 的 `id` 整体替换它、改 `stand_id`；把 `stand_id` 改回对话自己的 Stand 就是解除绑定。因为每个对话已经有一条接管 CC，用新的 `id` 再建一条接管 CC 一定返回 409。把接管 CC 改成不接管（`takeover` 为 `false`）或改到别的来源时，原来的对话立刻得到一条新的接管 CC，规则同下面的删除。
+
 ### DELETE `/api/cc/{id}`
 
 删除一条 CC 及其缓存会话。不存在时返回 404；写操作权限与 PUT 相同。
+
+删的是接管 CC 时，对话立刻得到一条新的接管 CC（新的 `id`，`created_by` 为 `system`）：交给对话自己的 Stand，`when`、`prompt`、`boundary` 照这类对话的默认规则（不看默认规则的 `stand_id`）；「我自己」对话是 `when.trigger_scope` 为 `all`、`boundary.send_policy` 为 `auto`。会先后广播被删的和新建的两条 `cc_changed`。
 
 Response:
 
 ```json
 {"status":"ok"}
 ```
+
+### GET `/api/cc-defaults`
+
+读新对话的默认规则：新私聊（`direct`）和新群聊（`group_mentions`）各一份 CC 形状的模板，存在 `config.yaml` 的 `runtime.default_subscriptions.<kind>`。新对话建立时照着它建接管 CC；改默认规则不回写已有对话。
+
+```ts
+type CCDefault = {
+  enabled: boolean      // 这类对话是否自动建立；手动添加的对话不看它
+  stand_id: string      // "" 表示交给新对话自己的 Stand；否则是一个已有 Stand 的 id，建对话时找不到就交给对话自己的 Stand
+  when: CCWhen          // 和 CCRule.when 同义
+  prompt: string
+  boundary: {
+    allowed_actions: string[] | null  // null 全部允许，[] 只整理信息
+    send_policy: string               // "" 请求批准，或 "approval" / "auto" / "always"
+  }
+}
+```
+
+Response（没配过时的出厂值）:
+
+```json
+{"direct":{"enabled":true,"stand_id":"","when":{"trigger_scope":"others"},"prompt":"","boundary":{"allowed_actions":null,"send_policy":""}},"group_mentions":{"enabled":true,"stand_id":"","when":{"trigger_scope":"others","trigger_keywords":["{me}"]},"prompt":"","boundary":{"allowed_actions":null,"send_policy":""}}}
+```
+
+`when.trigger_scope` 为 `none` 表示建立但先不处理。配置文件里完全没有 `default_subscriptions` 一段时两类的 `enabled` 都是 `false`。旧配置里的 `first_match`、`send_policy`、`reply_rules` 读入时映射为 `when.trigger_scope: "none"`（仅 `create_passive` / `create_only`）、`boundary.send_policy`、`prompt`，保存后只剩新字段；`GET /api/config` 的 `runtime.default_subscriptions` 是同一份数据、同一个形状。
+
+### PUT `/api/cc-defaults/{kind}`
+
+整体替换一类默认规则，`kind` 为 `direct` 或 `group_mentions`。写操作权限与 `PUT /api/cc/{id}` 相同；和其他配置写入走同一提交路径，`GET /api/config` 的 ETag 随之变化，并广播 `config_changed`。
+
+Request: `CCDefault`。`enabled` 不传表示不改；`when` 一项都不写时存成这一类的出厂触发条件；`boundary` 可传 `null`，等于全部允许、请求批准；`prompt` 去掉首尾空白。
+
+```json
+{"enabled":true,"stand_id":"stand-1","when":{"trigger_scope":"all"},"prompt":"先给结论","boundary":{"allowed_actions":["reply"],"send_policy":"auto"}}
+```
+
+Response: 存下的 `CCDefault`。`when`、`boundary` 的校验和 `PUT /api/cc/{id}` 相同，不合规返回 400；`stand_id` 非空但找不到这个 Stand 返回 400（未接入 workspace 时 503）；`kind` 不认识返回 404。
 
 ### GET `/api/activity?subscription_id=&stand_id=&limit=100`
 
@@ -597,7 +703,7 @@ Response:
 {"entries":[{"id":"round-1","item_id":"round-1","subscription_id":"sub-1","stand_id":"stand-1","cc_id":"cc-1","status":"sent","title":"已处理","at":"2026-12-16T10:00:00Z"}]}
 ```
 
-树接口、`GET /api/stands` 和 `PUT /api/cc/{id}` 在未接入 workspace 时返回 503 `{"error":"workspace unavailable"}`。
+树接口、`GET /api/stands`、`PATCH /api/stands/{id}`、`/api/stands/{id}/chat` 的三个接口和 `PUT /api/cc/{id}` 在未接入 workspace 时返回 503 `{"error":"workspace unavailable"}`。
 
 ### GET `/api/inbox`
 
@@ -1037,8 +1143,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | event | payload | 语义 |
 | --- | --- | --- |
 | `subscriptions_changed` | `Subscription[]` | 订阅增删改 |
-| `tree_changed` | `{paths:string[]}` | workspace 树或文件变化，包含受影响的旧路径、新路径及父目录 |
-| `cc_changed` | `{id:string}` | CC 新增、更新或删除 |
+| `tree_changed` | `{paths:string[]}` | workspace 树或文件变化，包含受影响的旧路径、新路径及父目录；后端给对话建、删它自己的 Stand 时也发（`paths` 含 `conversations` 和该 Stand 的路径） |
+| `cc_changed` | `{id:string}` | CC 新增、更新或删除；后端给对话补接管 CC 时也发 |
 | `inbox_created` | `InboxItem` | 新消息进入处理 |
 | `inbox_updated` | `InboxItem` | 状态或字段更新 |
 | `proxy_decision` | `InboxItem` | Subscription Proxy 已给出决策 |
@@ -1061,6 +1167,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
+| 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |
 | 2026-12-16 | 新增 workspace 树、Stand、CC、插件占位和动态接口；树与 CC 变化新增 `tree_changed`、`cc_changed` SSE 事件；删除订阅时连带删除其 CC |
 | 2026-09-01 | 修复面板一键到底：`/api/dws/fix` 接受可选 body `{"one_click": true}`，同轮直接落盘存量固化（歧义订阅归入当前主组织），`unified_repair` 新增 `org_bound`（本轮固化条数）与 `cross_org_applied`（解除隔离的订阅数）；新增 `GET /api/dws/repair-preview` 只读两分类计数（`org_unclear_*` / `cross_org_unauthorized`，不触发修复、不发 DWS 命令）供右上角徽标面板渲染；`/api/dws/stock-migration/confirm` 保留为兜底入口。契约见 `docs/unified-subscription-repair-design.md` |
 | 2026-09-01 | `/api/dws/fix` 的 `unified_repair` 新增 `stock_migration` 存量固化预览（`entries`：每条空 profile 单聊将钉的组织与依据 default/evidence；`manual`：主组织无法判定项，证据冲突归入默认主组织并标注）；空 profile 单聊不再折进 `manual_required`。新增 `POST /api/dws/stock-migration/confirm`：消费最近一轮预览做保 ID 窄增量改绑，逐条返回 confirmed/skipped；无待确认预览时 400。契约见 `docs/stock-blank-subscription-migration-design.md` |

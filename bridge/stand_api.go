@@ -2,10 +2,12 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
@@ -48,24 +50,106 @@ func (s *Server) handleStands(_ http.ResponseWriter, r *http.Request) (any, erro
 	return map[string]any{"stands": views}, nil
 }
 
-func (s *Server) handleStandByID(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) handleStandByID(w http.ResponseWriter, r *http.Request) (any, error) {
 	id, rest := splitAPIPath(r.URL.Path, "/api/stands/")
 	if id == "" {
 		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
 	}
-	if rest == "" {
+	switch rest {
+	case "":
 		if r.Method != http.MethodPatch {
 			return nil, methodNotAllowed()
 		}
 		return s.patchStand(r, id)
-	}
-	if rest != "chat" {
-		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
-	}
-	if r.Method != http.MethodPost {
+	case "chat":
+		switch r.Method {
+		case http.MethodGet:
+			return s.standChat(r, id)
+		case http.MethodPost:
+			return s.postStandChat(w, r, id)
+		}
 		return nil, methodNotAllowed()
+	case "chat/new":
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			return nil, err
+		}
+		chat, err := s.engine.NewStandChatSession(id)
+		if err != nil {
+			return nil, standChatAPIError(err)
+		}
+		return newStandChatSession(chat), nil
 	}
-	return nil, httpError{status: http.StatusNotImplemented, msg: "not implemented"}
+	return nil, httpError{status: http.StatusNotFound, msg: "not found"}
+}
+
+// standChatSession 是 Stand 对话当前会话的标识和开始时间。
+type standChatSession struct {
+	SessionID string `json:"session_id"`
+	StartedAt string `json:"started_at"`
+}
+
+func newStandChatSession(chat StandChat) standChatSession {
+	return standChatSession{SessionID: chat.SessionID, StartedAt: chat.StartedAt.Format(time.RFC3339Nano)}
+}
+
+// standChat 返回这个 Stand 的对话当前会话和其中的轮次（旧的在前）；没聊过就记一个空会话。
+func (s *Server) standChat(r *http.Request, id string) (any, error) {
+	chat, err := s.engine.StandChat(id)
+	if err != nil {
+		return nil, standChatAPIError(err)
+	}
+	items, err := s.engine.StandChatItems(r.Context(), chat.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		standChatSession
+		Items []*InboxItem `json:"items"`
+	}{newStandChatSession(chat), items}, nil
+}
+
+// postStandChat 把本人说的一句话交给这个 Stand。请求体和控制台给对话发指令的一样（文字加图片），
+// 权限也一样：只给本人用。
+func (s *Server) postStandChat(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		return nil, err
+	}
+	// 先确认能聊再读请求体，免得图片落了盘才发现聊不了。
+	if _, err := s.engine.StandChat(id); err != nil {
+		return nil, standChatAPIError(err)
+	}
+	if _, ok := s.engine.standChatBase(); !ok {
+		return nil, standChatAPIError(ErrStandChatNoSelf)
+	}
+	input, err := s.readConsoleSubmission(w, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Context().Err(); err != nil {
+		input.cleanup()
+		return nil, err
+	}
+	item, err := s.engine.StartStandChat(id, input.Content, input.Attachments...)
+	if err != nil {
+		input.cleanup()
+		return nil, standChatAPIError(err)
+	}
+	return item, nil
+}
+
+func standChatAPIError(err error) error {
+	switch {
+	case errors.Is(err, errCCWorkspaceUnavailable):
+		return httpError{status: http.StatusServiceUnavailable, msg: "workspace unavailable"}
+	case errors.Is(err, tree.ErrNotFound):
+		return httpError{status: http.StatusNotFound, msg: "stand not found"}
+	case errors.Is(err, ErrStandChatNoSelf), errors.Is(err, ErrStandChatBusy):
+		return httpError{status: http.StatusConflict, msg: err.Error()}
+	}
+	return treeAPIError(err)
 }
 
 // standDescription 取 Stand 的 AGENTS.md 里第一行正文当简介；没有或读不到就是空。
@@ -95,7 +179,8 @@ func firstBodyLine(content string, maxRunes int) string {
 	return ""
 }
 
-// patchStand 改 Stand 用的 Agent 和形象；字段不传表示不改，传空串表示用默认。
+// patchStand 改 Stand 用的 Agent、形象和名字；字段不传表示不改，Agent 和形象传空串表示用默认。
+// 改名字时，还没起名的对话 Stand 从 conversations/ 移到根下并转正，其余 Stand 原地改名。
 func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
 		return nil, err
@@ -104,6 +189,7 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 		ProxyAgent     *string `json:"proxy_agent"`
 		ExecutionAgent *string `json:"execution_agent"`
 		Character      *string `json:"character"`
+		Name           *string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
@@ -124,12 +210,23 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	stand, err := workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character})
+	paths := []string{}
+	if body.Name != nil {
+		// 改名会挪目录：原来的位置也要通知到
+		if before, err := workspace.Stand(id); err == nil {
+			paths = append(paths, before.Path)
+		}
+	}
+	stand, err := workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character, Name: body.Name})
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	if len(paths) == 0 || paths[0] != stand.Path {
+		paths = append(paths, stand.Path)
+	}
+	// CC 引用的是 Stand 的 id，改名、挪位置之后重读一遍，工作目录跟着变，旧会话自然失配。
 	s.reloadCCs()
-	s.Broadcast("tree_changed", map[string]any{"paths": []string{stand.Path}})
+	s.Broadcast("tree_changed", map[string]any{"paths": paths})
 	return stand, nil
 }
 

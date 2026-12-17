@@ -215,6 +215,8 @@ func (e *Engine) commitLearnedConversationIDs(learned map[string]string) (bool, 
 // Workspace directories are prepared inside the commit critical section, only
 // for accepted candidates; when persistence fails they are removed again, so
 // a failed save publishes nothing to memory and leaves no residual workspace.
+// Each committed subscription gets its own Stand and takeover CC before this
+// returns, i.e. before the cycle can enqueue its first message.
 // It returns the subscriptions that were actually committed.
 func (e *Engine) commitAddedDefaultSubscriptions(candidates []dingconfig.SubscriptionConfig) ([]dingconfig.SubscriptionConfig, error) {
 	if len(candidates) == 0 {
@@ -263,7 +265,7 @@ func (e *Engine) commitAddedDefaultSubscriptions(candidates []dingconfig.Subscri
 			// Resolve defaults from the live commit snapshot, not the discovery cycle.
 			sub.ProxyAgent = next.DefaultAgentName("proxy")
 			sub.ExecutionAgent = next.DefaultAgentName("execution")
-			sub.ReplyRules = rule.ReplyRules
+			applyDefaultRuleToSubscription(&sub, rule)
 			if _, err := writeInitialMemoryWorkspace(ProxyWorkDir(dataDir, sub.ID), sub, nil, time.Now(), time.Now()); err != nil {
 				return fmt.Errorf("initialize auto subscription memory for %q: %w", sub.ID, err)
 			}
@@ -283,6 +285,12 @@ func (e *Engine) commitAddedDefaultSubscriptions(candidates []dingconfig.Subscri
 	if err != nil {
 		rollback()
 		return nil, err
+	}
+	// 对话一建立就交给它的 Stand：先建好接管 CC，这一轮才把它的第一条消息送进去。
+	for _, sub := range committed {
+		if _, err := e.ensureConversationCC(sub, ccSeedDefaultRule); err != nil && !errors.Is(err, errCCWorkspaceUnavailable) {
+			slog.Warn("cc: ensure takeover for new conversation", "subscription", sub.ID, "error", err)
+		}
 	}
 	return committed, nil
 }

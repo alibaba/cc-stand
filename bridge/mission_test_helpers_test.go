@@ -96,9 +96,10 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 	runtime.turnMu.Lock()
 	runtime.turnGlobalAuthority = sub.IsGlobalAgent()
 	runtime.turnMu.Unlock()
+	key := testProxyRuntimeKey(t, engine, subID, itemID)
 	engine.mu.Lock()
-	previous := engine.runtimes[sessionKey(subID, "proxy")]
-	engine.runtimes[sessionKey(subID, "proxy")] = runtime
+	previous := engine.runtimes[key]
+	engine.runtimes[key] = runtime
 	engine.mu.Unlock()
 	t.Cleanup(func() {
 		runtime.endTurn(cancel)
@@ -107,9 +108,9 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 		worker.mu.Unlock()
 		engine.mu.Lock()
 		if previous == nil {
-			delete(engine.runtimes, sessionKey(subID, "proxy"))
+			delete(engine.runtimes, key)
 		} else {
-			engine.runtimes[sessionKey(subID, "proxy")] = previous
+			engine.runtimes[key] = previous
 		}
 		engine.mu.Unlock()
 	})
@@ -117,6 +118,25 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 	capability := runtime.turnCapability
 	runtime.turnMu.Unlock()
 	return capability
+}
+
+// testProxyRuntimeKey 给手工摆出来的「正在跑的 Proxy 轮次」算 runtime 的 key，并像轮次开始时那样记归属：
+// 对话有接管 CC（接着 Stand 树的 server 启动时会补）时，轮次记到它名下，用它的会话 key；
+// 没有时是对话原来的 key。
+func testProxyRuntimeKey(t *testing.T, engine *Engine, subID, itemID string) string {
+	t.Helper()
+	takeover, ok := engine.activeCCTakeover(subID)
+	if !ok {
+		return sessionKey(subID, "proxy")
+	}
+	if engine.store.ItemSnapshot(itemID) != nil {
+		if _, err := engine.store.MutateItem(itemID, func(item *InboxItem) {
+			item.CCID, item.StandID = takeover.rule.ID, takeover.rule.StandID
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ccSessionKey(takeover.rule.ID)
 }
 
 func missionStoreFixture(id string, workStatus MissionWorkStatus) *MissionAggregate {

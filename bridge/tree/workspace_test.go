@@ -702,3 +702,498 @@ func TestRecent(t *testing.T) {
 		t.Fatalf("Recent(2) = %#v, %v", files, err)
 	}
 }
+
+func TestConversationStandMetadataRoundTrip(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	stand, created, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil || !created {
+		t.Fatalf("ensure = %#v, %v, %v", stand, created, err)
+	}
+	if !generatedStandID.MatchString(stand.ID) || stand.Name != "张三" || stand.Path != filepath.Join(ConversationsDir, "张三") ||
+		stand.ParentID != RootID || stand.ConversationID != "sub-1" || !stand.Placeholder {
+		t.Fatalf("conversation stand = %#v", stand)
+	}
+	standDir := filepath.Join(dataDir, "workspace", ConversationsDir, "张三")
+	var stored map[string]any
+	data, err := os.ReadFile(filepath.Join(standDir, ".stand", "stand.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored["id"] != stand.ID || stored["conversation_id"] != "sub-1" || stored["placeholder"] != true {
+		t.Fatalf("stand.yaml = %v", stored)
+	}
+	agents, err := os.ReadFile(filepath.Join(standDir, "AGENTS.md"))
+	if err != nil || !strings.HasPrefix(string(agents), "# 张三\n") || !strings.Contains(string(agents), "负责处理「张三」这个对话。") {
+		t.Fatalf("AGENTS.md = %q, %v", agents, err)
+	}
+
+	// 再要一次：还是同一个，不新建；名字变了也不影响
+	again, created, err := workspace.EnsureConversationStand("sub-1", "张三（改名了）")
+	if err != nil || created || again != stand {
+		t.Fatalf("second ensure = %#v, %v, %v", again, created, err)
+	}
+	// Stands 和按 id 查都带着这两项
+	if got, err := workspace.Stand(stand.ID); err != nil || got != stand {
+		t.Fatalf("Stand() = %#v, %v", got, err)
+	}
+	stands, err := workspace.Stands()
+	if err != nil || standAtPath(stands, stand.Path) != stand {
+		t.Fatalf("Stands() = %#v, %v", stands, err)
+	}
+
+	// 改配置、迁移对话 id 都不丢这两项
+	agent := "claude"
+	updated, err := workspace.UpdateStand(stand.ID, StandPatch{ProxyAgent: &agent})
+	if err != nil || updated.ConversationID != "sub-1" || !updated.Placeholder || updated.ProxyAgent != "claude" {
+		t.Fatalf("UpdateStand = %#v, %v", updated, err)
+	}
+	if n, err := workspace.RenameConversation("sub-1", "sub-new"); err != nil || n != 1 {
+		t.Fatalf("RenameConversation = %d, %v", n, err)
+	}
+	if n, err := workspace.RenameConversation("sub-1", "sub-other"); err != nil || n != 0 {
+		t.Fatalf("RenameConversation(gone) = %d, %v", n, err)
+	}
+	got, err := workspace.Stand(stand.ID)
+	if err != nil || got.ConversationID != "sub-new" || !got.Placeholder || got.ProxyAgent != "claude" {
+		t.Fatalf("after RenameConversation = %#v, %v", got, err)
+	}
+	if same, created, err := workspace.EnsureConversationStand("sub-new", ""); err != nil || created || same.ID != stand.ID {
+		t.Fatalf("ensure by new id = %#v, %v, %v", same, created, err)
+	}
+
+	// 补 id 的修复也保留这两项
+	meta, _ := yaml.Marshal(map[string]any{"conversation_id": "sub-new", "placeholder": true})
+	if err := os.WriteFile(filepath.Join(standDir, ".stand", "stand.yaml"), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateStand(stand.Path, "子", ""); err != nil {
+		t.Fatal(err)
+	}
+	stands, err = workspace.Stands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired := standAtPath(stands, stand.Path)
+	if repaired.ID == "" || repaired.ConversationID != "sub-new" || !repaired.Placeholder {
+		t.Fatalf("repaired stand = %#v", repaired)
+	}
+}
+
+func TestConversationStandDirectoryNames(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	for raw, want := range map[string]string{
+		"张三":                    "张三",
+		"  A/B\\C: 项目?群  ":      "A B C 项目 群",
+		"..hidden.":             "hidden",
+		"a\tb\nc":               "a b c",
+		strings.Repeat("长", 80): strings.Repeat("长", 60),
+		" . ":                   "",
+		"///":                   "",
+	} {
+		if got := SanitizeName(raw); got != want {
+			t.Errorf("SanitizeName(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	first, _, err := workspace.EnsureConversationStand("sub-a", "项目/群")
+	if err != nil || first.Name != "项目 群" {
+		t.Fatalf("first = %#v, %v", first, err)
+	}
+	// 同名的另一个对话：带上短 id；没有可用名字的：用短 id
+	second, _, err := workspace.EnsureConversationStand("sub-b", "项目 群")
+	if err != nil || !regexp.MustCompile(`^项目 群-[0-9a-f]{8}$`).MatchString(second.Name) || second.ID == first.ID {
+		t.Fatalf("second = %#v, %v", second, err)
+	}
+	nameless, _, err := workspace.EnsureConversationStand("sub-c", " / ")
+	if err != nil || !regexp.MustCompile(`^对话-[0-9a-f]{8}$`).MatchString(nameless.Name) {
+		t.Fatalf("nameless = %#v, %v", nameless, err)
+	}
+	if _, _, err := workspace.EnsureConversationStand(" ", "x"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("empty conversation id error = %v", err)
+	}
+}
+
+func TestReservedConversationsDirHiddenButReachable(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	stand, _, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "资料"); err != nil {
+		t.Fatal(err)
+	}
+	notePath := filepath.Join(stand.Path, "memory", "note.md")
+	if err := os.MkdirAll(filepath.Join(dataDir, "workspace", stand.Path, "memory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.WriteFile(notePath, []byte("记一笔"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.WriteFile("资料/a.md", []byte("a"), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 根目录的列表和「最近改过」都看不到保留目录和它底下的东西
+	entries, err := workspace.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasEntry(entries, KindFolder, ConversationsDir) || hasEntry(entries, KindStand, ConversationsDir) || !hasEntry(entries, KindFolder, "资料") {
+		t.Fatalf("root entries = %#v", entries)
+	}
+	recent, err := workspace.Recent(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawNormal := false
+	for _, file := range recent {
+		if strings.HasPrefix(file.Path, ConversationsDir) {
+			t.Fatalf("recent lists %s", file.Path)
+		}
+		sawNormal = sawNormal || file.Path == filepath.Join("资料", "a.md")
+	}
+	if !sawNormal {
+		t.Fatalf("recent = %#v", recent)
+	}
+
+	// 按路径照常：列子目录、读写文件；Stands 里也有它
+	entries, err = workspace.List(ConversationsDir)
+	if err != nil || !hasEntry(entries, KindStand, "张三") {
+		t.Fatalf("List(conversations) = %#v, %v", entries, err)
+	}
+	entries, err = workspace.List(filepath.Join(stand.Path, "memory"))
+	if err != nil || !hasEntry(entries, KindFile, "note.md") {
+		t.Fatalf("List(stand/memory) = %#v, %v", entries, err)
+	}
+	if data, _, err := workspace.ReadFile(notePath); err != nil || string(data) != "记一笔" {
+		t.Fatalf("ReadFile = %q, %v", data, err)
+	}
+	if data, _, err := workspace.ReadFile(filepath.Join(stand.Path, "AGENTS.md")); err != nil || !strings.Contains(string(data), "张三") {
+		t.Fatalf("read AGENTS.md = %q, %v", data, err)
+	}
+	stands, err := workspace.Stands()
+	if err != nil || standAtPath(stands, stand.Path).ID != stand.ID {
+		t.Fatalf("Stands() = %#v, %v", stands, err)
+	}
+	if abs, err := workspace.Abs(stand.ID, "张三"); err != nil || !strings.HasSuffix(abs, filepath.Join(ConversationsDir, "张三", "张三")) {
+		t.Fatalf("Abs = %q, %v", abs, err)
+	}
+}
+
+func TestReservedConversationsNameProtected(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	stand, _, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "资料"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := workspace.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("资料", ConversationsDir); err != nil {
+		t.Fatalf("a nested folder may use the name: %v", err)
+	}
+	for _, name := range []string{"笔记", "草稿"} {
+		if _, err := workspace.CreateFolder(stand.Path, name); err != nil {
+			t.Fatalf("folders inside a conversation stand are allowed: %v", err)
+		}
+	}
+	invalid := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("%s: error = %v, want ErrInvalidPath", name, err)
+		}
+	}
+	// 根下不能建、改名、移动出一个叫这个名字的项（不分大小写）
+	_, err = workspace.CreateFolder("", ConversationsDir)
+	invalid("create folder", err)
+	_, err = workspace.CreateStand("", "Conversations", "")
+	invalid("create stand", err)
+	_, err = workspace.Rename("资料", ConversationsDir)
+	invalid("rename to reserved", err)
+	_, err = workspace.Move(filepath.Join("资料", ConversationsDir), "")
+	invalid("move to root as reserved", err)
+	// 保留目录的直接下一层由系统管：不能往里建、往里移，也不能直接改名、移走
+	_, err = workspace.CreateFolder(ConversationsDir, "x")
+	invalid("create inside reserved", err)
+	_, err = workspace.CreateStand(ConversationsDir, "x", "")
+	invalid("create stand inside reserved", err)
+	_, err = workspace.Move("资料", ConversationsDir)
+	invalid("move into reserved", err)
+	_, err = workspace.Move("评审", stand.Path)
+	invalid("move into a conversation stand", err)
+	_, err = workspace.Rename(ConversationsDir, "别的")
+	invalid("rename reserved", err)
+	_, err = workspace.Move(ConversationsDir, "资料")
+	invalid("move reserved", err)
+	_, err = workspace.Rename(stand.Path, "李四")
+	invalid("rename placeholder by path", err)
+	_, err = workspace.Rename(stand.ID, "李四")
+	invalid("rename placeholder by id", err)
+	_, err = workspace.Move(stand.Path, "资料")
+	invalid("move placeholder", err)
+	name := ConversationsDir
+	_, err = workspace.UpdateStand(other.ID, StandPatch{Name: &name})
+	invalid("name a stand as reserved", err)
+	// 同一个对话 Stand 内部可以整理
+	if moved, err := workspace.Move(filepath.Join(stand.Path, "草稿"), filepath.Join(stand.Path, "笔记")); err != nil || moved.Path != filepath.Join(stand.Path, "笔记", "草稿") {
+		t.Fatalf("move inside a conversation stand = %#v, %v", moved, err)
+	}
+	if renamed, err := workspace.Rename(filepath.Join(stand.Path, "笔记"), "记录"); err != nil || renamed.Path != filepath.Join(stand.Path, "记录") {
+		t.Fatalf("rename inside a conversation stand = %#v, %v", renamed, err)
+	}
+	if got, err := workspace.Stand(stand.ID); err != nil || got.Path != stand.Path {
+		t.Fatalf("placeholder moved: %#v, %v", got, err)
+	}
+}
+
+func TestNamePlaceholderStandMovesToRoot(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	stand, _, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.WriteFile(filepath.Join(stand.Path, "MEMORY.md"), []byte("记忆"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "已占用"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]error{"已占用": ErrExists, "a/b": ErrInvalidPath, "  ": ErrInvalidPath, ".x": ErrInvalidPath} {
+		name := name
+		if _, err := workspace.UpdateStand(stand.ID, StandPatch{Name: &name}); !errors.Is(err, want) {
+			t.Errorf("name %q error = %v, want %v", name, err, want)
+		}
+	}
+	if got, err := workspace.Stand(stand.ID); err != nil || got != stand {
+		t.Fatalf("failed naming changed the stand: %#v, %v", got, err)
+	}
+
+	name, character := "  小张助手 ", "coding"
+	named, err := workspace.UpdateStand(stand.ID, StandPatch{Name: &name, Character: &character})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Stand{ID: stand.ID, Name: "小张助手", Path: "小张助手", ParentID: RootID, Character: "coding", ConversationID: "sub-1"}
+	if named != want {
+		t.Fatalf("named = %#v, want %#v", named, want)
+	}
+	if got, err := workspace.Stand(stand.ID); err != nil || got != want {
+		t.Fatalf("Stand() after naming = %#v, %v", got, err)
+	}
+	root := filepath.Join(dataDir, "workspace")
+	if _, err := os.Stat(filepath.Join(root, ConversationsDir, "张三")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old directory still there: %v", err)
+	}
+	if data, _, err := workspace.ReadFile(filepath.Join("小张助手", "MEMORY.md")); err != nil || string(data) != "记忆" {
+		t.Fatalf("files did not move: %q, %v", data, err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "小张助手", ".stand", "stand.yaml"))
+	if err != nil || strings.Contains(string(data), "placeholder") || !strings.Contains(string(data), "conversation_id: sub-1") {
+		t.Fatalf("stand.yaml = %q, %v", data, err)
+	}
+	entries, err := workspace.List("")
+	if err != nil || !hasEntry(entries, KindStand, "小张助手") {
+		t.Fatalf("root entries = %#v, %v", entries, err)
+	}
+	// 对话还认得它，不再另建占位
+	if same, created, err := workspace.EnsureConversationStand("sub-1", "张三"); err != nil || created || same != want {
+		t.Fatalf("ensure after naming = %#v, %v, %v", same, created, err)
+	}
+	// 转正之后不能当占位删
+	if err := workspace.RemovePlaceholderStand(stand.ID); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("RemovePlaceholderStand(named) error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "小张助手", "MEMORY.md")); err != nil {
+		t.Fatalf("named stand was touched: %v", err)
+	}
+}
+
+func TestRenameStandInPlace(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	if _, err := workspace.CreateFolder("", "工作"); err != nil {
+		t.Fatal(err)
+	}
+	stand, err := workspace.CreateStand("工作", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateStand("工作", "已占用", ""); err != nil {
+		t.Fatal(err)
+	}
+	name := "代码评审"
+	renamed, err := workspace.UpdateStand(stand.ID, StandPatch{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed != (Stand{ID: stand.ID, Name: "代码评审", Path: filepath.Join("工作", "代码评审"), ParentID: RootID}) {
+		t.Fatalf("renamed = %#v", renamed)
+	}
+	// 同名不动；撞名冲突；根不能改名
+	if same, err := workspace.UpdateStand(stand.ID, StandPatch{Name: &name}); err != nil || same != renamed {
+		t.Fatalf("same name = %#v, %v", same, err)
+	}
+	taken := "已占用"
+	if _, err := workspace.UpdateStand(stand.ID, StandPatch{Name: &taken}); !errors.Is(err, ErrExists) {
+		t.Fatalf("taken name error = %v", err)
+	}
+	if _, err := workspace.UpdateStand(RootID, StandPatch{Name: &name}); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("rename root error = %v", err)
+	}
+	if got, err := workspace.Stand(stand.ID); err != nil || got != renamed {
+		t.Fatalf("Stand() = %#v, %v", got, err)
+	}
+}
+
+func TestRemovePlaceholderStand(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	stand, _, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal, err := workspace.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.RemovePlaceholderStand(normal.ID); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("remove normal stand error = %v", err)
+	}
+	if err := workspace.RemovePlaceholderStand(RootID); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("remove root error = %v", err)
+	}
+	if err := workspace.RemovePlaceholderStand("stand_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("remove missing error = %v", err)
+	}
+	// 占位标记写在 conversations/ 外面的 Stand 上也不删
+	meta, _ := yaml.Marshal(map[string]any{"id": normal.ID, "placeholder": true})
+	if err := os.WriteFile(filepath.Join(dataDir, "workspace", "评审", ".stand", "stand.yaml"), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.RemovePlaceholderStand(normal.ID); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("remove placeholder outside reserved dir error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "workspace", "评审", "AGENTS.md")); err != nil {
+		t.Fatalf("normal stand was touched: %v", err)
+	}
+	if err := workspace.RemovePlaceholderStand(stand.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "workspace", stand.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("placeholder directory still there: %v", err)
+	}
+	if _, err := workspace.Stand(stand.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Stand() after remove error = %v", err)
+	}
+}
+
+func TestViewResolvesAgainstOneSnapshot(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	if _, err := workspace.WriteFile("AGENTS.md", []byte("根规则"), ""); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := workspace.CreateStand("", "工作", "工作规则")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := workspace.CreateStand("工作", "评审", "评审规则")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _, err := workspace.EnsureConversationStand("sub-1", "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := workspace.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stand := range []Stand{parent, child, own} {
+		got, err := view.Stand(stand.ID)
+		want, wantErr := workspace.Stand(stand.ID)
+		if err != nil || wantErr != nil || got != want {
+			t.Fatalf("view.Stand(%s) = %#v, %v; workspace = %#v, %v", stand.ID, got, err, want, wantErr)
+		}
+		gotAbs, err := view.Abs(stand.ID, "资料")
+		wantAbs, wantErr := workspace.Abs(stand.ID, "资料")
+		if err != nil || wantErr != nil || gotAbs != wantAbs {
+			t.Fatalf("view.Abs(%s) = %q, %v; workspace = %q, %v", stand.ID, gotAbs, err, wantAbs, wantErr)
+		}
+		gotChain, err := view.AgentsChain(stand.ID)
+		wantChain, wantErr := workspace.AgentsChain(stand.ID)
+		if err != nil || wantErr != nil || !reflect.DeepEqual(gotChain, wantChain) || len(gotChain) < 2 {
+			t.Fatalf("view.AgentsChain(%s) = %#v, %v; workspace = %#v, %v", stand.ID, gotChain, err, wantChain, wantErr)
+		}
+	}
+	// 和直接问树一样守边界：不能落进嵌在里面的 Stand，不能越出去
+	if _, err := view.Abs(parent.ID, "评审"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("view.Abs into a nested stand error = %v", err)
+	}
+	if _, err := view.Abs(RootID, filepath.Join(ConversationsDir, "张三", "x")); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("view.Abs from root into a conversation stand error = %v", err)
+	}
+	if _, err := view.Abs(child.ID, ".."); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("view.Abs escaping error = %v", err)
+	}
+	if _, err := view.Stand("stand_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("view.Stand(missing) error = %v", err)
+	}
+	if _, err := view.AgentsChain("stand_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("view.AgentsChain(missing) error = %v", err)
+	}
+	// 快照不跟着后来的变化走；重新取一份才看得到
+	if _, err := workspace.Rename("工作", "事务"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := view.Stand(child.ID); got.Path != filepath.Join("工作", "评审") {
+		t.Fatalf("snapshot followed a later rename: %#v", got)
+	}
+	fresh, err := workspace.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := fresh.Stand(child.ID); got.Path != filepath.Join("事务", "评审") {
+		t.Fatalf("fresh view = %#v", got)
+	}
+	// 树里有重复的 Stand id 时取不到快照
+	writeTestStandID(t, filepath.Join(dataDir, "workspace", "事务"), child.ID)
+	if _, err := workspace.View(); err == nil {
+		t.Fatal("View() with duplicate stand ids succeeded")
+	}
+}
+
+func TestEnsureConversationStandsBatch(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	existing, _, err := workspace.EnsureConversationStand("sub-a", "甲")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stands, created, err := workspace.EnsureConversationStands([]ConversationRef{
+		{ID: "sub-a", Name: "甲"}, {ID: "sub-b", Name: "乙"}, {ID: "sub-c", Name: "乙"}, {ID: "sub-b", Name: "乙（重复）"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(created, []bool{false, true, true, false}) {
+		t.Fatalf("created = %v", created)
+	}
+	if stands[0] != existing || stands[1].Name != "乙" || stands[2].Name == "乙" || !strings.HasPrefix(stands[2].Name, "乙-") || stands[3] != stands[1] {
+		t.Fatalf("stands = %#v", stands)
+	}
+	for i, conversationID := range []string{"sub-a", "sub-b", "sub-c"} {
+		got, err := workspace.Stand(stands[i].ID)
+		if err != nil || got != stands[i] || got.ConversationID != conversationID || !got.Placeholder {
+			t.Fatalf("stand %d on disk = %#v, %v; returned %#v", i, got, err, stands[i])
+		}
+	}
+	if _, _, err := workspace.EnsureConversationStands([]ConversationRef{{ID: "sub-d", Name: "丁"}, {ID: " "}}); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("empty id in batch error = %v", err)
+	}
+	if out, created, err := workspace.EnsureConversationStands(nil); err != nil || len(out) != 0 || len(created) != 0 {
+		t.Fatalf("empty batch = %v, %v, %v", out, created, err)
+	}
+}

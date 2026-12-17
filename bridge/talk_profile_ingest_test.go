@@ -127,7 +127,7 @@ func TestTalkProfileIngestCloseWaitsForReferences(t *testing.T) {
 					_, err := ingestTalkProfileMessages(f, msg)
 					ingested <- err
 				} else {
-					ingested <- f.engine.ingestDefaultSubscriptionLastMessages(context.Background(), []defaultSubscriptionCandidate{{sub: f.cfg.Subscriptions[0], rule: dingconfig.DefaultSubscriptionRule{FirstMatch: dingconfig.FirstMatchCreateAndProcess}, msg: msg}})
+					ingested <- f.engine.ingestDefaultSubscriptionLastMessages(context.Background(), []defaultSubscriptionCandidate{{sub: f.cfg.Subscriptions[0], msg: msg}})
 				}
 			}()
 			select {

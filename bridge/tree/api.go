@@ -8,6 +8,8 @@
 //   - 所有路径都是相对 workspace/ 的，清洗后拒绝 ..、绝对路径、越出 workspace/ 的符号链接。
 //   - 文件写入是原子写，带内容 hash 作 ETag；If-Match 不符返回 ErrConflict。
 //   - 目录操作（建、改名、移动）串行。
+//   - 根下的 conversations/ 是保留目录：每个对话自己的 Stand 起名之前放在这里，根目录的列表和
+//     「最近改过」不显示它；用户不能建、改名或移动出一个叫这个名字的根目录项，也不能往里移东西。
 package tree
 
 import (
@@ -25,6 +27,9 @@ var (
 
 // RootID 是根 Stand 的 id，固定不变。
 const RootID = "root"
+
+// ConversationsDir 是根下的保留目录名：对话自己的 Stand 起名之前放在 conversations/<目录名>。
+const ConversationsDir = "conversations"
 
 // Kind 是树里一项的类型。
 type Kind string
@@ -55,13 +60,26 @@ type Stand struct {
 	ExecutionAgent string `json:"execution_agent,omitempty"`
 	// 来自 .stand/stand.yaml，Stand 的形象（头像）标识；空表示没选。
 	Character string `json:"character,omitempty"`
+	// 来自 .stand/stand.yaml：这个 Stand 是为哪个对话建的（订阅 id）；起名之后也一直保留。
+	ConversationID string `json:"conversation_id,omitempty"`
+	// 来自 .stand/stand.yaml：对话自己的 Stand 还没起名。
+	Placeholder bool `json:"placeholder,omitempty"`
 }
 
-// StandPatch 是对 .stand/stand.yaml 里配置的一次修改；nil 表示不改，空串表示清掉（用默认）。
+// ConversationRef 指一个对话：订阅 id 和显示名。
+type ConversationRef struct {
+	ID   string
+	Name string
+}
+
+// StandPatch 是对 Stand 的一次修改；nil 表示不改，空串表示清掉（用默认）。
 type StandPatch struct {
 	ProxyAgent     *string
 	ExecutionAgent *string
 	Character      *string
+	// Name 改名字（目录名），不能为空。还没起名的对话 Stand 起名后从 conversations/ 移到根下并转正；
+	// 其余 Stand 原地改名；根不能改名。
+	Name *string
 }
 
 // RecentFile 是 Recent 返回的一项。
@@ -75,6 +93,15 @@ type RecentFile struct {
 type Doc struct {
 	Path    string `json:"path"` // 相对 workspace/
 	Content string `json:"content"`
+}
+
+// View 是某一刻整棵树里 Stand 的快照。成批解析 CC 时用它查 Stand、算工作目录、读 AGENTS.md，
+// 不用每查一次扫一遍树。只在拿到它的那一刻准确，用完即弃，不要留着跨请求用。
+type View interface {
+	// Stand、AgentsChain、Abs 和 Workspace 上的同名方法同义，只是 Stand 的位置取自快照。
+	Stand(id string) (Stand, error)
+	AgentsChain(standID string) ([]Doc, error)
+	Abs(standID, rel string) (string, error)
 }
 
 // Workspace 是对 workspace/ 的操作入口，并发安全。
@@ -100,10 +127,22 @@ type Workspace interface {
 	Stands() ([]Stand, error)
 	// Stand 按 id 查；不存在返回 ErrNotFound。
 	Stand(id string) (Stand, error)
-	// UpdateStand 改 Stand 的配置（写 .stand/stand.yaml）：用的 Agent、形象。
+	// UpdateStand 改 Stand 的配置（写 .stand/stand.yaml）和名字：用的 Agent、形象、名字；id 不变。
 	UpdateStand(standID string, patch StandPatch) (Stand, error)
+	// EnsureConversationStand 找这个对话自己的 Stand（conversation_id 相同），没有就在 conversations/ 下
+	// 建一个还没起名的；name 是对话的显示名，用来取目录名和写 AGENTS.md 初稿。created 表示这次新建。
+	EnsureConversationStand(conversationID, name string) (stand Stand, created bool, err error)
+	// EnsureConversationStands 是成批的 EnsureConversationStand，整棵树只扫一遍；
+	// 返回的 Stand 和 created 与入参一一对应。
+	EnsureConversationStands(conversations []ConversationRef) (stands []Stand, created []bool, err error)
+	// RenameConversation 把 conversation_id 为 oldID 的 Stand 改记成 newID（订阅 id 迁移后），返回改了几个。
+	RenameConversation(oldID, newID string) (int, error)
+	// RemovePlaceholderStand 删掉一个还没起名的对话 Stand 的整个目录；已经起名或不在 conversations/ 下的拒绝。
+	RemovePlaceholderStand(standID string) error
 	// AgentsChain 按从根到这个 Stand 的顺序，返回沿途每个 Stand 的 AGENTS.md（没有的跳过）。
 	AgentsChain(standID string) ([]Doc, error)
 	// Abs 把一个 Stand 底下的相对目录换成绝对路径（给 Agent 当工作目录用），会校验不越出该 Stand。
 	Abs(standID, rel string) (string, error)
+	// View 扫一遍树，返回这一刻的 Stand 快照。
+	View() (View, error)
 }
