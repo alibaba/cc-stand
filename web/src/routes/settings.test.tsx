@@ -74,7 +74,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AgentModelSelect } from "@/components/agent-model-select"
 import { errorToast } from "@/lib/error-toast"
-import { useNavLayout } from "@/stand/stands"
+import { useNavLayout, useProcessView } from "@/stand/stands"
 
 // 显式类型标注：AgentConfig 若新增必填字段，测试 fixture 会被 tsc 立即拦下，
 // 避免测试通过但生产渲染路径依赖字段缺失。
@@ -178,11 +178,11 @@ describe("SettingsPage tabs", () => {
     return userEvent.setup()
   }
 
-  it("lists exactly 服务与连接, Agent, 通知, 署名, 外观, 调试 and 关于", () => {
+  it("lists exactly 服务与连接, Agent, 通知, 署名, 外观 and 关于", () => {
     renderSettings()
 
     const tabs = within(screen.getByRole("tablist", { name: "设置分类" })).getAllByRole("tab")
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "外观", "调试", "关于"])
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "外观", "关于"])
     expect(screen.getByRole("tab", { name: "服务与连接" })).toHaveAttribute("aria-selected", "true")
     expect(screen.queryByRole("tab", { name: /新对话|提示词/ })).not.toBeInTheDocument()
   })
@@ -196,28 +196,23 @@ describe("SettingsPage tabs", () => {
     expect(panel.queryByText(/会话|session/i)).not.toBeInTheDocument()
   })
 
-  it("offers only 展开全部处理过程 in the debug tab, saying it only changes the display, without a 运行会话 link", async () => {
-    const user = renderSettings()
-
-    await user.click(screen.getByRole("tab", { name: "调试" }))
-    const panel = within(screen.getByRole("tabpanel", { name: "调试" }))
-    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["展开全部处理过程"])
-    expect(panel.getByText(/不用逐个点开「处理过程」/)).toBeInTheDocument()
-    expect(panel.getByText(/只改显示，不影响 Stand 怎么处理/)).toBeInTheDocument()
-    expect(panel.queryByRole("link")).not.toBeInTheDocument()
-    expect(panel.queryByText(/运行会话/)).not.toBeInTheDocument()
-  })
-
-  it("keeps 导航放在左侧 under 外观 and switches the navigation", async () => {
+  it("puts 导航位置 and 处理过程 under 外观 as two-way choices that only change the display", async () => {
     useNavLayout.setState({ rail: false })
+    useProcessView.setState({ expanded: false })
     const user = renderSettings()
 
     await user.click(screen.getByRole("tab", { name: "外观" }))
     const panel = within(screen.getByRole("tabpanel", { name: "外观" }))
-    const rail = panel.getByRole("switch", { name: "导航放在左侧" })
-    expect(rail).not.toBeChecked()
-    await user.click(rail)
+    expect(panel.queryByRole("switch")).not.toBeInTheDocument()
+    expect(panel.queryByText(/调试/)).not.toBeInTheDocument()
+    expect(panel.getByText(/默认收在气泡的「处理过程」里/)).toBeInTheDocument()
+
+    await user.click(within(panel.getByRole("radiogroup", { name: "导航位置" })).getByRole("radio", { name: "左侧" }))
     expect(useNavLayout.getState().rail).toBe(true)
+    await user.click(within(panel.getByRole("radiogroup", { name: "处理过程" })).getByRole("radio", { name: "展开" }))
+    expect(useProcessView.getState().expanded).toBe(true)
+    await user.click(within(panel.getByRole("radiogroup", { name: "处理过程" })).getByRole("radio", { name: "收起" }))
+    expect(useProcessView.getState().expanded).toBe(false)
   })
 })
 

@@ -106,11 +106,11 @@ export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "con
   return trigger.senderScope && trigger.senderScope !== "others" ? `${what} · ${senderScopeLabels[trigger.senderScope]}` : what
 }
 
-/** 展开全部处理过程（设置里「调试」那一类）：气泡里收着的处理过程（ACP 事件流）一律摊开。只改显示，存在本机。 */
-export const useDebugMode = create<{ debug: boolean; setDebug: (debug: boolean) => void }>()(persist((set) => ({
-  debug: false,
-  setDebug: (debug) => set({ debug }),
-}), { name: "cc-stand-debug" }))
+/** 外观里的「处理过程」：气泡里的处理过程（ACP 事件流）默认收起还是展开。只改显示，存在本机。 */
+export const useProcessView = create<{ expanded: boolean; setExpanded: (expanded: boolean) => void }>()(persist((set) => ({
+  expanded: false,
+  setExpanded: (expanded) => set({ expanded }),
+}), { name: "cc-stand-process" }))
 
 /** 主导航放在左侧一列（Stand、对话、知识库，插件在下面），代替顶部标签。设置里开关。
  * 左侧一列分窄体（只有图标，默认）和宽体（图标和名字横排）。 */

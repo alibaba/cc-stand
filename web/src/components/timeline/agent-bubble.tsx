@@ -1644,3 +1644,18 @@ function InlineInstructionRow({
   )
 }
 */
+
+/**
+ * 一轮的完整处理过程（ACP 事件流加你中途的引导），不带气泡外框。
+ * Stand 的气泡把它收在「处理过程」里；processItem 是并进来的上一轮时用它的过程。
+ */
+export function ProcessTrace({ item, processItem, onOpenMission }: { item: InboxItem; processItem?: InboxItem; onOpenMission?: (id: string) => void }) {
+  const traceItem = processItem ?? item
+  const events = React.useMemo(() => mergeMissionCommandEvents(traceItem.events ?? [])
+    .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
+  const instructions = traceItem.instructions ?? []
+  if (events.length === 0 && instructions.length === 0) return <p className="text-xs text-text-muted">还没有处理过程。</p>
+  return events.length > 0
+    ? <InlineEventTrace events={events} instructions={instructions} subscriptionId={traceItem.subscription_id} itemId={traceItem.id} onOpenMission={onOpenMission} />
+    : <>{instructions.map((ins, i) => <InlineInstructionRow key={i} content={ins.content} subscriptionId={traceItem.subscription_id} isLast={i === instructions.length - 1} />)}</>
+}

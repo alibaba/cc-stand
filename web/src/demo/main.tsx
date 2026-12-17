@@ -4,7 +4,7 @@ import { createBrowserHistory } from "@tanstack/react-router"
 import { App, createAppRouter } from "@/app"
 import { demoPlayer } from "./controller"
 import { applyTheme, type Theme } from "@/lib/theme"
-import { useDebugMode } from "@/stand/stands"
+import { useProcessView } from "@/stand/stands"
 import { useAppStore } from "@/stores/app-store"
 import { DemoDirector } from "./DemoDirector"
 import { DemoCoachmark } from "./DemoCoachmark"
@@ -74,8 +74,8 @@ if (!playerScript && (isHelpPage || params.has("doc") || params.has("design"))) 
   useAppStore.setState({ setTheme: setDemoTheme })
   setDemoTheme(theme === "dark" || theme === "light" || theme === "system" ? theme : useAppStore.getState().theme)
 
-  // 「展开全部处理过程」存在本机，会改变气泡的样子：演示每次都从关闭开始，只有对应的界面预览打开它。
-  useDebugMode.setState({ debug: false })
+  // 外观里的「处理过程」存在本机，会改变气泡的样子：演示每次都从收起开始，只有对应的界面预览展开它。
+  useProcessView.setState({ expanded: false })
 
   // 静态界面预览没有播放栏，也要在控制台首次查询前装入对应数据。
   const step = stateCase ? stateCaseIndex : Number(params.get("step"))

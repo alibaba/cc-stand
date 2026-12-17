@@ -10,8 +10,8 @@ export interface DemoDesignCase {
   step: number
   route?: string
   action?: "add-subscription" | "connection" | "edit-reply" | "fullscreen-rule" | "tool-events" | "toast" | "name-stand" | "bind-stand" | "dark" | "disconnected"
-  /** 打开「展开全部处理过程」：每一轮直接显示完整的处理过程 */
-  debug?: boolean
+  /** 外观里的「处理过程」选展开：每一轮直接摊开完整的处理过程 */
+  expandProcess?: boolean
   patch?: (state: DemoState) => void
 }
 
@@ -56,7 +56,7 @@ export const demoDesignCases: DemoDesignCase[] = [
     if (round.action_attempts?.[0]) round.action_attempts[0].status = "sent"
     if (round.action_attempts?.[1]) { round.action_attempts[1].status = "failed"; round.action_attempts[1].error = round.error }
   } },
-  { id: "runtime-events", title: "展开全部处理过程", group: "Agent / Action Plan", description: "在设置里打开「展开全部处理过程」后，对话里每一轮都直接显示 Stand 的思考、运行的命令和工具调用。", step: 4, action: "tool-events", debug: true, patch(state) {
+  { id: "runtime-events", title: "展开处理过程", group: "Agent / Action Plan", description: "外观里的「处理过程」选展开后，对话里每一轮都直接摊开 Stand 的思考、运行的命令和工具调用。", step: 4, action: "tool-events", expandProcess: true, patch(state) {
     const round = currentRound(state)
     round.events = [
       demoEvent("tool_call", "读取评审安排", { tool_name: "read_file", tool_call_id: "design-read", tool_input: "docs/release-plan.md", tool_result: "今天 16:00 评审", tool_status: "completed", role: "proxy" }),
@@ -82,7 +82,7 @@ export const demoDesignCases: DemoDesignCase[] = [
   { id: "memory-panel", title: "Stand 的知识与记忆", group: "配置与环境", description: "Stand 的工作指南、长期记忆、关于你和技能。", step: 5, route: "/stands/root/knowledge?file=MEMORY.md" },
   { id: "inspector-open", title: "对话的 CC 配置", group: "配置与环境", description: "对话侧栏「CC」页里，这个对话的 Stand 的触发器、要求和边界。", step: 4, route: "/subscriptions/sub-zhou?side=cc&rule=cc-sub-zhou" },
   { id: "conversation-defaults", title: "新对话的默认规则", group: "配置与环境", description: "新私聊、新群聊自动建立后交给谁、怎么处理。", step: 0, route: "/conversation-defaults" },
-  { id: "settings-overview", title: "设置与诊断", group: "配置与环境", description: "服务与连接、Agent、通知、署名、调试、关于等设置分类。", step: 0, route: "/settings" },
+  { id: "settings-overview", title: "设置与诊断", group: "配置与环境", description: "服务与连接、Agent、通知、署名、外观、关于等设置分类。", step: 0, route: "/settings" },
   { id: "paused-subscription", title: "对话已暂停", group: "配置与环境", description: "暂停对话的标签与对话列表状态。", step: 0, route: "/subscriptions/sub-zhou", patch(state) { currentSubscription(state).enabled = false } },
   { id: "external-org", title: "外部组织提醒", group: "配置与环境", description: "跨组织对话的数据安全提示。", step: 2, patch(state) { currentSubscription(state).external_org = true } },
   { id: "dark-mode", title: "暗色主题", group: "配置与环境", description: "同一草稿审批状态的暗色视觉样板。", step: 4, action: "dark" },
