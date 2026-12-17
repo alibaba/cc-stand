@@ -70,6 +70,7 @@ import { DEFAULT_REPLY_DISCLAIMER_TEXT } from "@/lib/reply-disclaimer"
 import { useAppStore } from "@/stores/app-store"
 import { AddSubscriptionDialog } from "@/components/sidebar/add-subscription-dialog"
 import { SubscriptionCleanupDialog } from "@/components/inspector/subscription-cleanup-dialog"
+import { ConversationCCPanel } from "@/components/cc/conversation-cc-panel"
 import { ComboboxSelect } from "@/components/combobox-select"
 import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
 import { ReactionScopeControl } from "@/components/reaction-scope-control"
@@ -507,6 +508,9 @@ export function SubscriptionInspector({
           </div>
         )}
       </section>
+
+      {/* CC：交给哪个 Stand、叠加的 CC */}
+      <ConversationCCPanel subscription={subscription} />
 
       {/* 当前处理状态 */}
       <section className="border-b border-border p-4">
