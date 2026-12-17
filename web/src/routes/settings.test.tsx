@@ -74,6 +74,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AgentModelSelect } from "@/components/agent-model-select"
 import { errorToast } from "@/lib/error-toast"
+import { useNavLayout } from "@/stand/stands"
 
 // 显式类型标注：AgentConfig 若新增必填字段，测试 fixture 会被 tsc 立即拦下，
 // 避免测试通过但生产渲染路径依赖字段缺失。
@@ -177,11 +178,11 @@ describe("SettingsPage tabs", () => {
     return userEvent.setup()
   }
 
-  it("lists exactly 服务与连接, Agent, 通知, 署名, 调试 and 关于", () => {
+  it("lists exactly 服务与连接, Agent, 通知, 署名, 外观, 调试 and 关于", () => {
     renderSettings()
 
     const tabs = within(screen.getByRole("tablist", { name: "设置分类" })).getAllByRole("tab")
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "调试", "关于"])
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "外观", "调试", "关于"])
     expect(screen.getByRole("tab", { name: "服务与连接" })).toHaveAttribute("aria-selected", "true")
     expect(screen.queryByRole("tab", { name: /新对话|提示词/ })).not.toBeInTheDocument()
   })
@@ -195,14 +196,26 @@ describe("SettingsPage tabs", () => {
     expect(panel.queryByText(/会话|session/i)).not.toBeInTheDocument()
   })
 
-  it("offers only 调试模式 and 导航放在左侧 in the debug tab, without a 运行会话 link", async () => {
+  it("offers only 调试模式 in the debug tab, without a 运行会话 link", async () => {
     const user = renderSettings()
 
     await user.click(screen.getByRole("tab", { name: "调试" }))
     const panel = within(screen.getByRole("tabpanel", { name: "调试" }))
-    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["调试模式", "导航放在左侧"])
+    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["调试模式"])
     expect(panel.queryByRole("link")).not.toBeInTheDocument()
     expect(panel.queryByText(/运行会话/)).not.toBeInTheDocument()
+  })
+
+  it("keeps 导航放在左侧 under 外观 and switches the navigation", async () => {
+    useNavLayout.setState({ rail: false })
+    const user = renderSettings()
+
+    await user.click(screen.getByRole("tab", { name: "外观" }))
+    const panel = within(screen.getByRole("tabpanel", { name: "外观" }))
+    const rail = panel.getByRole("switch", { name: "导航放在左侧" })
+    expect(rail).not.toBeChecked()
+    await user.click(rail)
+    expect(useNavLayout.getState().rail).toBe(true)
   })
 })
 

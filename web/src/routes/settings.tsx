@@ -77,6 +77,7 @@ const SETTINGS_TABS = [
   { id: "agents", label: "Agent" },
   { id: "notifications", label: "通知" },
   { id: "signature", label: "署名" },
+  { id: "appearance", label: "外观" },
   { id: "debug", label: "调试" },
   { id: "about", label: "关于" },
 ] as const
@@ -138,6 +139,7 @@ export function SettingsPage({ embedded = false, initialSection }: { embedded?: 
               </div>}
               {id === "notifications" && <NotificationSettings />}
               {id === "signature" && <ReplyDisclaimerCard />}
+              {id === "appearance" && <AppearanceCard />}
               {id === "debug" && <DebugCard />}
               {id === "about" && <div className="space-y-4">
                 <h2 className="text-sm font-medium text-text-primary">关于 cc-stand</h2>
@@ -1604,21 +1606,29 @@ function cloneConfig(config: Config): Config {
   }
 }
 
-/** 调试模式：对话里显示 Stand 完整的处理过程，排查问题时用 */
-function DebugCard() {
-  const debug = useDebugMode((state) => state.debug)
-  const setDebug = useDebugMode((state) => state.setDebug)
+/** 外观：导航放在哪；存在本机 */
+function AppearanceCard() {
   const rail = useNavLayout((state) => state.rail)
   const setRail = useNavLayout((state) => state.setRail)
   return (
     <div className="space-y-2">
       <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
-        <span>调试模式<span className="ml-2 text-xs text-text-muted">对话里显示完整处理过程</span></span>
-        <Switch checked={debug} onCheckedChange={setDebug} aria-label="调试模式" />
-      </label>
-      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
         <span>导航放在左侧<span className="ml-2 text-xs text-text-muted">Stand、对话、知识库排成左侧一列，代替顶部标签</span></span>
         <Switch checked={rail} onCheckedChange={setRail} aria-label="导航放在左侧" />
+      </label>
+    </div>
+  )
+}
+
+/** 调试模式：对话里显示 Stand 完整的处理过程，排查问题时用 */
+function DebugCard() {
+  const debug = useDebugMode((state) => state.debug)
+  const setDebug = useDebugMode((state) => state.setDebug)
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
+        <span>调试模式<span className="ml-2 text-xs text-text-muted">对话里显示完整处理过程</span></span>
+        <Switch checked={debug} onCheckedChange={setDebug} aria-label="调试模式" />
       </label>
     </div>
   )
