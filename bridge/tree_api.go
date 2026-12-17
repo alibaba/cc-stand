@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
@@ -35,6 +36,8 @@ func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) (any, error)
 		return s.handleTreeList(r)
 	case "/api/tree/file":
 		return s.handleTreeFile(w, r)
+	case "/api/tree/recent":
+		return s.handleTreeRecent(r)
 	case "/api/tree/nodes":
 		return s.handleTreeCreateNode(r)
 	case "/api/tree/move":
@@ -62,6 +65,33 @@ func (s *Server) handleTreeList(r *http.Request) (any, error) {
 		entries = []tree.Entry{}
 	}
 	return map[string]any{"entries": entries}, nil
+}
+
+// handleTreeRecent 列最近改过的文档；limit 缺省 20，收到 1..100 之间。
+func (s *Server) handleTreeRecent(r *http.Request) (any, error) {
+	if r.Method != http.MethodGet {
+		return nil, methodNotAllowed()
+	}
+	workspace, err := s.workspaceOrError()
+	if err != nil {
+		return nil, err
+	}
+	limit := 20
+	if value := r.URL.Query().Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "limit must be an integer"}
+		}
+		limit = min(max(parsed, 1), 100)
+	}
+	files, err := workspace.Recent(limit)
+	if err != nil {
+		return nil, treeAPIError(err)
+	}
+	if files == nil {
+		files = []tree.RecentFile{}
+	}
+	return map[string]any{"files": files}, nil
 }
 
 func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,43 @@ func TestFoundationEndToEndWithRealWorkspace(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=USER.md", `{"content":"关于我"}`, nil), http.StatusOK)
 	if data, err := os.ReadFile(filepath.Join(dataDir, "self.md")); err != nil || string(data) != "关于我" {
 		t.Fatalf("self.md = %q, %v", data, err)
+	}
+
+	// 最近改过的文档：树里实际的 .md，刚写的排最前；不含落在 self.md 的 USER.md 和 .stand/ 里的东西
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPut, "/api/tree/file?path=%E8%AF%84%E5%AE%A1/%E7%AC%94%E8%AE%B0.md", `{"content":"评审笔记"}`, nil), http.StatusOK)
+	future := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(dataDir, "workspace", "评审", "笔记.md"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	rec = standAPIRequest(handler, http.MethodGet, "/api/tree/recent", "", nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	var recent struct {
+		Files []struct {
+			Path       string    `json:"path"`
+			Name       string    `json:"name"`
+			ModifiedAt time.Time `json:"modified_at"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &recent); err != nil {
+		t.Fatal(err)
+	}
+	if len(recent.Files) < 2 || recent.Files[0].Path != "评审/笔记.md" || recent.Files[0].Name != "笔记.md" || !recent.Files[0].ModifiedAt.Equal(future) {
+		t.Fatalf("recent = %s", rec.Body.String())
+	}
+	hasStandRules := false
+	for _, file := range recent.Files {
+		if file.Path == "USER.md" || strings.Contains(file.Path, ".stand") {
+			t.Fatalf("recent lists %s: %s", file.Path, rec.Body.String())
+		}
+		hasStandRules = hasStandRules || file.Path == "评审/AGENTS.md"
+	}
+	if !hasStandRules {
+		t.Fatalf("recent misses 评审/AGENTS.md: %s", rec.Body.String())
+	}
+	rec = standAPIRequest(handler, http.MethodGet, "/api/tree/recent?limit=1", "", nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &recent); err != nil || len(recent.Files) != 1 || recent.Files[0].Path != "评审/笔记.md" {
+		t.Fatalf("recent limit=1 = %s (%v)", rec.Body.String(), err)
 	}
 
 	// 删 CC：它的实际会话一起丢，同 id 重建也不会接续
