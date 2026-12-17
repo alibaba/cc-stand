@@ -26,7 +26,8 @@ export function GlobalTools({ active, onChange }: {
 
   return (
     <>
-      <nav ref={controls} aria-label="全局工具" className="fixed bottom-3 left-3 z-[60] flex flex-col gap-1">
+      {/* 和侧栏「动态」一列：图标左边对齐，底边和右下角浮标齐平 */}
+      <nav ref={controls} aria-label="全局工具" className="fixed bottom-4 left-2 z-[60] flex flex-col gap-1">
         {tools.map(({ id, name, icon: Icon }) => {
           const open = active?.id === id
           const updateAvailable = id === "settings" && version.data?.has_update
