@@ -1,6 +1,6 @@
 import * as React from "react"
 import { X } from "lucide-react"
-import { demoPlayer, settingsPanel, settingsTargets, showConversationSettings } from "./controller"
+import { ccPanel, ccTargets, demoPlayer, editorTargets, showConversationCc } from "./controller"
 
 const styles = `
 @media (max-width: 1099px) {
@@ -65,7 +65,6 @@ function positionTip(box: DOMRect, card: HTMLElement) {
 const bubble = 'article[aria-label="Agent 处理气泡"]'
 const targets: Record<string, string> = {
   subscription: 'aside [data-subscription-id="sub-zhou"]',
-  sendPolicy: `${settingsPanel} [aria-label="发送策略"]`,
   incoming: "[data-message-id]",
   agentButton: 'main button[aria-label="交给 Stand"]',
   directButton: 'main button[aria-label="直发对方"]',
@@ -75,14 +74,17 @@ const targets: Record<string, string> = {
   todoCreate: '[aria-label="整组行动方案"] ol > li:first-child',
   todoDone: '[aria-label="整组行动方案"] ol > li:first-child',
   agent: `${bubble}, article[aria-label="Agent 对你说"]`,
-  instruction: '[aria-label="给 Agent 的消息"]',
+  instruction: '[aria-label="交给 Stand 的消息"]',
   edit: `${bubble} textarea[aria-label="草稿"]`,
   mine: '[aria-label="对话时间线"] li > .items-end > .bg-primary-soft',
   plan: `${bubble}, [aria-label="整组行动方案"]`,
-  scope: `${settingsPanel} [aria-label="触发范围"]`,
-  keywords: `${settingsPanel} input[placeholder*="{me}"]`,
-  rules: `${settingsPanel} #sub-execution-rules-edit`,
-  role: `${settingsPanel} [aria-label="Agent 角色"]`,
+  // 接管 CC 的编辑器：触发器（什么消息、谁发的）、要求、边界里的外发。
+  condition: `${ccPanel} [role="radiogroup"][aria-label="什么消息"]`,
+  sender: `${ccPanel} [role="radiogroup"][aria-label="谁发的"]`,
+  requirement: `${ccPanel} textarea[aria-label="要求"]`,
+  outbound: `${ccPanel} [role="radiogroup"][aria-label="外发"]`,
+  // CC 页顶部：这个对话交给了谁。
+  handler: `${ccPanel} div:has(> button[aria-label^="配置"])`,
 }
 
 function findTarget(focus: string) {
@@ -101,11 +103,11 @@ function currentTarget(route: string, focus?: string): Element | null {
   if (focus) {
     const target = findTarget(focus)
     if (target?.getClientRects().length) return target
-    if (settingsTargets.has(focus)) return document.querySelector('main button[aria-label="会话菜单"]')
+    // CC 页被读者收起时，指回对话标题旁打开它的「CC」。
+    if (ccTargets.has(focus)) return document.querySelector('main [role="group"][aria-label="CC"]')
     return Array.from(document.querySelectorAll(targets.agent)).at(-1) ?? null
   }
   if (route === "/") return document.querySelector('aside [data-subscription-id="sub-zhou"]')
-  if (route.startsWith("/runtime")) return document.querySelector('main [role="log"]')
   return document.querySelector(bubble)
 }
 
@@ -170,24 +172,15 @@ export function DemoCoachmark() {
     const controlResize = controls ? new ResizeObserver(reserveSpace) : null
     if (controls) controlResize?.observe(controls)
     const resize = new ResizeObserver(measure)
-    let settingsReady = false
-    let openedAdvanced: HTMLButtonElement | undefined
+    let ccReady = !ccTargets.has(step.focus ?? "")
     let editorOpened = false
     let editor: HTMLTextAreaElement | undefined
     let composer: HTMLTextAreaElement | null = null
     const update = () => {
-      // 每一步只摆好一次「设置」页，之后不再反复打开：窄屏下它是浮层，点播放栏会把它收起。
-      if (!settingsReady) settingsReady = showConversationSettings(settingsTargets.has(step.focus ?? ""))
+      // 每一步只摆好一次「CC」页，之后不再反复打开：窄屏下它是浮层，点播放栏会把它收起。
+      if (!ccReady) ccReady = showConversationCc(editorTargets.has(step.focus!))
       if (step.focus === "subscription") {
         document.querySelector<HTMLButtonElement>('button[aria-controls="workbench-subscriptions"][aria-expanded="false"]')?.click()
-      }
-      if (step.focus === "role" && !openedAdvanced?.isConnected) {
-        const advanced = Array.from(document.querySelectorAll<HTMLButtonElement>(`${settingsPanel} button[aria-expanded="false"]`))
-          .find(button => button.textContent?.trim() === "高级配置" && button.offsetWidth)
-        if (advanced) {
-          openedAdvanced = advanced
-          advanced.click()
-        }
       }
       if (step.focus === "edit" && !editorOpened) {
         const reply = findTarget("reply") as HTMLButtonElement | undefined

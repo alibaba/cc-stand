@@ -29,28 +29,104 @@ it("keeps uncovered requests and event subscriptions local", async () => {
   }
 })
 
-it("answers the Stand, CC and knowledge requests from local state", async () => {
-  const get = async (path: string) => (await fetchResponse(path)).json()
-  const put = (path: string, body: unknown, headers?: HeadersInit) => fetchResponse(path, { method: "PUT", body: JSON.stringify(body), headers })
+const get = async (path: string) => (await fetchResponse(path)).json()
+const send = (method: string, path: string, body?: unknown, headers?: HeadersInit) =>
+  fetchResponse(path, { method, body: body === undefined ? undefined : JSON.stringify(body), headers })
 
-  expect((await get("/api/stands")).stands).toMatchObject([{ id: "root", path: "", parent_id: "", cc_count: 0 }])
-  expect(await get("/api/cc?source_kind=conversation&source_ref=sub-product")).toEqual({ cc: [] })
+it("answers the Stand, CC and knowledge requests from local state", async () => {
+  // 每个对话自带一个还没起名的 Stand 和一条接管 CC；「我自己」交给全局 Stand。
+  expect((await get("/api/stands")).stands).toMatchObject([
+    { id: "root", path: "", parent_id: "", cc_count: 1 },
+    { id: "stand-sub-product", path: "conversations/产品共创群", parent_id: "root", conversation_id: "sub-product", placeholder: true, cc_count: 1, description: "负责处理「产品共创群」这个对话。" },
+    { id: "stand-sub-direct", conversation_id: "sub-direct", placeholder: true, cc_count: 0 },
+  ])
+  expect((await get("/api/cc?source_kind=conversation&source_ref=sub-product&takeover=true")).cc).toMatchObject([
+    { id: "cc-sub-product", stand_id: "stand-sub-product", takeover: true, created_by: "system", when: { trigger_scope: "all" } },
+  ])
+  expect((await get("/api/cc?source_ref=sub-direct")).cc).toMatchObject([{ stand_id: "root", when: { trigger_scope: "all" }, boundary: { send_policy: "auto" } }])
+  expect((await get("/api/inbox")).every((item: { stand_id?: string; cc_id?: string }) => item.stand_id === "stand-sub-product" && item.cc_id === "cc-sub-product")).toBe(true)
   expect(await get("/api/plugins")).toEqual({ plugins: [] })
+  // 根目录不列保留的 conversations。
   expect((await get("/api/tree?path=")).entries).toEqual(["AGENTS.md", "MEMORY.md", "USER.md"].map((name) => ({ kind: "file", name, path: name })))
   expect((await fetchResponse("/api/tree?path=memory")).status).toBe(404)
 
   const guide = await get("/api/tree/file?path=AGENTS.md")
-  expect((await put("/api/tree/file?path=AGENTS.md", { content: "# 新指南" }, { "If-Match": '"stale"' })).status).toBe(409)
-  expect((await put("/api/tree/file?path=AGENTS.md", { content: "# 新指南\n\n先核对再回复。" }, { "If-Match": guide.etag })).ok).toBe(true)
+  expect((await send("PUT", "/api/tree/file?path=AGENTS.md", { content: "# 新指南" }, { "If-Match": '"stale"' })).status).toBe(409)
+  expect((await send("PUT", "/api/tree/file?path=AGENTS.md", { content: "# 新指南\n\n先核对再回复。" }, { "If-Match": guide.etag })).ok).toBe(true)
   expect((await get("/api/tree/recent?limit=1")).files).toMatchObject([{ path: "AGENTS.md" }])
+  expect((await get("/api/tree/recent")).files.some((file: { path: string }) => file.path.startsWith("conversations/"))).toBe(false)
 
-  const stand = await (await fetchResponse("/api/tree/nodes", { method: "POST", body: JSON.stringify({ parent: "", name: "评审", kind: "stand" }) })).json()
-  await put("/api/cc/cc_demo", { stand_id: stand.id, folder: "评审", state: "active", source: { kind: "conversation", ref: "sub-product" } })
+  const stand = await (await send("POST", "/api/tree/nodes", { parent: "", name: "评审", kind: "stand" })).json()
+  await send("PUT", "/api/cc/cc_demo", { stand_id: stand.id, folder: "评审", state: "active", source: { kind: "conversation", ref: "sub-product" } })
   expect((await get("/api/cc?stand_id=" + stand.id)).cc).toMatchObject([{ id: "cc_demo" }])
   expect((await get("/api/stands")).stands).toMatchObject([
     { id: "root", description: "先核对再回复。" },
+    { id: "stand-sub-product" }, { id: "stand-sub-direct" },
     { id: stand.id, name: "评审", path: "评审", parent_id: "root", cc_count: 1 },
   ])
-  expect((await fetchResponse("/api/cc/cc_demo", { method: "DELETE" })).ok).toBe(true)
-  expect(await get("/api/cc")).toEqual({ cc: [] })
+  expect((await send("DELETE", "/api/cc/cc_demo")).ok).toBe(true)
+  expect((await get("/api/cc?stand_id=" + stand.id)).cc).toEqual([])
+})
+
+it("keeps exactly one takeover CC per conversation", async () => {
+  const takeover = async () => (await get("/api/cc?source_ref=sub-product&takeover=true")).cc
+  const [rule] = await takeover()
+  // 再建一条接管 CC 是 409；用原来的 id 整体替换才是换人处理。
+  expect((await send("PUT", "/api/cc/cc_other", { ...rule, id: "cc_other" })).status).toBe(409)
+  expect((await send("PUT", `/api/cc/${rule.id}`, { ...rule, stand_id: "root" })).ok).toBe(true)
+  expect(await takeover()).toMatchObject([{ id: rule.id, stand_id: "root" }])
+  // 删掉接管 CC，对话立刻得到一条新的，交回它自己的 Stand，照新群聊的默认规则。
+  expect((await send("DELETE", `/api/cc/${rule.id}`)).ok).toBe(true)
+  const [next] = await takeover()
+  expect(next).toMatchObject({ stand_id: "stand-sub-product", takeover: true, created_by: "system", when: { trigger_scope: "others", trigger_keywords: ["{me}"] } })
+  expect(next.id).not.toBe(rule.id)
+  expect((await send("DELETE", "/api/cc/cc_missing")).status).toBe(404)
+})
+
+it("names a conversation's own Stand and saves the default rules", async () => {
+  // 起名：目录从 conversations/ 移到根目录下，id 和所属对话不变。
+  const named = await (await send("PATCH", "/api/stands/stand-sub-product", { name: "评审对接", character: "coding" })).json()
+  expect(named).toEqual({ id: "stand-sub-product", name: "评审对接", path: "评审对接", parent_id: "root", conversation_id: "sub-product", character: "coding" })
+  expect((await get("/api/tree/file?path=" + encodeURIComponent("评审对接/AGENTS.md"))).content).toContain("产品共创群")
+  expect((await send("PATCH", "/api/stands/root", { name: "别的" })).status).toBe(400)
+
+  const defaults = await get("/api/cc-defaults")
+  expect(defaults.direct).toEqual({ enabled: true, stand_id: "", when: { trigger_scope: "others" }, prompt: "直接回答。", boundary: { allowed_actions: null, send_policy: "approval" } })
+  expect((await get("/api/config")).runtime.default_subscriptions).toEqual(defaults)
+  const saved = await (await send("PUT", "/api/cc-defaults/group_mentions", { enabled: false, stand_id: "root", when: {}, prompt: " 先给结论 ", boundary: null })).json()
+  expect(saved).toEqual({ enabled: false, stand_id: "root", when: { trigger_scope: "others", trigger_keywords: ["{me}"] }, prompt: "先给结论", boundary: { allowed_actions: null, send_policy: "" } })
+  expect((await get("/api/config")).runtime.default_subscriptions.group_mentions).toEqual(saved)
+  expect((await send("PUT", "/api/cc-defaults/direct", { enabled: true, stand_id: "stand-missing" })).status).toBe(400)
+})
+
+it("keeps Stand chat rounds out of the conversations", async () => {
+  const chat = await get("/api/stands/root/chat")
+  expect(chat).toMatchObject({ session_id: expect.stringMatching(/^chat_/), items: [] })
+  const round = await (await send("POST", "/api/stands/root/chat", { content: "今天有什么要我处理的？" })).json()
+  // 说的话在 instructions 里，答复只在控制台显示；轮次记着所属会话，产品据此把它从对话时间线和动态里滤掉。
+  expect(round).toMatchObject({
+    stand_id: "root", chat_session: chat.session_id, console_origin: true, status: "pending_reply", subscription_id: "sub-direct",
+    instructions: [{ content: "今天有什么要我处理的？" }], messages: [],
+  })
+  expect(round.reply_draft).toBeTruthy()
+  expect((await get("/api/stands/root/chat")).items).toMatchObject([{ id: round.id }])
+  expect((await get("/api/inbox")).filter((item: { chat_session?: string }) => item.chat_session)).toHaveLength(1)
+  expect((await get("/api/subscriptions/sub-direct/messages")).pending).toEqual([])
+  // 开新对话：换一个会话，之前的轮次不再出现。
+  const next = await (await send("POST", "/api/stands/root/chat/new")).json()
+  expect(next.session_id).not.toBe(chat.session_id)
+  expect(await get("/api/stands/root/chat")).toEqual({ ...next, items: [] })
+  expect((await fetchResponse("/api/stands/stand-missing/chat")).status).toBe(404)
+})
+
+it("no longer answers the endpoints of deleted pages and controls", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+  for (const path of ["/api/usage", "/api/session-shortcuts", "/api/subscriptions/sub-product/agents-md", "/api/subscriptions/sub-product/dreams"]) {
+    expect((await fetchResponse(path)).status).toBe(404)
+  }
+  for (const path of ["/api/prompt-preview", "/api/poll-once", "/api/subscriptions/sub-product/messages/sync", "/api/subscriptions/sub-product/dismiss-all"]) {
+    expect((await send("POST", path, {})).status).toBe(404)
+  }
+  expect((await send("DELETE", "/api/subscriptions/sub-product")).status).toBe(404)
+  expect(warn).toHaveBeenCalledTimes(9)
 })

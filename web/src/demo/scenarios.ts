@@ -3,7 +3,7 @@ import review from "./code-review.script.json"
 import approval from "./approval-routing.script.json"
 import todo from "./personal-todo.script.json"
 import handoff from "./agent-handoff.script.json"
-import { createReplyPlan, createRound, createSubscription, demoEvent, demoMessage, demoSelf, markDemoSent } from "./data"
+import { addDemoConversation, createReplyPlan, createRound, createSubscription, demoEvent, demoMessage, demoSelf, markDemoSent, removeDemoConversation } from "./data"
 import type { DemoScript, DemoScriptText, DemoState } from "./types"
 
 type Frame = DemoScriptText["steps"][number] & {
@@ -36,21 +36,18 @@ function addConversation(state: DemoState, scene: Scenario, manager = false) {
   const sub = createSubscription(id, manager ? "cc-stand 助手" : scene.conversation)
   const group = manager || scene.id === support.id
   sub.source = { type: group ? "group" : "user", target: sub.name, target_open_id: id, conversation_id: "cid-" + id, profile: "" }
-  sub.trigger_scope = manager ? "me" : "others"
-  sub.trigger_keywords = group && !manager ? ["{me}"] : []
-  sub.agent_role = manager ? "global" : "standard"
-  if (manager) sub.send_policy = "auto"
-  sub.rules = sub.execution_rules = manager ? "按本人要求查找待办和来源对话，完成前先征求本人确认。" : scene.rules
-  sub.reply_rules = "仅根据已核实的信息回复。"
-  state.subscriptions.push(sub)
-  state.messages[id] = { messages: [], pending: [], has_more: false }
-  state.memory[id] = scene.id === support.id ? { "AGENTS.md": "# 答疑群排查手册\n\n" + scene.rules } : {}
-  state.dreams[id] = []
+  // 一人群绑定了全局 Stand：只有自己发的消息触发，外发替我决定。
+  // 其余对话交给自己的 Stand，剧本里的规则写在接管 CC 的「要求」里，群聊只处理别人的 @。
+  addDemoConversation(state, sub, manager ? {
+    stand_id: "root", when: { trigger_scope: "me" }, prompt: "按本人要求查找待办和来源对话，完成前先征求本人确认。",
+    boundary: { allowed_actions: null, send_policy: "auto" },
+  } : { when: { trigger_scope: "others", ...(group ? { trigger_keywords: ["{me}"] } : {}) }, prompt: scene.rules })
   return sub
 }
 
 function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: number) {
-  const sub = state.subscriptions.find(s => frame.route === "/subscriptions/" + s.id) ?? addConversation(state, scene, frame.manager)
+  // 路由里可以带对话侧栏的参数（?side=cc&rule=…），认对话只看路径。
+  const sub = state.subscriptions.find(s => frame.route.split("?")[0] === "/subscriptions/" + s.id) ?? addConversation(state, scene, frame.manager)
   const messages = state.messages[sub.id].messages
   const sender = frame.manager ? demoSelf.name : scene.sender
   const key = scene.id + "-" + index
@@ -72,7 +69,7 @@ function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: numb
     return message
   }
   if (frame.direct) {
-    const item = createRound(sub, key, demoSelf.name, frame.direct, 0)
+    const item = createRound(state, sub, key, demoSelf.name, frame.direct, 0)
     item.message = append(demoSelf.name, frame.direct)
     item.messages = [item.message]
     item.triggered_message_ids = []
@@ -91,12 +88,16 @@ function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: numb
   }
   if (frame.history) append(sender, frame.history)
   if (frame.self) append(demoSelf.name, frame.self)
-  if (frame.memory) state.memory[sub.id]["MEMORY.md"] = frame.memory
+  // 这个对话的 Stand 自己记下的长期记忆，在它的「知识与技能」里能看到。
+  if (frame.memory) {
+    const own = state.stands.find(stand => stand.conversation_id === sub.id)!
+    state.files[own.path + "/MEMORY.md"] = { content: "# 长期记忆\n\n- " + frame.memory + "\n", modified_at: time }
+  }
   if (frame.incoming || index === 0) {
     const previous = state.inbox.at(-1)
     if (previous?.status === "draft") finish(previous)
     else if (previous && previous.status !== "sent") previous.status = "ignored"
-    const item = createRound(sub, key, frame.incoming ? sender : demoSelf.name, frame.incoming ?? scene.goal, 0)
+    const item = createRound(state, sub, key, frame.incoming ? sender : demoSelf.name, frame.incoming ?? scene.goal, 0)
     item.created_at = item.updated_at = item.message.create_time = new Date(at + 1000).toISOString()
     item.message.create_time_unix_milli = at + 1000
     item.message.conversation_id = sub.source.conversation_id
@@ -139,10 +140,8 @@ function scenario(scene: Scenario): DemoScript {
   return {
     ...scene,
     setup(state) {
-      state.inbox = []
-      state.executionSessions = []
-      state.missions = []
-      state.subscriptions = state.subscriptions.filter(s => s.id === "sub-direct")
+      // 每个场景只留「我自己」和本场景的对话。
+      state.subscriptions.filter(s => s.id !== "sub-direct").forEach(s => removeDemoConversation(state, s.id))
     },
     steps: scene.steps.map((frame, index) => ({
       ...frame,

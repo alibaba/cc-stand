@@ -22,11 +22,11 @@
     },
     {
       "title": "查看代办范围",
-      "route": "/subscriptions/sub-approval-routing",
+      "route": "/subscriptions/sub-approval-routing?side=cc&rule=cc-sub-approval-routing",
       "plot": "你只授权审批工具处理团队成员的测试仓库只读申请。",
-      "operation": "在会话菜单里点「对话设置」，检查审批工具的授权范围和这个对话的发送策略。",
-      "caption": "消息发送策略不决定业务审批权限。",
-      "focus": "rules",
+      "operation": "点右上角的「CC」，再点顶部这个对话的 Stand，核对「要求」里的代办范围和「边界」里的「外发」。",
+      "caption": "代办范围写在「要求」里；「外发」只管消息怎么发出。",
+      "focus": "requirement",
       "mutation": "showFrame",
       "decision": "仅允许代办团队成员的测试仓库只读申请。"
     },

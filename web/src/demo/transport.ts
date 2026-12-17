@@ -1,6 +1,6 @@
-import type { CCRule, TreeEntry } from "@/api/stands"
+import type { CCDefault, CCDefaultKind, CCRule, TreeEntry } from "@/api/stands"
 import type { InboxItem, Subscription } from "@/types/api"
-import { demoEvent, demoMessage, demoNow, demoSelf, markDemoSent } from "./data"
+import { demoEvent, demoMessage, demoNow, demoSelf, demoTakeover, markDemoSent } from "./data"
 import { getDemoState } from "./store"
 import type { DemoState } from "./types"
 
@@ -67,34 +67,17 @@ function promptProfiles() {
   }
 }
 
-function promptPreview(subscriptionId?: string) {
-  const state = getDemoState()
-  const sub = state.subscriptions.find((entry) => entry.id === subscriptionId) || state.subscriptions[0]
-  const sources = [
-    { scope: "global", label: "全局规则", order: 1, rules: state.settings.global_execution_rules },
-    { scope: "subscription", label: sub.name, order: 2, rules: sub.execution_rules },
-  ]
-  return {
-    subscription_id: sub.id,
-    profile: {
-      role: { id: "general", label: "通用助手", source: "effective", instructions: "保持清晰、可靠。" },
-      risk: { id: "balanced", label: "均衡", source: "effective", instructions: "重要动作需要确认。" },
-      sources: [{ scope: "global", label: "全局默认", content: "通用助手 / 均衡" }],
-    },
-    modules: [{ id: "identity", title: "身份与边界", content: "你是 cc-stand 的工作助手。", editable: true }],
-    execution: { sources, effective_rules: sources.map((entry) => entry.rules).join("\n"), system_prompt: "你是 cc-stand 的执行 Agent。", user_prompt: sub.execution_rules },
-    reply: { sources: [], effective_rules: state.settings.global_reply_rules, system_prompt: "你是 cc-stand 的回复 Agent。", user_prompt: sub.reply_rules },
-  }
-}
-
-function createTurn(subscription: Subscription, content: string): InboxItem {
+function createTurn(state: DemoState, subscription: Subscription, content: string): InboxItem {
   const itemId = `demo-local-${Date.now()}`
   const message = demoMessage(itemId, demoSelf.name, content)
+  const rule = takeoverOf(state, subscription.id)
   return {
     id: itemId,
     revision: 1,
     subscription_id: subscription.id,
     subscription: subscription.name,
+    stand_id: rule?.stand_id,
+    cc_id: rule?.id,
     status: "processing",
     created_at: demoNow(),
     updated_at: demoNow(),
@@ -113,6 +96,21 @@ function createTurn(subscription: Subscription, content: string): InboxItem {
     action_attempts: [],
   }
 }
+
+const takeoverOf = (state: DemoState, subscriptionId: string) => state.cc.find((rule) => rule.takeover && rule.source.ref === subscriptionId)
+
+// 接管 CC 被删、被改成不接管或改到别的对话时，原来的对话立刻得到一条新的，交回它自己的 Stand。
+function ensureTakeover(state: DemoState, subscriptionId: string) {
+  const subscription = state.subscriptions.find((entry) => entry.id === subscriptionId)
+  if (subscription && !takeoverOf(state, subscriptionId)) state.cc.push(demoTakeover(state, subscription, `cc_${Date.now().toString(16)}`))
+}
+
+// 没写触发条件时存成这一类的出厂值：群聊只处理别人的 @。
+const factoryWhen = (kind: CCDefaultKind): CCDefault["when"] =>
+  ({ trigger_scope: "others", ...(kind === "group_mentions" ? { trigger_keywords: ["{me}"] } : {}) })
+
+// 对话自己的 Stand 没起名时放在这个保留目录里，根目录的列表和最近的文档都不显示它。
+const conversationsDir = "conversations"
 
 // 知识库是内存里的一组文件：目录由文件、Stand 和空文件夹的路径推出来。
 const joinPath = (parent: string, name: string) => parent ? `${parent}/${name}` : name
@@ -142,7 +140,7 @@ function treeEntries(state: DemoState, dir: string) {
   if (dir && !paths.some((path) => path === dir || path.startsWith(prefix))) return null
   const children = new Set(paths.filter((path) => path.startsWith(prefix) && path !== dir)
     .map((path) => prefix + path.slice(prefix.length).split("/")[0]))
-  return [...children].sort().map((path) => treeEntry(state, path))
+  return [...children].filter((path) => path !== conversationsDir).sort().map((path) => treeEntry(state, path))
 }
 
 // 改名和移动：把 from 及其下的路径换到 to 下，Stand 的 id 不变。
@@ -180,7 +178,6 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/v1/settings") return response({ ok: true, data: state.settings })
   if (method === "PATCH" && pathname === "/api/v1/settings") { Object.assign(state.settings, body); return response({ ok: true, data: state.settings }) }
   if (method === "GET" && pathname === "/api/prompt-profiles") return response(promptProfiles())
-  if (method === "POST" && pathname === "/api/prompt-preview") return response(promptPreview(body.subscription_id))
   if (method === "GET" && pathname === "/api/reaction-emojis") return response({ random_value: "random", emojis: ["👍", "✅", "👀"] })
   if (method === "GET" && pathname === "/api/subscriptions") return response(state.subscriptions)
   if (method === "GET" && pathname === "/api/inbox") {
@@ -189,11 +186,9 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   }
   if (method === "GET" && pathname === "/api/inbox/blocked") return response([])
   if (method === "GET" && pathname === "/api/execution-sessions") return response(state.executionSessions)
-  if (method === "GET" && pathname === "/api/sessions") return response(Object.fromEntries(state.subscriptions.map((entry) => [entry.id, entry.session_id || ""])))
   if (method === "GET" && pathname === "/api/daemon/status") return response(state.daemon)
   if (method === "POST" && pathname === "/api/daemon/start") { state.daemon = { running: true, pid: 8420 }; return response({ status: "ok" }) }
   if (method === "POST" && pathname === "/api/daemon/stop") { state.daemon = { running: false, pid: null }; return response({ status: "ok" }) }
-  if (method === "POST" && pathname === "/api/poll-once") return response({ new_messages: 0 })
   if (method === "GET" && pathname === "/api/dws/status") return response(dwsStatus())
   if (method === "GET" && pathname === "/api/dws/authorization") return response({
     plan_id: "demo-auth",
@@ -203,22 +198,9 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/dws/repair-preview") return response({ org_unclear_total: 0, org_unclear_resolvable: 0, org_unclear_default: 0, cross_org_unauthorized: 0 })
   if (method === "POST" && pathname === "/api/dws/fix") return response({ status: "online", action: "cache_refresh", health: dwsStatus(), unified_repair: { status: "completed", rebound: 0, cross_org_submitted: [], cross_org_failed: [], manual_required: [] } })
   if (method === "GET" && pathname === "/api/dws/active-profiles") return response([{ profile: "", organization: "示例科技", account: demoSelf.name, primary: true, current: true }])
-  if (method === "GET" && pathname === "/api/session-shortcuts") return response(state.executionSessions.map((entry) => ({ key: entry.key, name: entry.name, role: "execution", source: "subscription", agent_type: entry.agent_type, session_id: entry.session_id, work_dir: entry.work_dir, state_dir: "~/.cc-stand/demo", status: entry.status, blocked_reason: "", resume_command: `cc-stand resume ${entry.session_id}` })))
-  if (method === "POST" && pathname === "/api/session-shortcuts/open") return response({ status: "ok" })
-  if (method === "POST" && pathname === "/api/codex/projects/open") return response({ status: "ok", path: body.path })
   if (method === "GET" && pathname === "/api/missions") {
     const subscriptionId = url.searchParams.get("subscription_id")
     return response({ records: state.missions.filter((entry) => entry.participants.includes(subscriptionId || "")) })
-  }
-  if (method === "GET" && pathname === "/api/usage") {
-    // 演示不调用真实 Agent，用量始终为空。
-    const none = { value: 0, reported: 0, missing: 0 }
-    return response({
-      activity: [], retention_days: 90, days: Number(url.searchParams.get("days")) || 1, timezone: "Asia/Shanghai", from: demoNow(), to: demoNow(),
-      agent_types: Object.values(state.config.agents).map((agent) => ({ type: agent.type, supported: true, reason: "", instances: [] })),
-      totals: { turns: 0, sessions: 0, partial: 0, running: 0, input: none, output: none, cache_read: none, cache_write: none, reasoning: none, total: none, non_cached_input: none, cache_read_percent: null },
-      recent: [], subscriptions: state.subscriptions.map(({ id, name }) => ({ id, name })),
-    })
   }
   if (method === "GET" && pathname === "/api/plugins") return response({ plugins: [] })
   if (method === "GET" && pathname === "/api/stands") return response({ stands: standViews(state) })
@@ -227,6 +209,25 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     return response({ cc: state.cc.filter((rule) => (!source_ref || rule.source.ref === source_ref)
       && (!stand_id || rule.stand_id === stand_id) && (!takeover || !!rule.takeover === (takeover === "true"))) })
   }
+  // 新对话的默认规则和 /api/config 里的 runtime.default_subscriptions 是同一份数据。
+  if (pathname.startsWith("/api/cc-defaults")) {
+    const defaults = state.config.runtime.default_subscriptions as Record<CCDefaultKind, CCDefault>
+    if (method === "GET" && pathname === "/api/cc-defaults") return response(defaults)
+    const kind = pathname.slice("/api/cc-defaults/".length) as CCDefaultKind
+    if (method === "PUT" && kind in defaults) {
+      const rule = json(init?.body) as Partial<CCDefault>
+      if (rule.stand_id && !state.stands.some((stand) => stand.id === rule.stand_id)) return response({ error: "stand not found" }, 400)
+      defaults[kind] = {
+        enabled: rule.enabled ?? defaults[kind].enabled,
+        stand_id: rule.stand_id ?? "",
+        when: rule.when && Object.keys(rule.when).length ? rule.when : factoryWhen(kind),
+        prompt: rule.prompt?.trim() ?? "",
+        boundary: { allowed_actions: rule.boundary?.allowed_actions ?? null, send_policy: rule.boundary?.send_policy ?? "" },
+      }
+      activeSource?.emit("config_changed", {})
+      return response(defaults[kind])
+    }
+  }
   if (pathname.startsWith("/api/tree")) {
     const target = url.searchParams.get("path") ?? ""
     if (method === "GET" && pathname === "/api/tree") {
@@ -234,8 +235,8 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
       return entries ? response({ entries }) : response({ error: "tree: not found" }, 404)
     }
     if (method === "GET" && pathname === "/api/tree/recent") {
-      // 与后端一致：根目录的 USER.md 不算在最近的文档里。
-      const files = Object.entries(state.files).filter(([file]) => file !== "USER.md")
+      // 与后端一致：根目录的 USER.md 和各对话没起名的 Stand 里的文件不算在最近的文档里。
+      const files = Object.entries(state.files).filter(([file]) => file !== "USER.md" && !file.startsWith(`${conversationsDir}/`))
         .map(([file, { modified_at }]) => ({ path: file, name: file.slice(file.lastIndexOf("/") + 1), modified_at }))
         .sort((a, b) => b.modified_at.localeCompare(a.modified_at))
       return response({ files: files.slice(0, Number(url.searchParams.get("limit")) || 20) })
@@ -255,6 +256,7 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     }
     if (method === "POST" && pathname === "/api/tree/nodes") {
       const created = joinPath(body.parent ?? "", body.name)
+      if (created.toLowerCase() === conversationsDir || body.parent === conversationsDir) return response({ error: "tree: reserved name" }, 400)
       if (treeEntries(state, created)) return response({ error: "tree: already exists" }, 409)
       if (body.kind === "folder") {
         state.folders.push(created)
@@ -283,32 +285,24 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     const subscriptionId = decodeURIComponent(match[1])
     const action = match[2]
     const subscription = state.subscriptions.find((entry) => entry.id === subscriptionId)
-    if (!subscription) return response({ error: "Demo 订阅不存在" }, 404)
+    if (!subscription) return response({ error: "Demo 对话不存在" }, 404)
     if (method === "GET" && action === "messages" && activeDesignCase === "loading-skeleton") return new Promise<Response>(() => {})
     if (method === "GET" && action === "messages" && activeDesignCase === "history-error") return response({ error: "演示：历史消息加载失败，请重试。" }, 500)
     if (method === "GET" && action === "messages") return response({ ...state.messages[subscriptionId], pending: state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["queued", "processing", "draft"].includes(entry.status)) })
-    if (method === "POST" && action === "messages/sync") return response({ subscription_id: subscriptionId, new_messages: 0 })
-    if (method === "GET" && action === "prompt-preview") return response(promptPreview(subscriptionId))
     if (method === "POST" && action === "agent") {
-      const entry = createTurn(subscription, body.content || "空消息")
+      const entry = createTurn(state, subscription, body.content || "空消息")
       state.inbox.push(entry)
       state.messages[subscriptionId].messages.push(entry.message)
       return response(entry, 201)
     }
-    if (method === "POST" && action === "new-session") { subscription.session_id = `demo-session-${Date.now()}`; return response({ status: "ok", session_id: subscription.session_id, work_dir: subscription.session_work_dir, agent_type: "qwen" }) }
-    if (method === "POST" && action === "dismiss-all") { state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["draft", "failed"].includes(entry.status)).forEach((entry) => { entry.status = "ignored" }); return response({ dismissed: 1 }) }
-    if (method === "GET" && action === "agents-md") return response({ content: `# ${subscription.name}\n\n${subscription.rules}\n\n${subscription.execution_rules}` })
-    if (method === "GET" && action === "memory") return response(Object.entries(state.memory[subscriptionId] || {}).map(([name, content]) => ({ name, size: content.length, modified: demoNow() })))
-    if (method === "GET" && action.startsWith("memory/")) { const name = decodeURIComponent(action.slice(7)); return response({ name, content: state.memory[subscriptionId]?.[name] || "" }) }
-    if (method === "GET" && action === "dreams") return response(state.dreams[subscriptionId] || [])
   }
 
   match = pathname.match(/^\/api\/subscriptions\/([^/]+)$/)
   if (match && (method === "GET" || method === "PUT")) {
     const id = decodeURIComponent(match[1])
     const index = state.subscriptions.findIndex((entry) => entry.id === id)
-    if (index < 0) return response({ error: "Demo 订阅不存在" }, 404)
-    // 设置页整份写回对话配置。
+    if (index < 0) return response({ error: "Demo 对话不存在" }, 404)
+    // 暂停、恢复对话时整份写回。
     if (method === "PUT") state.subscriptions[index] = json(init?.body) as Subscription
     return response(state.subscriptions[index])
   }
@@ -319,17 +313,61 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (!stand) return response({ error: "tree: not found" }, 404)
     // 字段不传表示不改。
     for (const key of ["proxy_agent", "execution_agent", "character"] as const) if (key in body) stand[key] = body[key]
+    const name = body.name?.trim()
+    if ("name" in body && (stand.placeholder || name !== stand.name)) {
+      if (!name || name.includes("/") || name.startsWith(".") || name.toLowerCase() === conversationsDir || stand.id === "root") return response({ error: "tree: invalid name" }, 400)
+      // 给对话自己的 Stand 起名：目录从 conversations/ 移到根目录下，成为正式 Stand；其余 Stand 原地改名。
+      const target = stand.placeholder ? name : joinPath(stand.path.slice(0, Math.max(0, stand.path.lastIndexOf("/"))), name)
+      if (target in state.files || treeEntries(state, target)) return response({ error: "tree: already exists" }, 409)
+      relocate(state, stand.path, target)
+      delete stand.placeholder
+    }
     return response(stand)
   }
 
+  // 和 Stand 直接对话（右下角的浮标、对话整页）：一次对话是一个会话，轮次记着所属会话，不进任何对话的时间线。
+  // 演示不调用真实 Agent，它只回一句固定的话。
+  match = pathname.match(/^\/api\/stands\/([^/]+)\/chat(\/new)?$/)
+  if (match && (method === "GET" || method === "POST")) {
+    const standId = decodeURIComponent(match[1])
+    if (!state.stands.some((entry) => entry.id === standId)) return response({ error: "stand not found" }, 404)
+    const session = () => ({ session_id: `chat_${Date.now().toString(16)}`, started_at: demoNow() })
+    if (method === "POST" && match[2]) return response(state.standChats[standId] = session())
+    const chat = state.standChats[standId] ??= session()
+    if (method === "GET" && !match[2]) return response({ ...chat, items: state.inbox.filter((entry) => entry.chat_session === chat.session_id) })
+    if (method === "POST") {
+      // 账号和 Agent 借「我自己」对话的；说的话在 instructions 里，答复只在控制台显示。
+      const self = state.subscriptions.find((entry) => entry.owner_name)
+      if (!self) return response({ error: "还没有「我自己」对话，Stand 对话要借它的账号和 Agent 设置；登录钉钉、等它建好后再试" }, 409)
+      const turn = createTurn(state, self, "")
+      const entry: InboxItem = Object.assign(turn, {
+        stand_id: standId, cc_id: `cc-chat-${standId}`, cc_stacked: true, chat_session: chat.session_id, send_policy: "approval" as const,
+        status: "pending_reply" as const, messages: [], triggered_message_ids: [], decision: undefined, events: [],
+        instructions: [{ owner_authored: true, at: demoNow(), content: body.content || "空消息" }],
+        reply_draft: "这是本地演示，不会调用真实 Agent。",
+      })
+      state.inbox.push(entry)
+      return response(entry)
+    }
+  }
+
   match = pathname.match(/^\/api\/cc\/([^/]+)$/)
-  if (match && (method === "PUT" || method === "DELETE")) {
+  if (match && (method === "GET" || method === "PUT" || method === "DELETE")) {
     const id = decodeURIComponent(match[1])
-    state.cc = state.cc.filter((rule) => rule.id !== id)
-    if (method === "DELETE") return response({ status: "ok" })
-    const rule = { ...(json(init?.body) as CCRule), id }
-    state.cc.push(rule)
-    return response(rule)
+    const stored = state.cc.find((rule) => rule.id === id)
+    if (method !== "PUT" && !stored) return response({ error: "cc: not found" }, 404)
+    if (method === "GET") return response(stored)
+    const rule = method === "PUT" ? { ...(json(init?.body) as CCRule), id } : undefined
+    if (rule) {
+      if (!state.stands.some((stand) => stand.id === rule.stand_id) || !state.subscriptions.some((entry) => entry.id === rule.source?.ref)) return response({ error: "cc: unknown stand or source" }, 400)
+      // 每个对话只有一条接管 CC：换人处理是用它的 id 整体替换。
+      const takeover = takeoverOf(state, rule.source.ref)
+      if (rule.takeover && takeover && takeover.id !== id) return response({ error: "cc: takeover already exists" }, 409)
+    }
+    state.cc = state.cc.filter((entry) => entry.id !== id)
+    if (rule) state.cc.push(Object.assign(rule, { created_by: stored?.created_by ?? demoSelf.name }))
+    if (stored?.takeover) ensureTakeover(state, stored.source.ref)
+    return response(rule ?? { status: "ok" })
   }
 
   match = pathname.match(/^\/api\/inbox\/([^/]+)(?:\/(.+))?$/)
@@ -350,17 +388,6 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (method === "POST" && action === "instruction") { entry.instructions = [...(entry.instructions || []), { owner_authored: true, at: demoNow(), content: body.content }]; entry.status = "processing" }
     if (method === "POST" && action === "reprocess") entry.status = "processing"
     return response({ status: "ok" })
-  }
-
-  match = pathname.match(/^\/api\/execution-sessions\/([^/]+)\/(command|new-session)$/)
-  if (match && method === "POST") {
-    const id = decodeURIComponent(match[1])
-    const execution = state.executionSessions.find((entry) => entry.key === id)
-    if (!execution) return response({ error: "Demo Execution 不存在" }, 404)
-    if (match[2] === "new-session") { execution.session_id = `demo-session-${Date.now()}`; execution.status = "idle"; return response({ status: "ok" }) }
-    const entry = state.inbox.find((item) => item.subscription_id === body.subscription_id)
-    if (entry) entry.instructions = [...(entry.instructions || []), { owner_authored: true, at: demoNow(), content: body.content }]
-    return response({ status: "ok", item_id: entry?.id })
   }
 
   match = pathname.match(/^\/api\/missions\/([^/]+)$/)

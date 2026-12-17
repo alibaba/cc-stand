@@ -7,22 +7,22 @@ import { demoEvent } from "./data"
 
 export { demoScripts }
 
-// 这些引导目标在对话侧栏的「设置」页里。
-export const settingsTargets = new Set(["scope", "keywords", "rules", "role", "sendPolicy"])
-export const settingsPanel = '[role="tabpanel"][aria-label="设置"]'
+// 对话怎么处理只在对话侧栏的「CC」页里配置：顶部是这个对话交给的 Stand，点开它是接管 CC 的编辑器（触发器、要求、边界）。
+export const ccPanel = '[role="tabpanel"][aria-label="CC"]'
+// 这些引导目标在接管 CC 的编辑器里；handler 是 CC 页顶部「对话交给了谁」那一块。
+export const editorTargets = new Set(["condition", "sender", "requirement", "outbound"])
+export const ccTargets = new Set([...editorTargets, "handler"])
 
-// 「设置」页的入口在会话菜单里：先点开菜单，再点菜单项。每次调用只点一下，界面更新后再调，到位时返回 true。
-export function showConversationSettings(show: boolean) {
-  const menu = document.querySelector<HTMLButtonElement>('main button[aria-label="会话菜单"]')
-  const menuOpen = menu?.getAttribute("aria-expanded") === "true"
-  if (!!document.querySelector(settingsPanel) === show) {
-    if (menuOpen) menu!.click()
-    return !menuOpen
+// 剧本用路由参数（?side=cc&rule=…）直接打开 CC 页和编辑器。参数只在地址变化时生效：读者自己收起了侧栏、
+// 或回到了 CC 列表之后又回到同一步，就补点一下。每次调用最多点一下，界面更新后再调，到位时返回 true。
+export function showConversationCc(editor: boolean) {
+  const panel = document.querySelector(ccPanel)
+  if (!panel) {
+    document.querySelector<HTMLButtonElement>('main [role="group"][aria-label="CC"] > button[aria-expanded="false"]:first-child')?.click()
+    return false
   }
-  const next = show
-    ? document.querySelector<HTMLButtonElement>('main button[aria-label="展开对话设置"]') ?? menu
-    : document.querySelector<HTMLButtonElement>('button[aria-label="返回对话"]')
-  next?.click()
+  if (!editor || panel.querySelector("form")) return true
+  panel.querySelector<HTMLButtonElement>('button[aria-label^="配置"]')?.click()
   return false
 }
 

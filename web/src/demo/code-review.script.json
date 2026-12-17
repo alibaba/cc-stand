@@ -22,11 +22,11 @@
     },
     {
       "title": "读取仓库规则",
-      "route": "/subscriptions/sub-code-review",
+      "route": "/subscriptions/sub-code-review?side=cc&rule=cc-sub-code-review",
       "plot": "已接入的评审工具读取该仓库的导入约定。",
-      "operation": "在会话菜单里点「对话设置」，查看「执行规则」，核对本次评审范围。",
+      "operation": "点右上角的「CC」，再点顶部这个对话的 Stand，查看「要求」，核对本次评审范围。",
       "caption": "允许跳过空白页，但要继续导入其余页面。",
-      "focus": "rules",
+      "focus": "requirement",
       "mutation": "showFrame",
       "decision": "已加载批量导入的容错规则。"
     },
@@ -43,7 +43,7 @@
     {
       "title": "拟定行内评论",
       "route": "/subscriptions/sub-code-review",
-      "plot": "Agent 把问题定位到具体代码行，并给出可复现的输入。",
+      "plot": "Stand 把问题定位到具体代码行，并给出可复现的输入。",
       "operation": "核对评论措辞和测试建议。",
       "caption": "建议用一个中间有空白页的四页文件做回归测试。",
       "focus": "agent",
