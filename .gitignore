@@ -79,6 +79,9 @@ test/
 web/src/test/*
 !web/src/test/setup.ts
 !web/src/test/jsdom-storage.ts
+!roadmap-web/src/test/
+roadmap-web/src/test/*
+!roadmap-web/src/test/jsdom-storage.ts
 scripts/
 !scripts/
 scripts/*

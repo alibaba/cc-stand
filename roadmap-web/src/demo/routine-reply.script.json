@@ -1,0 +1,53 @@
+{
+  "id": "routine-reply",
+  "name": "从收到消息到批准回复",
+  "subtitle": "周杨的评审时间确认",
+  "goal": "确认评审时间并回复周杨。",
+  "trigger": "已订阅的联系人周杨发来私聊。",
+  "outcome": "本人批准后，回复已发送给周杨。",
+  "steps": [
+    {
+      "title": "已有订阅",
+      "plot": "侧栏已有周杨的私聊订阅，当前没有待处理消息。",
+      "route": "/",
+      "operation": "在侧栏找到周杨。",
+      "mutation": "prepareRoutineInbox",
+      "caption": "你已订阅周杨的单聊。"
+    },
+    {
+      "title": "收到消息",
+      "plot": "周杨发来私聊，询问新版登录页今天能否评审。消息进入待处理队列。",
+      "route": "/subscriptions/sub-zhou",
+      "operation": "查看周杨的原消息。",
+      "mutation": "receiveMessage",
+      "caption": "周杨想知道，登录页今天能安排评审吗？"
+    },
+    {
+      "title": "Agent 处理",
+      "plot": "Agent 正在核对评审安排，准备回复周杨。",
+      "route": "/subscriptions/sub-zhou",
+      "operation": "查看 Agent 的处理进度。",
+      "mutation": "processMessage",
+      "caption": "Agent 正在核对评审时间，稍后会把回复草稿放在这里。"
+    },
+    {
+      "title": "草稿待审批",
+      "plot": "Agent 根据现有评审安排给出明确答复，形成待审批回复；由于发送策略是请求批准，此时尚未外发。",
+      "route": "/subscriptions/sub-zhou",
+      "operation": "核对 Agent 决策、回复草稿和请求批准状态。",
+      "decision": "回复内容准确，可以进入本人审批。",
+      "mutation": "organizeRoutineDraft",
+      "caption": "今天 16:00 能评审吗？你能提前发会议链接吗？"
+    },
+    {
+      "title": "批准并发送",
+      "plot": "本人完成最终决定，原界面的发送操作把草稿变为已发送，并保留发送回执。",
+      "route": "/subscriptions/sub-zhou",
+      "operation": "查看已批准的回复和发送回执。",
+      "decision": "本人明确批准这条回复外发。",
+      "mutation": "approveRoutineReply",
+      "caption": "你批准的回复已发给周杨。",
+      "captionTitle": "已发送"
+    }
+  ]
+}
