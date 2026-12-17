@@ -6,6 +6,7 @@ import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subs
 import { ImagePreviews } from "@/components/composer/image-previews"
 import { pageFrame } from "@/stand/layout"
 import { DraftBubble, replyDraftAction, type BubbleRef } from "@/stand/DraftBubble"
+import { RoundBubble } from "@/stand/RoundBubble"
 import { useDebugMode } from "@/stand/stands"
 import { dingMessageMillis, toMillis } from "@/lib/time"
 import { EmptyState } from "@/components/ui/empty-state"
@@ -680,9 +681,14 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                   ) : entry.kind === "instruction" ? (
                     <InstructionBar content={entry.content} sender={entry.sender} at={entry.at} subscriptionId={entry.item.subscription_id} attachments={entry.attachments} />
                   ) : !debug && replyDraftAction(entry.item) ? (
-                    // 对话页：只有一条回复的轮次用精简气泡；调试模式下显示完整处理过程
+                    // 对话页：只有一条回复的轮次用回复气泡；打开「展开全部处理过程」时一律显示完整的
                     <DraftBubble item={entry.item} signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}
                       refs={bubbleIdentity?.(entry.item)?.refs} outboundSignature={bubbleIdentity?.(entry.item)?.outboundSignature} />
+                  ) : !debug && bubbleIdentity ? (
+                    // 其余轮次也是 Stand 的样子，完整处理过程收在里面
+                    <RoundBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
+                      signature={bubbleIdentity(entry.item)?.signature} agentName={bubbleIdentity(entry.item)?.name}
+                      refs={bubbleIdentity(entry.item)?.refs} />
                   ) : (
                     <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
                       signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}

@@ -10,7 +10,7 @@ export interface DemoDesignCase {
   step: number
   route?: string
   action?: "add-subscription" | "connection" | "edit-reply" | "fullscreen-rule" | "tool-events" | "toast" | "name-stand" | "bind-stand" | "dark" | "disconnected"
-  /** 打开调试模式：对话里显示完整的处理过程 */
+  /** 打开「展开全部处理过程」：每一轮直接显示完整的处理过程 */
   debug?: boolean
   patch?: (state: DemoState) => void
 }
@@ -56,7 +56,7 @@ export const demoDesignCases: DemoDesignCase[] = [
     if (round.action_attempts?.[0]) round.action_attempts[0].status = "sent"
     if (round.action_attempts?.[1]) { round.action_attempts[1].status = "failed"; round.action_attempts[1].error = round.error }
   } },
-  { id: "runtime-events", title: "调试模式的处理过程", group: "Agent / Action Plan", description: "打开调试模式后，对话里显示 Stand 完整的处理过程和工具调用。", step: 4, action: "tool-events", debug: true, patch(state) {
+  { id: "runtime-events", title: "展开全部处理过程", group: "Agent / Action Plan", description: "在设置里打开「展开全部处理过程」后，对话里每一轮都直接显示 Stand 的思考、运行的命令和工具调用。", step: 4, action: "tool-events", debug: true, patch(state) {
     const round = currentRound(state)
     round.events = [
       demoEvent("tool_call", "读取评审安排", { tool_name: "read_file", tool_call_id: "design-read", tool_input: "docs/release-plan.md", tool_result: "今天 16:00 评审", tool_status: "completed", role: "proxy" }),

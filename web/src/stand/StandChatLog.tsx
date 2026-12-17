@@ -20,7 +20,7 @@ function dayOf(at: string, today = new Date()) {
 const timeOf = (at: string | undefined) => at ? timeLabel.format(new Date(toMillis(at))) : undefined
 
 // 与 Stand 的对话：浮标和对话页共用。一轮是你说的话加它的回话，按天分组，悬停看时间。
-// 它只是答话时用简单的气泡；要你批准的草稿、失败、或开着调试模式时，用带完整处理过程的气泡。
+// 它只是答话时用简单的气泡；要你批准的草稿、失败、或打开了「展开全部处理过程」时，用带完整处理过程的气泡。
 export function StandChatLog({ stand, items, compact = false, empty }: { stand: Stand; items: InboxItem[]; compact?: boolean; empty?: string }) {
   if (!items.length) return empty ? <p className="py-6 text-center text-sm text-text-muted">{empty}</p> : null
   let lastDay = ""

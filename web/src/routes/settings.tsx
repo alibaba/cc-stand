@@ -1620,15 +1620,20 @@ function AppearanceCard() {
   )
 }
 
-/** 调试模式：对话里显示 Stand 完整的处理过程，排查问题时用 */
+/** 展开全部处理过程：气泡里收着的处理过程一律摊开，排查问题时用；只改显示 */
 function DebugCard() {
   const debug = useDebugMode((state) => state.debug)
   const setDebug = useDebugMode((state) => state.setDebug)
   return (
     <div className="space-y-2">
       <label className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm">
-        <span>调试模式<span className="ml-2 text-xs text-text-muted">对话里显示完整处理过程</span></span>
-        <Switch checked={debug} onCheckedChange={setDebug} aria-label="调试模式" />
+        <span className="min-w-0 space-y-0.5">
+          <span className="block">展开全部处理过程</span>
+          <span className="block text-xs text-text-muted">
+            打开后，对话、Stand 的动态和对话窗里，每一轮都直接显示 Stand 的思考、运行的命令和工具调用，不用逐个点开「处理过程」。只改显示，不影响 Stand 怎么处理。排查问题时用。
+          </span>
+        </span>
+        <Switch checked={debug} onCheckedChange={setDebug} aria-label="展开全部处理过程" />
       </label>
     </div>
   )

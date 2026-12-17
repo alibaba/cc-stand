@@ -61,8 +61,9 @@ function positionTip(box: DOMRect, card: HTMLElement) {
   card.style.setProperty("--arrow-y", arrowY + "px")
 }
 
-// 只有一条回复的轮次是精简气泡：正文点一下就能改，旁边是「发送」。
+// 只有一条回复的轮次是回复气泡：正文点一下就能改，旁边是「发送」。其余轮次是 Stand 处理气泡，完整过程收在里面。
 const bubble = 'article[aria-label="Agent 处理气泡"]'
+const round = 'article[aria-label="Stand 处理气泡"]'
 const targets: Record<string, string> = {
   subscription: 'aside [data-subscription-id="sub-zhou"]',
   incoming: "[data-message-id]",
@@ -70,14 +71,14 @@ const targets: Record<string, string> = {
   directButton: 'main button[aria-label="直发对方"]',
   reply: `${bubble} button[title="点击修改"]`,
   send: `${bubble} button`,
-  receipt: bubble,
+  receipt: `${bubble}, ${round}`,
   todoCreate: '[aria-label="整组行动方案"] ol > li:first-child',
   todoDone: '[aria-label="整组行动方案"] ol > li:first-child',
-  agent: `${bubble}, article[aria-label="Agent 对你说"]`,
+  agent: `${bubble}, ${round}, article[aria-label="Agent 对你说"]`,
   instruction: '[aria-label="交给 Stand 的消息"]',
   edit: `${bubble} textarea[aria-label="草稿"]`,
   mine: '[aria-label="对话时间线"] li > .items-end > .bg-primary-soft',
-  plan: `${bubble}, [aria-label="整组行动方案"]`,
+  plan: `${bubble}, ${round}, [aria-label="整组行动方案"]`,
   // 接管 CC 的编辑器：触发器（什么消息、谁发的）、要求、边界里的外发。
   condition: `${ccPanel} [role="radiogroup"][aria-label="什么消息"]`,
   sender: `${ccPanel} [role="radiogroup"][aria-label="谁发的"]`,
@@ -87,8 +88,11 @@ const targets: Record<string, string> = {
   handler: `${ccPanel} div:has(> button[aria-label^="配置"])`,
 }
 
+// 收起的处理过程里也有气泡：只认看得见的
+const visible = (element: Element) => element.getClientRects().length > 0
+
 function findTarget(focus: string) {
-  const found = Array.from(document.querySelectorAll(targets[focus]))
+  const found = Array.from(document.querySelectorAll(targets[focus])).filter(visible)
   // 「发送」没有单独的标签，按按钮文字找。
   return (focus === "send" ? found.filter(button => button.textContent === "发送") : found).at(-1)
 }
@@ -105,10 +109,10 @@ function currentTarget(route: string, focus?: string): Element | null {
     if (target?.getClientRects().length) return target
     // CC 页被读者收起时，指回对话标题旁打开它的「CC」。
     if (ccTargets.has(focus)) return document.querySelector('main [role="group"][aria-label="CC"]')
-    return Array.from(document.querySelectorAll(targets.agent)).at(-1) ?? null
+    return Array.from(document.querySelectorAll(targets.agent)).filter(visible).at(-1) ?? null
   }
   if (route === "/") return document.querySelector('aside [data-subscription-id="sub-zhou"]')
-  return document.querySelector(bubble)
+  return Array.from(document.querySelectorAll(`${bubble}, ${round}`)).find(visible) ?? null
 }
 
 function fillText(input: HTMLTextAreaElement, value: string) {
