@@ -55,7 +55,8 @@ type CCWhen struct {
 
 type CCBoundary struct {
 	// nil：全部允许；空列表：只整理信息，不对外做任何动作。
-	AllowedActions []string `yaml:"allowed_actions,omitempty" json:"allowed_actions,omitempty"`
+	// 不能 omitempty：空列表和 nil 意思相反，存库再读回来必须分得开。
+	AllowedActions []string `yaml:"allowed_actions" json:"allowed_actions"`
 	// 空：请求批准。发送策略只在 CC 上。
 	SendPolicy string `yaml:"send_policy,omitempty" json:"send_policy,omitempty"`
 }

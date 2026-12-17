@@ -213,3 +213,29 @@ func TestRenameCCSource(t *testing.T) {
 		t.Fatalf("takeover after rename = %+v %v %v", got, ok, err)
 	}
 }
+
+// 允许动作的空列表（只整理信息）和不写（全部允许）存库后要分得开。
+func TestCCEmptyAllowedActionsSurvivesStore(t *testing.T) {
+	s, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	quiet := testCC("cc_quiet", "sub_a")
+	quiet.Boundary = &CCBoundary{AllowedActions: []string{}}
+	open := testCC("cc_open", "sub_a")
+	open.Boundary = &CCBoundary{SendPolicy: "auto"}
+	for _, c := range []CCRule{quiet, open} {
+		if _, err := s.PutCC(mustNormalize(t, c), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _, _ := s.GetCC("cc_quiet")
+	if got.Boundary == nil || got.Boundary.AllowedActions == nil || len(got.Boundary.AllowedActions) != 0 || got.allows(ActionTypeReply) {
+		t.Fatalf("empty allowed_actions lost: %+v", got.Boundary)
+	}
+	got, _, _ = s.GetCC("cc_open")
+	if got.Boundary == nil || got.Boundary.AllowedActions != nil || !got.allows(ActionTypeReply) {
+		t.Fatalf("omitted allowed_actions should allow all: %+v", got.Boundary)
+	}
+}
