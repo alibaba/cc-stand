@@ -1,8 +1,8 @@
-import type { CCActionType, CCRule, CCWhen } from "@/api/stands"
+import type { CCActionType, CCBoundary, CCDefault, CCRule, CCWhen } from "@/api/stands"
 import type { Subscription } from "@/types/api"
 import type { ConversationTrigger, DelegationAction } from "./stands"
 
-// 界面上的 CC（ConversationTrigger）和后端的 CC（CCRule）互转。
+// 界面上的 CC（ConversationTrigger）和后端的 CC（CCRule）、默认规则（CCDefault）互转。
 // 后端的触发条件沿用订阅的字段：「有人 @ 我」就是触发词 {me}；CC 一项触发条件都没写时沿用对话自己的。
 
 const meToken = "{me}"
@@ -70,8 +70,10 @@ export function folderFromName(name: string, fallback = "对话"): string {
 }
 
 /** 保存时界面没改的部分（触发条件、允许的动作）照后端原样写回，免得把界面上显示不出的细节（结构化条件、单个动作）抹掉 */
-export function triggerToRule(trigger: ConversationTrigger, subscriptionId: string, conversation?: ConversationSource): CCRule {
-  const raw = trigger.raw
+export function triggerToRule(trigger: ConversationTrigger, subscriptionId: string, conversation?: ConversationSource,
+  /** 没有完整的原始记录时（默认规则），只给出存着的触发条件和边界 */
+  stored?: Pick<CCRule, "when" | "boundary">): CCRule {
+  const raw = trigger.raw ?? (stored && { ...stored, id: trigger.id, stand_id: trigger.standIds[0], folder: "", state: "active" as const, source: { kind: "conversation" as const, ref: subscriptionId } })
   const shown = raw ? ruleToTrigger(raw, conversation) : undefined
   const sameWhen = shown && shown.condition === trigger.condition && sameList(shown.keywords, trigger.keywords)
     && (shown.senderScope ?? "others") === (trigger.senderScope ?? "others") && (shown.reaction ?? "") === (trigger.reaction ?? "")
@@ -88,10 +90,10 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
   const allowedActions = sameActions ? raw!.boundary?.allowed_actions ?? null
     : trigger.allowedActions ? trigger.allowedActions.flatMap(group => actionGroups[group]) : null
   return {
-    ...raw,
+    ...trigger.raw,
     id: trigger.id,
     stand_id: trigger.standIds[0],
-    folder: trigger.folder || raw?.folder || folderFromName(conversation?.name ?? ""),
+    folder: trigger.folder || trigger.raw?.folder || folderFromName(conversation?.name ?? ""),
     takeover: trigger.takeover || undefined,
     state: trigger.enabled ? "active" : "paused",
     source: { kind: "conversation", ref: subscriptionId },
@@ -100,4 +102,22 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
     boundary: allowedActions == null && !trigger.sendPolicy ? null
       : { allowed_actions: allowedActions, ...(trigger.sendPolicy ? { send_policy: trigger.sendPolicy } : {}) },
   }
+}
+
+/** 默认规则在界面上用和 CC 同一份草稿：standIds 为空表示交给新对话自己的 Stand */
+export function defaultToTrigger(rule: CCDefault): Omit<ConversationTrigger, "id"> {
+  return {
+    standIds: rule.stand_id ? [rule.stand_id] : [],
+    enabled: rule.enabled,
+    ...triggerFields(rule.when ?? {}),
+    instruction: rule.prompt || undefined,
+    allowedActions: actionGroupsOf(rule.boundary?.allowed_actions),
+    sendPolicy: rule.boundary?.send_policy || undefined,
+  }
+}
+
+export function triggerToDefault(trigger: Omit<ConversationTrigger, "id">, stored?: CCDefault): CCDefault {
+  const rule = triggerToRule({ ...trigger, id: "default", standIds: [trigger.standIds[0] ?? ""] }, "",
+    undefined, stored && { when: stored.when, boundary: stored.boundary })
+  return { enabled: trigger.enabled, stand_id: trigger.standIds[0] ?? "", when: rule.when, prompt: rule.prompt, boundary: rule.boundary as CCBoundary | null }
 }

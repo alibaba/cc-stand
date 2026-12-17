@@ -83,7 +83,7 @@ export function ActivityList({ entries, initialKind, onOpenReply, onOpenMission,
   )
 }
 
-/** 谁做的：第一个 Stand 的头像（对话直接处理的用对话图标），角上标出动态的类型 */
+/** 谁做的：第一个 Stand 的头像（本对话的 Stand 用虚线头像；没记下 Stand 的旧轮次用对话图标），角上标出动态的类型 */
 function useEntryStands(entry: ActivityEntry) {
   return useStands().filter(stand => entry.standIds.includes(stand.id))
 }
@@ -92,7 +92,7 @@ function EntryAvatar({ entry, stands }: { entry: ActivityEntry; stands: Stand[] 
   const Icon = kindIcon[entry.kind]
   return (
     <span className="relative shrink-0">
-      {stands[0] ? <StandAvatar name={stands[0].name} character={stands[0].character} className="size-8" /> : <ConversationMark />}
+      {stands[0] ? <StandAvatar name={stands[0].name} character={stands[0].character} placeholder={stands[0].placeholder} className="size-8" /> : <ConversationMark />}
       <span className="absolute -bottom-0.5 -right-0.5 grid size-3.5 place-items-center rounded-full bg-surface ring-1 ring-border">
         <Icon className="size-2.5 text-text-muted" aria-hidden />
       </span>
@@ -102,7 +102,7 @@ function EntryAvatar({ entry, stands }: { entry: ActivityEntry; stands: Stand[] 
 
 /** 说明：哪个对话（全局页）· 谁 · 时间；不带触发条件 */
 function entryMeta(entry: ActivityEntry, stands: Stand[], conversationName?: (subscriptionId: string) => string) {
-  const who = stands.length ? stands.map(stand => stand.name).join("、") : entry.kind === "mission" ? "事项" : "这个对话直接处理"
+  const who = stands.length ? stands.map(stand => stand.name).join("、") : entry.kind === "mission" ? "事项" : undefined
   return [conversationName?.(entry.subscriptionId), who, formatTime(entry.at)].filter(Boolean).join(" · ")
 }
 

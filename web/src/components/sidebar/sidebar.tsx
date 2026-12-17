@@ -1,10 +1,11 @@
 import * as React from "react"
 import { Link, useNavigate, useParams } from "@tanstack/react-router"
-import { Activity, AlertTriangle, ChevronDown, ListFilter, MessageSquare, Plus, Users, Inbox as InboxIcon, Pause, Play, Search, X } from "lucide-react"
+import { Activity, AlertTriangle, ChevronDown, ListFilter, MessageSquare, Plus, Settings2, Users, Inbox as InboxIcon, Pause, Play, Search, X } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { sidebarRow } from "@/stand/layout"
 import { useStands } from "@/stand/api"
+import { isNamedStand } from "@/stand/stands"
 import { GlobalBadge } from "@/stand/CcStand"
 import { NewStandDialog } from "@/stand/NewStandDialog"
 import { AddConversationDialog } from "@/stand/AddConversationDialog"
@@ -65,14 +66,11 @@ export function Sidebar({
   onAddOpenChange,
   stackedOnMobile = false,
   useGuidedFirstSubscription = false,
-  runtimeSessions,
 }: {
   addOpen?: boolean
   onAddOpenChange?: (open: boolean) => void
   stackedOnMobile?: boolean
   useGuidedFirstSubscription?: boolean
-  /** 运行会话页的会话列表，放在对话列表上面 */
-  runtimeSessions?: React.ReactNode
 } = {}) {
   const listLabel = "对话"
   const params = useParams({ strict: false }) as { subscriptionId?: string; standId?: string }
@@ -181,8 +179,8 @@ export function Sidebar({
       })
   }, [subscriptions.data, shouldShowSub, lastActiveMs, deferredQuery])
 
-  // 全局 Stand 排第一（带「全局」），下面是专职 Stand
-  const stands = useStands()
+  // 全局 Stand 排第一（带「全局」），下面是专职 Stand；还没起名的本对话的 Stand 只在自己的对话里
+  const stands = useStands().filter(stand => stand.global || isNamedStand(stand))
   const [standsCollapsed, setStandsCollapsedState] = React.useState(() => localStorage.getItem("cc-stand-sidebar-stands-collapsed") === "1")
   const setStandsCollapsed = (collapsed: boolean) => {
     localStorage.setItem("cc-stand-sidebar-stands-collapsed", collapsed ? "1" : "0")
@@ -412,12 +410,6 @@ export function Sidebar({
         </Link>
       </nav>
 
-      {runtimeSessions && (
-        <div className={cn("max-h-[28dvh] min-h-0 shrink-0 overflow-y-auto sm:max-h-[40dvh]", stackedOnMobile && !mobileExpanded && "hidden sm:block")}>
-          {runtimeSessions}
-        </div>
-      )}
-
       {/* Stand 列表在对话之前，可以折叠 */}
       {stands.length > 0 && (
         <div className="shrink-0 px-2 pt-3">
@@ -456,6 +448,11 @@ export function Sidebar({
         <div className={cn("shrink-0 items-center justify-between px-4 pb-1 pt-3", stackedOnMobile ? "hidden sm:flex" : "flex")}>
           <p className="text-xs font-medium text-text-subtle">{listLabel}</p>
           <div className="flex items-center">
+            {/* 新对话的默认规则：自动建立的对话交给谁、怎么处理 */}
+            <Link to="/conversation-defaults" aria-label="新对话的默认规则" title="新对话的默认规则"
+              className="rounded p-1 text-text-muted transition-colors hover:bg-surface-muted hover:text-text-primary">
+              <Settings2 className="h-3.5 w-3.5" />
+            </Link>
             {!guideOwnsAddAction && (
               <button
                 type="button"
@@ -518,9 +515,9 @@ export function Sidebar({
               <div id={filterPanelId} role="group" aria-label="筛选条件"
                 className="absolute top-full right-0 z-30 mt-1 w-full min-w-0 space-y-3 rounded-lg bg-surface p-2 shadow-md ring-1 ring-border/40 sm:w-[244px]">
                 <div>
-                  <p className="mb-1 px-1 text-xs text-text-muted">会话类型</p>
+                  <p className="mb-1 px-1 text-xs text-text-muted">对话类型</p>
                   <Segmented<ConversationTypeFilter>
-                    aria-label="会话类型"
+                    aria-label="对话类型"
                     value={conversationType}
                     onChange={setConversationType}
                     options={[

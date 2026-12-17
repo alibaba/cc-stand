@@ -10,6 +10,7 @@ import { standRunCount, standRuns, standWorkInRange, useStandActivityRange } fro
 import { useStandRounds, useStands } from "./api"
 import { pageBody } from "./layout"
 import { GlobalBadge } from "./CcStand"
+import { isNamedStand } from "./stands"
 
 const noInbox: InboxItem[] = []
 
@@ -19,8 +20,9 @@ export function StandStatusOverview() {
   const stands = useStands()
   const standRounds = useStandRounds()
   const inbox = useInbox().data ?? noInbox
-  // 全局 Stand 在第一行
-  const rows = stands.map((stand) => {
+  const handled = inbox.filter(item => standRounds[item.id])
+  // 只列全局 Stand 和专职 Stand，全局 Stand 在第一行；还没起名的本对话的 Stand 只出现在自己的对话里
+  const rows = stands.filter(stand => stand.global || isNamedStand(stand)).map((stand) => {
     const all = standRuns(stand.id, inbox, standRounds)
     const { runs, outputCount } = standWorkInRange(all, selection, today)
     const status = all[0]?.status
@@ -64,8 +66,9 @@ export function StandStatusOverview() {
             ))}
           </ul>
         </section>
+        {/* 热力图算全部 Stand 的运行，包括各对话自己还没起名的那些 */}
         <StandActivityCalendar today={today} selection={selection} onSelectRange={setSelection}
-          runCount={(day) => rows.reduce((total, { all }) => total + standRunCount(all, day, today), 0)} />
+          runCount={(day) => standRunCount(handled, day, today)} />
       </div>
     </section>
   )

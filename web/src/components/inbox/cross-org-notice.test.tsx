@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
 
 import {
@@ -8,6 +9,7 @@ import {
   ExternalOrgSecurityNotice,
   isCrossOrgUnauthorized,
 } from "@/components/inbox/cross-org-notice"
+import { useAppStore } from "@/stores/app-store"
 import type { Subscription } from "@/types/api"
 
 function subscription(overrides: Partial<Subscription> = {}): Subscription {
@@ -44,17 +46,22 @@ describe("CrossOrgAuthorizeBar", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("guides users to the connector in settings without a grant button", () => {
+  it("takes users to the connector in settings without granting anything itself", async () => {
+    useAppStore.setState({ settingsRequest: null })
     render(<CrossOrgAuthorizeBar subscription={unauthorized} />)
 
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toContain("跨组织未授权，消息暂时拉不到")
     expect(alert.textContent).toContain("跨组织未授权（会话属于其他组织）")
-    expect(alert.textContent).toContain("请在设置中的钉钉连接器修复订阅连接")
+    expect(alert.textContent).toContain("授权在设置的钉钉连接里发起")
     expect(alert.textContent).toContain("自动补齐")
-    expect(screen.queryByRole("button")).toBeNull()
+    expect(alert.textContent).not.toContain("订阅")
     expect(screen.queryByRole("checkbox")).toBeNull()
     expect(alert.textContent).not.toContain("一键")
+
+    // 唯一的按钮只负责打开设置里的钉钉连接
+    await userEvent.click(screen.getByRole("button", { name: "去钉钉连接里修复 ›" }))
+    expect(useAppStore.getState().settingsRequest).toBe("connectors")
   })
 
   it("falls back to the generic first line when the issue carries no message", () => {

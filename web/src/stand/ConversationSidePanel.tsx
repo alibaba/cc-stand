@@ -6,16 +6,14 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 
 // 对话侧栏：和当前对话相关的内容统一停靠在右侧。
-// 「CC」是交给 Stand 做什么，「动态」是 Stand 在这个对话里做了什么、在做什么、在等你什么，「设置」是对话自己的设置；
-// 点对话区不收起，切换对话时收起。
+// 「CC」是交给 Stand 做什么，「动态」是 Stand 在这个对话里做了什么、在做什么、在等你什么；点对话区不收起，切换对话时收起。
 // 顶部只有一个返回按钮：在编辑或详情里回到列表，在列表里回到对话（收起侧栏）。
 
-export type ConversationSideTab = "delegation" | "missions" | "settings"
+export type ConversationSideTab = "delegation" | "missions"
 
 const tabs: { id: ConversationSideTab; label: string }[] = [
   { id: "delegation", label: "CC" },
   { id: "missions", label: "动态" },
-  { id: "settings", label: "设置" },
 ]
 
 const widePanelQuery = "(min-width: 64rem)"
@@ -52,15 +50,14 @@ export function ConversationSidePanel({ tab, onTab, back, onClose, children }: {
           ))}
         </div>
       </div>
-      <div role="tabpanel" aria-label={tabs.find(({ id }) => id === tab)?.label}
-        className={cn("min-h-0 flex-1 scroll-pb-14", tab === "settings" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+      <div role="tabpanel" aria-label={tabs.find(({ id }) => id === tab)?.label} className="min-h-0 flex-1 overflow-y-auto scroll-pb-14">
         {children}
       </div>
     </>
   )
 
   if (widePanel) return (
-    <aside aria-label="对话侧栏" className={cn("flex min-h-0 shrink-0 flex-col border-l border-border/60 bg-surface xl:w-96", tab === "settings" ? "w-[380px]" : "w-80")}>
+    <aside aria-label="对话侧栏" className="flex min-h-0 w-80 shrink-0 flex-col border-l border-border/60 bg-surface xl:w-96">
       {body}
     </aside>
   )

@@ -7,11 +7,13 @@ import type { StandInfo } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { PluginEntry } from "@/stand/plugins"
 import { useStandView } from "@/stand/stands"
-import { Header } from "./header"
+import { Header, NavRail } from "./header"
 
 const stands: StandInfo[] = [
   { id: "root", name: "root", path: "", parent_id: "", cc_count: 0 },
   { id: "review", name: "评审助手", path: "评审助手", parent_id: "root", cc_count: 1 },
+  // 对话自己的、还没起名的 Stand：界面上叫「一个无名的 Stand」（按对话 id 固定挑的）
+  { id: "own-1", name: "conv-sub-1", path: "conversations/sub-1", parent_id: "root", conversation_id: "sub-1", placeholder: true, cc_count: 1 },
 ]
 
 function backend(plugins: PluginEntry[] = []) {
@@ -22,9 +24,9 @@ function backend(plugins: PluginEntry[] = []) {
   })
 }
 
-function mount(url = "/") {
-  const rootRoute = createRootRoute({ component: () => <TooltipProvider><Header /></TooltipProvider> })
-  const paths = ["/", "/knowledge", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId"]
+function mount(url = "/", Nav = Header) {
+  const rootRoute = createRootRoute({ component: () => <TooltipProvider><Nav /></TooltipProvider> })
+  const paths = ["/", "/knowledge", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId", "/runtime", "/conversation-defaults"]
   const router = createRouter({
     routeTree: rootRoute.addChildren(paths.map(path => createRoute({ getParentRoute: () => rootRoute, path }))),
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -60,7 +62,11 @@ describe("Header", () => {
     ["/knowledge", "知识库"],
     ["/plugins", "添加插件"],
     ["/subscriptions/sub-1", "对话"],
+    // 新对话的默认规则页算在「对话」名下
+    ["/conversation-defaults", "对话"],
     ["/stands/review", "Stand"],
+    // 没起名的 Stand 的页面也在 Stand 名下
+    ["/stands/own-1", "Stand"],
     ["/stands", "Stand"],
   ])("marks the section of %s as current", async (url, name) => {
     backend()
@@ -69,6 +75,15 @@ describe("Header", () => {
     await findNav()
     const current = screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")
     expect(current.map(link => link.getAttribute("aria-label"))).toEqual([name])
+  })
+
+  // 运行会话页已经移除，/runtime 不再算在「对话」名下
+  it("does not count /runtime as part of 对话 any more", async () => {
+    backend()
+    mount("/runtime")
+
+    await findNav()
+    expect(screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")).toEqual([])
   })
 
   it("sends the Stand entry back to the Stand that was open last", async () => {
@@ -81,6 +96,15 @@ describe("Header", () => {
     const stand = await screen.findByTitle("打开评审助手")
     expect(stand).toHaveAttribute("href", "/stands/review")
     expect(stand).toHaveAccessibleName("Stand")
+  })
+
+  it("sends the Stand entry back to an unnamed Stand under its made-up name", async () => {
+    useStandView.setState({ lastStandId: "own-1" })
+    backend()
+    mount()
+
+    await findNav()
+    expect(await screen.findByTitle("打开一个无名的 Stand")).toHaveAttribute("href", "/stands/own-1")
   })
 
   it("falls back to the Stand overview when the remembered Stand no longer exists", async () => {
@@ -105,5 +129,23 @@ describe("Header", () => {
     const nav = await findNav()
     expect(await nav.findByRole("link", { name: "日程" })).toHaveAttribute("href", "/plugins/calendar")
     expect(nav.getAllByRole("link").map(link => link.getAttribute("aria-label"))).toEqual(["对话", "知识库", "日程", "添加插件"])
+  })
+})
+
+describe("NavRail", () => {
+  it.each([
+    ["/", "对话"],
+    ["/conversation-defaults", "对话"],
+    ["/subscriptions/sub-1", "对话"],
+    ["/knowledge", "知识库"],
+    ["/stands/own-1", "cc-stand"],
+  ])("marks the section of %s as current", async (url, name) => {
+    backend()
+    mount(url, NavRail)
+
+    const nav = await findNav()
+    expect(nav.getAllByRole("link").map(link => link.getAttribute("aria-label"))).toEqual(["cc-stand", "对话", "知识库", "添加插件"])
+    const current = nav.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")
+    expect(current.map(link => link.getAttribute("aria-label"))).toEqual([name])
   })
 })

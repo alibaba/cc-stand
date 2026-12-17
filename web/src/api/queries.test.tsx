@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const { apiPost, apiGet, apiPut, apiGetWithMeta, apiPutWithMeta, ApiError } = vi.hoisted(() => {
@@ -43,7 +43,7 @@ vi.mock("@/api/client", () => ({
   },
 }))
 
-import type { CleanupJob, Config, Subscription, SubscriptionCleanupInput, SubscriptionCleanupPreview } from "@/types/api"
+import type { Config, Subscription } from "@/types/api"
 import {
   getConfigConflict,
   getConfigEtag,
@@ -54,10 +54,7 @@ import {
 import {
   queryKeys,
   useConfig,
-  useForkSubscription,
   useOverrideSelf,
-  useStartSubscriptionCleanup,
-  useSubscriptionCleanupPreview,
   useSyncSubscriptionMessages,
   useUpdateConfig,
   useUpdateSubscription,
@@ -85,38 +82,6 @@ describe("useOverrideSelf", () => {
       open_id: "OPENID_PUBLIC",
       name: "公共账号",
     })
-  })
-})
-
-describe("useForkSubscription", () => {
-  beforeEach(() => {
-    apiPost.mockReset()
-    apiPost.mockResolvedValue({ id: "sub-target", name: "目标群" })
-  })
-
-  it("posts the selected person or group to the source subscription fork endpoint", async () => {
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    )
-    const { result } = renderHook(() => useForkSubscription("sub-source"), { wrapper })
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        type: "group",
-        target: "cid-target",
-        name: "目标群",
-      })
-    })
-
-    expect(apiPost).toHaveBeenCalledWith(
-      "/api/subscriptions/sub-source/fork",
-      {
-        type: "group",
-        target: "cid-target",
-        name: "目标群",
-      },
-    )
   })
 })
 
@@ -331,130 +296,6 @@ describe("config optimistic concurrency", () => {
 
     expect(error?.message).toContain("缺少配置版本信息")
     expect(getConfigEtag()).toBeNull()
-  })
-})
-
-describe("subscription cleanup request recovery", () => {
-  const id = "synthetic /订阅"
-  const path = `/api/subscriptions/${encodeURIComponent(id)}/cleanup`
-  const input: SubscriptionCleanupInput = {
-    categories: ["messages", "memory"], confirmed: true, allow_restart: true,
-    preview_token: "synthetic-preview", request_id: "synthetic-request",
-  }
-  const preview: SubscriptionCleanupPreview = {
-    subscription_id: id, preview_token: input.preview_token, categories: [],
-    requires_restart: true, restart_available: true, warnings: [], blockers: [],
-  }
-  const job: CleanupJob = {
-    id: "synthetic-job", subscription_id: id, categories: input.categories,
-    status: "queued", requires_restart: true,
-  }
-
-  beforeEach(() => {
-    apiGet.mockReset()
-    apiPost.mockReset()
-    apiPost.mockResolvedValue(job)
-  })
-
-  function setup() {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: 3 } } })
-    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    return { client, wrapper }
-  }
-
-  it("clears an explicitly expired request, refreshes preview and waits for manual resubmission", async () => {
-    const error = new ApiError(409, "预检已过期或订阅配置已变化，请重新打开清理弹窗", { code: "cleanup_preview_expired" })
-    const refreshed = { ...preview, preview_token: "refreshed-preview" }
-    apiPost.mockRejectedValueOnce(error)
-    apiGet.mockResolvedValueOnce(preview).mockResolvedValue(refreshed)
-    const { client, wrapper } = setup()
-    const { result, unmount } = renderHook(() => ({
-      preview: useSubscriptionCleanupPreview(id, true),
-      start: useStartSubscriptionCleanup(id),
-    }), { wrapper })
-    await waitFor(() => expect(result.current.preview.data).toEqual(preview))
-
-    await act(async () => { await expect(result.current.start.mutateAsync(input)).rejects.toBe(error) })
-    await waitFor(() => expect(result.current.preview.data).toEqual(refreshed))
-    expect(client.getQueryData(queryKeys.subscriptionCleanupRequest(id))).toBeNull()
-    expect(result.current.start.request).toBeUndefined()
-    expect(apiGet).toHaveBeenCalledTimes(2)
-    expect(apiPost).toHaveBeenCalledExactlyOnceWith(path, input)
-
-    const nextInput = { ...input, preview_token: refreshed.preview_token, request_id: "next-request" }
-    await act(async () => { await result.current.start.mutateAsync(nextInput) })
-    expect(apiPost).toHaveBeenCalledTimes(2)
-    expect(apiPost).toHaveBeenLastCalledWith(path, nextInput)
-    unmount()
-    client.clear()
-  })
-
-  it.each([
-    new TypeError("Failed to fetch"),
-    new ApiError(409, "预检已过期或订阅配置已变化，请重新打开清理弹窗"),
-    new ApiError(409, "清理任务冲突", { code: "cleanup_conflict" }),
-    Object.assign(new Error("请求未完成"), { details: { code: "cleanup_preview_expired" } }),
-  ])("preserves the full request and ID for an unconfirmed error: $message", async (error) => {
-    apiPost.mockRejectedValueOnce(error)
-    const { client, wrapper } = setup()
-    const previousJob = { ...job, id: "previous-job", status: "completed" as const }
-    client.setQueryData(queryKeys.subscriptionCleanupPreview(id), { ...preview, latest_job: previousJob })
-    const invalidate = vi.spyOn(client, "invalidateQueries")
-    const { result, unmount } = renderHook(() => useStartSubscriptionCleanup(id), { wrapper })
-
-    await act(async () => { await expect(result.current.mutateAsync(input)).rejects.toBe(error) })
-    await waitFor(() => expect(result.current.request).toEqual(input))
-    expect(client.getQueryData(queryKeys.subscriptionCleanupRequest(id))).toEqual({ input, previousJobId: previousJob.id })
-    expect(invalidate).not.toHaveBeenCalled()
-    expect(apiPost).toHaveBeenCalledExactlyOnceWith(path, input)
-
-    client.setQueryData(queryKeys.subscriptionCleanupPreview(id), { ...preview, preview_token: "refreshed-preview" })
-    await act(async () => { await result.current.mutateAsync(result.current.request!) })
-    expect(apiPost).toHaveBeenCalledTimes(2)
-    expect(apiPost.mock.calls[1]).toEqual(apiPost.mock.calls[0])
-    expect(client.getQueryData(queryKeys.subscriptionCleanupRequest(id))).toBeNull()
-    unmount()
-    client.clear()
-  })
-})
-
-describe("subscription cleanup cache reset", () => {
-  it.each(["completed", "partial", "failed"] as const)("purges sensitive cached bodies on %s, preserving other subscriptions", async (status) => {
-    apiPost.mockReset()
-    const id = "synthetic /订阅"
-    const job: CleanupJob = {
-      id: "synthetic-job", subscription_id: id, categories: ["messages"], status, requires_restart: false,
-    }
-    apiPost.mockResolvedValue(job)
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    const removedKeys = [
-      queryKeys.subscription(id), queryKeys.subscriptionMessages(id),
-      queryKeys.memoryFiles(id), queryKeys.memoryFile(id, "synthetic.md"),
-      queryKeys.dreams(id), queryKeys.dream(id, "2026-01-01"),
-      queryKeys.inbox, queryKeys.inboxItem("synthetic-item"), [...queryKeys.inbox, id], queryKeys.blockedInbox,
-      queryKeys.sessions, queryKeys.sessionShortcuts, queryKeys.executionSessions,
-      ["missions", "list", id], ["missions", "detail", "synthetic-mission"],
-      ["usage", "rounds"], ["usage-detail", "synthetic-item"], ["usage-options", "agent"], ["usage-config"],
-    ]
-    for (const key of removedKeys) client.setQueryData(key, { content: "待清理的合成正文" })
-    client.setQueryData(queryKeys.subscriptionMessages("other"), { content: "另一订阅的正文" })
-    const { result, unmount } = renderHook(() => useStartSubscriptionCleanup(id), { wrapper })
-    const input = {
-      categories: ["messages"] as const, confirmed: true as const, allow_restart: false,
-      preview_token: "synthetic-token", request_id: "synthetic-request",
-    }
-    await act(async () => { await result.current.mutateAsync({ ...input, categories: [...input.categories] }) })
-    for (const key of removedKeys) expect(client.getQueryData(key), JSON.stringify(key)).toBeUndefined()
-    expect(client.getQueryData(queryKeys.subscriptionMessages("other"))).toEqual({ content: "另一订阅的正文" })
-    expect(client.getQueryData(queryKeys.subscriptionCleanupVersion(id))).toBe(1)
-    expect(client.getQueryData(queryKeys.subscriptionCleanupJob(id, job.id))).toEqual(job)
-    expect(apiPost).toHaveBeenCalledExactlyOnceWith(`/api/subscriptions/${encodeURIComponent(id)}/cleanup`, input)
-    // 幂等回执再次到达不能再清空已恢复的页面。
-    await act(async () => { await result.current.mutateAsync({ ...input, categories: [...input.categories] }) })
-    expect(client.getQueryData(queryKeys.subscriptionCleanupVersion(id))).toBe(1)
-    unmount()
-    client.clear()
   })
 })
 

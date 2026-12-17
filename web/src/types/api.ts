@@ -18,7 +18,6 @@ export type ReplyMode = "full" | "result_only"
 
 export type ReactionScope = "triggered" | "mentions"
 
-export type FirstMatch = "create_and_process" | "create_passive"
 
 export type InboxStatus =
   | "queued"
@@ -36,15 +35,6 @@ export interface SubscriptionSource {
   target_open_id?: string
   conversation_id?: string
   profile?: string
-}
-
-export interface SubscriptionForkTarget {
-  type: SourceType
-  target: string
-  target_open_id?: string
-  conversation_id?: string
-  profile?: string
-  name: string
 }
 
 export interface AgentConfig {
@@ -112,52 +102,6 @@ export interface Subscription {
   ingest_issue?: SubscriptionIngestIssue
 }
 
-export type SubscriptionCleanupCategory =
-  | "messages"
-  | "processing"
-  | "memory"
-  | "attachments"
-  | "agent_sessions"
-  | "backups"
-
-export interface CleanupJob {
-  id: string
-  subscription_id: string
-  categories: string[]
-  status: "queued" | "running" | "completed" | "partial" | "failed"
-  requires_restart: boolean
-  results?: Array<{
-    category: string
-    status: "completed" | "partial" | "skipped" | "failed"
-    message: string
-  }>
-  warnings?: string[]
-  error?: string
-}
-
-export interface SubscriptionCleanupPreview {
-  subscription_id: string
-  preview_token: string
-  categories: Array<{
-    id: SubscriptionCleanupCategory
-    label: string
-    description: string
-  }>
-  requires_restart: boolean
-  restart_available: boolean
-  warnings: string[]
-  blockers: string[]
-  latest_job?: CleanupJob
-}
-
-export interface SubscriptionCleanupInput {
-  categories: SubscriptionCleanupCategory[]
-  confirmed: true
-  allow_restart: boolean
-  preview_token: string
-  request_id: string
-}
-
 export type SubscriptionIngestIssueKind = "cross_org_unauthorized" | (string & {})
 
 export interface SubscriptionIngestIssue {
@@ -200,18 +144,6 @@ export interface ReactionEmojiOptions {
   emojis: string[]
 }
 
-export interface DefaultSubscriptionRule {
-  enabled: boolean
-  first_match: FirstMatch
-  send_policy: SendPolicy
-  reply_rules?: string
-}
-
-export interface DefaultSubscriptionsConfig {
-  direct: DefaultSubscriptionRule
-  group_mentions: DefaultSubscriptionRule
-}
-
 export interface NotificationsConfig {
   enabled: boolean
   reply_sent: boolean
@@ -239,7 +171,6 @@ export interface Config {
   global_reply_rules?: string
   prompt_profile?: PromptProfile
   runtime: Record<string, unknown> & {
-    default_subscriptions?: DefaultSubscriptionsConfig
     allow_cross_subscription_coordination?: boolean
   }
   agents: Record<string, AgentConfig>
@@ -291,8 +222,16 @@ export interface Decision {
   send_policy_override?: "" | SendPolicy
 }
 
+export interface TokenCounts {
+  input_tokens: number | null
+  output_tokens: number | null
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
+  reasoning_tokens: number | null
+}
+
 export interface AgentEvent {
-  token_usage?: import("./usage").TokenCounts
+  token_usage?: TokenCounts
   at: string
   role: "proxy" | "execution" | string
   type: string
@@ -484,9 +423,11 @@ export interface InboxItem {
   revision: number
   subscription_id: string
   subscription: string
-  /** 这一轮由哪个 Stand 按哪条 CC 处理；对话自己处理时为空 */
+  /** 这一轮由哪个 Stand 按哪条 CC 处理 */
   stand_id?: string
   cc_id?: string
+  /** 和 Stand 直接对话的轮次：属于哪一次对话。这类轮次只在和 Stand 的对话里显示 */
+  chat_session?: string
   status: InboxStatus
   created_at: string
   updated_at: string
@@ -945,8 +886,6 @@ export interface ExecutionSessionInfo {
   last_used_item_id?: string
   last_event_at?: string
 }
-
-export type SessionsMap = Record<string, string>
 
 export interface BrowserNotification {
   title: string

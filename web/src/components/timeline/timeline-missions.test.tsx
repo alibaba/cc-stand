@@ -6,7 +6,7 @@ import type { DingMessage, InboxItem, MissionRecord, Subscription } from "@/type
 import { Timeline } from "./timeline"
 
 vi.mock("@/components/timeline/internal-message-card", () => ({
-  InternalMessageCard: ({ item }: { item: InboxItem }) => <article aria-label="订阅内部消息">{item.subscription_message?.content}</article>,
+  InternalMessageCard: ({ item }: { item: InboxItem }) => <article aria-label="对话内部消息">{item.subscription_message?.content}</article>,
 }))
 vi.mock("@/components/timeline/message-bubble", async (importOriginal) => ({
   ...await importOriginal<typeof import("./message-bubble")>(),
@@ -100,10 +100,10 @@ it("identifies owner instructions, preserves task sources and follows the input 
   const post = vi.spyOn(api, "post")
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><Timeline subscription={subscription} onOpenMission={vi.fn()} /></QueryClientProvider>)
-  const inputs = await screen.findAllByRole("article", { name: "给 Agent 的消息" })
+  const inputs = await screen.findAllByRole("article", { name: "交给 Stand 的消息" })
   const owner = inputs.find((entry) => within(entry).queryByText(input))!
   expect(within(owner).getByText("你")).toBeVisible()
-  expect(within(owner).getByText("给 Agent")).toBeVisible()
+  expect(within(owner).getByText("交给 Stand")).toBeVisible()
   const scheduled = screen.getByText("核实监控进展。").closest("article")!
   expect(within(scheduled).getByText("你（定时任务）")).toBeVisible()
   expect(within(scheduled).queryByText("你")).not.toBeInTheDocument()

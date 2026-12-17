@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { Loader2, Search, Star, User, Users } from "lucide-react"
 import { toast } from "sonner"
 import { fetchTopConversations, initSubscriptionMemory, searchGroup, searchPerson, useCreateSubscription, useStatus } from "@/api/queries"
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
 // 添加对话：选平台（只有一个时不显示）、找人 / 群 / 我置顶的，选中后只填名称。
-// 建好的对话按出厂设置直接处理；要交给 Stand，到对话的 CC 面板里选。
+// 建好的对话自带一个 Stand，按新私聊 / 新群聊的默认规则处理；要改到对话的 CC 面板里改。
 
 type Kind = "person" | "group" | "top"
 type Candidate = { key: string; label: string; detail: string; source: SubscriptionSource }
@@ -172,8 +172,10 @@ export function AddConversationDialog({ open, onOpenChange }: { open: boolean; o
               <span>名称</span>
               <Input value={name} onChange={event => setName(event.target.value)} />
             </label>
-            {/* 怎么处理：先按出厂设置直接处理，建好后在对话的 CC 面板里交给 Stand */}
-            <p className="text-xs text-text-secondary">建好后这个对话直接处理；要交给 Stand，到对话的 CC 面板里选。</p>
+            {/* 怎么处理：按默认规则，建好后在对话的 CC 面板里改 */}
+            <Link to="/conversation-defaults" onClick={() => close(false)} className="block text-xs text-text-secondary hover:text-primary">
+              按{isGroup ? "新群聊" : "新私聊"}的默认规则处理 ›
+            </Link>
             <label className="flex items-center gap-2 text-sm text-text-secondary">
               <input type="checkbox" className="size-4 accent-primary" checked={readRecent} onChange={event => setReadRecent(event.target.checked)} />
               先读一遍最近的消息

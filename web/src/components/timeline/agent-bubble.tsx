@@ -27,7 +27,7 @@ import {
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
-import { api } from "@/api/client"
+import { useAppendRequirement } from "@/stand/requirement"
 import {
   useApproveItem,
   useEditActionPlanReply,
@@ -39,7 +39,7 @@ import {
   useRetryActionPlan,
   useRecallSentAction,
 } from "@/api/queries"
-import type { AgentEvent, InboxItem, Subscription, UserInstruction } from "@/types/api"
+import type { AgentEvent, InboxItem, UserInstruction } from "@/types/api"
 import { decisionActionLabel, statusLabel, statusTone } from "@/lib/labels"
 import { formatClock, formatTime, toMillis } from "@/lib/time"
 import { cn } from "@/lib/utils"
@@ -1486,23 +1486,14 @@ function InlineInstructionRow({
   const [saving, setSaving] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
 
-  const saveAsRule = async (target: "reply_rules" | "execution_rules") => {
+  const appendRequirement = useAppendRequirement(subscriptionId)
+  const saveAsRequirement = async () => {
     setSaving(true)
     try {
-      const sub = await api.get<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      )
-      const existing = sub[target] || ""
-      const next = existing ? existing.replace(/\n*$/, "\n") + content : content
-      await api.put<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-        { ...sub, [target]: next },
-      )
+      await appendRequirement(content)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
-      toast.success(
-        `已追加到${target === "reply_rules" ? "回复规则" : "执行规则"}`,
-      )
+      toast.success("已追加到这个对话的要求")
     } catch (err) {
       errorToast(`保存失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -1549,26 +1540,15 @@ function InlineInstructionRow({
                   已存
                 </span>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAsRule("reply_rules")}
-                    className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
-                  >
-                    <BookmarkPlus className="h-3 w-3" aria-hidden />
-                    存为回复规则
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAsRule("execution_rules")}
-                    className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
-                  >
-                    <BookmarkPlus className="h-3 w-3" aria-hidden />
-                    存为执行规则
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={saveAsRequirement}
+                  className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
+                >
+                  <BookmarkPlus className="h-3 w-3" aria-hidden />
+                  存为要求
+                </button>
               )}
             </div>
           </div>

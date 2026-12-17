@@ -1,5 +1,5 @@
 import * as React from "react"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const {
   useConfig,
   useVersionStatus,
+  useDaemonControl,
+  useDaemonStatus,
   useDeleteDwsProfile,
   useDwsAuthorization,
   useDwsStatus,
@@ -15,19 +17,14 @@ const {
   useGrantDwsAuthorization,
   useDwsInstall,
   useOverrideSelf,
-  usePromptPreview,
-  usePromptProfiles,
   useRepairPreview,
-  useSessionShortcuts,
-  useOpenSessionTerminal,
   useStatus,
-  useSubscriptions,
   useUpdateConfig,
-  useGlobalSettings,
-  useUpdateGlobalSettings,
 } = vi.hoisted(() => ({
   useConfig: vi.fn(),
   useVersionStatus: vi.fn(),
+  useDaemonControl: vi.fn(),
+  useDaemonStatus: vi.fn(),
   useDeleteDwsProfile: vi.fn(),
   useDwsAuthorization: vi.fn(),
   useDwsStatus: vi.fn(),
@@ -36,22 +33,17 @@ const {
   useGrantDwsAuthorization: vi.fn(),
   useDwsInstall: vi.fn(),
   useOverrideSelf: vi.fn(),
-  usePromptPreview: vi.fn(),
-  usePromptProfiles: vi.fn(),
   useRepairPreview: vi.fn(() => ({})),
-  useSessionShortcuts: vi.fn(),
-  useOpenSessionTerminal: vi.fn(),
   useStatus: vi.fn(),
-  useSubscriptions: vi.fn(),
   useUpdateConfig: vi.fn(),
-  useGlobalSettings: vi.fn(),
-  useUpdateGlobalSettings: vi.fn(),
 }))
 
 vi.mock("@/api/queries", () => ({
   queryKeys: { config: ["config"] },
   useConfig,
   useVersionStatus,
+  useDaemonControl,
+  useDaemonStatus,
   useDeleteDwsProfile,
   useDwsAuthorization,
   useDwsStatus,
@@ -60,16 +52,9 @@ vi.mock("@/api/queries", () => ({
   useGrantDwsAuthorization,
   useDwsInstall,
   useOverrideSelf,
-  usePromptPreview,
-  usePromptProfiles,
   useRepairPreview,
-  useSessionShortcuts,
-  useOpenSessionTerminal,
   useStatus,
-  useSubscriptions,
   useUpdateConfig,
-  useGlobalSettings,
-  useUpdateGlobalSettings,
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
@@ -81,12 +66,9 @@ vi.mock("@/stand/api", () => ({ useStands: () => [] }))
 import type { AgentConfig, Config, VersionCheckResponse } from "@/types/api"
 import {
   AgentsConfigCard,
-  CrossSubscriptionCoordinationCard,
-  DefaultSubscriptionRules,
   DwsCard,
-  PromptProfileCard,
   ServiceInfoCard,
-  SessionsCard,
+  SettingsPage,
   waitForServerVersion,
 } from "@/routes/settings"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -166,6 +148,63 @@ function ModelField({ agentType, initial, onChange, onCommit }: {
       onChange={(next) => { setModel(next); onChange?.(next) }} onCommit={onCommit} />
   )
 }
+
+// 全局设置只留北极星的六类；新对话的默认规则有自己的页面，提示词工作台、Agent 会话、运行会话都不在这里。
+describe("SettingsPage tabs", () => {
+  // 切换分类时内容区会滚回顶部，jsdom 的元素没实现 scrollTo
+  beforeEach(() => { Element.prototype.scrollTo = vi.fn() as typeof Element.prototype.scrollTo })
+  afterEach(() => {
+    cleanup()
+    Reflect.deleteProperty(Element.prototype, "scrollTo")
+  })
+
+  function renderSettings() {
+    mockConfig(baseConfig({ agents: { custom: { ...emptyAgent } } }))
+    useVersionStatus.mockReturnValue({ data: versionCheckResponse({ has_update: false }) })
+    useApplyVersionUpdate.mockReturnValue({ mutate: vi.fn(), isPending: false })
+    useDaemonStatus.mockReturnValue({ data: { running: true } })
+    useDaemonControl.mockReturnValue({ start: { mutate: vi.fn(), isPending: false }, stop: { mutate: vi.fn(), isPending: false } })
+    useDwsStatus.mockReturnValue({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() })
+    useDwsInstall.mockReturnValue({ mutate: vi.fn(), isPending: false })
+    useFixDws.mockReturnValue({ mutate: vi.fn(), isPending: false })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <SettingsPage />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+    return userEvent.setup()
+  }
+
+  it("lists exactly 服务与连接, Agent, 通知, 署名, 调试 and 关于", () => {
+    renderSettings()
+
+    const tabs = within(screen.getByRole("tablist", { name: "设置分类" })).getAllByRole("tab")
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "调试", "关于"])
+    expect(screen.getByRole("tab", { name: "服务与连接" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.queryByRole("tab", { name: /新对话|提示词/ })).not.toBeInTheDocument()
+  })
+
+  it("keeps the Agent tab to the Agent profiles, without an Agent session list", async () => {
+    const user = renderSettings()
+
+    await user.click(screen.getByRole("tab", { name: "Agent" }))
+    const panel = within(screen.getByRole("tabpanel", { name: "Agent" }))
+    expect(panel.getByRole("heading", { name: "Agent 配置" })).toBeVisible()
+    expect(panel.queryByText(/会话|session/i)).not.toBeInTheDocument()
+  })
+
+  it("offers only 调试模式 and 导航放在左侧 in the debug tab, without a 运行会话 link", async () => {
+    const user = renderSettings()
+
+    await user.click(screen.getByRole("tab", { name: "调试" }))
+    const panel = within(screen.getByRole("tabpanel", { name: "调试" }))
+    expect(panel.getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["调试模式", "导航放在左侧"])
+    expect(panel.queryByRole("link")).not.toBeInTheDocument()
+    expect(panel.queryByText(/运行会话/)).not.toBeInTheDocument()
+  })
+})
 
 describe("DeepSeek model selection", () => {
   afterEach(cleanup)
@@ -317,45 +356,6 @@ describe("AgentsConfigCard model save", () => {
   })
 })
 
-describe("CrossSubscriptionCoordinationCard", () => {
-  afterEach(cleanup)
-
-  it("persists the global default without changing sibling runtime fields", async () => {
-    const user = userEvent.setup()
-    const mutate = vi.fn()
-    const config = baseConfig({
-      runtime: {
-        listen_interval: 3_000_000_000,
-        allow_cross_subscription_coordination: false,
-      },
-    })
-    useConfig.mockReturnValue({ data: config, isLoading: false, isError: false })
-    useUpdateConfig.mockReturnValue({ mutate, isPending: false })
-
-    render(
-      <TooltipProvider>
-        <CrossSubscriptionCoordinationCard />
-      </TooltipProvider>,
-    )
-
-    expect(screen.getByRole("heading", { name: "跨会话协作" })).toBeInTheDocument()
-    expect(screen.getByText(/仍可接收协作请求并回传/)).toBeInTheDocument()
-    const toggle = screen.getByRole("switch", { name: "默认允许主动跨会话协作" })
-    expect(toggle).not.toBeChecked()
-    await user.click(toggle)
-
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtime: {
-          listen_interval: 3_000_000_000,
-          allow_cross_subscription_coordination: true,
-        },
-      }),
-      expect.any(Object),
-    )
-  })
-})
-
 describe("ServiceInfoCard", () => {
   afterEach(cleanup)
 
@@ -416,175 +416,6 @@ describe("ServiceInfoCard", () => {
 
     await user.click(screen.getByRole("button", { name: "更新到 v2.3.1" }))
     expect(mutate).toHaveBeenCalledWith("v1.checked-plan", expect.any(Object))
-  })
-})
-
-describe("PromptProfileCard", () => {
-  afterEach(cleanup)
-
-  it("loads a preset, edits its shared Markdown source, and saves one profile", async () => {
-    const user = userEvent.setup()
-    const mutate = vi.fn()
-    usePromptProfiles.mockReturnValue({
-      data: {
-        roles: [
-          { id: "general", label: "通用", description: "通用处理", instructions: "通用官方模板" },
-          { id: "engineering", label: "研发", description: "证据优先", instructions: "研发官方模板" },
-        ],
-        risks: [
-          { id: "permissive", label: "放行", description: "明确授权直接做", instructions: "放行官方模板" },
-          { id: "balanced", label: "适当", description: "高影响预览一次", instructions: "适当官方模板" },
-        ],
-        defaults: { role: "general", risk: "balanced" },
-        hard_boundaries: ["付款或转账"],
-      },
-      isLoading: false,
-      isError: false,
-    })
-    useGlobalSettings.mockReturnValue({
-      data: {
-        prompt_profile: { role: "general", risk: "balanced" },
-        global_execution_rules: "",
-        global_reply_rules: "",
-      },
-      isLoading: false,
-      isError: false,
-    })
-    useSubscriptions.mockReturnValue({ data: [] })
-    usePromptPreview.mockReturnValue({
-      data: {
-        subscription_id: "",
-        profile: {
-          role: { id: "general", label: "通用", source: "builtin", instructions: "通用官方模板" },
-          risk: { id: "balanced", label: "适当", source: "builtin", instructions: "适当官方模板" },
-        },
-        modules: [{ id: "core.identity", title: "身份与使命", content: "固定", editable: false }],
-        execution: { sources: [], effective_rules: "", system_prompt: "执行", user_prompt: "{}" },
-        reply: {
-          sources: [],
-          effective_rules: "",
-          system_prompt: "# 最终 Prompt\n\n正文\n\n```sh\ncc-stand prompt show\n```",
-          user_prompt: "{\"protocol\":\"v2\"}",
-        },
-      },
-      isLoading: false,
-      isFetching: false,
-      isError: false,
-    })
-    useUpdateGlobalSettings.mockReturnValue({ mutate, isPending: false })
-
-    render(
-      <TooltipProvider>
-        <PromptProfileCard />
-      </TooltipProvider>,
-    )
-
-    await user.click(screen.getByRole("button", { name: /研发/ }))
-    await user.click(screen.getByRole("radio", { name: "放行" }))
-    await user.click(screen.getByRole("radio", { name: "编辑" }))
-    const sourceEditor = screen.getByRole("textbox", { name: "全局 Prompt Markdown" })
-    await user.clear(sourceEditor)
-    await user.type(sourceEditor, "## 我的研发 Prompt\n\n研发自定义规则")
-
-    await user.click(screen.getByRole("radio", { name: "预览" }))
-    const renderedPrompt = screen.getByLabelText("渲染后的 Prompt")
-    expect(renderedPrompt).toHaveTextContent("最终 Prompt")
-    expect(renderedPrompt.querySelector("pre code")).toHaveTextContent("cc-stand prompt show")
-    expect(renderedPrompt.className).toContain("[&_pre_code]:bg-transparent")
-    expect(renderedPrompt.className).toContain("[&_pre_code]:whitespace-pre-wrap")
-    await user.click(screen.getByRole("radio", { name: "原文" }))
-    expect(screen.getByLabelText("Prompt 原文")).toHaveTextContent("# 最终 Prompt")
-    await waitFor(() => {
-      expect(usePromptPreview).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          prompt_profile: expect.objectContaining({
-            role: "engineering",
-            risk: "permissive",
-            source: "## 我的研发 Prompt\n\n研发自定义规则",
-          }),
-        }),
-      )
-    })
-    await user.click(screen.getByRole("button", { name: "保存 Prompt 配置" }))
-
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        prompt_profile: {
-          role: "engineering",
-          risk: "permissive",
-          source: "## 我的研发 Prompt\n\n研发自定义规则",
-          role_instructions: "",
-          risk_instructions: "",
-        },
-      }),
-      expect.any(Object),
-    )
-  })
-
-  // 全屏规则编辑器：预览必须忠实呈现用户写进规则的内容。规则正文经常包含
-  // <system-reminder> 这类尖括号标记，预览把它们静默丢掉会让用户以为自己写错了。
-  it("previews the fullscreen rule editor without dropping angle-bracket text", async () => {
-    const user = userEvent.setup()
-    usePromptProfiles.mockReturnValue({
-      data: {
-        roles: [{ id: "general", label: "通用", description: "通用处理", instructions: "通用官方模板" }],
-        risks: [{ id: "balanced", label: "适当", description: "高影响预览一次", instructions: "适当官方模板" }],
-        defaults: { role: "general", risk: "balanced" },
-        hard_boundaries: ["付款或转账"],
-      },
-      isLoading: false,
-      isError: false,
-    })
-    useGlobalSettings.mockReturnValue({
-      data: {
-        prompt_profile: { role: "general", risk: "balanced" },
-        global_execution_rules: "## 执行规则\n\n- 用 <system-reminder> 包裹提示\n",
-        global_reply_rules: "",
-      },
-      isLoading: false,
-      isError: false,
-    })
-    useSubscriptions.mockReturnValue({ data: [] })
-    usePromptPreview.mockReturnValue({
-      data: {
-        subscription_id: "",
-        profile: {
-          role: { id: "general", label: "通用", source: "builtin", instructions: "通用官方模板" },
-          risk: { id: "balanced", label: "适当", source: "builtin", instructions: "适当官方模板" },
-        },
-        modules: [],
-        execution: { sources: [], effective_rules: "", system_prompt: "执行", user_prompt: "{}" },
-        reply: { sources: [], effective_rules: "", system_prompt: "回复", user_prompt: "{}" },
-      },
-      isLoading: false,
-      isFetching: false,
-      isError: false,
-    })
-    useUpdateGlobalSettings.mockReturnValue({ mutate: vi.fn(), isPending: false })
-
-    render(
-      <TooltipProvider>
-        <PromptProfileCard />
-      </TooltipProvider>,
-    )
-
-    await user.click(screen.getByText("补充规则"))
-    const triggers = screen.getAllByTitle("全屏编辑")
-    await user.click(triggers[0])
-
-    const dialog = screen.getByRole("dialog")
-    expect(within(dialog).getByText("全局执行规则")).toBeInTheDocument()
-    expect(within(dialog).getByRole("textbox", { name: "全局执行规则" })).toHaveValue(
-      "## 执行规则\n\n- 用 <system-reminder> 包裹提示\n",
-    )
-
-    await user.click(within(dialog).getByRole("button", { name: /预览/ }))
-    const preview = screen.getByLabelText("全局执行规则 预览")
-    expect(preview.querySelector("h2")).toHaveTextContent("执行规则")
-    expect(preview).toHaveTextContent("<system-reminder>")
-
-    await user.click(within(dialog).getByRole("button", { name: "退出全屏" }))
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
   })
 })
 
@@ -746,64 +577,6 @@ describe("AgentsConfigCard rename validation", () => {
       expect.objectContaining({ agents: { new_name: { ...emptyAgent } } }),
       expect.any(Object),
     )
-  })
-})
-
-describe("SessionsCard", () => {
-  afterEach(cleanup)
-  const row = (index: number) => ({ key: `key-${index}`, name: `任务 ${index}`, role: "execution", source: "示例群", agent_type: "codex", session_id: `native-${index}`, work_dir: "/workspace/project", state_dir: "/state/session", status: "idle", blocked_reason: "" })
-
-  it("shows eight sessions, expands the rest and sends only the selected identity", async () => {
-    const user = userEvent.setup()
-    const mutate = vi.fn()
-    useOpenSessionTerminal.mockReturnValue({ mutate, isPending: false })
-    useSessionShortcuts.mockReturnValue({ data: Array.from({ length: 10 }, (_, i) => row(i)) })
-    render(<SessionsCard />)
-    expect(screen.getAllByRole("listitem")).toHaveLength(8)
-    await user.click(screen.getByRole("button", { name: "查看其余 2 个会话" }))
-    expect(screen.getAllByRole("listitem")).toHaveLength(10)
-    await user.click(screen.getByRole("button", { name: "继续对话：任务 9" }))
-    expect(mutate).toHaveBeenCalledWith({ key: "key-9", session_id: "native-9" }, expect.any(Object))
-    await user.click(screen.getByRole("button", { name: "收起会话" }))
-    expect(screen.getAllByRole("listitem")).toHaveLength(8)
-  })
-
-  it("labels Pi sessions while retaining their backend identity", () => {
-    useOpenSessionTerminal.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    useSessionShortcuts.mockReturnValue({ data: [{ ...row(1), agent_type: "pi" }] })
-    render(<SessionsCard />)
-    expect(screen.getByText("Pi")).toBeInTheDocument()
-    expect(screen.getByText("native-1")).toBeInTheDocument()
-  })
-
-  it("disables unsupported sessions and preserves diagnostics in details", () => {
-    useOpenSessionTerminal.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    useSessionShortcuts.mockReturnValue({ data: [{ ...row(1), agent_type: "traecli", blocked_reason: "暂不支持 TUI 恢复" }] })
-    render(<SessionsCard />)
-    expect(screen.getByRole("button", { name: "继续对话：任务 1" })).toBeDisabled()
-    expect(screen.getByText("暂不支持 TUI 恢复")).toBeVisible()
-    expect(screen.getByText("native-1").closest("details")).not.toHaveAttribute("open")
-  })
-
-  it("labels DeepSeek while keeping unsupported terminal recovery disabled", () => {
-    useOpenSessionTerminal.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    useSessionShortcuts.mockReturnValue({ data: [{ ...row(2), agent_type: "deepseek", blocked_reason: "暂不支持 TUI 恢复" }] })
-    render(<SessionsCard />)
-    expect(screen.getByText(/DeepSeek Harness/)).toBeVisible()
-    expect(screen.getByRole("button", { name: "继续对话：任务 2" })).toBeDisabled()
-  })
-
-  it("distinguishes loading, error and empty states", () => {
-    useOpenSessionTerminal.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    useSessionShortcuts.mockReturnValue({ isLoading: true })
-    const view = render(<SessionsCard />)
-    expect(screen.getByText("正在加载会话…")).toBeVisible()
-    useSessionShortcuts.mockReturnValue({ isError: true, refetch: vi.fn() })
-    view.rerender(<SessionsCard />)
-    expect(screen.getByRole("button", { name: "重试" })).toBeVisible()
-    useSessionShortcuts.mockReturnValue({ data: [] })
-    view.rerender(<SessionsCard />)
-    expect(screen.getByText("暂无会话。")).toBeVisible()
   })
 })
 
@@ -1337,10 +1110,10 @@ describe("DwsCard", () => {
     expect(primaryRow).toHaveTextContent("主组织")
     expect(expiredRow).toHaveTextContent("当前协作组织")
     expect(within(primaryRow).queryByText("Primary")).not.toBeInTheDocument()
-    expect(primaryRow).not.toHaveTextContent("仍被 2 个订阅使用")
+    expect(primaryRow).not.toHaveTextContent("仍被 2 个对话使用")
     expect(within(primaryRow).getByRole("button", { name: "删除账号 主账号" })).toBeDisabled()
-    await user.hover(within(primaryRow).getByLabelText("删除不可用：仍被 2 个订阅使用"))
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("仍被 2 个订阅使用")
+    await user.hover(within(primaryRow).getByLabelText("删除不可用：仍被 2 个对话使用"))
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("仍被 2 个对话使用")
     expect(within(expiredRow).queryByText("当前", { selector: "span" })).not.toBeInTheDocument()
     expect(expiredRow).toHaveTextContent("已失效")
     expect(within(expiredRow).getByRole("button", { name: "申请授权" })).toBeDisabled()
@@ -1571,101 +1344,5 @@ describe("Agent Profile global defaults", () => {
     expect(screen.queryByRole("textbox", { name: "Agent 名称" })).not.toBeInTheDocument()
     expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(/正在作为全局默认/))
     expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
-  })
-})
-
-describe("DefaultSubscriptionRules reply rules", () => {
-  afterEach(cleanup)
-
-  const rule = (reply_rules = "") => ({
-    enabled: true,
-    first_match: "create_and_process" as const,
-    send_policy: "approval" as const,
-    reply_rules,
-  })
-
-  function renderCard(config: Config, mutate = vi.fn()) {
-    useConfig.mockReturnValue({ data: config, isLoading: false, isError: false })
-    useUpdateConfig.mockReturnValue({ mutate, isPending: false })
-    render(
-      <TooltipProvider>
-        <DefaultSubscriptionRules />
-      </TooltipProvider>,
-    )
-    return mutate
-  }
-
-  it("saves trimmed direct reply rules without touching sibling fields", async () => {
-    const user = userEvent.setup()
-    const mutate = renderCard(
-      baseConfig({
-        runtime: {
-          listen_interval: 3_000_000_000,
-          default_subscriptions: { direct: rule(), group_mentions: rule("群规则") },
-        },
-      }),
-    )
-
-    const save = screen.getByRole("button", { name: "保存私聊默认回复规则" })
-    expect(save).toBeDisabled()
-    await user.type(screen.getByRole("textbox", { name: "私聊默认回复规则" }), "  先给结论  ")
-    expect(save).toBeEnabled()
-    await user.click(save)
-
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtime: {
-          listen_interval: 3_000_000_000,
-          default_subscriptions: {
-            direct: rule("先给结论"),
-            group_mentions: rule("群规则"),
-          },
-        },
-      }),
-      expect.any(Object),
-    )
-  })
-
-  it("disables the editor when the panel is off", () => {
-    renderCard(
-      baseConfig({
-        runtime: {
-          default_subscriptions: {
-            direct: { ...rule("x"), enabled: false },
-            group_mentions: rule(),
-          },
-        },
-      }),
-    )
-    expect(screen.getByRole("textbox", { name: "私聊默认回复规则" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "保存私聊默认回复规则" })).toBeDisabled()
-  })
-
-  it("reports an error when the server drops reply_rules", async () => {
-    const user = userEvent.setup()
-    const config = baseConfig({
-      runtime: { default_subscriptions: { direct: rule(), group_mentions: rule() } },
-    })
-    const mutate = vi.fn((_next: Config, opts: { onSuccess?: (saved: Config) => void }) => {
-      opts.onSuccess?.(
-        baseConfig({
-          runtime: {
-            default_subscriptions: {
-              direct: { enabled: true, first_match: "create_and_process", send_policy: "approval" },
-              group_mentions: rule(),
-            },
-          },
-        }),
-      )
-    })
-    renderCard(config, mutate)
-
-    await user.type(screen.getByRole("textbox", { name: "私聊默认回复规则" }), "先给结论")
-    const { toast } = await import("sonner")
-    vi.mocked(toast.success).mockClear()
-    await user.click(screen.getByRole("button", { name: "保存私聊默认回复规则" }))
-
-    expect(errorToast).toHaveBeenCalledWith("服务端未保存回复规则，请升级 cc-stand server")
-    expect(toast.success).not.toHaveBeenCalled()
   })
 })

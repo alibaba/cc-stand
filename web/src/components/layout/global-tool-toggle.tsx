@@ -1,12 +1,10 @@
 import { useRef } from "react"
-import { ArrowUpCircle, BarChart3, Settings } from "lucide-react"
+import { ArrowUpCircle, Settings } from "lucide-react"
 import { useVersionStatus } from "@/api/queries"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { SettingsPage, type SettingsSection } from "@/routes/settings"
-import { UsagePage } from "@/routes/usage"
 
 const tools = [
-  { id: "usage", name: "用量", icon: BarChart3, Page: UsagePage },
   { id: "settings", name: "全局设置", icon: Settings, Page: SettingsPage },
 ] as const
 
@@ -50,11 +48,6 @@ export function GlobalTools({ active, onChange }: {
         {tool && (
           <DialogContent aria-describedby={undefined}
             className="left-0 top-0 h-dvh max-h-none max-w-none translate-x-0 translate-y-0 overflow-hidden rounded-none border-0 p-0 shadow-xl sm:left-1/2 sm:top-1/2 sm:h-[min(85dvh,48rem)] sm:w-[88vw] sm:max-w-[48rem] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
-            onEscapeKeyDown={(event) => {
-              if (event.target instanceof Element && event.target.closest('[data-usage-filter-open="true"]')) {
-                event.preventDefault()
-              }
-            }}
             onInteractOutside={(event) => {
               if (event.target instanceof Node && controls.current?.contains(event.target)) event.preventDefault()
             }}
@@ -62,7 +55,7 @@ export function GlobalTools({ active, onChange }: {
               event.preventDefault()
               returnFocus.current?.focus()
             }}>
-            <DialogTitle className={tool.id === "settings" ? "sr-only" : "shrink-0 px-5 py-4 sm:px-6"}>{tool.name}</DialogTitle>
+            <DialogTitle className="sr-only">{tool.name}</DialogTitle>
             <tool.Page key={tool.id} embedded initialSection={active?.section} />
           </DialogContent>
         )}

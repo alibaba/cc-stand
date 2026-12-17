@@ -1,16 +1,13 @@
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 import * as React from "react"
-import { AlertTriangle, ArrowDown, ChevronUp, ChevronDown, Loader2, MessageSquare } from "lucide-react"
+import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
 import { fetchOlderMessages, usePendingAgentTurns, useSubscriptionInbox, useSubscriptionMessages } from "@/api/queries"
 import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subscription } from "@/types/api"
 import { ImagePreviews } from "@/components/composer/image-previews"
-import { isIMEComposing } from "@/lib/ime"
 import { pageFrame } from "@/stand/layout"
 import { DraftBubble, replyDraftAction, type BubbleRef } from "@/stand/DraftBubble"
 import { useDebugMode } from "@/stand/stands"
-import { isOpenItem } from "@/lib/labels"
 import { dingMessageMillis, toMillis } from "@/lib/time"
-import { useAppStore } from "@/stores/app-store"
 import { EmptyState } from "@/components/ui/empty-state"
 import { CopyableError } from "@/components/ui/copyable-error"
 import {
@@ -147,12 +144,11 @@ function needsAnnotation(item: InboxItem): boolean {
   }
 }
 
-export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity, standView = false }: {
+export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity }: {
   subscription: Subscription
   focusedInboxId?: string | null
   onOpenMission: (id: string) => void
   agentOnly?: boolean
-  standView?: boolean
   /** 按轮次替换 Agent 气泡的身份：头部署名与替身名称 */
   bubbleIdentity?: (item: InboxItem) => { signature: React.ReactNode; name?: string; action?: React.ReactNode; refs?: BubbleRef[]; outboundSignature?: string } | undefined
   renderAfterIncoming?: (message: DingMessage) => React.ReactNode
@@ -162,7 +158,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const messagesQuery = useSubscriptionMessages(subscription.id)
   const inboxQuery = useSubscriptionInbox(subscription.id)
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
-  const setFocusedInboxId = useAppStore((s) => s.setFocusedInboxId)
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const rootRef = React.useRef<HTMLDivElement>(null)
   const sentinelRef = React.useRef<HTMLDivElement>(null)
@@ -176,8 +171,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const [showScrollBottom, setShowScrollBottom] = React.useState(false)
   const [pendingNew, setPendingNew] = React.useState(0)
   const isAtBottomRef = React.useRef(true)
-  const [inboxInput, setInboxInput] = React.useState<string>("")
-  const inboxInputRef = React.useRef<HTMLInputElement>(null)
   const syncError = messagesQuery.data?.sync_error
   const messagesLoadError = messagesQuery.isError
     ? `历史消息加载失败：${messagesQuery.error.message}\n若是 DWS 登录态失效，请执行 dws auth login。`
@@ -187,18 +180,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     : olderLoadError
       ? `更早消息加载失败：${olderLoadError}`
       : null
-
-  // 当前订阅的待处理消息（按时间倒序）
-  const matchingInboxItems = React.useMemo(() =>
-    (inboxQuery.data ?? [])
-      .filter((item) => item.subscription_id === subscription.id && isOpenItem(item))
-      .sort((a, b) => toMillis(b.updated_at) - toMillis(a.updated_at)),
-  [inboxQuery.data, subscription.id])
-
-  const hasInboxNav = matchingInboxItems.length > 0
-  const currentInboxIdx = focusedInboxId
-    ? matchingInboxItems.findIndex((i) => i.id === focusedInboxId)
-    : -1
 
   // 检测滚动位置，决定是否显示"滚到底部"按钮；同时维护"贴底"状态，
   // 轮询刷新只在贴底时跟随，避免打断用户上滚浏览历史。
@@ -219,39 +200,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     setPendingNew(0)
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
   }, [])
-
-  // 跳到指定索引的 inbox item
-  const jumpToInboxIdx = React.useCallback((idx: number) => {
-    if (matchingInboxItems.length === 0) return
-    const safeIdx = Math.max(0, Math.min(idx, matchingInboxItems.length - 1))
-    setFocusedInboxId(matchingInboxItems[safeIdx].id)
-    setInboxInput("")
-  }, [matchingInboxItems, setFocusedInboxId])
-
-  // ↑ 导航：跳更早（索引 +1，分子 +1，循环）
-  const handleUpNav = React.useCallback(() => {
-    if (matchingInboxItems.length === 0) return
-    const nextIdx = currentInboxIdx < 0 ? 0 : (currentInboxIdx + 1) % matchingInboxItems.length
-    setFocusedInboxId(matchingInboxItems[nextIdx].id)
-  }, [matchingInboxItems, currentInboxIdx, setFocusedInboxId])
-
-  // ↓ 导航：跳更晚（索引 -1，分子 -1，循环）
-  const handleDownNav = React.useCallback(() => {
-    if (matchingInboxItems.length === 0) return
-    const nextIdx = currentInboxIdx <= 0 ? matchingInboxItems.length - 1 : currentInboxIdx - 1
-    setFocusedInboxId(matchingInboxItems[nextIdx].id)
-  }, [matchingInboxItems, currentInboxIdx, setFocusedInboxId])
-
-  // 输入数字跳转：回车或失焦时跳转
-  const handleInboxInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (isIMEComposing(e)) return
-    if (e.key === "Enter") {
-      const num = parseInt(inboxInput, 10)
-      if (!isNaN(num) && num >= 1 && num <= matchingInboxItems.length) {
-        jumpToInboxIdx(num - 1)
-      }
-    }
-  }
 
   // 清理后的查询重置也要清掉本地分页正文，并丢弃清理前仍在途的分页响应。
   React.useEffect(() => {
@@ -481,7 +429,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
           if (isSentEcho(m)) return
           // 对话页：同一条消息触发多个 Stand 时各有一轮，消息只展示一次
           const msgKey = m.open_message_id || m.id
-          if (standView && msgKey) {
+          if (msgKey) {
             if (renderedRoundMsgs.has(msgKey)) return
             renderedRoundMsgs.add(msgKey)
           }
@@ -577,7 +525,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 
     queue.sort((a, b) => a.at - b.at)
     return { entries: result, activeItem: active, queuedMessages: queue }
-  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, standView])
+  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns])
 
   const prevNewestRef = React.useRef<number>(0)
   const isInitialRef = React.useRef(true)
@@ -641,7 +589,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className={`flex py-4 ${standView ? pageFrame : "mx-auto max-w-conversation px-6"}`}>
+        <div className={`flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
           <div className="min-w-0 flex-1 pr-2">
             {messagesQuery.isLoading && (
@@ -710,7 +658,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 <li key={entry.key} data-inbox-id={inboxId}>
                   {entry.kind === "sending" ? (
                     <div className="space-y-3">
-                      <AgentInputBar sender="你" kind="给 Agent" at={entry.at} content={entry.content}>
+                      <AgentInputBar sender="你" kind="交给 Stand" at={entry.at} content={entry.content}>
                         {entry.images && <ImagePreviews images={entry.images} />}
                       </AgentInputBar>
                       <PendingAgentBubble at={entry.at} />
@@ -731,7 +679,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                     <InternalMessageCard item={entry.item} onOpenMission={onOpenMission} annotation={!shouldShowAgentBubble(entry.item) ? <StatusAnnotation item={entry.item} /> : undefined} />
                   ) : entry.kind === "instruction" ? (
                     <InstructionBar content={entry.content} sender={entry.sender} at={entry.at} subscriptionId={entry.item.subscription_id} attachments={entry.attachments} />
-                  ) : standView && !debug && replyDraftAction(entry.item) ? (
+                  ) : !debug && replyDraftAction(entry.item) ? (
                     // 对话页：只有一条回复的轮次用精简气泡；调试模式下显示完整处理过程
                     <DraftBubble item={entry.item} signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}
                       refs={bubbleIdentity?.(entry.item)?.refs} outboundSignature={bubbleIdentity?.(entry.item)?.outboundSignature} />
@@ -748,21 +696,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
           </div>
           {/* Zero height keeps navigation from adding an empty viewport to short conversations. */}
           <div className="sticky top-1/2 flex h-0 w-12 shrink-0 self-start flex-col items-center justify-center translate-x-[10px] opacity-30 transition-opacity duration-200 hover:opacity-100">
-            {/* 对话页里在草稿之间跳转交给动态，不显示这个跳转条 */}
-            {hasInboxNav && !standView && (
-              <div className="flex flex-col items-center gap-0.5 rounded-lg bg-surface/95 p-1 shadow-md backdrop-blur-sm">
-                <button type="button" onClick={handleUpNav} className="flex h-8 w-full items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary active:scale-95" title="更早（↑）">
-                  <ChevronUp className="h-5 w-5" aria-hidden />
-                </button>
-                <div className="flex items-center justify-center gap-0.5 px-1 text-xs tabular-nums">
-                  <input ref={inboxInputRef} type="text" inputMode="numeric" value={inboxInput} onChange={(e) => setInboxInput(e.target.value)} onKeyDown={handleInboxInputKeyDown} onFocus={(e) => e.target.select()} onBlur={() => { const num = parseInt(inboxInput, 10); if (!isNaN(num) && num >= 1 && num <= matchingInboxItems.length) { jumpToInboxIdx(num - 1) } else { setInboxInput("") } }} placeholder={String(currentInboxIdx + 1)} className="h-5 w-7 rounded border border-border/50 bg-background px-0.5 text-center text-xs text-text-primary outline-none focus:border-primary" />
-                  <span className="text-text-muted">/{matchingInboxItems.length}</span>
-                </div>
-                <button type="button" onClick={handleDownNav} className="flex h-8 w-full items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary active:scale-95" title="更晚（↓）">
-                  <ChevronDown className="h-5 w-5" aria-hidden />
-                </button>
-              </div>
-            )}
             {showScrollBottom && (
               <button
                 type="button"
@@ -782,7 +715,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
         </div>
       </div>
 
-      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} standView={standView} />
+      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} />
     </div>
   )
 }

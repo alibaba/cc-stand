@@ -75,7 +75,8 @@ export function TriggerFields({ name, group, value, reactions, onChange }: {
   const reactionOptions = ["", ...reactions, ...(value.reaction && !reactions.includes(value.reaction) ? [value.reaction] : [])]
   const conditions = [
     { value: "all" as const, label: "收到新消息时" },
-    ...(group ? [{ value: "mention" as const, label: "有人 @ 我时" }] : []),
+    // 私聊里没有 @：只有已经这样存着时才显示出来
+    ...(group || value.condition === "mention" ? [{ value: "mention" as const, label: "有人 @ 我时" }] : []),
     { value: "keywords" as const, label: "包含关键词时" },
   ]
   return (

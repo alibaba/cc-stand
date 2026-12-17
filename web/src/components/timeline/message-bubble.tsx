@@ -1,7 +1,5 @@
 import * as React from "react"
-import { Link } from "@tanstack/react-router"
 import {
-  Activity,
   AlertCircle,
   BookmarkPlus,
   Bot,
@@ -16,9 +14,8 @@ import {
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { useReprocessItem } from "@/api/queries"
-import { api } from "@/api/client"
-import type { DingAttachment, DingMessage, InboxItem, QuotedMessage, Subscription } from "@/types/api"
-import { sessionKeyOfItem } from "@/lib/sessions"
+import { useAppendRequirement } from "@/stand/requirement"
+import type { DingAttachment, DingMessage, InboxItem, QuotedMessage } from "@/types/api"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { CopyableError } from "@/components/ui/copyable-error"
@@ -272,14 +269,6 @@ export function StatusAnnotation({ item }: { item: InboxItem }) {
             <RotateCcw className="h-3 w-3" aria-hidden />
             重跑
           </button>
-          <Link
-            to="/runtime/$sessionKey"
-            params={{ sessionKey: sessionKeyOfItem(item) }}
-            className="flex items-center gap-1 text-text-muted transition-colors hover:text-text-primary"
-          >
-            <Activity className="h-3 w-3" aria-hidden />
-            调试
-          </Link>
         </CopyableError>
       )
     default:
@@ -287,7 +276,7 @@ export function StatusAnnotation({ item }: { item: InboxItem }) {
   }
 }
 
-/** 操作者引导与订阅内部消息共用横向输入条，来源仍分别标明。 */
+/** 操作者引导与对话内部消息共用横向输入条，来源仍分别标明。 */
 export function InstructionBar({
   content,
   sender,
@@ -301,28 +290,17 @@ export function InstructionBar({
   subscriptionId?: string
   attachments?: DingAttachment[]
 }) {
-  const [expanded, setExpanded] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
 
-  const saveAsRule = async (target: "reply_rules" | "execution_rules") => {
-    if (!subscriptionId) return
+  const appendRequirement = useAppendRequirement(subscriptionId)
+  const saveAsRequirement = async () => {
     setSaving(true)
     try {
-      const sub = await api.get<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      )
-      const existing = sub[target] || ""
-      const next = existing ? existing.replace(/\n*$/, "\n") + content : content
-      await api.put<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-        { ...sub, [target]: next },
-      )
+      await appendRequirement(content)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
-      toast.success(
-        `已追加到${target === "reply_rules" ? "回复规则" : "执行规则"}`,
-      )
+      toast.success("已追加到这个对话的要求")
     } catch (err) {
       errorToast(`保存失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -333,33 +311,23 @@ export function InstructionBar({
   return (
     <AgentInputBar
       sender={sender}
-      kind="给 Agent"
+      kind="交给 Stand"
       at={at}
       content={content}
       children={<ImageAttachments images={imageAttachments(attachments)} />}
-      action={subscriptionId && content.trim() && (
+      action={subscriptionId && content.trim() && (saved ? (
+        <span className="inline-flex items-center gap-0.5 text-success"><Check className="h-3 w-3" aria-hidden />已保存</span>
+      ) : (
         <button
           type="button"
-          onClick={() => setExpanded(!expanded)}
-          className="inline-flex items-center gap-0.5 rounded text-text-muted hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-          aria-expanded={expanded}
+          disabled={saving}
+          onClick={saveAsRequirement}
+          className="inline-flex items-center gap-0.5 rounded text-text-muted hover:text-primary hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
         >
           <BookmarkPlus className="h-3 w-3" aria-hidden />
-          存为规则
+          存为要求
         </button>
-      )}
-      footer={expanded && subscriptionId && (
-        <div className="mt-1 flex flex-wrap items-center gap-3 px-4 text-[11px] text-text-muted">
-          {saved ? (
-            <span className="flex items-center gap-0.5 text-success"><Check className="h-3 w-3" aria-hidden />已保存</span>
-          ) : (
-            <>
-              <button type="button" disabled={saving} onClick={() => saveAsRule("reply_rules")} className="rounded hover:text-primary hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30">存为回复规则</button>
-              <button type="button" disabled={saving} onClick={() => saveAsRule("execution_rules")} className="rounded hover:text-primary hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30">存为执行规则</button>
-            </>
-          )}
-        </div>
-      )}
+      ))}
     />
   )
 }

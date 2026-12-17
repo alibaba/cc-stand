@@ -4,28 +4,19 @@ import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
   AlertTriangle,
-  ArrowRightLeft,
   ArrowUpCircle,
-  BriefcaseBusiness,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   CircleHelp,
   Copy,
-  Code2,
   Download,
   ExternalLink,
   FolderOpen,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Pencil,
   Save,
-  ShieldCheck,
   Trash2,
-  Terminal,
   Wrench,
-  Users,
   XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -47,22 +38,13 @@ import {
   useDwsStatus,
   useFixDws,
   useGrantDwsAuthorization,
-  usePromptPreview,
-  usePromptProfiles,
   useRepairPreview,
-  useSessionShortcuts,
-  useOpenSessionTerminal,
   useStatus,
-  useSubscriptions,
   useUpdateConfig,
-  useGlobalSettings,
-  useUpdateGlobalSettings,
 } from "@/api/queries"
 import { desktopBridge } from "@/lib/desktop-bridge"
-import { agentTypeLabel, SEND_POLICY_OPTIONS } from "@/lib/labels"
 import { cn } from "@/lib/utils"
 import { copyToClipboard } from "@/lib/clipboard"
-import { buildPromptProfileSource } from "@/lib/prompt-profile"
 import { DEFAULT_REPLY_DISCLAIMER_TEXT } from "@/lib/reply-disclaimer"
 import { AgentModelSelect } from "@/components/agent-model-select"
 import { AgentTemplateSelect } from "@/components/agent-template-select"
@@ -74,9 +56,7 @@ import { Badge } from "@/components/ui/badge"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { DwsDeviceLogin } from "@/components/dws-device-login"
 import { DwsIdentityRepair, needsIdentityRepair } from "@/components/dws-identity-repair"
-import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
-import { Input, Textarea } from "@/components/ui/input"
-import { Segmented } from "@/components/ui/segmented"
+import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
   Tooltip,
@@ -86,13 +66,8 @@ import {
 import type {
   AgentConfig,
   Config,
-  DefaultSubscriptionRule,
   DWSAuthorizationGrantResponse,
   DWSInstallState,
-  FirstMatch,
-  PromptProfile,
-  PromptRole,
-  SendPolicy,
 } from "@/types/api"
 
 type AgentForm = AgentConfig
@@ -100,8 +75,6 @@ export type SettingsSection = "daemon" | "connectors" | "notifications" | "about
 const SETTINGS_TABS = [
   { id: "connectors", label: "服务与连接" },
   { id: "agents", label: "Agent" },
-  { id: "defaults", label: "新对话" },
-  { id: "prompt", label: "提示词" },
   { id: "notifications", label: "通知" },
   { id: "signature", label: "署名" },
   { id: "debug", label: "调试" },
@@ -162,14 +135,7 @@ export function SettingsPage({ embedded = false, initialSection }: { embedded?: 
               </div>}
               {id === "agents" && <div className="space-y-6">
                 <AgentsConfigCard />
-                <SessionsCard />
               </div>}
-              {/* 没交给 Stand 的对话仍按这里的设置处理：自动建立对话的规则、跨会话协作 */}
-              {id === "defaults" && <div className="space-y-8">
-                <DefaultSubscriptionRules />
-                <CrossSubscriptionCoordinationCard />
-              </div>}
-              {id === "prompt" && <PromptProfileCard />}
               {id === "notifications" && <NotificationSettings />}
               {id === "signature" && <ReplyDisclaimerCard />}
               {id === "debug" && <DebugCard />}
@@ -626,241 +592,6 @@ export function MessagePollingInterval() {
   )
 }
 
-const FIRST_MATCH_OPTIONS: { value: FirstMatch; label: string }[] = [
-  { value: "create_and_process", label: "创建并处理" },
-  { value: "create_passive", label: "仅创建" },
-]
-
-const DEFAULT_DEFAULT_SUBSCRIPTIONS = {
-  direct: {
-    enabled: true,
-    first_match: "create_and_process" as FirstMatch,
-    send_policy: "approval" as SendPolicy,
-    reply_rules: "",
-  },
-  group_mentions: {
-    enabled: true,
-    first_match: "create_and_process" as FirstMatch,
-    send_policy: "approval" as SendPolicy,
-    reply_rules: "",
-  },
-}
-
-export function DefaultSubscriptionRules() {
-  const config = useConfig()
-  const updateConfig = useUpdateConfig()
-  if (!config.data) {
-    return <p role={config.isError ? "alert" : "status"} className="text-sm text-text-muted">
-      {config.isError ? `默认规则加载失败：${config.error.message}` : "正在加载默认规则…"}
-    </p>
-  }
-  const defaults =
-    config.data.runtime.default_subscriptions ?? DEFAULT_DEFAULT_SUBSCRIPTIONS
-
-  const patchRule = (
-    key: "direct" | "group_mentions",
-    patch: Partial<DefaultSubscriptionRule>,
-    label: string,
-  ) => {
-    if (!config.data) return
-    const currentDefaults =
-      config.data.runtime.default_subscriptions ?? DEFAULT_DEFAULT_SUBSCRIPTIONS
-    const next: Config = {
-      ...config.data,
-      runtime: {
-        ...config.data.runtime,
-        default_subscriptions: {
-          ...currentDefaults,
-          [key]: {
-            ...DEFAULT_DEFAULT_SUBSCRIPTIONS[key],
-            ...currentDefaults[key],
-            ...patch,
-          },
-        },
-      },
-    }
-    updateConfig.mutate(next, {
-      onSuccess: (saved) => {
-        if (
-          patch.reply_rules !== undefined &&
-          (saved.runtime.default_subscriptions?.[key]?.reply_rules ?? "") !== patch.reply_rules
-        ) {
-          errorToast("服务端未保存回复规则，请升级 cc-stand server")
-          return
-        }
-        toast.success(`${label}已更新`)
-      },
-      onError: (e) => errorToast(`${label}更新失败：${e.message}`),
-    })
-  }
-
-  return (
-    <div className="space-y-8">
-      <DefaultSubscriptionRulePanel
-        title="私聊"
-        description="首次收到私聊时自动建立对话。"
-        rule={defaults.direct}
-        fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.direct}
-        disabled={updateConfig.isPending}
-        onPatch={(patch) => patchRule("direct", patch, "私聊默认订阅")}
-      />
-      <DefaultSubscriptionRulePanel
-        title="群 @ 我"
-        description="新群聊的未读消息包含 @你的真名 时自动建立对话。"
-        rule={defaults.group_mentions}
-        fallback={DEFAULT_DEFAULT_SUBSCRIPTIONS.group_mentions}
-        disabled={updateConfig.isPending}
-        onPatch={(patch) => patchRule("group_mentions", patch, "群 @ 我默认订阅")}
-      />
-    </div>
-  )
-}
-
-function DefaultSubscriptionRulePanel({
-  title,
-  description,
-  rule,
-  fallback,
-  disabled,
-  onPatch,
-}: {
-  title: string
-  description: string
-  rule: DefaultSubscriptionRule
-  fallback: DefaultSubscriptionRule
-  disabled: boolean
-  onPatch: (patch: Partial<DefaultSubscriptionRule>) => void
-}) {
-  const effective = { ...fallback, ...rule }
-  const savedReplyRules = effective.reply_rules ?? ""
-  const [replyRulesDraft, setReplyRulesDraft] = React.useState(savedReplyRules)
-  React.useEffect(() => setReplyRulesDraft(savedReplyRules), [savedReplyRules])
-  const replyRulesDirty = replyRulesDraft.trim() !== savedReplyRules
-  const editingDisabled = !effective.enabled || disabled
-  return (
-    <section className="space-y-4">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-medium text-text-primary">{title}</h3>
-          <p className="mt-1 text-xs leading-5 text-text-muted">{description}</p>
-        </div>
-        <Switch
-          checked={effective.enabled}
-          onCheckedChange={(enabled) => onPatch({ enabled })}
-          disabled={disabled}
-          aria-label={`${title}默认规则`}
-        />
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field
-          label="首次命中"
-          tooltip="创建并处理会唤醒 Agent；仅创建会把订阅设为暂不触发，只展示消息。"
-        >
-          <Segmented<FirstMatch>
-            value={effective.first_match}
-            options={FIRST_MATCH_OPTIONS}
-            onChange={(first_match) => onPatch({ first_match })}
-            disabled={editingDisabled}
-            aria-label={`${title}首次命中`}
-            className="max-w-56"
-          />
-        </Field>
-        <Field
-          label="发送策略"
-          tooltip="默认请求批准；改为自动策略后，新自动订阅会继承该发送策略。"
-        >
-          <Segmented<SendPolicy>
-            value={effective.send_policy}
-            options={SEND_POLICY_OPTIONS.map(({ value, label }) => ({ value, label }))}
-            onChange={(send_policy) => onPatch({ send_policy })}
-            disabled={editingDisabled}
-            aria-label={`${title}发送策略`}
-            className="max-w-64"
-          />
-        </Field>
-        <Field
-          label="默认回复规则"
-          tooltip="仅在自动创建订阅时复制到新订阅的回复规则；之后修改不影响已有订阅。所有订阅都生效的规则请用全局回复规则。"
-          className="md:col-span-2"
-        >
-          <div className="flex items-start gap-2">
-            <Textarea
-              value={replyRulesDraft}
-              onChange={(e) => setReplyRulesDraft(e.target.value)}
-              disabled={editingDisabled}
-              aria-label={`${title}默认回复规则`}
-              placeholder="例如：回复简短，先给结论"
-              rows={3}
-              className="flex-1"
-            />
-            <Button
-              size="sm"
-              disabled={!replyRulesDirty || editingDisabled}
-              onClick={() => onPatch({ reply_rules: replyRulesDraft.trim() })}
-              aria-label={`保存${title}默认回复规则`}
-            >
-              <Save className="h-3 w-3" aria-hidden />
-              保存
-            </Button>
-          </div>
-        </Field>
-      </div>
-    </section>
-  )
-}
-
-export function CrossSubscriptionCoordinationCard() {
-  const labelId = React.useId()
-  const config = useConfig()
-  const updateConfig = useUpdateConfig()
-  const enabled = config.data?.runtime.allow_cross_subscription_coordination === true
-  const name = "跨会话协作"
-
-  const handleToggle = (allowCrossSubscriptionCoordination: boolean) => {
-    if (!config.data) return
-    const next: Config = {
-      ...config.data,
-      runtime: {
-        ...config.data.runtime,
-        allow_cross_subscription_coordination: allowCrossSubscriptionCoordination,
-      },
-    }
-    updateConfig.mutate(next, {
-      onSuccess: () =>
-        toast.success(
-          allowCrossSubscriptionCoordination
-            ? `已开启${name}默认权限`
-            : `已关闭${name}默认权限`,
-        ),
-      onError: (error) => errorToast(`${name}更新失败：${error.message}`),
-    })
-  }
-
-  return (
-    <section aria-labelledby={`${labelId}-heading`} className="space-y-3">
-      <h2 id={`${labelId}-heading`} className="text-sm font-medium text-text-primary">{name}</h2>
-      <div className="flex items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <label htmlFor={labelId} className="text-sm text-text-primary">
-            默认允许主动跨会话协作
-          </label>
-          <p id={`${labelId}-description`} className="text-xs text-text-muted">
-            单个对话可以继承或覆盖。关闭时仍可接收协作请求并回传。
-          </p>
-        </div>
-        <Switch
-          id={labelId}
-          className="shrink-0"
-          checked={enabled}
-          onCheckedChange={handleToggle}
-          disabled={!config.data || updateConfig.isPending}
-          aria-describedby={`${labelId}-description`}
-        />
-      </div>
-    </section>
-  )
-}
-
 function ReplyDisclaimerCard() {
   const config = useConfig()
   const updateConfig = useUpdateConfig()
@@ -1077,12 +808,12 @@ export function DwsCard() {
       {status?.installed && status.authenticated && needsSubscriptionRepair && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
           <p>{[
-            unclearSubscriptions > 0 && `${unclearSubscriptions} 个订阅的组织未确认`,
-            unauthorizedSubscriptions > 0 && `${unauthorizedSubscriptions} 个订阅缺少跨组织授权`,
+            unclearSubscriptions > 0 && `${unclearSubscriptions} 个对话的组织未确认`,
+            unauthorizedSubscriptions > 0 && `${unauthorizedSubscriptions} 个对话缺少跨组织授权`,
           ].filter(Boolean).join("，")}</p>
           {coreHealthy && (
             <Button size="sm" variant="secondary" loading={fixDws.isPending} onClick={handleFix}>
-              修复订阅连接
+              修复对话连接
             </Button>
           )}
         </div>
@@ -1099,9 +830,9 @@ export function DwsCard() {
       )}
       {repaired && !fixDws.isPending && (
         <div className="mt-2 space-y-1 text-xs text-text-muted">
-          {repaired.rebound_pending && <p>订阅绑定正在后台处理。</p>}
+          {repaired.rebound_pending && <p>对话绑定正在后台处理。</p>}
           {repaired.cross_org_applied ? <p>已申请 {repaired.cross_org_applied} 项跨组织权限，请在钉钉确认。</p> : null}
-          {!!repaired.manual_required?.length && <p>{repaired.manual_required.length} 个订阅需手动处理，见订阅页。</p>}
+          {!!repaired.manual_required?.length && <p>{repaired.manual_required.length} 个对话需手动处理，见对话页。</p>}
         </div>
       )}
       {status && !coreHealthy && (
@@ -1283,13 +1014,13 @@ function DwsAuthorizationCenter({
                       <span
                         tabIndex={0}
                         className="inline-flex cursor-not-allowed"
-                        aria-label={`删除不可用：仍被 ${profile.referenced_subscriptions} 个订阅使用`}
+                        aria-label={`删除不可用：仍被 ${profile.referenced_subscriptions} 个对话使用`}
                       >
                         {deleteButton}
                       </span>
                     </TooltipTrigger>
                     <TooltipContent side="top">
-                      仍被 {profile.referenced_subscriptions} 个订阅使用
+                      仍被 {profile.referenced_subscriptions} 个对话使用
                     </TooltipContent>
                   </Tooltip>
                 ) : deleteButton}
@@ -1326,7 +1057,7 @@ function DwsAuthorizationCenter({
 
               {deleting && (
                 <div className="mt-3 space-y-3 rounded-md bg-destructive-soft px-3 py-3 text-xs text-text-secondary">
-                  <p>删除后，{profile.organization} · {profile.account} 的本地 DWS 登录态会被清除；cc-stand 不会删除本地消息或自动改绑订阅。</p>
+                  <p>删除后，{profile.organization} · {profile.account} 的本地 DWS 登录态会被清除；cc-stand 不会删除本地消息或自动改绑对话。</p>
                   <code aria-label={`删除命令 ${profile.profile}`} className="block break-all font-mono text-[11px] text-text-muted">
                     {dwsDeleteProfileCommand(profile.profile)}
                   </code>
@@ -1382,468 +1113,6 @@ function dwsDeleteProfileCommand(profile: string): string {
 function quoteDwsCommandArgument(value: string): string {
   if (/^[A-Za-z0-9._:@/+\-]+$/.test(value)) return value
   return `'${value.replaceAll("'", `'"'"'`)}'`
-}
-
-const PROMPT_ROLE_ICONS: Record<PromptRole, React.ElementType> = {
-  general: Users,
-  operations: BriefcaseBusiness,
-  hr: ShieldCheck,
-  engineering: Code2,
-  handoff: ArrowRightLeft,
-}
-
-type PromptPreviewMode = "edit" | "rendered" | "source"
-
-export function PromptProfileCard() {
-  const catalog = usePromptProfiles()
-  const settings = useGlobalSettings()
-  const subscriptions = useSubscriptions()
-  const update = useUpdateGlobalSettings()
-  const [profile, setProfile] = React.useState<Required<PromptProfile>>({
-    role: "general",
-    risk: "balanced",
-    source: "",
-    role_instructions: "",
-    risk_instructions: "",
-  })
-  const [globalExecutionRules, setGlobalExecutionRules] = React.useState("")
-  const [globalReplyRules, setGlobalReplyRules] = React.useState("")
-  const [previewSubscriptionID, setPreviewSubscriptionID] = React.useState("")
-  const [previewMode, setPreviewMode] = React.useState<PromptPreviewMode>("rendered")
-  const [formReady, setFormReady] = React.useState(false)
-
-  React.useEffect(() => {
-    if (!catalog.data || !settings.data) return
-    const saved = settings.data.prompt_profile ?? {}
-    const role = saved.role ?? catalog.data.defaults.role
-    const risk = saved.risk ?? catalog.data.defaults.risk
-    const roleOfficial = catalog.data.roles.find((entry) => entry.id === role)?.instructions ?? ""
-    const riskOfficial = catalog.data.risks.find((entry) => entry.id === risk)?.instructions ?? ""
-    const roleTemplate = catalog.data.roles.find((entry) => entry.id === role)
-    const riskTemplate = catalog.data.risks.find((entry) => entry.id === risk)
-    const source = saved.source?.trim()
-      ? saved.source
-      : buildPromptProfileSource(
-          roleTemplate ? { ...roleTemplate, instructions: saved.role_instructions?.trim() ? saved.role_instructions : roleOfficial } : undefined,
-          riskTemplate ? { ...riskTemplate, instructions: saved.risk_instructions?.trim() ? saved.risk_instructions : riskOfficial } : undefined,
-        )
-    setProfile({
-      role,
-      risk,
-      source,
-      role_instructions: saved.role_instructions ?? "",
-      risk_instructions: saved.risk_instructions ?? "",
-    })
-    setGlobalExecutionRules(settings.data.global_execution_rules ?? "")
-    setGlobalReplyRules(settings.data.global_reply_rules ?? "")
-    setFormReady(true)
-  }, [catalog.data, settings.data])
-
-  React.useEffect(() => {
-    const available = subscriptions.data ?? []
-    if (previewSubscriptionID && !available.some((sub) => sub.id === previewSubscriptionID)) {
-      setPreviewSubscriptionID("")
-    }
-  }, [previewSubscriptionID, subscriptions.data])
-
-  const selectedRisk = catalog.data?.risks.find((entry) => entry.id === profile.risk)
-  const persisted = settings.data
-  const persistedRole = catalog.data?.roles.find(
-    (entry) => entry.id === (persisted?.prompt_profile?.role ?? catalog.data?.defaults.role),
-  )
-  const persistedRisk = catalog.data?.risks.find(
-    (entry) => entry.id === (persisted?.prompt_profile?.risk ?? catalog.data?.defaults.risk),
-  )
-  const persistedSource = persisted?.prompt_profile?.source?.trim()
-    ? persisted.prompt_profile.source
-    : buildPromptProfileSource(
-        persistedRole
-          ? {
-              ...persistedRole,
-              instructions: persisted?.prompt_profile?.role_instructions?.trim()
-                ? persisted.prompt_profile.role_instructions
-                : persistedRole.instructions,
-            }
-          : undefined,
-        persistedRisk
-          ? {
-              ...persistedRisk,
-              instructions: persisted?.prompt_profile?.risk_instructions?.trim()
-                ? persisted.prompt_profile.risk_instructions
-                : persistedRisk.instructions,
-            }
-          : undefined,
-      )
-  const previewDraft = React.useMemo(
-    () =>
-      formReady
-        ? {
-            subscription_id: previewSubscriptionID || undefined,
-            prompt_profile: {
-              role: profile.role,
-              risk: profile.risk,
-              source: profile.source,
-              role_instructions: "",
-              risk_instructions: "",
-            },
-            global_execution_rules: globalExecutionRules,
-            global_reply_rules: globalReplyRules,
-          }
-        : undefined,
-    [
-      formReady,
-      globalExecutionRules,
-      globalReplyRules,
-      previewSubscriptionID,
-      profile.risk,
-      profile.role,
-      profile.source,
-    ],
-  )
-  const deferredPreviewDraft = React.useDeferredValue(previewDraft)
-  const promptPreview = usePromptPreview(deferredPreviewDraft)
-  const dirty = Boolean(
-    persisted &&
-      (profile.role !== (persisted.prompt_profile?.role ?? catalog.data?.defaults.role) ||
-        profile.risk !== (persisted.prompt_profile?.risk ?? catalog.data?.defaults.risk) ||
-        profile.source !== persistedSource ||
-        globalExecutionRules !== (persisted.global_execution_rules ?? "") ||
-        globalReplyRules !== (persisted.global_reply_rules ?? "")),
-  )
-  const previewIsUpdating = deferredPreviewDraft !== previewDraft || promptPreview.isFetching
-  const previewPrompt = promptPreview.data?.reply.system_prompt ?? ""
-  const previewScopeLabel = previewSubscriptionID
-    ? subscriptions.data?.find((subscription) => subscription.id === previewSubscriptionID)?.name || previewSubscriptionID
-    : "全局默认"
-  const hasAdditionalRules = Boolean(globalExecutionRules.trim() || globalReplyRules.trim())
-  const copyPrompt = previewMode === "edit" ? profile.source : previewPrompt
-
-  const save = () => {
-    update.mutate(
-      {
-        prompt_profile: {
-          role: profile.role,
-          risk: profile.risk,
-          source: profile.source,
-          role_instructions: "",
-          risk_instructions: "",
-        },
-        global_execution_rules: globalExecutionRules,
-        global_reply_rules: globalReplyRules,
-      },
-      {
-        onSuccess: () => toast.success("Prompt 配置已保存，将在受影响订阅的下一轮生效"),
-        onError: (error) => errorToast(`Prompt 配置保存失败：${error.message}`),
-      },
-    )
-  }
-
-  const loadPreset = (role: PromptRole, risk: Required<PromptProfile>["risk"]) => {
-    if (!catalog.data) return
-    setProfile({
-      role,
-      risk,
-      source: buildPromptProfileSource(
-        catalog.data.roles.find((entry) => entry.id === role),
-        catalog.data.risks.find((entry) => entry.id === risk),
-      ),
-      role_instructions: "",
-      risk_instructions: "",
-    })
-  }
-
-  const restoreDefaults = () => {
-    if (!catalog.data) return
-    loadPreset(catalog.data.defaults.role, catalog.data.defaults.risk)
-    setGlobalExecutionRules("")
-    setGlobalReplyRules("")
-  }
-
-  return (
-    <Card
-      title="Prompt 工作台"
-      description="左侧选择预设和少量规则；右侧直接编辑全局 Markdown，并实时核对最终 Proxy System Prompt。"
-    >
-      {(catalog.isLoading || settings.isLoading) && (
-        <p className="text-xs text-text-muted">正在加载 Prompt 模板…</p>
-      )}
-      {(catalog.isError || settings.isError) && (
-        <CopyableError
-          copyText={`Prompt 配置加载失败：${catalog.error?.message ?? settings.error?.message ?? "未知错误"}`}
-          className="rounded-md bg-destructive-soft px-3 py-2 text-xs text-destructive"
-        >
-          Prompt 配置加载失败：{catalog.error?.message ?? settings.error?.message ?? "未知错误"}
-        </CopyableError>
-      )}
-      {catalog.data && settings.data && (
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(270px,0.31fr)_minmax(0,0.69fr)]">
-          <aside className="order-2 space-y-3 lg:order-1">
-            <section className="space-y-1.5">
-              <div className="flex items-end justify-between gap-2">
-                <label htmlFor="prompt-preview-scope" className="text-xs font-semibold text-text-primary">预览范围</label>
-                <span className="text-[10px] text-text-subtle">无订阅也可预览</span>
-              </div>
-              <select
-                id="prompt-preview-scope"
-                aria-label="Prompt 预览范围"
-                value={previewSubscriptionID}
-                onChange={(event) => setPreviewSubscriptionID(event.target.value)}
-                className="h-8 w-full rounded-md bg-surface px-2.5 text-xs text-text-primary outline-none transition-colors focus:border-primary"
-              >
-                <option value="">全局默认</option>
-                {subscriptions.data?.map((subscription) => (
-                  <option key={subscription.id} value={subscription.id}>{subscription.name || subscription.id}</option>
-                ))}
-              </select>
-              <p className="text-[10px] leading-4 text-text-muted">
-                选择订阅时会叠加它自己的模板与规则覆盖。
-              </p>
-            </section>
-
-            <section className="space-y-1.5">
-              <div>
-                <h3 className="text-xs font-semibold text-text-primary">工作角色</h3>
-                <p className="text-[10px] leading-4 text-text-muted">选择会把角色 + 风险预设重新载入右侧编辑器。</p>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {catalog.data.roles.map((entry) => {
-                  const Icon = PROMPT_ROLE_ICONS[entry.id]
-                  const selected = profile.role === entry.id
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => loadPreset(entry.id, profile.risk)}
-                      className={cn(
-                        "cursor-pointer rounded-md border px-2.5 py-2 text-left transition-colors",
-                        selected
-                          ? "border-primary bg-primary-soft ring-1 ring-primary/15"
-                          : "border-border bg-background hover:border-primary/40 hover:bg-surface-muted",
-                      )}
-                    >
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
-                        <Icon className={cn("h-3.5 w-3.5", selected ? "text-primary" : "text-text-muted")} aria-hidden />
-                        {entry.label}
-                      </span>
-                      <span className="mt-1 line-clamp-2 block text-[10px] leading-4 text-text-muted">{entry.description}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
-
-            <section className="space-y-1.5">
-              <div>
-                <h3 className="text-xs font-semibold text-text-primary">风险偏好</h3>
-                <p className="text-[10px] leading-4 text-text-muted">载入后仍可直接改 Markdown；系统硬边界始终优先。</p>
-              </div>
-              <Segmented
-                aria-label="风险偏好"
-                value={profile.risk}
-                options={catalog.data.risks.map((entry) => ({
-                  value: entry.id,
-                  label: entry.label,
-                  description: entry.description,
-                }))}
-                onChange={(risk) => loadPreset(profile.role, risk)}
-              />
-              <p className="text-[10px] leading-4 text-text-muted">{selectedRisk?.description}</p>
-            </section>
-
-            <details className="group rounded-md bg-surface">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium text-text-primary">
-                <span className="flex min-w-0 items-center gap-2">
-                  补充规则
-                  {hasAdditionalRules && <Badge className="bg-primary-soft text-[9px] text-primary">已填写</Badge>}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform group-open:rotate-180" aria-hidden />
-              </summary>
-              <div className="space-y-3 p-2.5">
-                <Field label="全局执行规则">
-                  <FullscreenRuleEditor
-                    ariaLabel="全局执行规则"
-                    label="全局执行规则"
-                    value={globalExecutionRules}
-                    onChange={setGlobalExecutionRules}
-                    placeholder="例如：修改代码前先运行相关测试。"
-                  />
-                </Field>
-                <Field label="全局回复规则">
-                  <FullscreenRuleEditor
-                    ariaLabel="全局回复规则"
-                    label="全局回复规则"
-                    value={globalReplyRules}
-                    onChange={setGlobalReplyRules}
-                    placeholder="例如：回复简洁，并明确下一步。"
-                  />
-                </Field>
-              </div>
-            </details>
-
-            <details className="group rounded-md border border-warning/25 bg-warning/5">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium text-text-primary">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
-                  系统固定边界
-                  <span className="font-normal text-text-muted">· {catalog.data.hard_boundaries.length} 项不可覆盖</span>
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform group-open:rotate-180" aria-hidden />
-              </summary>
-              <div className="border-t border-warning/20 p-2.5">
-                <div className="flex flex-wrap gap-1">
-                  {catalog.data.hard_boundaries.map((boundary) => (
-                    <Badge key={boundary} className="bg-warning/10 text-[9px] text-warning">{boundary}</Badge>
-                  ))}
-                </div>
-                <p className="mt-2 text-[10px] leading-4 text-text-muted">
-                  可读取、核对并准备到提交前，但 Agent 不能完成最后的不可逆提交。
-                </p>
-              </div>
-            </details>
-
-            <div className="space-y-2 pt-3">
-              <div className="flex gap-2">
-                <Button variant="secondary" size="sm" onClick={restoreDefaults} className="shrink-0">
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-                  恢复默认
-                </Button>
-                <Button size="sm" onClick={save} loading={update.isPending} disabled={!dirty} className="min-w-0 flex-1">
-                  <Save className="h-3.5 w-3.5" aria-hidden />
-                  保存 Prompt 配置
-                </Button>
-              </div>
-              <p className="text-[10px] leading-4 text-text-muted">
-                保存不打断当前 turn；受影响 session 在下一轮安全切换。
-              </p>
-            </div>
-          </aside>
-
-          <section className="order-1 min-w-0 overflow-hidden rounded-lg bg-surface lg:order-2 lg:sticky lg:top-4">
-            <header className="flex flex-wrap items-start justify-between gap-3 bg-surface-muted/50 px-3.5 py-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-medium text-text-primary">Prompt 编辑与预览</h3>
-                  <Badge className="bg-primary-soft text-[9px] text-primary">编辑全局</Badge>
-                  <Badge className="bg-surface text-[9px] text-text-muted">预览：{previewScopeLabel}</Badge>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-text-muted">
-                  <span className="inline-flex items-center gap-1">
-                    <span className={cn("h-1.5 w-1.5 rounded-full", previewIsUpdating ? "animate-pulse bg-warning" : "bg-success")} aria-hidden />
-                    {previewIsUpdating ? "正在编译当前修改" : dirty ? "实时 · 包含未保存修改" : "实时 · 已保存"}
-                  </span>
-                  {promptPreview.data && <span>{promptPreview.data.modules.length} 个模块 · {promptPreview.data.profile.role.label} / {promptPreview.data.profile.risk.label}</span>}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="w-44">
-                  <Segmented
-                    aria-label="Prompt 预览模式"
-                    value={previewMode}
-                    options={[
-                      { value: "edit", label: "编辑" },
-                      { value: "rendered", label: "预览" },
-                      { value: "source", label: "原文" },
-                    ]}
-                    onChange={setPreviewMode}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!copyPrompt}
-                  onClick={() => void copyToClipboard(copyPrompt, { successMessage: previewMode === "edit" ? "编辑内容已复制" : "最终 Prompt 原文已复制" })}
-                >
-                  <Copy className="h-3.5 w-3.5" aria-hidden />
-                  {previewMode === "edit" ? "复制编辑内容" : "复制最终原文"}
-                </Button>
-              </div>
-            </header>
-
-            <div className="max-h-[720px] min-h-[520px] overflow-y-auto">
-              {previewMode === "edit" && (
-                <div className="flex min-h-[640px] flex-col gap-3 p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
-                        <Pencil className="h-3.5 w-3.5 text-primary" aria-hidden />
-                        全局 Prompt 源（Markdown）
-                      </div>
-                      <p className="mt-1 text-[10px] leading-4 text-text-muted">
-                        这里与 <code>cc-stand prompt edit</code> 编辑同一份内容；角色和风险预设只负责重新载入起始文本。
-                      </p>
-                    </div>
-                    <Badge className="bg-surface-muted text-[9px] text-text-muted">
-                      {profile.source.length.toLocaleString()} 字符
-                    </Badge>
-                  </div>
-                  <Textarea
-                    aria-label="全局 Prompt Markdown"
-                    value={profile.source}
-                    onChange={(event) => setProfile((current) => ({
-                      ...current,
-                      source: event.target.value,
-                      role_instructions: "",
-                      risk_instructions: "",
-                    }))}
-                    rows={28}
-                    spellCheck={false}
-                    placeholder="选择左侧角色和风险预设，或直接在这里编写全局 Prompt。"
-                    className="min-h-[540px] flex-1 resize-y whitespace-pre-wrap font-mono text-[12px] leading-5"
-                  />
-                  <p className="text-[10px] leading-4 text-text-muted">
-                    这是所有订阅共享的可编辑层；订阅页面可再追加更具体的 Prompt。身份、工具协议和发送策略由系统生成，只在最终预览中显示。
-                  </p>
-                </div>
-              )}
-              {previewMode !== "edit" && promptPreview.isLoading && !promptPreview.data && (
-                <div className="flex min-h-[520px] items-center justify-center gap-2 text-xs text-text-muted">
-                  <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />
-                  正在编译真实 Prompt…
-                </div>
-              )}
-              {previewMode !== "edit" && promptPreview.isError && (
-                <CopyableError
-                  copyText={`Prompt 预览失败：${promptPreview.error.message}`}
-                  className="m-4 rounded-md bg-destructive-soft px-3 py-2 text-xs text-destructive"
-                >
-                  Prompt 预览失败：{promptPreview.error.message}
-                </CopyableError>
-              )}
-              {previewMode !== "edit" && promptPreview.data && (
-                <>
-                  {previewMode === "rendered" ? (
-                    <article
-                      aria-label="渲染后的 Prompt"
-                      className="prose prose-neutral dark:prose-invert max-w-none break-words px-5 py-5 text-[13px] leading-6 text-text-primary prose-headings:scroll-mt-4 prose-headings:text-text-primary prose-h1:mb-4 prose-h1:mt-0 prose-h1:text-xl prose-h2:mb-2 prose-h2:mt-6 prose-h2:border-b prose-h2:border-border prose-h2:pb-1.5 prose-h2:text-base prose-h3:text-sm prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-1 prose-strong:text-text-primary prose-code:rounded prose-code:bg-surface-muted prose-code:px-1 prose-code:py-0.5 prose-code:text-[11px] prose-code:before:content-none prose-code:after:content-none prose-pre:max-w-full prose-pre:overflow-x-auto prose-pre:rounded-lg prose-pre:bg-[#1f1f1d] prose-pre:text-[#f5f5ef] [&_pre_code]:block [&_pre_code]:whitespace-pre-wrap [&_pre_code]:break-words [&_pre_code]:rounded-none [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-inherit"
-                    >
-                      <Markdown remarkPlugins={[remarkGfm]}>{promptPreview.data.reply.system_prompt}</Markdown>
-                    </article>
-                  ) : (
-                    <pre
-                      aria-label="Prompt 原文"
-                      className="min-h-[480px] whitespace-pre-wrap break-words px-5 py-5 font-mono text-[11px] leading-5 text-text-secondary"
-                    >
-                      {promptPreview.data.reply.system_prompt}
-                    </pre>
-                  )}
-                  <details className="group border-t border-border bg-surface-muted/30">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-medium text-text-muted">
-                      本轮输入示例（typed JSON，不属于稳定 System Prompt）
-                      <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden />
-                    </summary>
-                    <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-border px-4 py-3 font-mono text-[10px] leading-5 text-text-muted">
-                      {promptPreview.data.reply.user_prompt}
-                    </pre>
-                  </details>
-                </>
-              )}
-            </div>
-          </section>
-        </div>
-      )}
-    </Card>
-  )
 }
 
 export function AgentsConfigCard() {
@@ -1913,13 +1182,13 @@ export function AgentsConfigCard() {
   const keyChangeBlockedReason = React.useMemo(() => {
     if (!selected) return "先选中一个 agent"
     if (isBuiltinTemplate)
-      return "subscription_proxy 与 execution 是内置模板，订阅缺省引用它们。可修改 type，但不能删除或重命名。"
+      return "subscription_proxy 与 execution 是内置模板，对话缺省引用它们。可修改 type，但不能删除或重命名。"
     if (isGlobalDefault) return "该 Profile 正在作为全局默认，请先选择其他默认 Profile。"
     if (referencingStand) return `${referencingStand.name} 正在使用此 Agent，请先在 Stand 中切换。`
     if (referencingSubs.length > 0) {
       const preview = referencingSubs.slice(0, 3).join("、")
-      const more = referencingSubs.length > 3 ? ` 等 ${referencingSubs.length} 个订阅` : ""
-      return `${preview}${more}仍显式引用该 agent，请先在订阅里改成其他 agent 再修改。`
+      const more = referencingSubs.length > 3 ? ` 等 ${referencingSubs.length} 个对话` : ""
+      return `${preview}${more}仍显式引用该 agent，请先在对话里改成其他 agent 再修改。`
     }
     if (isReferencedByA2A) {
       return `a2a.backend_agent 仍显式引用该 agent，请先在 A2A 配置里改成其他 agent 再修改。`
@@ -2054,7 +1323,7 @@ export function AgentsConfigCard() {
       }
     }
     updateConfig.mutate(next, {
-      onSuccess: () => toast.success("配置已保存，后续 session 将使用新配置"),
+      onSuccess: () => toast.success("配置已保存，之后的处理按新配置来"),
       onError: (e) => errorToast(`保存失败：${e.message}`),
     })
   }
@@ -2159,7 +1428,7 @@ export function AgentsConfigCard() {
               {confirmDelete && selected && canModifyKey && (
                 <div className="space-y-2 rounded-md bg-destructive-soft p-2.5">
                   <p className="text-xs text-destructive">
-                    删除 agent <code className="font-mono">{selected}</code> 后，任何未显式改到其他 agent 的订阅会回退到 <code className="font-mono">subscription_proxy</code> / <code className="font-mono">execution</code>。确认删除？
+                    删除 agent <code className="font-mono">{selected}</code> 后，任何未显式改到其他 agent 的对话会回退到 <code className="font-mono">subscription_proxy</code> / <code className="font-mono">execution</code>。确认删除？
                   </p>
                   <div className="flex gap-2">
                     <Button
@@ -2335,77 +1604,6 @@ function cloneConfig(config: Config): Config {
   }
 }
 
-const DEFAULT_VISIBLE_SESSION_COUNT = 8
-const sessionRoleNames: Record<string, string> = { proxy: "订阅代理", execution: "执行会话" }
-const sessionStatusNames: Record<string, string> = { running: "执行中", idle: "空闲", failed: "失败" }
-
-export function SessionsCard() {
-  const sessions = useSessionShortcuts()
-  const launch = useOpenSessionTerminal()
-  const [expanded, setExpanded] = React.useState(false)
-  const entries = sessions.data ?? []
-  const visibleEntries = expanded ? entries : entries.slice(0, DEFAULT_VISIBLE_SESSION_COUNT)
-  const hiddenCount = entries.length - DEFAULT_VISIBLE_SESSION_COUNT
-
-  function renderContent() {
-    if (sessions.isLoading) return <p className="text-xs text-text-muted">正在加载会话…</p>
-    if (sessions.isError) return (
-      <div className="flex items-center gap-2 text-xs text-text-muted">会话加载失败<Button variant="ghost" size="sm" onClick={() => void sessions.refetch()}>重试</Button></div>
-    )
-    if (entries.length === 0) return <p className="text-xs text-text-muted">暂无会话。</p>
-    return (
-      <>
-        <ul className="divide-y divide-border">
-          {visibleEntries.map((row) => (
-            <li key={row.key} className="py-2.5 first:pt-0 last:pb-0">
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 md:grid-cols-[minmax(0,1fr)_90px_minmax(0,1fr)_auto]">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-text-primary" title={row.name}>{row.name}</p>
-                  <p className="truncate text-[11px] text-text-muted" title={row.source}>
-                    {row.source ? `${row.source} · ` : ""}{sessionRoleNames[row.role] ?? "待识别"} · {sessionStatusNames[row.status] ?? "状态未知"}
-                  </p>
-                </div>
-                <span className="text-xs text-text-secondary">{agentTypeLabel(row.agent_type) || "未记录"}</span>
-                <code className="min-w-0 truncate text-xs text-text-muted" title={row.work_dir}>{row.work_dir || "工作目录未记录"}</code>
-                <div className="text-right" title={row.blocked_reason || "在本机终端恢复原会话"}>
-                  <Button type="button" variant="ghost" size="sm" disabled={!!row.blocked_reason || launch.isPending}
-                    aria-label={`继续对话：${row.name}`}
-                    onClick={() => launch.mutate({ key: row.key, session_id: row.session_id }, {
-                      onSuccess: () => toast.success("已请求打开终端，请在终端确认会话恢复结果"),
-                      onError: (error) => { errorToast(error.message); void sessions.refetch() },
-                    })}>
-                    <Terminal className="h-3.5 w-3.5" aria-hidden />继续对话
-                  </Button>
-                  {row.blocked_reason && <p className="max-w-48 text-[10px] text-text-muted">{row.blocked_reason}</p>}
-                </div>
-              </div>
-              <details className="mt-1 text-xs text-text-muted">
-                <summary className="w-fit cursor-pointer rounded hover:text-text-primary focus-visible:outline focus-visible:outline-2">详情</summary>
-                <dl className="mt-2 grid gap-2 rounded-md bg-surface-muted px-3 py-2 sm:grid-cols-[90px_minmax(0,1fr)]">
-                  <dt>原生会话 ID</dt><dd className="min-w-0 break-all font-mono">{row.session_id || "未记录"}</dd>
-                  <dt>工作目录</dt><dd className="min-w-0 break-all font-mono">{row.work_dir || "未记录"}</dd>
-                  <dt>状态目录</dt><dd className="min-w-0 break-all font-mono">{row.state_dir || "未记录"}</dd>
-                  <dt>映射标识</dt><dd className="min-w-0 break-all font-mono">{row.key}</dd>
-                </dl>
-              </details>
-            </li>
-          ))}
-        </ul>
-        {hiddenCount > 0 && <Button type="button" variant="ghost" size="sm" className="mt-2" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? <ChevronUp className="h-3 w-3" aria-hidden /> : <ChevronDown className="h-3 w-3" aria-hidden />}
-          {expanded ? "收起会话" : `查看其余 ${hiddenCount} 个会话`}
-        </Button>}
-      </>
-    )
-  }
-
-  return (
-    <Card title="Agent 会话" description="找到任务，在原 Agent 的终端界面继续对话。">
-      {renderContent()}
-    </Card>
-  )
-}
-
 /** 调试模式：对话里显示 Stand 完整的处理过程，排查问题时用 */
 function DebugCard() {
   const debug = useDebugMode((state) => state.debug)
@@ -2422,10 +1620,6 @@ function DebugCard() {
         <span>导航放在左侧<span className="ml-2 text-xs text-text-muted">Stand、对话、知识库排成左侧一列，代替顶部标签</span></span>
         <Switch checked={rail} onCheckedChange={setRail} aria-label="导航放在左侧" />
       </label>
-      <a href="/runtime" className="flex items-center justify-between gap-4 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm hover:bg-surface-muted">
-        <span>运行会话<span className="ml-2 text-xs text-text-muted">各个 Agent 会话的事件流</span></span>
-        <span aria-hidden className="text-text-muted">›</span>
-      </a>
     </div>
   )
 }

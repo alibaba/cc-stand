@@ -3,7 +3,7 @@ import { formatTime } from "@/lib/time"
 
 export function AgentInputBar({ sender, kind, at, content, action, footer, children }: {
   sender: string
-  kind: "给 Agent" | "内部消息"
+  kind: "交给 Stand" | "内部消息"
   at?: string | number
   content: string
   action?: ReactNode
@@ -11,7 +11,7 @@ export function AgentInputBar({ sender, kind, at, content, action, footer, child
   children?: ReactNode
 }) {
   return (
-    <article className="flex w-full min-w-0 flex-col items-start py-1" aria-label={kind === "内部消息" ? "订阅内部消息" : "给 Agent 的消息"}>
+    <article className="flex w-full min-w-0 flex-col items-start py-1" aria-label={kind === "内部消息" ? "对话内部消息" : "交给 Stand 的消息"}>
       <header className="mb-1 flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] text-text-subtle">
         <span className="w-4 shrink-0 border-t border-warning/40" aria-hidden />
         <span className="min-w-0 break-words font-medium text-text-muted">{sender}</span>
