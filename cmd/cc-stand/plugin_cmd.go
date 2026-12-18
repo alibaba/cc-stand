@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/alibaba/cc-stand/bridge"
 	"github.com/alibaba/cc-stand/dingconfig"
@@ -82,31 +84,46 @@ func runPluginList(args []string) {
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = fs.Parse(args)
 
-	dataDir := strings.TrimSpace(*dataDirFlag)
-	if dataDir == "" {
-		cfgPath := strings.TrimSpace(*configPath)
-		if cfgPath == "" {
-			cfgPath = dingconfig.DefaultPath()
+	cfgPath := strings.TrimSpace(*configPath)
+	if cfgPath == "" {
+		cfgPath = dingconfig.DefaultPath()
+	}
+
+	var entries []bridge.PluginEntry
+	apiPath := "/api/plugins?sort=" + url.QueryEscape(strings.TrimSpace(*sortBy))
+	var apiResp struct {
+		Plugins []bridge.PluginEntry `json:"plugins"`
+	}
+	if strings.TrimSpace(*dataDirFlag) == "" || strings.TrimSpace(os.Getenv(serverAddrEnv)) != "" {
+		if err := apiGetWithTimeout(cfgPath, apiPath, &apiResp, 5*time.Second); err == nil {
+			entries = apiResp.Plugins
 		}
-		cfg, err := dingconfig.Load(cfgPath)
+	}
+
+	if entries == nil {
+		dataDir := strings.TrimSpace(*dataDirFlag)
+		if dataDir == "" {
+			cfg, err := dingconfig.Load(cfgPath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "load config (%s): %v\n", cfgPath, err)
+				os.Exit(1)
+			}
+			dataDir = cfg.Runtime.DataDir
+		}
+		store, err := bridge.NewStore(dataDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "load config (%s): %v\n", cfgPath, err)
+			fmt.Fprintf(os.Stderr, "open store (若 server 正在运行，请通过 CC_STAND_ADDR=127.0.0.1:8430 查询): %v\n", err)
 			os.Exit(1)
 		}
-		dataDir = cfg.Runtime.DataDir
-	}
-	store, err := bridge.NewStore(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "open store: %v\n", err)
-		os.Exit(1)
-	}
-	defer store.Close()
+		defer store.Close()
 
-	pm := bridge.NewPluginManager(dataDir, store)
-	entries, err := pm.List(*sortBy)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "list plugins: %v\n", err)
-		os.Exit(1)
+		pm := bridge.NewPluginManager(dataDir, store)
+		var errList error
+		entries, errList = pm.List(*sortBy)
+		if errList != nil {
+			fmt.Fprintf(os.Stderr, "list plugins: %v\n", errList)
+			os.Exit(1)
+		}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
