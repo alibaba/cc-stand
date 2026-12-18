@@ -827,11 +827,8 @@ function GalleryCard({
 function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
   if (plugin.id === "todos") {
     return (
-      <div className="flex size-full flex-col justify-between p-3.5 text-left">
-        <div className="flex items-center justify-between text-[11px] text-text-muted">
-          <span className="font-medium text-text-secondary">待办 · 钉钉实时同步</span>
-          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] text-primary">/plugins/todos</span>
-        </div>
+      <div className="flex size-full flex-col justify-center gap-2 p-3.5 text-left">
+        <div className="pr-14 text-[11px] font-medium text-text-secondary">待办 · 钉钉实时同步</div>
         <div className="space-y-1.5">
           {[
             { done: false, text: "确认 4.0 插件设计评审结论" },
@@ -857,11 +854,8 @@ function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
 
   if (plugin.id === "calendar") {
     return (
-      <div className="flex size-full flex-col justify-between p-3.5 text-left">
-        <div className="flex items-center justify-between text-[11px] text-text-muted">
-          <span className="font-medium text-text-secondary">日历 · 会前动态触发</span>
-          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] text-primary">/plugins/calendar</span>
-        </div>
+      <div className="flex size-full flex-col justify-center gap-2 p-3.5 text-left">
+        <div className="pr-14 text-[11px] font-medium text-text-secondary">日历 · 会前动态触发</div>
         <div className="grid grid-cols-7 gap-1 rounded-md bg-surface/85 p-2 ring-1 ring-border/40">
           {Array.from({ length: 14 }, (_, i) => {
             const active = i === 9
@@ -987,8 +981,8 @@ function GalleryDetailDialog({
             )}
           </div>
 
-          <div className="mt-3 overflow-hidden rounded-lg border border-border/50 bg-surface-muted/40">
-            <div className="aspect-[16/9] w-full">
+          <div className="mt-3 shrink-0 overflow-hidden rounded-lg border border-border/50 bg-surface-muted/40">
+            <div className="aspect-[16/9] min-h-40 w-full">
               {plugin.preview_url ? (
                 <img src={plugin.preview_url} alt={`${plugin.name} 预览`} className="size-full object-cover" />
               ) : (
@@ -1199,8 +1193,8 @@ function SharePluginStrip({ open, onToggle }: { open: boolean; onToggle: () => v
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[11px]"
+                variant="default"
+                className="h-7 px-2.5 text-[11px]"
                 disabled={sendChat.isPending}
                 onClick={() =>
                   sendChat.mutate(SHARE_PLUGIN_PROMPT, {
