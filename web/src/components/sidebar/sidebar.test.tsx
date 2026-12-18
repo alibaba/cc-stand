@@ -42,7 +42,7 @@ function backend(data: { stands?: StandInfo[]; subscriptions?: Subscription[] } 
 
 function mount(url = "/") {
   const rootRoute = createRootRoute({ component: () => <TooltipProvider><Sidebar /></TooltipProvider> })
-  const paths = ["/", "/stands/$standId", "/subscriptions/$subscriptionId", "/conversation-defaults"]
+  const paths = ["/", "/stand-chats/$standId", "/subscriptions/$subscriptionId", "/conversation-defaults"]
   const router = createRouter({
     routeTree: rootRoute.addChildren(paths.map(path => createRoute({ getParentRoute: () => rootRoute, path }))),
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -52,7 +52,7 @@ function mount(url = "/") {
   return { router, user: userEvent.setup() }
 }
 
-const standLinks = () => screen.getAllByRole("link").filter(link => link.getAttribute("href")?.startsWith("/stands/"))
+const standLinks = () => screen.getAllByRole("link").filter(link => link.getAttribute("href")?.startsWith("/stand-chats/"))
 
 beforeEach(() => {
   localStorage.clear()
@@ -70,7 +70,7 @@ describe("Sidebar", () => {
     const global = await screen.findByRole("link", { name: /全局 Stand/ })
     const links = standLinks()
     // 没起名的那个（own-1）不在里面
-    expect(links.map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    expect(links.map(link => link.getAttribute("href"))).toEqual(["/stand-chats/root", "/stand-chats/review", "/stand-chats/ops"])
     expect(screen.queryByText("一个无名的 Stand")).not.toBeInTheDocument()
     expect(global).toHaveTextContent("全局 Stand全局")
     // 第二行：有职责写职责，没有就写 CC 数
@@ -91,16 +91,16 @@ describe("Sidebar", () => {
     mount()
 
     await screen.findByRole("link", { name: /全局 Stand/ })
-    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/own-1", "/stands/review", "/stands/ops"])
+    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stand-chats/root", "/stand-chats/own-1", "/stand-chats/review", "/stand-chats/ops"])
     expect(screen.getByRole("link", { name: /评审对接/ })).toHaveTextContent("1 条 CC")
   })
 
   it("does not mark anything in the Stand list while an unnamed Stand's page is open", async () => {
     backend()
-    mount("/stands/own-1")
+    mount("/stand-chats/own-1")
 
     await screen.findByRole("link", { name: /全局 Stand/ })
-    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stands/root", "/stands/review", "/stands/ops"])
+    expect(standLinks().map(link => link.getAttribute("href"))).toEqual(["/stand-chats/root", "/stand-chats/review", "/stand-chats/ops"])
     expect(standLinks().every(link => !link.hasAttribute("aria-current"))).toBe(true)
   })
 
@@ -120,9 +120,17 @@ describe("Sidebar", () => {
 
   it("marks the Stand that is open", async () => {
     backend()
-    mount("/stands/review")
+    mount("/stand-chats/review")
     expect(await screen.findByRole("link", { name: /评审助手/ })).toHaveAttribute("aria-current", "page")
     expect(screen.getByRole("link", { name: /全局 Stand/ })).not.toHaveAttribute("aria-current")
+  })
+
+  it("opens the Stand's chat when a Stand is clicked", async () => {
+    backend()
+    const { user, router } = mount()
+
+    await user.click(await screen.findByRole("link", { name: /评审助手/ }))
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/stand-chats/review"))
   })
 
   it("names its add button 添加对话 and opens the add-conversation dialog from it", async () => {
