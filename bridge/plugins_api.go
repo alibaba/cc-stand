@@ -1,0 +1,472 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	platformapi "github.com/alibaba/cc-stand/platform"
+)
+
+func (s *Server) pluginManager() *PluginManager {
+	if s.plugins != nil {
+		return s.plugins
+	}
+	var store *Store
+	if s.engine != nil {
+		store = s.engine.store
+	}
+	return NewPluginManager(s.configSnapshot().Runtime.DataDir, store)
+}
+
+func (s *Server) handlePlugins(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if r.Method != http.MethodGet {
+		return nil, methodNotAllowed()
+	}
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	entries, err := s.pluginManager().List(sortBy)
+	if err != nil {
+		return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+	}
+	return map[string]any{"plugins": entries}, nil
+}
+
+func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any, error) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/plugins/")
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		return nil, httpError{status: http.StatusNotFound, msg: "plugin route not found"}
+	}
+	parts := strings.Split(rest, "/")
+
+	// 无副作用静态校验接口（供控制台与全局 Stand 复用）
+	if len(parts) == 1 && parts[0] == "check" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		var body struct {
+			Dir          string `json:"dir"`
+			ID           string `json:"id"`
+			ManifestYAML string `json:"manifest_yaml"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+		}
+		if strings.TrimSpace(body.Dir) != "" {
+			return CheckPluginDir(body.Dir), nil
+		}
+		if strings.TrimSpace(body.ManifestYAML) != "" {
+			return CheckPluginYAML(body.ID, body.ManifestYAML), nil
+		}
+		return nil, httpError{status: http.StatusBadRequest, msg: "dir or manifest_yaml is required"}
+	}
+
+	// 官方内置插件业务接口：待办（#44）与日历（#45）
+	if parts[0] == "todos" {
+		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+			return s.handlePluginTodos(r)
+		}
+		if len(parts) == 3 && parts[2] == "done" && r.Method == http.MethodPost {
+			return s.handlePluginTodoDone(r, parts[1])
+		}
+	}
+	if parts[0] == "calendar" && len(parts) >= 2 && parts[1] == "events" {
+		if len(parts) == 2 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+			return s.handlePluginCalendarEvents(r)
+		}
+		if len(parts) == 3 && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
+			return s.handlePluginCalendarEventUpdate(r, parts[2])
+		}
+		if len(parts) == 3 && r.Method == http.MethodDelete {
+			return s.handlePluginCalendarEventDelete(r, parts[2])
+		}
+	}
+
+	// 插件管理写接口：后端鉴权硬拒绝来自 Agent 会话的调用（仅允许本人在控制台操作）
+	pluginID := parts[0]
+	if len(parts) == 2 && parts[1] == "install" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			return nil, err
+		}
+		var body struct {
+			GrantedPermissions []string `json:"granted_permissions"`
+			SourceURL          string   `json:"source_url"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		entry, err := s.pluginManager().Install(pluginID, body.GrantedPermissions, body.SourceURL)
+		if err != nil {
+			return nil, pluginAPIError(err)
+		}
+		s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+		return entry, nil
+	}
+
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			entry, ok, err := s.pluginManager().Get(pluginID)
+			if err != nil {
+				return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+			}
+			if !ok {
+				return nil, httpError{status: http.StatusNotFound, msg: "plugin not found"}
+			}
+			return entry, nil
+		case http.MethodPut:
+			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+				return nil, err
+			}
+			var patch PluginPatch
+			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+				return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+			}
+			entry, err := s.pluginManager().Update(pluginID, patch)
+			if err != nil {
+				return nil, pluginAPIError(err)
+			}
+			s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+			return entry, nil
+		case http.MethodDelete:
+			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+				return nil, err
+			}
+			purgeData := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("purge_data")), "true")
+			if err := s.pluginManager().Uninstall(pluginID, purgeData); err != nil {
+				return nil, pluginAPIError(err)
+			}
+			s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+			return map[string]any{"ok": true, "id": pluginID, "purge_data": purgeData}, nil
+		default:
+			return nil, methodNotAllowed()
+		}
+	}
+
+	return nil, httpError{status: http.StatusNotFound, msg: "plugin route not found"}
+}
+
+func (s *Server) requirePluginPermission(pluginID, permission string) error {
+	active, entry, err := s.pluginManager().IsActive(pluginID)
+	if err != nil {
+		return httpError{status: http.StatusInternalServerError, msg: err.Error()}
+	}
+	if !active {
+		if entry.Status == "pending_reapproval" {
+			return httpError{status: http.StatusForbidden, msg: "插件声明了新权限，请先在插件页重新确认授权"}
+		}
+		if entry.Status == "error" {
+			return httpError{status: http.StatusForbidden, msg: "插件清单异常：" + entry.Error}
+		}
+		return httpError{status: http.StatusForbidden, msg: fmt.Sprintf("请先在插件页安装并启用「%s」插件", firstNonEmpty(entry.Name, pluginID))}
+	}
+	if permission != "" && len(missingPermissions([]string{permission}, entry.GrantedPermissions)) > 0 {
+		return httpError{status: http.StatusForbidden, msg: fmt.Sprintf("插件「%s」缺少所需权限 %s", firstNonEmpty(entry.Name, pluginID), permission)}
+	}
+	return nil
+}
+
+func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
+	ctx := r.Context()
+	switch r.Method {
+	case http.MethodGet:
+		if err := s.requirePluginPermission("todos", "todo.read"); err != nil {
+			return nil, err
+		}
+		doneParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("done")))
+		size := 50
+		if raw := strings.TrimSpace(r.URL.Query().Get("size")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 100 {
+				size = n
+			}
+		}
+		if doneParam == "all" || doneParam == "" {
+			openFlag, doneFlag := false, true
+			openTasks, errOpen := s.engine.ListTodos(ctx, "", &openFlag, 1, size)
+			if errOpen != nil {
+				return nil, httpError{status: http.StatusBadGateway, msg: errOpen.Error()}
+			}
+			doneTasks, errDone := s.engine.ListTodos(ctx, "", &doneFlag, 1, size)
+			if errDone != nil {
+				return nil, httpError{status: http.StatusBadGateway, msg: errDone.Error()}
+			}
+			seen := make(map[string]bool, len(openTasks)+len(doneTasks))
+			merged := make([]platformapi.TodoTask, 0, len(openTasks)+len(doneTasks))
+			for _, t := range openTasks {
+				t.Done = false
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					merged = append(merged, t)
+				}
+			}
+			for _, t := range doneTasks {
+				t.Done = true
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					merged = append(merged, t)
+				}
+			}
+			return map[string]any{"tasks": merged}, nil
+		}
+		var doneFilter *bool
+		if doneParam == "true" {
+			v := true
+			doneFilter = &v
+		} else if doneParam == "false" {
+			v := false
+			doneFilter = &v
+		}
+		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		if tasks == nil {
+			tasks = []platformapi.TodoTask{}
+		}
+		return map[string]any{"tasks": tasks}, nil
+
+	case http.MethodPost:
+		if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
+			return nil, err
+		}
+		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			return nil, err
+		}
+		var body struct {
+			Title    string `json:"title"`
+			DueAt    string `json:"due_at"`
+			Priority int    `json:"priority"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+		}
+		task, err := s.engine.CreateSelfTodo(ctx, strings.TrimSpace(body.Title), strings.TrimSpace(body.DueAt), body.Priority)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
+		}
+		return task, nil
+	default:
+		return nil, methodNotAllowed()
+	}
+}
+
+func (s *Server) handlePluginTodoDone(r *http.Request, taskID string) (any, error) {
+	if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		return nil, err
+	}
+	var body struct {
+		Done bool `json:"done"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+	}
+	if err := s.engine.SetTodoDoneDirect(r.Context(), "", taskID, body.Done); err != nil {
+		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+	}
+	return map[string]any{"ok": true, "id": taskID, "done": body.Done}, nil
+}
+
+func (s *Server) handlePluginCalendarEvents(r *http.Request) (any, error) {
+	ctx := r.Context()
+	switch r.Method {
+	case http.MethodGet:
+		if err := s.requirePluginPermission("calendar", "calendar.read"); err != nil {
+			return nil, err
+		}
+		start := strings.TrimSpace(r.URL.Query().Get("start"))
+		end := strings.TrimSpace(r.URL.Query().Get("end"))
+		if start == "" || end == "" {
+			now := time.Now()
+			monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+			monthEnd := monthStart.AddDate(0, 1, 0).Add(-time.Second)
+			if start == "" {
+				start = monthStart.Format(time.RFC3339)
+			}
+			if end == "" {
+				end = monthEnd.Format(time.RFC3339)
+			}
+		}
+		events, err := s.engine.ListCalendarEvents(ctx, "", start, end, 100)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		if events == nil {
+			events = []platformapi.CalendarEvent{}
+		}
+		return map[string]any{"events": events, "start": start, "end": end}, nil
+
+	case http.MethodPost:
+		if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
+			return nil, err
+		}
+		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			return nil, err
+		}
+		var body struct {
+			Title            string `json:"title"`
+			Start            string `json:"start"`
+			End              string `json:"end"`
+			IsAllDay         bool   `json:"is_all_day"`
+			Location         string `json:"location"`
+			Description      string `json:"description"`
+			AddOnlineMeeting *bool  `json:"add_online_meeting"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+		}
+		ev, err := s.engine.CreateCalendarEvent(ctx, "", platformapi.CalendarEventCreateInput{
+			Title:            body.Title,
+			Start:            body.Start,
+			End:              body.End,
+			IsAllDay:         body.IsAllDay,
+			Location:         body.Location,
+			Description:      body.Description,
+			AddOnlineMeeting: body.AddOnlineMeeting,
+		})
+		if err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
+		}
+		return ev, nil
+	default:
+		return nil, methodNotAllowed()
+	}
+}
+
+func (s *Server) handlePluginCalendarEventUpdate(r *http.Request, eventID string) (any, error) {
+	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		return nil, err
+	}
+	var body struct {
+		Title       string `json:"title"`
+		Start       string `json:"start"`
+		End         string `json:"end"`
+		IsAllDay    *bool  `json:"is_all_day"`
+		Location    string `json:"location"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+	}
+	ev, err := s.engine.UpdateCalendarEvent(r.Context(), "", eventID, platformapi.CalendarEventUpdateInput{
+		Title:       body.Title,
+		Start:       body.Start,
+		End:         body.End,
+		IsAllDay:    body.IsAllDay,
+		Location:    body.Location,
+		Description: body.Description,
+	})
+	if err != nil {
+		return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
+	}
+	return ev, nil
+}
+
+func (s *Server) handlePluginCalendarEventDelete(r *http.Request, eventID string) (any, error) {
+	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		return nil, err
+	}
+	if err := s.engine.DeleteCalendarEvent(r.Context(), "", eventID); err != nil {
+		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+	}
+	return map[string]any{"ok": true, "id": eventID}, nil
+}
+
+func pluginAPIError(err error) error {
+	switch {
+	case errors.Is(err, ErrPluginNotFound), errors.Is(err, ErrPluginActionNotFound):
+		return httpError{status: http.StatusNotFound, msg: err.Error()}
+	case errors.Is(err, ErrPluginInvalid):
+		return httpError{status: http.StatusBadRequest, msg: err.Error()}
+	case errors.Is(err, ErrPluginDisabled), errors.Is(err, ErrPluginPermissionDenied), errors.Is(err, ErrPluginStandDenied):
+		return httpError{status: http.StatusForbidden, msg: err.Error()}
+	default:
+		return httpError{status: http.StatusInternalServerError, msg: err.Error()}
+	}
+}
+
+// Engine 侧待办写操作与日历能力包装（复用 platform.Tasks / platform.Calendar Seam）。
+
+func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priority int) (platformapi.TodoTask, error) {
+	if strings.TrimSpace(title) == "" {
+		return platformapi.TodoTask{}, fmt.Errorf("待办标题不能为空")
+	}
+	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return platformapi.TodoTask{}, fmt.Errorf("当前平台不支持待办能力")
+	}
+	executorID := ""
+	if self := e.selfInfoForProfile(""); self != nil {
+		executorID = self.ComparableUserID()
+	}
+	if executorID == "" {
+		if self, err := adapter.GetSelfProfile(ctx, ""); err == nil && self != nil {
+			executorID = self.ComparableUserID()
+		}
+	}
+	if executorID == "" {
+		return platformapi.TodoTask{}, fmt.Errorf("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
+	}
+	return adapter.CreateTodo(ctx, "", platformapi.TodoCreateInput{
+		Title:           strings.TrimSpace(title),
+		ExecutorUserIDs: []string{executorID},
+		DueAt:           strings.TrimSpace(dueAt),
+		Priority:        priority,
+	})
+}
+
+func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, done bool) error {
+	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return fmt.Errorf("当前平台不支持待办能力")
+	}
+	return adapter.SetTodoDone(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), done)
+}
+
+func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end string, limit int) ([]platformapi.CalendarEvent, error) {
+	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return nil, fmt.Errorf("当前平台不支持日历能力")
+	}
+	return adapter.ListCalendarEvents(ctx, strings.TrimSpace(profile), start, end, limit)
+}
+
+func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in platformapi.CalendarEventCreateInput) (platformapi.CalendarEvent, error) {
+	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
+	}
+	return adapter.CreateCalendarEvent(ctx, strings.TrimSpace(profile), in)
+}
+
+func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID string, in platformapi.CalendarEventUpdateInput) (platformapi.CalendarEvent, error) {
+	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
+	}
+	return adapter.UpdateCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID), in)
+}
+
+func (e *Engine) DeleteCalendarEvent(ctx context.Context, profile, eventID string) error {
+	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return fmt.Errorf("当前平台不支持日历能力")
+	}
+	return adapter.DeleteCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID))
+}

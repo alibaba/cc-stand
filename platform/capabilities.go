@@ -27,3 +27,10 @@ type Directory interface {
 	SearchGroups(ctx context.Context, keyword string, limit int) ([]Group, error)
 	TopConversations(ctx context.Context, limit int, excludeMuted bool) ([]ActiveConversation, error)
 }
+
+type Calendar interface {
+	ListCalendarEvents(ctx context.Context, profile, start, end string, limit int) ([]CalendarEvent, error)
+	CreateCalendarEvent(ctx context.Context, profile string, in CalendarEventCreateInput) (CalendarEvent, error)
+	UpdateCalendarEvent(ctx context.Context, profile, eventID string, in CalendarEventUpdateInput) (CalendarEvent, error)
+	DeleteCalendarEvent(ctx context.Context, profile, eventID string) error
+}

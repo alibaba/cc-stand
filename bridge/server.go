@@ -39,6 +39,7 @@ import (
 
 type Server struct {
 	engine             *Engine
+	plugins            *PluginManager
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
@@ -242,6 +243,10 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
 		// 照它原来的触发条件和发送策略建，行为不变。
 		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
+	}
+	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
+	if err := s.plugins.EnsurePluginsGuide(); err != nil {
+		slog.Warn("ensure plugins AGENTS.md guide failed", "error", err)
 	}
 	if scheduleStore, err := NewScheduleStore(cfg.Runtime.DataDir); err != nil {
 		slog.Warn("schedule store unavailable", "error", err)
@@ -754,6 +759,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/stands", s.json(s.handleStands))
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
+	mux.HandleFunc("/api/plugins/", s.json(s.handlePluginRoute))
 	mux.HandleFunc("/api/cc", s.json(s.handleCC))
 	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
 	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))
@@ -5079,6 +5085,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
+	lastPluginTriggerReconcile := time.Time{}
 	for {
 		pollCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		n, err := s.engine.PollOnce(pollCtx)
@@ -5087,6 +5094,12 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 			slog.Error("poll failed", "error", err)
 		} else if n > 0 {
 			slog.Info("poll completed", "new_messages", n)
+		}
+		if now := time.Now(); now.Sub(lastPluginTriggerReconcile) >= pluginTriggerReconcileInterval {
+			pluginCtx, pluginCancel := context.WithTimeout(ctx, 30*time.Second)
+			s.reconcilePluginTriggersOnce(pluginCtx, now)
+			pluginCancel()
+			lastPluginTriggerReconcile = now
 		}
 		dreamCtx, dreamCancel := context.WithTimeout(ctx, 10*time.Minute)
 		s.engine.RunDueDreams(dreamCtx, time.Now())

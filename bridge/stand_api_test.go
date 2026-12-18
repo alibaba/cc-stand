@@ -401,8 +401,8 @@ func TestStandAndPluginAPIs(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/stands/stand-1/other", `{}`, nil), http.StatusNotFound)
 	recorder = standAPIRequest(handler, http.MethodGet, "/api/plugins", "", nil)
 	requireStandAPIStatus(t, recorder, http.StatusOK)
-	if plugins := decodeStandAPIResponse[map[string][]any](t, recorder)["plugins"]; len(plugins) != 0 {
-		t.Fatalf("plugins = %#v", plugins)
+	if plugins := decodeStandAPIResponse[map[string][]any](t, recorder)["plugins"]; len(plugins) < 2 {
+		t.Fatalf("expected official plugins in catalog, got %#v", plugins)
 	}
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/plugins", "", nil), http.StatusMethodNotAllowed)
 	server.SetWorkspace(nil)

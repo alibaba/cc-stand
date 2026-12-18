@@ -229,10 +229,3 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	s.Broadcast("tree_changed", map[string]any{"paths": paths})
 	return stand, nil
 }
-
-func (s *Server) handlePlugins(_ http.ResponseWriter, r *http.Request) (any, error) {
-	if r.Method != http.MethodGet {
-		return nil, methodNotAllowed()
-	}
-	return map[string]any{"plugins": []any{}}, nil
-}

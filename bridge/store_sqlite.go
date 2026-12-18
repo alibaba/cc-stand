@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "9"
+	sqliteSchemaVersion         = "10"
+	sqliteV9SchemaVersion       = "9"
 	sqliteV8SchemaVersion       = "8"
 	sqliteV7SchemaVersion       = "7"
 	sqliteV6SchemaVersion       = "6"
@@ -574,6 +575,9 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	}
 	if err := createStandChatSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db stand chat schema: %w", err)
+	}
+	if err := createPluginsSchemaTx(tx); err != nil {
+		return fmt.Errorf("bridge: create state.db plugins schema: %w", err)
 	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",

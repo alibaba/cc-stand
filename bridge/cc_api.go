@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
@@ -96,15 +97,43 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	if err := normalizeCC(&rule); err != nil {
 		return nil, ccAPIError(err)
 	}
-	found := false
-	for _, sub := range s.configSnapshot().Subscriptions {
-		if sub.ID == rule.Source.Ref {
-			found = true
-			break
+	switch rule.Source.Kind {
+	case CCSourceConversation:
+		found := false
+		for _, sub := range s.configSnapshot().Subscriptions {
+			if sub.ID == rule.Source.Ref {
+				found = true
+				break
+			}
 		}
-	}
-	if !found {
-		return nil, httpError{status: http.StatusBadRequest, msg: "cc source subscription not found"}
+		if !found {
+			return nil, httpError{status: http.StatusBadRequest, msg: "cc source subscription not found"}
+		}
+	case CCSourcePlugin:
+		parts := strings.SplitN(rule.Source.Ref, ":", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "plugin cc source.ref must be <plugin_id>:<trigger_id>"}
+		}
+		entry, ok, err := s.pluginManager().Get(parts[0])
+		if err != nil {
+			return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+		}
+		if !ok || !entry.Installed {
+			return nil, httpError{status: http.StatusBadRequest, msg: "cc source plugin is not installed"}
+		}
+		var matchedTrigger *PluginTrigger
+		for i := range entry.Triggers {
+			if entry.Triggers[i].ID == parts[1] {
+				matchedTrigger = &entry.Triggers[i]
+				break
+			}
+		}
+		if matchedTrigger == nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "cc source plugin trigger not found"}
+		}
+		if err := validatePluginWhenParams(matchedTrigger.WhenSchema, rule.When.PluginParams); err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
+		}
 	}
 	workspace, err := s.workspaceOrError()
 	if err != nil {

@@ -17,6 +17,8 @@ import (
 
 const (
 	CCSourceConversation = "conversation"
+	// CCSourcePlugin：插件触发器来源，Ref 形如 "<plugin_id>:<trigger_id>"。
+	CCSourcePlugin = "plugin"
 	// CCSourceChat：本人在控制台里直接和一个 Stand 说话（见 stand_chat.go）。每个 Stand 一条，系统建，
 	// Ref 是 Stand 的 id；不是用户管理的 CC，不进 CC 列表和 Stand 的 CC 计数，也不能经 /api/cc 改或删。
 	CCSourceChat = "chat"
@@ -123,8 +125,11 @@ func normalizeCC(c *CCRule) error {
 	if c.State != CCStateActive && c.State != CCStatePaused {
 		return ccInvalid("state must be %q or %q", CCStateActive, CCStatePaused)
 	}
-	if c.Source.Kind != CCSourceConversation {
+	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin {
 		return ccInvalid("source.kind %q is not supported yet", c.Source.Kind)
+	}
+	if c.Source.Kind == CCSourcePlugin && c.Takeover {
+		return ccInvalid("plugin cc cannot be takeover")
 	}
 	c.Source.Ref = strings.TrimSpace(c.Source.Ref)
 	if c.Source.Ref == "" {
@@ -166,11 +171,22 @@ func validateCCBoundary(allowedActions []string, sendPolicy string) error {
 		return ccInvalid("boundary.send_policy %q is invalid", sendPolicy)
 	}
 	for _, a := range allowedActions {
-		if !ccActionTypes[ActionType(a)] {
+		if !ccActionTypes[ActionType(a)] && !isValidPluginCCAction(a) {
 			return ccInvalid("boundary.allowed_actions has unknown action %q", a)
 		}
 	}
 	return nil
+}
+
+func isValidPluginCCAction(action string) bool {
+	if !strings.HasPrefix(action, "plugin:") {
+		return false
+	}
+	parts := strings.Split(action, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	return pluginIDPattern.MatchString(parts[1]) && pluginSubIDPattern.MatchString(parts[2])
 }
 
 func validateRelativeFolder(folder string) error {
