@@ -2,11 +2,15 @@ import { useMemo, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import {
   AlertTriangle,
+  BookOpen,
   CalendarDays,
+  Check,
+  Copy,
   ExternalLink,
   ListTodo,
   Puzzle,
   Search,
+  Share2,
   ShieldAlert,
   Star,
   Trash2,
@@ -29,6 +33,7 @@ import { useStandLauncherControl } from "./StandLauncher"
 import {
   useInstallPlugin,
   usePluginCcRules,
+  usePluginRecipe,
   usePlugins,
   useStands,
   useUninstallPlugin,
@@ -45,6 +50,9 @@ const pluginIcons: Record<string, LucideIcon> = {
 export function PluginsPage() {
   const [sortBy, setSortBy] = useState<"stars" | "updated">("stars")
   const [search, setSearch] = useState("")
+  const [galleryTab, setGalleryTab] = useState<"community" | "official" | null>(null)
+  const [inspecting, setInspecting] = useState<PluginEntry | null>(null)
+  const [shareOpen, setShareOpen] = useState(false)
   const plugins = usePlugins(sortBy)
   const { rules: pluginCCRules } = usePluginCcRules()
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
@@ -56,19 +64,23 @@ export function PluginsPage() {
   const uninstallPlugin = useUninstallPlugin()
 
   const installed = plugins.filter((p) => p.installed)
-  const available = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return plugins.filter((p) => {
-      if (p.installed) return false
-      if (!q) return true
-      return [p.id, p.name, p.summary, p.author, p.source, ...(p.tags ?? [])]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    })
-  }, [plugins, search])
+  const officialAll = useMemo(() => plugins.filter((p) => p.official), [plugins])
+  const communityAll = useMemo(() => plugins.filter((p) => !p.official), [plugins])
 
-  const officialAvailable = available.filter((p) => p.official)
-  const communityAvailable = available.filter((p) => !p.official)
+  // 默认优先展示社区画廊；当线上社区索引尚为空时切到官方示例，避免插件库首屏空白
+  const activeGalleryTab: "community" | "official" =
+    galleryTab ?? (communityAll.length > 0 ? "community" : "official")
+
+  const galleryItems = useMemo(() => {
+    const base = activeGalleryTab === "community" ? communityAll : officialAll
+    const q = search.trim().toLowerCase()
+    if (!q) return base
+    return base.filter((p) =>
+      [p.id, p.name, p.summary, p.author, p.source, ...(p.tags ?? [])]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    )
+  }, [activeGalleryTab, communityAll, officialAll, search])
 
   const ccCountByPlugin = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -142,15 +154,48 @@ export function PluginsPage() {
         </section>
 
         <section aria-labelledby="plugins-gallery" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="plugins-gallery" className="text-sm font-semibold">插件库</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 id="plugins-gallery" className="text-sm font-semibold">插件库</h2>
+              <div role="tablist" aria-label="插件来源" className="inline-flex rounded-lg bg-surface-muted/60 p-0.5 text-xs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeGalleryTab === "community"}
+                  onClick={() => setGalleryTab("community")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
+                    activeGalleryTab === "community"
+                      ? "bg-surface font-medium text-text-primary shadow-xs"
+                      : "text-text-muted hover:text-text-primary",
+                  )}
+                >
+                  社区 <span className="ml-0.5 tabular-nums opacity-70">{communityAll.length}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeGalleryTab === "official"}
+                  onClick={() => setGalleryTab("official")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
+                    activeGalleryTab === "official"
+                      ? "bg-surface font-medium text-text-primary shadow-xs"
+                      : "text-text-muted hover:text-text-primary",
+                  )}
+                >
+                  官方示例 <span className="ml-0.5 tabular-nums opacity-70">{officialAll.length}</span>
+                </button>
+              </div>
+            </div>
+
             <div className="flex items-center gap-2">
               <div className="relative w-44 sm:w-52">
                 <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-text-muted" aria-hidden />
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索插件"
+                  placeholder={activeGalleryTab === "community" ? "搜索社区插件" : "搜索官方示例"}
                   aria-label="搜索插件"
                   className="h-8 pl-7 text-xs"
                 />
@@ -167,44 +212,37 @@ export function PluginsPage() {
             </div>
           </div>
 
-          {officialAvailable.length > 0 && (
-            <div className="space-y-3">
-              {officialAvailable.map((plugin) => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  ccCount={0}
-                  onInstall={setConfirming}
-                  onUninstall={(p) => { setPurgeData(false); setUninstalling(p) }}
-                  onManageTriggers={setTriggerPlugin}
-                />
+          {galleryItems.length > 0 ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {galleryItems.map((plugin) => (
+                <GalleryCard key={plugin.id} plugin={plugin} onSelect={setInspecting} />
               ))}
             </div>
-          )}
-
-          {communityAvailable.length > 0 && (
-            <div className="space-y-3">
-              <div className="text-xs text-text-muted">社区发现（GitHub Topic `cc-stand-plugin` 自动收录，点击 ★ 为贡献者点赞）</div>
-              {communityAvailable.map((plugin) => (
-                <PluginCard
-                  key={plugin.id}
-                  plugin={plugin}
-                  ccCount={0}
-                  onInstall={setConfirming}
-                  onUninstall={(p) => { setPurgeData(false); setUninstalling(p) }}
-                  onManageTriggers={setTriggerPlugin}
-                />
-              ))}
-            </div>
-          )}
-
-          {officialAvailable.length === 0 && communityAvailable.length === 0 && (
-            <p className="text-sm text-text-muted">
-              {search.trim()
-                ? "没有匹配的插件。"
-                : "官方插件均已安装。社区插件在 GitHub 仓库打上 cc-stand-plugin Topic 并附 plugin.yaml 与 RECIPE.md 即可被发现，也可以直接贴仓库链接交给上方全局 Stand 安装。"}
+          ) : search.trim() ? (
+            <p className="rounded-xl border border-dashed border-border/60 py-8 text-center text-sm text-text-muted">
+              没有匹配「{search.trim()}」的插件。
             </p>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-6 text-sm text-text-secondary">
+              <p className="font-medium text-text-primary">社区画廊正在等待收录插件</p>
+              <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                公开 GitHub 仓库打上 <code className="rounded bg-surface px-1 py-0.5">cc-stand-plugin</code> Topic，附带{" "}
+                <code className="rounded bg-surface px-1 py-0.5">plugin.yaml</code>、<code className="rounded bg-surface px-1 py-0.5">RECIPE.md</code>{" "}
+                与可选 <code className="rounded bg-surface px-1 py-0.5">preview.png</code> 后会自动收录，按仓库 Star 排序展示作者头像与主页链接。
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="secondary" onClick={() => setGalleryTab("official")}>
+                  查看官方示例
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setShareOpen(true)}>
+                  <Share2 className="mr-1.5 size-3.5" aria-hidden />
+                  如何发布你的插件
+                </Button>
+              </div>
+            </div>
           )}
+
+          <SharePluginStrip open={shareOpen} onToggle={() => setShareOpen((v) => !v)} />
         </section>
       </div>
 
@@ -297,6 +335,15 @@ export function PluginsPage() {
           </DialogContent>
         )}
       </Dialog>
+
+      <GalleryDetailDialog
+        plugin={inspecting}
+        onClose={() => setInspecting(null)}
+        onRequestInstall={(p) => {
+          setInspecting(null)
+          setConfirming(p)
+        }}
+      />
 
       <PluginTriggerCCDialog plugin={triggerPlugin} onClose={() => setTriggerPlugin(null)} />
     </section>
@@ -705,5 +752,484 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
         </DialogContent>
       )}
     </Dialog>
+  )
+}
+
+/** 对标 herdr.dev/gallery/ 的插件画廊卡片：预览图/摘要 + 作者头像 + 标题 + 作者名 + ★ Star */
+function GalleryCard({
+  plugin,
+  onSelect,
+}: {
+  plugin: PluginEntry
+  onSelect: (plugin: PluginEntry) => void
+}) {
+  const Icon = pluginIcons[plugin.nav_icon ?? plugin.id] ?? Puzzle
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(plugin)}
+      aria-label={`查看插件 ${plugin.name}`}
+      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border/60 bg-surface text-left transition-colors hover:border-primary/45 focus-visible:outline-2 focus-visible:outline-primary"
+    >
+      <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border/40 bg-surface-muted/45">
+        {plugin.preview_url ? (
+          <img
+            src={plugin.preview_url}
+            alt={`${plugin.name} 预览`}
+            loading="lazy"
+            className="size-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+          />
+        ) : (
+          <GalleryFallbackPreview plugin={plugin} />
+        )}
+        <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-1">
+          {plugin.installed && (
+            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/25 backdrop-blur-xs">
+              已安装
+            </span>
+          )}
+          {plugin.official && !plugin.installed && (
+            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-text-secondary ring-1 ring-border/70 backdrop-blur-xs">
+              官方
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5 px-3 py-2.5">
+        {plugin.author_avatar ? (
+          <img
+            src={plugin.author_avatar}
+            alt={plugin.author ?? plugin.name}
+            className="size-7 shrink-0 rounded-full object-cover ring-1 ring-border/60"
+          />
+        ) : (
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-surface-muted text-text-secondary">
+            <Icon className="size-4" aria-hidden />
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium text-text-primary">{plugin.name}</div>
+          <div className="truncate text-xs text-text-muted">{plugin.author || plugin.source || plugin.id}</div>
+        </div>
+        {!plugin.official && typeof plugin.stars === "number" && (
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-text-muted">
+            <Star className="size-3.5 fill-current text-warning" aria-hidden />
+            {plugin.stars}
+          </span>
+        )}
+      </div>
+    </button>
+  )
+}
+
+function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
+  if (plugin.id === "todos") {
+    return (
+      <div className="flex size-full flex-col justify-between p-3.5 text-left">
+        <div className="flex items-center justify-between text-[11px] text-text-muted">
+          <span className="font-medium text-text-secondary">待办 · 钉钉实时同步</span>
+          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] text-primary">/plugins/todos</span>
+        </div>
+        <div className="space-y-1.5">
+          {[
+            { done: false, text: "确认 4.0 插件设计评审结论" },
+            { done: true, text: "补齐官方插件 RECIPE.md" },
+            { done: false, text: "跟进到期提醒触发器 CC" },
+          ].map((row) => (
+            <div key={row.text} className="flex items-center gap-2 rounded-md bg-surface/85 px-2.5 py-1.5 text-[11px] ring-1 ring-border/40">
+              <span
+                className={cn(
+                  "grid size-3.5 shrink-0 place-items-center rounded-full border",
+                  row.done ? "border-primary bg-primary text-primary-foreground" : "border-border",
+                )}
+              >
+                {row.done && <Check className="size-2.5" aria-hidden />}
+              </span>
+              <span className={cn("truncate", row.done ? "text-text-muted line-through" : "text-text-secondary")}>{row.text}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (plugin.id === "calendar") {
+    return (
+      <div className="flex size-full flex-col justify-between p-3.5 text-left">
+        <div className="flex items-center justify-between text-[11px] text-text-muted">
+          <span className="font-medium text-text-secondary">日历 · 会前动态触发</span>
+          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] text-primary">/plugins/calendar</span>
+        </div>
+        <div className="grid grid-cols-7 gap-1 rounded-md bg-surface/85 p-2 ring-1 ring-border/40">
+          {Array.from({ length: 14 }, (_, i) => {
+            const active = i === 9
+            const hasEvent = i === 3 || i === 6 || i === 9 || i === 12
+            return (
+              <div
+                key={i}
+                className={cn(
+                  "flex flex-col items-center justify-center rounded py-1 text-[10px] tabular-nums",
+                  active ? "bg-primary text-primary-foreground font-medium" : "text-text-muted",
+                )}
+              >
+                <span>{i + 9}</span>
+                <span className={cn("mt-0.5 size-1 rounded-full", hasEvent ? (active ? "bg-primary-foreground" : "bg-primary") : "opacity-0")} />
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex size-full flex-col justify-between p-4">
+      <p className="line-clamp-4 text-xs leading-relaxed text-text-secondary">{plugin.summary || "社区贡献的 cc-stand 插件"}</p>
+      {Boolean(plugin.tags?.length) && (
+        <div className="flex flex-wrap gap-1">
+          {plugin.tags?.slice(0, 3).map((tag) => (
+            <span key={tag} className="rounded bg-surface/80 px-1.5 py-0.5 text-[10px] text-text-muted">
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 点击插件库卡片弹出的详情窗：能力/权限、一键交给 Stand / 复制提示词、查看 RECIPE.md 与 GitHub 署名 */
+function GalleryDetailDialog({
+  plugin,
+  onClose,
+  onRequestInstall,
+}: {
+  plugin: PluginEntry | null
+  onClose: () => void
+  onRequestInstall: (plugin: PluginEntry) => void
+}) {
+  const [showRecipe, setShowRecipe] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const sendChat = useSendStandChat(globalStandId)
+  const openLauncher = useStandLauncherControl((state) => state.openForStand)
+
+  const canFetchLocalRecipe = Boolean(plugin && (plugin.official || plugin.installed))
+  const recipeQuery = usePluginRecipe(plugin?.id ?? null, Boolean(plugin && showRecipe && canFetchLocalRecipe))
+
+  const promptText =
+    plugin?.install_prompt ||
+    (plugin?.repo_url || plugin?.homepage
+      ? `请先阅读 plugins/AGENTS.md，审计并协助准备安装这个插件：${plugin.repo_url ?? plugin.homepage}`
+      : `请先阅读 plugins/AGENTS.md，查看「${plugin?.name ?? ""}」的能力与权限清单`)
+
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(promptText)
+      setCopied(true)
+      toast.success("已复制提示词")
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      toast.error("复制失败，请手动选中复制")
+    }
+  }
+
+  const handleSendToStand = () => {
+    sendChat.mutate(promptText, {
+      onSuccess: () => {
+        onClose()
+        openLauncher(globalStandId)
+      },
+      onError: () => {
+        onClose()
+        openLauncher(globalStandId)
+      },
+    })
+  }
+
+  const repoHref = plugin?.repo_url || plugin?.homepage
+
+  return (
+    <Dialog
+      open={Boolean(plugin)}
+      onOpenChange={(open) => {
+        if (!open) {
+          setShowRecipe(false)
+          setCopied(false)
+          onClose()
+        }
+      }}
+    >
+      {plugin && (
+        <DialogContent className="max-h-[85vh] max-w-xl overflow-y-auto">
+          <div className="text-[11px] text-text-muted">
+            {plugin.official ? "官方示例" : "社区插件"} / {plugin.author || plugin.id}
+          </div>
+          <div className="mt-1 flex items-start justify-between gap-3">
+            <div>
+              <DialogTitle>{plugin.name}</DialogTitle>
+              <DialogDescription className="mt-0.5">
+                {[plugin.author, plugin.source, plugin.version ? `v${plugin.version}` : ""].filter(Boolean).join(" · ")}
+              </DialogDescription>
+            </div>
+            {!plugin.official && repoHref && (
+              <a
+                href={repoHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-xs tabular-nums text-text-secondary hover:border-primary/40 hover:text-primary"
+                title="前往 GitHub 为作者点 Star"
+              >
+                <Star className="size-3.5 fill-current text-warning" aria-hidden />
+                <span>{plugin.stars ?? 0}</span>
+              </a>
+            )}
+          </div>
+
+          <div className="mt-3 overflow-hidden rounded-lg border border-border/50 bg-surface-muted/40">
+            <div className="aspect-[16/9] w-full">
+              {plugin.preview_url ? (
+                <img src={plugin.preview_url} alt={`${plugin.name} 预览`} className="size-full object-cover" />
+              ) : (
+                <GalleryFallbackPreview plugin={plugin} />
+              )}
+            </div>
+          </div>
+
+          {plugin.summary && <p className="mt-3 text-sm text-text-secondary">{plugin.summary}</p>}
+
+          <dl className="mt-3 grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg bg-surface-muted/40 p-3 text-xs">
+            <dt className="text-text-muted">触发器</dt>
+            <dd className="text-text-secondary">{plugin.triggers?.map((t) => t.name).join("、") || "无"}</dd>
+            <dt className="text-text-muted">动作</dt>
+            <dd className="text-text-secondary">{plugin.actions?.map((a) => a.name).join("、") || "无"}</dd>
+            <dt className="text-text-muted">页面</dt>
+            <dd className="text-text-secondary">{plugin.page ? `独立页面（${plugin.page}）` : "无独立页面，在 CC 中使用"}</dd>
+            <dt className="text-text-muted">权限</dt>
+            <dd className="space-y-1 text-text-secondary">
+              {(plugin.permissions ?? []).length > 0 ? (
+                plugin.permissions?.map((perm) => {
+                  const badge = permissionRiskLabel(perm.risk)
+                  return (
+                    <div key={perm.id} className="flex items-center justify-between gap-2">
+                      <span>{perm.label}</span>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded px-1.5 py-0.5 text-[10px]",
+                          badge.tone === "warn" ? "bg-warning-soft text-warning" : "bg-surface text-text-muted",
+                        )}
+                      >
+                        {badge.text}
+                      </span>
+                    </div>
+                  )
+                })
+              ) : (
+                <span>未声明额外权限（安装前由全局 Stand 通读仓库确认）</span>
+              )}
+            </dd>
+          </dl>
+
+          {/* 社区插件：对标 Herdr 的「告诉你的 Agent」一键复制 + 直接交给全局 Stand */}
+          {!plugin.official && (
+            <div className="mt-3 space-y-2 rounded-lg border border-border/60 bg-surface p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-text-primary">交给全局 Stand 审计并准备安装</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPrompt()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] text-text-muted hover:bg-surface-muted hover:text-text-primary"
+                >
+                  {copied ? <Check className="size-3 text-primary" aria-hidden /> : <Copy className="size-3" aria-hidden />}
+                  {copied ? "已复制" : "复制提示词"}
+                </button>
+              </div>
+              <p className="rounded bg-surface-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-text-secondary break-all">
+                {promptText}
+              </p>
+              <p className="text-[11px] text-text-muted">
+                社区插件不由官方审核；全局 Stand 会先通读仓库全部文件并向你汇报权限，再由你在本页点「同意并安装」生效。
+              </p>
+            </div>
+          )}
+
+          {showRecipe && (
+            <div className="mt-3 rounded-lg border border-border/60 bg-surface-muted/35 p-3">
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-text-secondary">
+                <span>RECIPE.md</span>
+                {plugin.recipe_url && (
+                  <a
+                    href={plugin.recipe_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                  >
+                    在 GitHub 查看 <ExternalLink className="size-3" aria-hidden />
+                  </a>
+                )}
+              </div>
+              {canFetchLocalRecipe ? (
+                recipeQuery.isLoading ? (
+                  <p className="text-xs text-text-muted">正在读取 RECIPE.md...</p>
+                ) : recipeQuery.data?.recipe ? (
+                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-text-secondary">
+                    {recipeQuery.data.recipe}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-text-muted">未找到本地 RECIPE.md。</p>
+                )
+              ) : (
+                <p className="text-xs text-text-muted">社区插件的 RECIPE.md 托管在作者 GitHub 仓库，点击上方链接查看。</p>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canFetchLocalRecipe ? (
+                <Button type="button" size="sm" variant="ghost" onClick={() => setShowRecipe((v) => !v)}>
+                  <BookOpen className="mr-1.5 size-3.5" aria-hidden />
+                  {showRecipe ? "收起 RECIPE" : "查看 RECIPE"}
+                </Button>
+              ) : plugin.recipe_url ? (
+                <a
+                  href={plugin.recipe_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                >
+                  <BookOpen className="size-3.5" aria-hidden />
+                  查看 RECIPE
+                </a>
+              ) : null}
+              {repoHref && (
+                <a
+                  href={repoHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                >
+                  查看 GitHub
+                  <ExternalLink className="size-3" aria-hidden />
+                </a>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={onClose}>关闭</Button>
+              {plugin.official ? (
+                plugin.installed ? (
+                  plugin.page ? (
+                    <Link
+                      to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                      onClick={onClose}
+                      className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      打开{plugin.name}
+                    </Link>
+                  ) : null
+                ) : (
+                  <Button type="button" size="sm" onClick={() => onRequestInstall(plugin)}>
+                    安装并确认授权
+                  </Button>
+                )
+              ) : (
+                <Button type="button" size="sm" disabled={sendChat.isPending} onClick={handleSendToStand}>
+                  {sendChat.isPending ? "发送中..." : "交给全局 Stand"}
+                </Button>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      )}
+    </Dialog>
+  )
+}
+
+const SHARE_PLUGIN_PROMPT =
+  "请先阅读 plugins/AGENTS.md，帮我把当前插件整理成可公开发布到 GitHub 的目录：补齐 plugin.yaml（cc-stand.plugin/v1）和 RECIPE.md（写清用途、触发器/动作、权限边界与验收步骤），并运行 cc-stand plugin check 确认零错误。"
+
+/** 对标 Herdr Gallery 底部的「Share yours — Three steps, no sign up」 */
+function SharePluginStrip({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const [copied, setCopied] = useState(false)
+  const sendChat = useSendStandChat(globalStandId)
+  const openLauncher = useStandLauncherControl((state) => state.openForStand)
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(SHARE_PLUGIN_PROMPT)
+      setCopied(true)
+      toast.success("已复制生成提示词")
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      toast.error("复制失败")
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-border/60 bg-surface-muted/25 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs">
+          <Share2 className="size-3.5 text-text-muted" aria-hidden />
+          <span className="font-medium text-text-primary">发布你的插件</span>
+          <span className="text-text-muted">3 步，免注册，保留你的 GitHub Star 与作者署名</span>
+        </div>
+        <button
+          type="button"
+          onClick={onToggle}
+          className="cursor-pointer text-xs text-primary hover:underline"
+        >
+          {open ? "收起" : "展开步骤"}
+        </button>
+      </div>
+
+      {open && (
+        <ol className="mt-3 grid gap-2.5 border-t border-border/50 pt-3 text-xs sm:grid-cols-3">
+          <li className="space-y-1.5 rounded-lg bg-surface p-3 ring-1 ring-border/40">
+            <div className="font-medium text-text-primary">1. 生成说明与清单</div>
+            <p className="leading-relaxed text-text-muted">
+              让全局 Stand 自动写出 <code>plugin.yaml</code> 与 <code>RECIPE.md</code> 并跑过静态校验。
+            </p>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <Button type="button" size="sm" variant="secondary" className="h-7 px-2 text-[11px]" onClick={() => void handleCopy()}>
+                {copied ? <Check className="mr-1 size-3 text-primary" aria-hidden /> : <Copy className="mr-1 size-3" aria-hidden />}
+                {copied ? "已复制" : "复制提示词"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[11px]"
+                disabled={sendChat.isPending}
+                onClick={() =>
+                  sendChat.mutate(SHARE_PLUGIN_PROMPT, {
+                    onSuccess: () => openLauncher(globalStandId),
+                    onError: () => openLauncher(globalStandId),
+                  })
+                }
+              >
+                交给 Stand
+              </Button>
+            </div>
+          </li>
+
+          <li className="space-y-1.5 rounded-lg bg-surface p-3 ring-1 ring-border/40">
+            <div className="font-medium text-text-primary">2. 推送 GitHub 并加 Topic</div>
+            <p className="leading-relaxed text-text-muted">
+              将目录（含可选 <code>preview.png</code>）推到公开 GitHub 仓库，并在仓库 About 添加 Topic{" "}
+              <code>cc-stand-plugin</code>。单仓库可放多个插件子目录。
+            </p>
+          </li>
+
+          <li className="space-y-1.5 rounded-lg bg-surface p-3 ring-1 ring-border/40">
+            <div className="font-medium text-text-primary">3. 自动收录与 Star 排序</div>
+            <p className="leading-relaxed text-text-muted">
+              定时索引会自动发现并上架到社区画廊与官网 Gallery，按仓库 <code>★ Star</code> 与最近更新排序，点击直达你的仓库。
+            </p>
+          </li>
+        </ol>
+      )}
+    </div>
   )
 }

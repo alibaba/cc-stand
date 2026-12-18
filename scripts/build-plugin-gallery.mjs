@@ -58,6 +58,9 @@ async function inspectRepo(repo, token) {
     const dirUrl = dir === "." ? repo.html_url : `${repo.html_url}/tree/${branch}/${dir}`
     const recipePath = dir === "." ? "RECIPE.md" : `${dir}/RECIPE.md`
     const hasRecipe = (tree.tree || []).some((n) => n.path === recipePath)
+    const previewCandidate = ["preview.png", "preview.webp", "preview.jpg"]
+      .map((f) => (dir === "." ? f : `${dir}/${f}`))
+      .find((p) => (tree.tree || []).some((n) => n.path === p))
     results.push({
       id,
       name,
@@ -68,6 +71,9 @@ async function inspectRepo(repo, token) {
       source: parseSimpleYamlScalar(yaml, "source") || repo.full_name,
       repo_url: dirUrl,
       recipe_url: hasRecipe ? `${repo.html_url}/blob/${branch}/${recipePath}` : undefined,
+      preview_url: previewCandidate
+        ? `https://raw.githubusercontent.com/${repo.full_name}/${branch}/${previewCandidate}`
+        : undefined,
       stars: Number(repo.stargazers_count || 0),
       updated_at: repo.pushed_at || repo.updated_at || "",
     })

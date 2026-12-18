@@ -24,6 +24,8 @@ func runPlugin(args []string) {
 		runPluginCheck(args[1:])
 	case "list":
 		runPluginList(args[1:])
+	case "act":
+		runPluginAct(args[1:])
 	case "-h", "--help", "help":
 		printPluginUsage()
 	default:
@@ -35,8 +37,9 @@ func runPlugin(args []string) {
 
 func printPluginUsage() {
 	fmt.Println(`Usage:
-  cc-stand plugin check <dir> [--json]      静态校验插件目录与 plugin.yaml
-  cc-stand plugin list  [--data-dir <dir>] [--json]  列出已安装与可用插件`)
+  cc-stand plugin check <dir> [--json]                  静态校验插件目录与 plugin.yaml
+  cc-stand plugin list  [--data-dir <dir>] [--json]     列出已安装与可用插件
+  cc-stand plugin act   <plugin>:<action> [flags]       经由四层权限闸门执行受控插件动作`)
 }
 
 func runPluginCheck(args []string) {
@@ -138,4 +141,78 @@ func runPluginList(args []string) {
 		}
 		fmt.Printf("%-14s %-10s %-18s [%s] %s\n", p.ID, p.Name, p.Status, kind, p.Summary)
 	}
+}
+
+func runPluginAct(args []string) {
+	fs := flag.NewFlagSet("plugin act", flag.ExitOnError)
+	configPath := fs.String("config", "", "config path")
+	standID := fs.String("stand", "", "stand id")
+	ccID := fs.String("cc", "", "cc rule id")
+	itemID := fs.String("item", "", "inbox item id")
+	paramsJSON := fs.String("params", "", "JSON object of action parameters")
+	title := fs.String("title", "", "shortcut param: title")
+	idFlag := fs.String("id", "", "shortcut param: target entity id")
+	start := fs.String("start", "", "shortcut param: RFC3339 start time")
+	end := fs.String("end", "", "shortcut param: RFC3339 end time")
+	due := fs.String("due", "", "shortcut param: due_at")
+	location := fs.String("location", "", "shortcut param: location")
+	desc := fs.String("desc", "", "shortcut param: description")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin act <plugin>:<action> [--stand <id>] [--cc <id>] [--params '<json>']")
+		os.Exit(2)
+	}
+	parts := strings.SplitN(strings.TrimSpace(fs.Arg(0)), ":", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		fmt.Fprintln(os.Stderr, "action target must be <plugin>:<action>, e.g. calendar:event_create")
+		os.Exit(2)
+	}
+	params := map[string]any{}
+	if strings.TrimSpace(*paramsJSON) != "" {
+		if err := json.Unmarshal([]byte(*paramsJSON), &params); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --params JSON: %v\n", err)
+			os.Exit(2)
+		}
+	}
+	if strings.TrimSpace(*title) != "" {
+		params["title"] = strings.TrimSpace(*title)
+	}
+	if strings.TrimSpace(*idFlag) != "" {
+		params["id"] = strings.TrimSpace(*idFlag)
+	}
+	if strings.TrimSpace(*start) != "" {
+		params["start"] = strings.TrimSpace(*start)
+	}
+	if strings.TrimSpace(*end) != "" {
+		params["end"] = strings.TrimSpace(*end)
+	}
+	if strings.TrimSpace(*due) != "" {
+		params["due_at"] = strings.TrimSpace(*due)
+	}
+	if strings.TrimSpace(*location) != "" {
+		params["location"] = strings.TrimSpace(*location)
+	}
+	if strings.TrimSpace(*desc) != "" {
+		params["description"] = strings.TrimSpace(*desc)
+	}
+
+	cfgPath := strings.TrimSpace(*configPath)
+	if cfgPath == "" {
+		cfgPath = dingconfig.DefaultPath()
+	}
+	payload := map[string]any{
+		"stand_id": strings.TrimSpace(*standID),
+		"cc_id":    strings.TrimSpace(*ccID),
+		"item_id":  strings.TrimSpace(*itemID),
+		"params":   params,
+	}
+	apiPath := fmt.Sprintf("/api/plugins/%s/actions/%s", url.PathEscape(parts[0]), url.PathEscape(parts[1]))
+	var out map[string]any
+	if err := apiRequest(cfgPath, "POST", apiPath, payload, &out); err != nil {
+		fmt.Fprintf(os.Stderr, "plugin act failed: %v\n", err)
+		os.Exit(1)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
 }

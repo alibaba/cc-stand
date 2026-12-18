@@ -206,6 +206,16 @@ export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[]
   }).data?.plugins ?? noPlugins
 }
 
+export function usePluginRecipe(pluginId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [...standKeys.plugins, "recipe", pluginId ?? ""] as const,
+    queryFn: () => api.get<{ id: string; recipe: string }>(`/api/plugins/${encodeURIComponent(pluginId ?? "")}/recipe`),
+    enabled: Boolean(pluginId) && enabled,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
 export function useInstallPlugin() {
   const client = useQueryClient()
   return useMutation({

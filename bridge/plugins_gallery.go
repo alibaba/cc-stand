@@ -25,6 +25,7 @@ type GalleryEntry struct {
 	Source       string             `json:"source,omitempty"`
 	RepoURL      string             `json:"repo_url,omitempty"`
 	RecipeURL    string             `json:"recipe_url,omitempty"`
+	PreviewURL   string             `json:"preview_url,omitempty"`
 	Stars        int                `json:"stars,omitempty"`
 	UpdatedAt    string             `json:"updated_at,omitempty"`
 	Tags         []string           `json:"tags,omitempty"`
@@ -58,6 +59,7 @@ func (g GalleryEntry) toEntry() PluginEntry {
 		Homepage:      g.RepoURL,
 		RepoURL:       g.RepoURL,
 		RecipeURL:     g.RecipeURL,
+		PreviewURL:    g.PreviewURL,
 		InstallPrompt: prompt,
 		Tags:          append([]string(nil), g.Tags...),
 		Official:      false,

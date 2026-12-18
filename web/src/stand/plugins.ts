@@ -51,6 +51,7 @@ export type PluginEntry = {
   homepage?: string
   repo_url?: string
   recipe_url?: string
+  preview_url?: string
   install_prompt?: string
   tags?: string[]
   official?: boolean

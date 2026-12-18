@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,6 +127,7 @@ type PluginEntry struct {
 	Homepage           string             `json:"homepage,omitempty"`
 	RepoURL            string             `json:"repo_url,omitempty"`
 	RecipeURL          string             `json:"recipe_url,omitempty"`
+	PreviewURL         string             `json:"preview_url,omitempty"`
 	InstallPrompt      string             `json:"install_prompt,omitempty"`
 	Tags               []string           `json:"tags,omitempty"`
 	Official           bool               `json:"official"`
@@ -330,7 +332,8 @@ func officialPluginCatalog() []PluginManifest {
 	}
 }
 
-// EnsurePluginsGuide 在 <data_dir>/plugins/AGENTS.md 写入面向全局 Stand 的白盒插件规范指南（每次启动刷新）。
+// EnsurePluginsGuide 在 <data_dir>/plugins/AGENTS.md 写入面向全局 Stand 的白盒插件规范指南（每次启动刷新），
+// 同时为本地已安装的官方内置插件补齐缺失的 RECIPE.md（不覆盖用户手工修改过的版本）。
 func (m *PluginManager) EnsurePluginsGuide() error {
 	if strings.TrimSpace(m.rootDir) == "" {
 		return nil
@@ -338,7 +341,156 @@ func (m *PluginManager) EnsurePluginsGuide() error {
 	if err := os.MkdirAll(m.rootDir, 0o755); err != nil {
 		return err
 	}
-	return dingconfig.WriteFileAtomic(filepath.Join(m.rootDir, pluginGuideFile), []byte(pluginsAgentsGuide), 0o644)
+	if err := dingconfig.WriteFileAtomic(filepath.Join(m.rootDir, pluginGuideFile), []byte(pluginsAgentsGuide), 0o644); err != nil {
+		return err
+	}
+	for id := range m.catalog {
+		recipe := officialPluginRecipe(id)
+		if recipe == "" {
+			continue
+		}
+		dir := filepath.Join(m.rootDir, id)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			recipePath := filepath.Join(dir, "RECIPE.md")
+			if _, statErr := os.Stat(recipePath); errors.Is(statErr, os.ErrNotExist) {
+				_ = dingconfig.WriteFileAtomic(recipePath, []byte(recipe), 0o644)
+			}
+		}
+	}
+	return nil
+}
+
+// ReadRecipe 读取插件的 RECIPE.md；若磁盘未落盘但属于官方内置目录，则返回官方模板内容。
+func (m *PluginManager) ReadRecipe(id string) (string, error) {
+	if !pluginIDPattern.MatchString(id) {
+		return "", fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
+	}
+	if p, err := m.resolvePluginFile(id, "RECIPE.md"); err == nil {
+		if raw, readErr := os.ReadFile(p); readErr == nil && strings.TrimSpace(string(raw)) != "" {
+			return string(raw), nil
+		}
+	}
+	if recipe := officialPluginRecipe(id); recipe != "" {
+		return recipe, nil
+	}
+	return "", fmt.Errorf("%w: recipe for %q", ErrPluginNotFound, id)
+}
+
+type StandPluginActionSummary struct {
+	PluginID   string
+	PluginName string
+	Action     PluginAction
+	CommandRef string // "<plugin_id>:<action_id>"
+}
+
+// AllowedActionsForCC 返回指定 Stand 在当前 CC 边界下实际可调用的插件动作清单（四层闸门交集）。
+func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary) []StandPluginActionSummary {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, err := m.listLocked("")
+	if err != nil {
+		return nil
+	}
+	var out []StandPluginActionSummary
+	for _, entry := range entries {
+		if !entry.Installed || !entry.Enabled || entry.Status != "active" {
+			continue
+		}
+		if standID != "" && entry.StandIDs != nil && !slices.Contains(*entry.StandIDs, standID) {
+			continue
+		}
+		for _, act := range entry.Actions {
+			if act.RequiresPermission != "" && !slices.Contains(entry.GrantedPermissions, act.RequiresPermission) {
+				continue
+			}
+			if !pluginActionAllowedByCCBoundary(entry.ID, act.ID, boundary) {
+				continue
+			}
+			out = append(out, StandPluginActionSummary{
+				PluginID:   entry.ID,
+				PluginName: entry.Name,
+				Action:     act,
+				CommandRef: entry.ID + ":" + act.ID,
+			})
+		}
+	}
+	return out
+}
+
+func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoundary) bool {
+	if boundary == nil || boundary.AllowedActions == nil {
+		return true
+	}
+	if len(boundary.AllowedActions) == 0 {
+		return false
+	}
+	fullRef := "plugin:" + pluginID + ":" + actionID
+	for _, a := range boundary.AllowedActions {
+		a = strings.TrimSpace(a)
+		if a == fullRef {
+			return true
+		}
+		// 兼容旧 CC 的 "todo" 动作名映射到官方 todos 插件
+		if a == "todo" && pluginID == "todos" {
+			return true
+		}
+	}
+	return false
+}
+
+func officialPluginRecipe(id string) string {
+	switch id {
+	case "todos":
+		return `# 待办（cc-stand 官方插件）
+
+## 概览
+连接你的钉钉待办，在控制台提供独立的「待办」页面，同时为 Stand 提供到期触发器与建待办、标记完成动作。
+
+## 你会看到什么
+- 导航栏出现「待办」入口（路由 /plugins/todos），实时同步钉钉待办并支持按「待完成 / 已完成 / 全部」筛选。
+- 支持在页面直接新建待办、勾选完成状态（带回读确认）。
+
+## 触发器与动作（CC 联动）
+- 触发器 todos:due_soon：待办临近截止时间前（默认提前 60 分钟，可按 lead_minutes 调整）触发目标 Stand 跟进。
+- 动作 todos:todo_create / todos:todo_done：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建或完成待办。
+
+## 权限与数据边界
+- todo.read（只读）：读取你的待办列表与详情。
+- todo.write（对外写入）：创建待办或修改完成状态。
+- 持久化目录：plugin-data/todos/，不读写主库 state.db，不接触平台登录凭据。
+
+## 验收清单
+1. 安装并授权后，导航出现「待办」页签，列表与钉钉待办一致。
+2. 新建或勾选完成待办后，状态同步回钉钉。
+3. 停用或卸载插件后，导航入口立即移除，对应触发器自动静默跳过。
+`
+	case "calendar":
+		return `# 日历（cc-stand 官方插件）
+
+## 概览
+连接你的钉钉主日历，在控制台提供独立的月历与当日日程视图，同时支持日程开始前动态触发 Stand 与受控建会/改期。
+
+## 你会看到什么
+- 导航栏出现「日历」入口（路由 /plugins/calendar），按月历展示你的钉钉主日历日程。
+- 支持查看当日日程、新建日程（可选自动附带钉钉视频会议）、改时间与取消日程。
+
+## 触发器与动作（CC 联动）
+- 触发器 calendar:before_event：在日程开始前指定分钟数（默认 30 分钟，支持 title_keywords 过滤）触发 Stand 准备材料；日程改期后，旧时间点自动失效、新时间窗口重新触发。
+- 动作 calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建、调整时间或取消日程。
+
+## 权限与数据边界
+- calendar.read（只读）：读取你的主日历日程列表与详情。
+- calendar.write（对外写入）：创建、修改或取消主日历日程。
+- 持久化目录：plugin-data/calendar/，不读写主库 state.db，不接触平台登录凭据。
+
+## 验收清单
+1. 安装并授权后，导航出现「日历」页签，月历与当日日程实时同步钉钉。
+2. 新建日程、改时间或取消日程后，钉钉主日历同步更新。
+3. 给日程改期后，calendar:before_event 触发器按新开始时间重新计算，不会重复沿用旧时间。
+`
+	default:
+		return ""
+	}
 }
 
 const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿手动修改）
@@ -543,6 +695,12 @@ func (m *PluginManager) Install(id string, grantedPermissions []string, sourceUR
 			def = loaded
 		} else {
 			return PluginEntry{}, err
+		}
+		if recipe := officialPluginRecipe(id); recipe != "" {
+			recipePath := filepath.Join(filepath.Dir(manifestPath), "RECIPE.md")
+			if _, statErr := os.Stat(recipePath); errors.Is(statErr, os.ErrNotExist) {
+				_ = dingconfig.WriteFileAtomic(recipePath, []byte(recipe), 0o644)
+			}
 		}
 	}
 

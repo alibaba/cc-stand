@@ -245,6 +245,7 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
 	}
 	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
+	engine.SetPluginManager(s.plugins)
 	if err := s.plugins.EnsurePluginsGuide(); err != nil {
 		slog.Warn("ensure plugins AGENTS.md guide failed", "error", err)
 	}

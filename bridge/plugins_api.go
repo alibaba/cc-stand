@@ -89,6 +89,25 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 
 	// 插件管理写接口：后端鉴权硬拒绝来自 Agent 会话的调用（仅允许本人在控制台操作）
 	pluginID := parts[0]
+	if len(parts) == 2 && parts[1] == "recipe" {
+		if r.Method != http.MethodGet {
+			return nil, methodNotAllowed()
+		}
+		recipe, err := s.pluginManager().ReadRecipe(pluginID)
+		if err != nil {
+			return nil, pluginAPIError(err)
+		}
+		return map[string]any{"id": pluginID, "recipe": recipe}, nil
+	}
+
+	// 受控插件动作执行入口（供 Stand 通过 cc-stand plugin act 调用，后端强制校验四层闸门）
+	if len(parts) == 3 && parts[1] == "actions" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		return s.handlePluginActionExecute(r, pluginID, parts[2])
+	}
+
 	if len(parts) == 2 && parts[1] == "install" {
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
@@ -152,6 +171,160 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 	}
 
 	return nil, httpError{status: http.StatusNotFound, msg: "plugin route not found"}
+}
+
+func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID string) (any, error) {
+	var body struct {
+		StandID string         `json:"stand_id"`
+		CCID    string         `json:"cc_id"`
+		ItemID  string         `json:"item_id"`
+		Params  map[string]any `json:"params"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+	}
+	standID := strings.TrimSpace(body.StandID)
+	ccID := strings.TrimSpace(body.CCID)
+	if ccID == "" && strings.TrimSpace(body.ItemID) != "" && s.engine != nil && s.engine.Store() != nil {
+		if item := s.engine.Store().ItemSnapshot(strings.TrimSpace(body.ItemID)); item != nil {
+			ccID = strings.TrimSpace(item.CCID)
+		}
+	}
+
+	// 若带有 CC，先反查 CC 校验归属与第四层边界（allowed_actions）
+	if ccID != "" && s.engine != nil && s.engine.Store() != nil {
+		rule, ok, err := s.engine.Store().GetCC(ccID)
+		if err != nil {
+			return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+		}
+		if !ok {
+			return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("cc %q not found", ccID)}
+		}
+		if standID == "" {
+			standID = rule.StandID
+		} else if rule.StandID != "" && standID != rule.StandID {
+			return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("stand %q does not own cc %q", standID, ccID)}
+		}
+		if !pluginActionAllowedByCCBoundary(pluginID, actionID, rule.Boundary) {
+			return nil, httpError{
+				status: http.StatusForbidden,
+				msg:    fmt.Sprintf("CC %q 的动作边界未允许执行 plugin:%s:%s", ccID, pluginID, actionID),
+			}
+		}
+	}
+
+	// 前三层闸门：插件激活 ∩ 权限已授 ∩ Stand 白名单
+	if _, _, _, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID); err != nil {
+		return nil, pluginAPIError(err)
+	}
+
+	params := body.Params
+	if params == nil {
+		params = map[string]any{}
+	}
+	strParam := func(k string) string {
+		if v, ok := params[k].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	boolParam := func(k string, def bool) bool {
+		if v, ok := params[k].(bool); ok {
+			return v
+		}
+		return def
+	}
+	intParam := func(k string, def int) int {
+		switch v := params[k].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		}
+		return def
+	}
+
+	ctx := r.Context()
+	switch pluginID + ":" + actionID {
+	case "todos:todo_create":
+		title := strParam("title")
+		if title == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.title is required"}
+		}
+		task, err := s.engine.CreateSelfTodo(ctx, title, strParam("due_at"), intParam("priority", 0))
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "todos:todo_create", "result": task}, nil
+
+	case "todos:todo_done":
+		id := strParam("id")
+		if id == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
+		}
+		done := boolParam("done", true)
+		if err := s.engine.SetTodoDoneDirect(ctx, "", id, done); err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
+
+	case "calendar:event_create":
+		title := strParam("title")
+		start := strParam("start")
+		end := strParam("end")
+		if title == "" || start == "" || end == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.title, params.start and params.end are required"}
+		}
+		addOnline := boolParam("add_online_meeting", false)
+		ev, err := s.engine.CreateCalendarEvent(ctx, "", platformapi.CalendarEventCreateInput{
+			Title:            title,
+			Start:            start,
+			End:              end,
+			IsAllDay:         boolParam("is_all_day", false),
+			Location:         strParam("location"),
+			Description:      strParam("description"),
+			AddOnlineMeeting: &addOnline,
+		})
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "calendar:event_create", "result": ev}, nil
+
+	case "calendar:event_update":
+		id := strParam("id")
+		if id == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
+		}
+		var allDay *bool
+		if v, ok := params["is_all_day"].(bool); ok {
+			allDay = &v
+		}
+		ev, err := s.engine.UpdateCalendarEvent(ctx, "", id, platformapi.CalendarEventUpdateInput{
+			Title:       strParam("title"),
+			Start:       strParam("start"),
+			End:         strParam("end"),
+			Location:    strParam("location"),
+			Description: strParam("description"),
+			IsAllDay:    allDay,
+		})
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "calendar:event_update", "result": ev}, nil
+
+	case "calendar:event_delete":
+		id := strParam("id")
+		if id == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
+		}
+		if err := s.engine.DeleteCalendarEvent(ctx, "", id); err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "calendar:event_delete", "id": id}, nil
+
+	default:
+		return nil, httpError{status: http.StatusNotImplemented, msg: fmt.Sprintf("plugin action %s:%s runtime executor not yet supported", pluginID, actionID)}
+	}
 }
 
 func (s *Server) requirePluginPermission(pluginID, permission string) error {

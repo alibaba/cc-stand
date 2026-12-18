@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
@@ -287,5 +289,53 @@ func TestGallerySortingByStarsAndUpdated(t *testing.T) {
 	sortCommunityEntries(items, "updated")
 	if items[0].ID != "a" || items[1].ID != "c" || items[2].ID != "b" {
 		t.Fatalf("updated sort wrong: %+v", items)
+	}
+}
+
+func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	pm := NewPluginManager(dir, store)
+	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
+		t.Fatalf("Install calendar: %v", err)
+	}
+	if err := pm.EnsurePluginsGuide(); err != nil {
+		t.Fatalf("EnsurePluginsGuide: %v", err)
+	}
+	// 安装官方插件应自动写入 RECIPE.md，使静态检查零 warning
+	report := CheckPluginDir(filepath.Join(dir, "plugins", "calendar"))
+	if !report.OK || len(report.Warnings) != 0 {
+		t.Fatalf("expected clean official calendar plugin check without warnings, got ok=%v errs=%v warns=%v", report.OK, report.Errors, report.Warnings)
+	}
+	recipe, err := pm.ReadRecipe("calendar")
+	if err != nil || !strings.Contains(recipe, "calendar:before_event") {
+		t.Fatalf("ReadRecipe(calendar) unexpected: err=%v len=%d", err, len(recipe))
+	}
+
+	// 四层闸门：只允许 calendar:event_create 的 CC 不应暴露 event_delete
+	binding := ccBinding{
+		stand: tree.Stand{ID: "stand_ops", Name: "运营 Stand"},
+		rule: CCRule{
+			ID:      "cc-cal-1",
+			StandID: "stand_ops",
+			Boundary: &CCBoundary{
+				AllowedActions: []string{"plugin:calendar:event_create"},
+			},
+		},
+	}
+	section := buildStandPluginPromptSection(pm, binding)
+	if !strings.Contains(section, "calendar:event_create") || strings.Contains(section, "calendar:event_delete") {
+		t.Fatalf("unexpected Stand plugin prompt section:\n%s", section)
+	}
+	// 仅整理信息（AllowedActions 为空数组）时不应注入任何动作
+	bindingReadOnly := binding
+	bindingReadOnly.rule.Boundary = &CCBoundary{AllowedActions: []string{}}
+	if got := pm.AllowedActionsForCC("stand_ops", bindingReadOnly.rule.Boundary); len(got) != 0 {
+		t.Fatalf("expected 0 allowed actions for empty-slice boundary, got %+v", got)
 	}
 }

@@ -621,7 +621,8 @@ Response:
       "installed": true,
       "enabled": true,
       "status": "active",
-      "page": "/todos",
+      "page": "/plugins/todos",
+      "preview_url": "",
       "permissions": [
         {"id": "todo.read", "label": "读取你的待办列表与详情", "risk": "read"},
         {"id": "todo.write", "label": "创建待办并标记完成状态", "risk": "external_write"}
@@ -633,6 +634,18 @@ Response:
   ]
 }
 ```
+
+### GET `/api/plugins/{id}/recipe`
+
+读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录），供插件库详情弹窗与全局 Stand 查看。
+
+Response: `{"id": "todos", "recipe": "# 待办..."}`
+
+### POST `/api/plugins/{id}/actions/{action}`
+
+Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行四层权限检查：若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；再通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单，任一层不满足返回 403。
+
+Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
 
 ### POST `/api/plugins/check`
 
