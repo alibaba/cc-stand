@@ -123,14 +123,26 @@ const pluginsRoute = createRoute({
 
 const todosRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/todos",
+  path: "/plugins/todos",
   component: TodosPage,
 })
 
 const calendarRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/calendar",
+  path: "/plugins/calendar",
   component: CalendarPage,
+})
+
+const legacyTodosRedirectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/todos",
+  component: () => <Navigate to="/plugins/todos" replace />,
+})
+
+const legacyCalendarRedirectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/calendar",
+  component: () => <Navigate to="/plugins/calendar" replace />,
 })
 
 // 全局动态并进了首页
@@ -169,6 +181,8 @@ const routeTree = rootRoute.addChildren([
   pluginsRoute,
   todosRoute,
   calendarRoute,
+  legacyTodosRedirectRoute,
+  legacyCalendarRedirectRoute,
   conversationDefaultsRoute,
   standChatRoute,
   activityRoute,

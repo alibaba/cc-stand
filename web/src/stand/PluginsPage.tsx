@@ -452,7 +452,7 @@ function PluginCard({
           <div className="flex shrink-0 items-center gap-2">
             {plugin.enabled && plugin.status === "active" && plugin.page && (
               <Link
-                to={plugin.page as "/todos" | "/calendar"}
+                to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
                 className="inline-flex h-8 items-center gap-1 rounded-md bg-surface px-2.5 text-xs text-text-secondary hover:text-primary"
               >
                 打开

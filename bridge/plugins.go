@@ -267,7 +267,7 @@ func officialPluginCatalog() []PluginManifest {
 				},
 			},
 			Artifacts: []PluginArtifact{{ID: "todo", Name: "待办"}},
-			Page:      &PluginPage{Kind: "builtin", Route: "/todos", NavLabel: "待办", NavIcon: "todos"},
+			Page:      &PluginPage{Kind: "builtin", Route: "/plugins/todos", NavLabel: "待办", NavIcon: "todos"},
 		},
 		{
 			APIVersion: pluginAPIVersion,
@@ -325,7 +325,7 @@ func officialPluginCatalog() []PluginManifest {
 				},
 			},
 			Artifacts: []PluginArtifact{{ID: "calendar_event", Name: "日程"}},
-			Page:      &PluginPage{Kind: "builtin", Route: "/calendar", NavLabel: "日历", NavIcon: "calendar"},
+			Page:      &PluginPage{Kind: "builtin", Route: "/plugins/calendar", NavLabel: "日历", NavIcon: "calendar"},
 		},
 	}
 }
@@ -1001,7 +1001,16 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 	}
 	if manifest.Page != nil {
 		entry.PageKind = firstNonEmpty(manifest.Page.Kind, "builtin")
-		entry.Page = manifest.Page.Route
+		route := strings.TrimSpace(manifest.Page.Route)
+		if isOfficial {
+			switch route {
+			case "/todos":
+				route = "/plugins/todos"
+			case "/calendar":
+				route = "/plugins/calendar"
+			}
+		}
+		entry.Page = route
 		entry.NavIcon = manifest.Page.NavIcon
 	}
 	if onDisk || state.Installed {
