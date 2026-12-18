@@ -48,6 +48,34 @@ jobs:
           # isOpenItem whitelist). Build-only leaves them unexecuted.
           pnpm test
 
+  roadmap-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: roadmap-web/pnpm-lock.yaml
+
+      # 路线图原型：独立于 web/，只验证它自己能构建、测试通过
+      - name: Build and test roadmap prototype
+        working-directory: roadmap-web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm demo:build
+          pnpm test
+
   launcher:
     name: npm (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
