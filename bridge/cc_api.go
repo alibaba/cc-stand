@@ -156,7 +156,7 @@ func (s *Server) fallBackToOwnStand(source CCSource) {
 }
 
 func ccAPIError(err error) error {
-	status := http.StatusInternalServerError
+	var status int
 	switch {
 	case errors.Is(err, ErrCCInvalid):
 		status = http.StatusBadRequest

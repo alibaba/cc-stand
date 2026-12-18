@@ -853,11 +853,11 @@ func TestStandChatStore(t *testing.T) {
 	if _, err := s.db.db.Exec("DROP INDEX idx_inbox_chat_session; DROP TABLE stand_chats; UPDATE meta SET value='8' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
+	_ = s.Close()
 	if s, err = NewStore(dir); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
 		t.Fatalf("schema version = %q, %v", v, err)
 	}

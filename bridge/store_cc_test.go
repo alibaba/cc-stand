@@ -33,7 +33,7 @@ func TestCCSchemaOnFreshAndMigratedStore(t *testing.T) {
 	if _, err := s.db.db.Exec("DROP TABLE cc; DROP TABLE cc_sessions; UPDATE meta SET value='7' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
+	_ = s.Close()
 	s, err = NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
