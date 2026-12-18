@@ -149,6 +149,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/agent-interaction-verification.md`：系统提示词、上下文、工具协议、消息路由、
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
+- `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC，以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
 - `docs/shared-acp-design.md`：四个 ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
 - `docs/agent-adapter-integration.md`：当前十五个 Agent 的 transport/session 能力清单、
