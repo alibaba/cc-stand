@@ -31,7 +31,7 @@ func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = createCCSchemaTx(tx); err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func (s *Store) ListCC(f CCFilter) ([]CCRule, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []CCRule{}
 	for rows.Next() {
 		var data string
@@ -158,7 +158,7 @@ func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
 	if err != nil {
 		return CCRule{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	old, exists, err := getCCTx(tx, rule.ID)
 	if err != nil {
 		return CCRule{}, err
@@ -220,7 +220,7 @@ func (s *Store) DeleteCC(id string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	result, err := tx.Exec("DELETE FROM cc WHERE id=?", id)
 	if err != nil {
 		return err
@@ -277,12 +277,12 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 	for rows.Next() {
 		var data string
 		if err := rows.Scan(&data); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, err
 		}
 		var rule CCRule
 		if err := json.Unmarshal([]byte(data), &rule); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, fmt.Errorf("bridge: decode cc: %w", err)
 		}
 		rules = append(rules, rule)

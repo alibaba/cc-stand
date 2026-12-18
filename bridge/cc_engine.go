@@ -393,11 +393,11 @@ func buildCCStandPrompt(b ccBinding) string {
 	var sb strings.Builder
 	writePromptHeading(&sb, 2, "Stand："+b.stand.Name)
 	if b.rule.Source.Kind == CCSourceChat {
-		sb.WriteString(fmt.Sprintf("这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID))
+		fmt.Fprintf(&sb, "这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.Takeover {
-		sb.WriteString(fmt.Sprintf("这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID))
+		fmt.Fprintf(&sb, "这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else {
-		sb.WriteString(fmt.Sprintf("这个对话里命中 CC `%s` 的消息交给 Stand「%s」处理；对话本身另有处理方，你只管这条 CC 交办的事。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.rule.ID, b.stand.Name))
+		fmt.Fprintf(&sb, "这个对话里命中 CC `%s` 的消息交给 Stand「%s」处理；对话本身另有处理方，你只管这条 CC 交办的事。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.rule.ID, b.stand.Name)
 	}
 	writePromptBullet(&sb, fmt.Sprintf("工作目录是 `%s`，这一类事情的状态都放在这里。", b.workDir))
 	writePromptBullet(&sb, "开工前先读工作目录里的 MEMORY.md 和 memory/ 下最近两天的记录；形成的结论、约定和待跟进写回 MEMORY.md，过程追加到 memory/YYYY-MM-DD.md。")
@@ -726,7 +726,7 @@ func appendFile(path, text string) error {
 		return err
 	}
 	if _, err := f.WriteString(text); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

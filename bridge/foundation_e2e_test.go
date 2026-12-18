@@ -170,7 +170,7 @@ func TestSubscriptionIDMigrationMovesCCSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
 	cfg.Subscriptions = []dingconfig.SubscriptionConfig{{

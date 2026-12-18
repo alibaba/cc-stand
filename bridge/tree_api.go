@@ -232,7 +232,7 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 }
 
 func treeAPIError(err error) error {
-	status := http.StatusInternalServerError
+	var status int
 	switch {
 	case errors.Is(err, tree.ErrInvalidPath), errors.Is(err, tree.ErrNotStand):
 		status = http.StatusBadRequest

@@ -775,7 +775,7 @@ func TestSubscriptionIDMigrationMovesConversationStand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
 	cfg.Subscriptions = []dingconfig.SubscriptionConfig{{
@@ -896,7 +896,11 @@ func TestAutoCreatedConversationFirstMessageRunsThroughItsCC(t *testing.T) {
 			t.Fatalf("system prompt missing %q", want)
 		}
 	}
-	if engine.store.Session(ccSessionKey(cc.ID)) == "" || engine.store.Session(sessionKey(subID, "proxy")) != "" {
+	// 会话 id 在轮次到草稿之后才落库，等它写进来再比
+	waitFor(t, roundTestTimeout, func() bool {
+		return engine.store.Session(ccSessionKey(cc.ID)) != ""
+	}, "the cc session id to be saved")
+	if engine.store.Session(sessionKey(subID, "proxy")) != "" {
 		t.Fatalf("round did not use the cc session: cc=%q legacy=%q", engine.store.Session(ccSessionKey(cc.ID)), engine.store.Session(sessionKey(subID, "proxy")))
 	}
 }
