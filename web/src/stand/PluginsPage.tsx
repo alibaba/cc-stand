@@ -5,6 +5,7 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   ListTodo,
@@ -21,12 +22,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Input, Textarea } from "@/components/ui/input"
+import { formControlClass } from "@/components/ui/styles"
 import { Switch } from "@/components/ui/switch"
 import { StandAvatar } from "@/components/stand-avatar"
 import { newCCId, useDeleteCC, usePutCC, type CCRule } from "@/api/stands"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
-import { PLUGIN_ASK_INPUT_ID, permissionRiskLabel, type PluginEntry } from "./plugins"
+import { permissionRiskLabel, type PluginEntry } from "./plugins"
 import { globalStandId, isNamedStand } from "./stands"
 import { useSendStandChat } from "./chat"
 import { useStandLauncherControl } from "./StandLauncher"
@@ -200,15 +202,21 @@ export function PluginsPage() {
                   className="h-8 pl-7 text-xs"
                 />
               </div>
-              <select
-                aria-label="排序方式"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as "stars" | "updated")}
-                className="h-8 cursor-pointer rounded-md border border-border bg-surface px-2 text-xs text-text-secondary"
-              >
-                <option value="stars">按 Star 排序</option>
-                <option value="updated">按最近更新</option>
-              </select>
+              <div className="relative">
+                <select
+                  aria-label="排序方式"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as "stars" | "updated")}
+                  className={cn(formControlClass, "h-8 cursor-pointer appearance-none pl-2.5 pr-8 text-xs text-text-secondary")}
+                >
+                  <option value="stars">按 Star 排序</option>
+                  <option value="updated">按最近更新</option>
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-muted"
+                  aria-hidden
+                />
+              </div>
             </div>
           </div>
 
@@ -373,7 +381,6 @@ function AskStand() {
   return (
     <form onSubmit={handleSubmit} className="flex gap-2 rounded-xl bg-surface-muted/45 p-2 transition-shadow focus-within:ring-2 focus-within:ring-primary/35">
       <Input
-        id={PLUGIN_ASK_INPUT_ID}
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="安装或创建插件，交给全局 Stand 处理"
