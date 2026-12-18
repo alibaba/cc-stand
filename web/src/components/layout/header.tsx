@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, Inbox, LibraryBig, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
+import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
 import { useNavLayout, useStandView } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
@@ -15,10 +15,21 @@ const NAV = [
 ]
 type NavItem = typeof NAV[number]
 
+const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
+  todos: ListTodo,
+  calendar: CalendarDays,
+}
+
 /** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
 function useNavGroups() {
-  const plugins: NavItem[] = usePlugins().filter(({ installed, enabled, page }) => installed && enabled && page)
-    .map(({ name, page }) => ({ to: page as string, label: name, icon: Puzzle, match: (p: string) => p === page || p.startsWith(`${page}/`) }))
+  const plugins: NavItem[] = usePlugins()
+    .filter(({ installed, enabled, page, status }) => installed && enabled && page && (!status || status === "active"))
+    .map(({ id, name, page, nav_icon }) => ({
+      to: page as string,
+      label: name,
+      icon: PLUGIN_ICONS[nav_icon ?? id] ?? Puzzle,
+      match: (p: string) => p === page || p.startsWith(`${page}/`),
+    }))
   return { core: NAV, plugins }
 }
 

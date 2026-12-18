@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { ChevronLeft, ChevronRight, MapPin, Plus, RefreshCw, Trash2, Users, Video } from "lucide-react"
+import { ChevronLeft, ChevronRight, MapPin, Pencil, Plus, RefreshCw, Trash2, Users, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -10,7 +10,7 @@ import { CopyableError } from "@/components/ui/copyable-error"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
 import type { CalendarEvent } from "./plugins"
-import { useCalendarEvents, useCreateCalendarEvent, useDeleteCalendarEvent, usePlugins } from "./api"
+import { useCalendarEvents, useCreateCalendarEvent, useDeleteCalendarEvent, usePlugins, useUpdateCalendarEvent } from "./api"
 
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 const monthFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" })
@@ -83,6 +83,7 @@ export function CalendarPage() {
   const [selectedDay, setSelectedDay] = useState(today)
 
   const [createOpen, setCreateOpen] = useState(false)
+  const [editing, setEditing] = useState<CalendarEvent | null>(null)
   const [deleting, setDeleting] = useState<CalendarEvent | null>(null)
   const [title, setTitle] = useState("")
   const [isAllDay, setIsAllDay] = useState(false)
@@ -102,6 +103,7 @@ export function CalendarPage() {
 
   const eventsQuery = useCalendarEvents(rangeStart, rangeEnd, pluginActive)
   const createEvent = useCreateCalendarEvent()
+  const updateEvent = useUpdateCalendarEvent()
   const deleteEvent = useDeleteCalendarEvent()
 
   const eventsByDay = useMemo(() => {
@@ -148,7 +150,34 @@ export function CalendarPage() {
   }
 
   const openCreateForSelected = () => {
+    setEditing(null)
+    setTitle("")
+    setIsAllDay(false)
     setEventDate(dateKey(selectedDay))
+    setStartTime("10:00")
+    setEndTime("11:00")
+    setLocation("")
+    setDescription("")
+    setAddOnlineMeeting(false)
+    setCreateOpen(true)
+  }
+
+  const openEditEvent = (ev: CalendarEvent) => {
+    setEditing(ev)
+    setTitle(ev.title)
+    const allDay = Boolean(ev.is_all_day || /^\d{4}-\d{2}-\d{2}$/.test(ev.start))
+    setIsAllDay(allDay)
+    setEventDate(eventDayKey(ev) || dateKey(selectedDay))
+    if (!allDay) {
+      const s = new Date(ev.start)
+      const e = new Date(ev.end)
+      const pad = (n: number) => String(n).padStart(2, "0")
+      setStartTime(Number.isNaN(s.getTime()) ? "10:00" : `${pad(s.getHours())}:${pad(s.getMinutes())}`)
+      setEndTime(Number.isNaN(e.getTime()) ? "11:00" : `${pad(e.getHours())}:${pad(e.getMinutes())}`)
+    }
+    setLocation(ev.location ?? "")
+    setDescription(ev.description ?? "")
+    setAddOnlineMeeting(false)
     setCreateOpen(true)
   }
 
@@ -173,6 +202,28 @@ export function CalendarPage() {
       }
       start = toRFC3339(s)
       end = toRFC3339(e)
+    }
+
+    if (editing) {
+      updateEvent.mutate(
+        {
+          eventId: editing.id,
+          title: cleanTitle,
+          start,
+          end,
+          is_all_day: isAllDay,
+          location: location.trim() || undefined,
+          description: description.trim() || undefined,
+        },
+        {
+          onSuccess: () => {
+            toast.success("已更新钉钉日程")
+            setEditing(null)
+            setCreateOpen(false)
+          },
+        },
+      )
+      return
     }
 
     createEvent.mutate(
@@ -219,7 +270,7 @@ export function CalendarPage() {
             <h1 id="calendar-title" className={cn("tabular-nums", pageTitle)} aria-live="polite">
               {monthFormat.format(month)}
             </h1>
-            <p className="mt-0.5 text-xs text-text-muted">实时同步你的钉钉主日历，支持查看、新建与取消日程。</p>
+            <p className="mt-0.5 text-xs text-text-muted">实时同步你的钉钉主日历，支持查看、新建、改时间与取消日程。</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button type="button" variant="ghost" size="icon" aria-label="上个月" onClick={() => moveMonth(-1)}>
@@ -382,16 +433,28 @@ export function CalendarPage() {
                       <p className="line-clamp-2 pt-0.5 text-xs text-text-secondary">{ev.description}</p>
                     )}
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`取消日程 ${ev.title}`}
-                    title="取消日程"
-                    onClick={() => setDeleting(ev)}
-                  >
-                    <Trash2 className="size-4 text-text-muted hover:text-destructive" aria-hidden />
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`编辑日程 ${ev.title}`}
+                      title="改时间 / 编辑"
+                      onClick={() => openEditEvent(ev)}
+                    >
+                      <Pencil className="size-4 text-text-muted hover:text-primary" aria-hidden />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`取消日程 ${ev.title}`}
+                      title="取消日程"
+                      onClick={() => setDeleting(ev)}
+                    >
+                      <Trash2 className="size-4 text-text-muted hover:text-destructive" aria-hidden />
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ol>
@@ -399,11 +462,19 @@ export function CalendarPage() {
         </section>
       </div>
 
-      {/* 新建日程弹窗 */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      {/* 新建 / 编辑日程弹窗 */}
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open)
+          if (!open) setEditing(null)
+        }}
+      >
         <DialogContent>
-          <DialogTitle>新建钉钉日程</DialogTitle>
-          <DialogDescription>创建后直接写入你的钉钉主日历。</DialogDescription>
+          <DialogTitle>{editing ? "修改钉钉日程" : "新建钉钉日程"}</DialogTitle>
+          <DialogDescription>
+            {editing ? "修改后会直接更新你的钉钉主日历，并同步重算关联的日程触发器。" : "创建后直接写入你的钉钉主日历。"}
+          </DialogDescription>
           <form onSubmit={handleCreate} className="mt-4 space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="cal-title" className="text-xs font-medium text-text-secondary">日程标题</label>
@@ -446,16 +517,18 @@ export function CalendarPage() {
               <label htmlFor="cal-desc" className="text-xs font-medium text-text-secondary">备注（可选）</label>
               <Input id="cal-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="会议议题或说明" />
             </div>
-            {!isAllDay && (
+            {!isAllDay && !editing && (
               <div className="flex items-center justify-between">
                 <label htmlFor="cal-meeting" className="text-xs font-medium text-text-secondary">自动添加钉钉视频会议</label>
                 <Switch id="cal-meeting" checked={addOnlineMeeting} onCheckedChange={setAddOnlineMeeting} />
               </div>
             )}
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>取消</Button>
-              <Button type="submit" disabled={createEvent.isPending || !title.trim()}>
-                {createEvent.isPending ? "创建中..." : "创建日程"}
+              <Button type="button" variant="ghost" onClick={() => { setCreateOpen(false); setEditing(null) }}>取消</Button>
+              <Button type="submit" disabled={createEvent.isPending || updateEvent.isPending || !title.trim()}>
+                {editing
+                  ? (updateEvent.isPending ? "保存中..." : "保存修改")
+                  : (createEvent.isPending ? "创建中..." : "创建日程")}
               </Button>
             </div>
           </form>

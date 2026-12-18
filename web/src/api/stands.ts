@@ -65,13 +65,14 @@ export const CC_ACTION_TYPES = [
   "recall",
   "attachment",
 ] as const
-export type CCActionType = (typeof CC_ACTION_TYPES)[number]
+export type CCActionType = (typeof CC_ACTION_TYPES)[number] | `plugin:${string}:${string}`
 
 export interface CCWhen {
   trigger_scope?: "all" | "others" | "me" | "none"
   trigger_keywords?: string[]
   trigger_match?: unknown
   reaction_emoji?: string
+  plugin_params?: Record<string, unknown>
 }
 
 export interface CCBoundary {
@@ -88,7 +89,7 @@ export interface CCRule {
   folder: string
   takeover?: boolean
   state: CCState
-  source: { kind: "conversation"; ref: string }
+  source: { kind: "conversation" | "plugin"; ref: string }
   when?: CCWhen
   prompt?: string
   boundary?: CCBoundary | null
@@ -111,6 +112,7 @@ export interface CCDefault {
 }
 
 export interface CCFilter {
+  source_kind?: "conversation" | "plugin"
   source_ref?: string
   stand_id?: string
   takeover?: boolean
@@ -276,7 +278,7 @@ export function useCCList(filter: CCFilter, enabled = true) {
     queryFn: () =>
       api.get<{ cc: CCRule[] }>(
         `/api/cc${query({
-          source_kind: filter.source_ref ? "conversation" : undefined,
+          source_kind: filter.source_kind ?? (filter.source_ref ? "conversation" : undefined),
           source_ref: filter.source_ref,
           stand_id: filter.stand_id,
           takeover: filter.takeover,

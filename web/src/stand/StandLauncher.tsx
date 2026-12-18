@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
 import { Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
 import { useSubscriptions } from "@/api/queries"
@@ -43,6 +44,17 @@ function spaced(name: string) {
   return /[A-Za-z0-9]$/.test(name) ? `${name} ` : name
 }
 
+// 外部触发打开浮标并切到指定 Stand（如插件页「让 Stand 帮你装」）
+export const useStandLauncherControl = create<{
+  signal: number
+  targetStandId?: string
+  openForStand: (standId?: string) => void
+}>((set) => ({
+  signal: 0,
+  targetStandId: undefined,
+  openForStand: (standId) => set((state) => ({ signal: state.signal + 1, targetStandId: standId })),
+}))
+
 // 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
 // 旁边的按钮也可以和当前 Stand 重新开始。
 export function StandLauncher() {
@@ -50,6 +62,16 @@ export function StandLauncher() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [draft, setDraft] = useState("")
   const [launcher, setLauncher] = useState(loadLauncher)
+  const externalSignal = useStandLauncherControl((state) => state.signal)
+  const externalStandId = useStandLauncherControl((state) => state.targetStandId)
+
+  useEffect(() => {
+    if (!externalSignal) return
+    if (externalStandId) {
+      setLauncher((current) => ({ ...current, standId: externalStandId }))
+    }
+    setOpen(true)
+  }, [externalSignal, externalStandId])
   // 拖动中的实时位置（左上角坐标）；松手后贴边并清空
   const [dragAt, setDragAt] = useState<{ x: number; y: number } | null>(null)
   const drag = useRef<{ startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null>(null)

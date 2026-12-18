@@ -20,6 +20,12 @@ function actionGroupsOf(actions: CCActionType[] | null | undefined): DelegationA
   return (Object.keys(actionGroups) as DelegationAction[]).filter(group => actionGroups[group].some(action => actions.includes(action)))
 }
 
+function pluginActionsOf(actions: CCActionType[] | null | undefined): string[] | undefined {
+  if (actions == null) return undefined
+  const found = actions.filter((action): action is `plugin:${string}:${string}` => action.startsWith("plugin:"))
+  return found.length ? found : undefined
+}
+
 type ConversationSource = Pick<Subscription, "name" | "trigger_scope" | "trigger_keywords" | "reaction_emoji">
 type TriggerFields = Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction">
 
@@ -51,6 +57,7 @@ export function ruleToTrigger(rule: CCRule, conversation?: ConversationSource): 
     ...triggerFields(when),
     instruction: rule.prompt || undefined,
     allowedActions: actionGroupsOf(rule.boundary?.allowed_actions),
+    ...(pluginActionsOf(rule.boundary?.allowed_actions) ? { pluginActions: pluginActionsOf(rule.boundary?.allowed_actions) } : {}),
     sendPolicy: rule.boundary?.send_policy || undefined,
     takeover: rule.takeover || undefined,
     folder: rule.folder,
@@ -84,11 +91,21 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
     ...(raw?.when?.trigger_match != null ? { trigger_match: raw.when.trigger_match } : {}),
     ...(trigger.reaction ? { reaction_emoji: trigger.reaction } : {}),
   }
-  // 界面上五组都勾着和「全部允许」是一回事：存着的清单每组只沾一点时也是五组全勾，不能当成改过
+  // 界面上五组都勾着且没有单独选插件动作时和「全部允许」是一回事
   const groups = (actions: DelegationAction[] | undefined) => [...(actions ?? Object.keys(actionGroups))].sort()
-  const sameActions = shown && sameList(groups(shown.allowedActions), groups(trigger.allowedActions))
-  const allowedActions = sameActions ? raw!.boundary?.allowed_actions ?? null
-    : trigger.allowedActions ? trigger.allowedActions.flatMap(group => actionGroups[group]) : null
+  const sortedPlugins = (actions: string[] | undefined) => [...(actions ?? [])].sort()
+  const sameActions = shown
+    && sameList(groups(shown.allowedActions), groups(trigger.allowedActions))
+    && sameList(sortedPlugins(shown.pluginActions), sortedPlugins(trigger.pluginActions))
+  const pluginList = (trigger.pluginActions ?? []) as CCActionType[]
+  const allowedActions = sameActions
+    ? raw!.boundary?.allowed_actions ?? null
+    : trigger.allowedActions == null && pluginList.length === 0
+      ? null
+      : [
+          ...(trigger.allowedActions ?? (Object.keys(actionGroups) as DelegationAction[])).flatMap(group => actionGroups[group]),
+          ...pluginList,
+        ]
   return {
     ...trigger.raw,
     id: trigger.id,
@@ -112,6 +129,7 @@ export function defaultToTrigger(rule: CCDefault): Omit<ConversationTrigger, "id
     ...triggerFields(rule.when ?? {}),
     instruction: rule.prompt || undefined,
     allowedActions: actionGroupsOf(rule.boundary?.allowed_actions),
+    ...(pluginActionsOf(rule.boundary?.allowed_actions) ? { pluginActions: pluginActionsOf(rule.boundary?.allowed_actions) } : {}),
     sendPolicy: rule.boundary?.send_policy || undefined,
   }
 }

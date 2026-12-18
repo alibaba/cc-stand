@@ -20,7 +20,8 @@ import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } f
 import { NewStandDialog } from "./NewStandDialog"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
 import { conversationTriggerLabel, delegationActions, isNamedStand, type ConversationTrigger, type DelegationAction } from "./stands"
-import { useConversationStand, usePauseConversation, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
+import { pluginCCActionId } from "./plugins"
+import { useConversationStand, usePauseConversation, usePlugins, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
 
 const widePanelQuery = "(min-width: 64rem)"
 
@@ -97,6 +98,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const focusTarget = useRef<string | null>(null)
   const { takeover, rules, ownStand } = useConversationStand(subscription.id)
   const stands = useStands()
+  const plugins = usePlugins()
+  const activePlugins = plugins.filter((p) => p.installed && p.enabled && (!p.status || p.status === "active"))
   const standRounds = useStandRounds()
   const saveRule = useSaveCcRule()
   const removeRule = useRemoveCcRule()
@@ -136,6 +139,16 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const canSave = Boolean(draft?.standIds.length) && (draft?.condition !== "keywords" || words.length > 0)
   const standsOf = (ids: string[]) => stands.filter(stand => ids.includes(stand.id))
   const allowed: DelegationAction[] = draft?.allowedActions ?? delegationActions.map(({ value }) => value)
+  const targetStandId = draft?.standIds[0]
+  const usablePlugins = activePlugins.filter((p) => !targetStandId || p.stand_ids == null || p.stand_ids.includes(targetStandId))
+  const pluginActionOptions = usablePlugins.flatMap((p) =>
+    (p.actions ?? [])
+      .filter((act) => !(p.id === "todos" && (act.id === "todo_create" || act.id === "todo_done")))
+      .map((act) => ({ value: pluginCCActionId(p.id, act.id), label: `${p.name} · ${act.name}` })),
+  )
+  const pluginTriggerLabels = usablePlugins.flatMap((p) =>
+    (p.triggers ?? []).map((t) => ({ key: `${p.id}:${t.id}`, label: `${p.name} · ${t.name}` })),
+  )
   const formId = `${conditionId}-form`
 
   const stage = draft ? "edit" : "list"
@@ -230,7 +243,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 ...draft,
                 keywords: draft.condition === "keywords" ? words : [],
                 instruction: draft.instruction?.trim() || undefined,
-                allowedActions: allowed.length === delegationActions.length ? undefined : allowed,
+                allowedActions: allowed.length === delegationActions.length && !(draft.pluginActions?.length) ? undefined : allowed,
+                pluginActions: draft.pluginActions?.length ? draft.pluginActions : undefined,
               } }, { onSuccess: () => returnToList(draft.id) })
             }}>
             {!isTakeover && <DelegationSection step="交给谁">
@@ -251,6 +265,20 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               <TriggerFields name={conditionId} group={group} value={draft}
                 reactions={reactions ? [reactions.random_value, ...reactions.emojis] : []}
                 onChange={change => setDraft({ ...draft, ...change })} />
+              {pluginTriggerLabels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                  <span className="text-text-muted">已装插件触发器：</span>
+                  {pluginTriggerLabels.map((item) => (
+                    <Link
+                      key={item.key}
+                      to="/plugins"
+                      className="rounded-full border border-border bg-surface-muted/60 px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary/40 hover:text-primary"
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              )}
               {/* 想按日程、审批这类事触发：装插件 */}
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多触发器：安装插件 ›</Link>
             </DelegationSection>
@@ -266,7 +294,13 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               )}
             </DelegationSection>
             <DelegationSection step="边界" number={isTakeover ? 3 : undefined}>
-              <ActionsField allowed={allowed} onChange={allowedActions => setDraft({ ...draft, allowedActions })} />
+              <ActionsField
+                allowed={allowed}
+                onChange={allowedActions => setDraft({ ...draft, allowedActions })}
+                pluginOptions={pluginActionOptions}
+                selectedPluginActions={draft.pluginActions}
+                onPluginActionsChange={pluginActions => setDraft({ ...draft, pluginActions })}
+              />
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多动作：安装插件 ›</Link>
               <OutboundField name={`${conditionId}-send`} value={draft.sendPolicy}
                 onChange={sendPolicy => setDraft({ ...draft, sendPolicy })} />
