@@ -106,6 +106,15 @@ export function pluginCCActionId(pluginId: string, actionId: string): `plugin:${
   return `plugin:${pluginId}:${actionId}`
 }
 
+export const PLUGIN_ASK_INPUT_ID = "plugin-ask-stand-input"
+
+export function focusPluginAskInput() {
+  const el = document.getElementById(PLUGIN_ASK_INPUT_ID) as HTMLInputElement | null
+  if (!el) return
+  el.scrollIntoView({ behavior: "smooth", block: "center" })
+  el.focus()
+}
+
 export function permissionRiskLabel(risk?: string): { text: string; tone: "muted" | "warn" } {
   switch (risk) {
     case "external_write":

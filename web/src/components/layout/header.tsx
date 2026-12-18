@@ -2,6 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
 import { useNavLayout, useStandView } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
+import { focusPluginAskInput } from "@/stand/plugins"
 import { cn } from "@/lib/utils"
 import type { Theme } from "@/lib/theme"
 import { useAppStore } from "@/stores/app-store"
@@ -81,7 +82,13 @@ export function Header() {
           {/* 核心之后是分隔线、装了的插件、添加插件 */}
           <span aria-hidden className="mx-1 h-5 w-px bg-border" />
           {plugins.map(tab)}
-          <Link to="/plugins" activeOptions={{ exact: true }} aria-label="添加插件" title="添加插件" aria-current={pathname === "/plugins" ? "page" : undefined}
+          <Link
+            to="/plugins"
+            activeOptions={{ exact: true }}
+            aria-label="添加插件"
+            title="添加插件"
+            aria-current={pathname === "/plugins" ? "page" : undefined}
+            onClick={() => { if (pathname === "/plugins") focusPluginAskInput() }}
             className={cn("grid size-8 place-items-center rounded-md transition-colors duration-150",
               pathname === "/plugins" ? "bg-primary-soft text-primary" : "text-text-muted hover:bg-surface-muted hover:text-text-primary")}>
             <Plus className="size-4" aria-hidden />
@@ -155,7 +162,14 @@ export function NavRail() {
       {core.map(navLink)}
       <div aria-hidden className={cn("my-1 h-px shrink-0 bg-border", wide ? "mx-3" : "w-8")} />
       {plugins.map(navLink)}
-      <Link to="/plugins" activeOptions={{ exact: true }} aria-current={inPlugins ? "page" : undefined} aria-label="添加插件" title={wide ? undefined : "添加插件"} className={item(inPlugins)}>
+      <Link
+        to="/plugins"
+        activeOptions={{ exact: true }}
+        aria-current={inPlugins ? "page" : undefined}
+        aria-label="添加插件"
+        title={wide ? undefined : "添加插件"}
+        onClick={() => { if (inPlugins) focusPluginAskInput() }}
+        className={item(inPlugins)}>
         <Plus className="size-5 shrink-0" aria-hidden />
         {wide && "添加插件"}
       </Link>

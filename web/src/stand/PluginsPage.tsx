@@ -26,7 +26,7 @@ import { StandAvatar } from "@/components/stand-avatar"
 import { newCCId, useDeleteCC, usePutCC, type CCRule } from "@/api/stands"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
-import { permissionRiskLabel, type PluginEntry } from "./plugins"
+import { PLUGIN_ASK_INPUT_ID, permissionRiskLabel, type PluginEntry } from "./plugins"
 import { globalStandId, isNamedStand } from "./stands"
 import { useSendStandChat } from "./chat"
 import { useStandLauncherControl } from "./StandLauncher"
@@ -371,12 +371,13 @@ function AskStand() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex gap-2 rounded-xl bg-surface-muted/45 p-2">
+    <form onSubmit={handleSubmit} className="flex gap-2 rounded-xl bg-surface-muted/45 p-2 transition-shadow focus-within:ring-2 focus-within:ring-primary/35">
       <Input
+        id={PLUGIN_ASK_INPUT_ID}
         value={text}
         onChange={(e) => setText(e.target.value)}
-        aria-label="让 Stand 帮你装插件"
-        placeholder="让 Stand 帮你装：贴插件链接，或说你想要什么，比如「把钉钉审批同步进来」"
+        aria-label="安装或创建插件，交给全局 Stand 处理"
+        placeholder="安装或创建插件：贴 GitHub 仓库链接，或直接描述需求让 Stand 帮你写（如「把钉钉审批同步进来」）"
         className="border-0 bg-transparent shadow-none focus-visible:ring-0"
       />
       <Button type="submit" className="shrink-0" disabled={sendChat.isPending || !text.trim()}>

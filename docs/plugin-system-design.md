@@ -160,7 +160,7 @@ page:
 
 - `<data_dir>/plugins/AGENTS.md` 由 `bridge` 在启动时自动维护，记录当前版本 `cc-stand.plugin/v1` 的格式、目录规范与安装审计纪律，供全局 Stand 阅读。
 - 社区插件推荐附带 `RECIPE.md`，用简洁纯文本写清功能、依赖、是否访问网络或本机文件、如何配置。全局 Stand 收到安装请求时先读 `RECIPE.md` 和 `plugin.yaml` 并向用户汇总风险；若原文件假设与本机环境有细微差异，也可据此协助调整。
-- 提供统一静态校验入口 `cc-stand plugin check <dir>`（与 `bridge` 内部 `PluginManager` 复用同一套校验函数）：校验 `plugin.yaml` 语法、ID 与目录匹配、权限引用完整性、路径无穿越、平台能力兼容性。全局 Stand 协助准备插件目录后，必须先通过 `check` 再交由本人在界面确认安装。
+- 提供统一静态校验入口 `cc-stand plugin check <dir>`（与 `bridge` 内部 `PluginManager` 复用同一套校验函数）：校验 `plugin.yaml` 语法、ID 与目录匹配、权限引用完整性、路径无穿越、平台能力兼容性。全局 Stand 协助准备插件目录后，必须先通过 `check` 再交由本人在界面确认安装。面向开发者的脚手架命令 `cc-stand plugin init` 留到二期外部运行时（`cli` / `http` / `html`）可执行后再配对提供，避免一期在界面或 CLI 产出无法运行的空壳插件。
 
 ## 授权模型与生命周期
 
