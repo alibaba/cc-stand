@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
 
@@ -112,7 +113,7 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 		w.Header().Set("ETag", etag)
 		return map[string]any{"path": path, "content": string(content), "etag": etag}, nil
 	case http.MethodPut:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpTreeFileWrite); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -138,7 +139,7 @@ func (s *Server) handleTreeCreateNode(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
 	}
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpTreeNodeCreate); err != nil {
 		return nil, err
 	}
 	workspace, err := s.workspaceOrError()
@@ -181,7 +182,7 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
 	}
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpTreeMove); err != nil {
 		return nil, err
 	}
 	workspace, err := s.workspaceOrError()
@@ -208,7 +209,7 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if r.Method != http.MethodPost {
 		return nil, methodNotAllowed()
 	}
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpTreeRename); err != nil {
 		return nil, err
 	}
 	workspace, err := s.workspaceOrError()

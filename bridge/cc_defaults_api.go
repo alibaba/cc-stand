@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 )
@@ -33,7 +34,7 @@ func (s *Server) handleCCDefaultByKind(_ http.ResponseWriter, r *http.Request) (
 	if r.Method != http.MethodPut {
 		return nil, methodNotAllowed()
 	}
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpCCDefaultsWrite); err != nil {
 		return nil, err
 	}
 	// enabled 不传表示不改；其余整体替换。
