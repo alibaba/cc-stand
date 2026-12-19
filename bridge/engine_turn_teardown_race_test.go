@@ -232,6 +232,11 @@ func (b *lockedLogBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buffer.String()
 }
+func (b *lockedLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buffer.Reset()
+}
 
 // TestRoundWorkerPanicRecovered verifies the recover padding: an injected
 // panic inside the claimed-round goroutine must not kill the process; the

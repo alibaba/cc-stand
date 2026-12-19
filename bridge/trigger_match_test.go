@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -750,7 +749,7 @@ func TestTriggerMatchAllGroupKeepsUndecidableReason(t *testing.T) {
 
 func captureWarnLog(t *testing.T, fn func()) string {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf lockedLogBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	defer slog.SetDefault(prev)
