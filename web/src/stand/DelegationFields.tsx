@@ -29,19 +29,58 @@ function ChoiceChips<T extends string | undefined>({ name, label, options, value
 }
 
 /** 边界 · 允许的动作：都不勾时 Stand 只整理信息、不对外行动。 */
-export function ActionsField({ allowed, onChange }: { allowed: DelegationAction[]; onChange: (allowed: DelegationAction[]) => void }) {
+export function ActionsField({
+  allowed,
+  onChange,
+  pluginOptions,
+  selectedPluginActions,
+  onPluginActionsChange,
+}: {
+  allowed: DelegationAction[]
+  onChange: (allowed: DelegationAction[]) => void
+  pluginOptions?: { value: string; label: string }[]
+  selectedPluginActions?: string[]
+  onPluginActionsChange?: (next: string[]) => void
+}) {
+  const selectedPlugins = selectedPluginActions ?? []
   return (
-    <div className="flex items-start gap-2">
-      <span className="w-14 shrink-0 pt-2 text-xs text-text-secondary" aria-hidden>动作</span>
-      <div role="group" aria-label="允许的动作" className="flex flex-wrap gap-x-4">
-        {delegationActions.map(({ value, label }) => (
-          <label key={value} className="flex min-h-9 items-center gap-1.5 text-sm">
-            <input type="checkbox" className="size-4 accent-primary" checked={allowed.includes(value)}
-              onChange={event => onChange(event.target.checked ? [...allowed, value] : allowed.filter(item => item !== value))} />
-            {label}
-          </label>
-        ))}
+    <div className="space-y-2">
+      <div className="flex items-start gap-2">
+        <span className="w-14 shrink-0 pt-2 text-xs text-text-secondary" aria-hidden>动作</span>
+        <div role="group" aria-label="允许的动作" className="flex flex-wrap gap-x-4">
+          {delegationActions.map(({ value, label }) => (
+            <label key={value} className="flex min-h-9 items-center gap-1.5 text-sm">
+              <input type="checkbox" className="size-4 accent-primary" checked={allowed.includes(value)}
+                onChange={event => onChange(event.target.checked ? [...allowed, value] : allowed.filter(item => item !== value))} />
+              {label}
+            </label>
+          ))}
+        </div>
       </div>
+      {pluginOptions && pluginOptions.length > 0 && onPluginActionsChange && (
+        <div className="flex items-start gap-2">
+          <span className="w-14 shrink-0 pt-2 text-xs text-text-secondary" aria-hidden>插件动作</span>
+          <div role="group" aria-label="允许的插件动作" className="flex flex-wrap gap-x-3 gap-y-1">
+            {pluginOptions.map(({ value, label }) => (
+              <label key={value} className="flex min-h-8 cursor-pointer items-center gap-1.5 text-xs text-text-secondary">
+                <input
+                  type="checkbox"
+                  className="size-3.5 accent-primary"
+                  checked={selectedPlugins.includes(value)}
+                  onChange={event =>
+                    onPluginActionsChange(
+                      event.target.checked
+                        ? [...selectedPlugins, value]
+                        : selectedPlugins.filter(item => item !== value),
+                    )
+                  }
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

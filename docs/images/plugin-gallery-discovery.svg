@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" role="img" aria-labelledby="gal-title gal-desc">
+  <title id="gal-title">基于 GitHub Topics 的去中心化插件发现与 Star Credit 机制</title>
+  <desc id="gal-desc">展示社区作者通过 GitHub Topic 发布插件、GitHub Actions 定时校验并采集 Star/更新时间生成静态索引、官网与控制台展示排序以及全局 Stand 审计安装的全流程。</desc>
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .title { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px; fill: #64748b; }
+      .card { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.3; rx: 12; }
+      .card-teal { fill: #f0fdfa; stroke: #0f766e; stroke-width: 1.5; rx: 12; }
+      .inner { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1; rx: 8; }
+      .ctitle { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .ctext { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; fill: #475569; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; fill: #0f766e; }
+      .star { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; font-size: 11px; font-weight: 600; fill: #b45309; }
+      .step { font-family: sans-serif; font-size: 11px; font-weight: 700; fill: #ffffff; }
+      .line { stroke: #0f766e; stroke-width: 1.6; fill: none; }
+      .line-dash { stroke: #64748b; stroke-width: 1.3; stroke-dasharray: 4 3; fill: none; }
+    </style>
+    <marker id="garr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="garr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="378" rx="14" class="bg"/>
+  <text x="28" y="34" class="title">插件发现机制：GitHub Topic 自动收录 + 静态索引 + Star Credit</text>
+  <text x="28" y="54" class="subtitle">参照 herdr.dev/gallery/ 去中心化思路，无自建重型商店后端；官方精选与社区贡献分区展示</text>
+
+  <!-- Step 1 -->
+  <rect x="24" y="78" width="210" height="222" class="card"/>
+  <circle cx="46" cy="100" r="11" fill="#0f766e"/><text x="42" y="104" class="step">1</text>
+  <text x="64" y="104" class="ctitle">社区仓库发布</text>
+  <text x="38" y="126" class="ctext">公开 GitHub 仓库打 Topic：</text>
+  <rect x="38" y="134" width="182" height="24" rx="6" fill="#ccfbf1"/>
+  <text x="52" y="150" class="mono">topic: cc-stand-plugin</text>
+  <rect x="38" y="168" width="182" height="118" class="inner"/>
+  <text x="48" y="188" class="mono">plugins/&lt;id&gt;/</text>
+  <text x="48" y="206" class="ctext">• plugin.yaml（必填清单）</text>
+  <text x="48" y="224" class="ctext">• RECIPE.md（Stand 审计用）</text>
+  <text x="48" y="242" class="ctext">• preview.png（可选预览）</text>
+  <text x="48" y="260" class="ctext">• skills/ 与脚本（可选）</text>
+  <text x="48" y="278" class="ctext">支持单仓库包含多个插件</text>
+
+  <line x1="234" y1="188" x2="256" y2="188" class="line" marker-end="url(#garr)"/>
+
+  <!-- Step 2 -->
+  <rect x="258" y="78" width="210" height="222" class="card"/>
+  <circle cx="280" cy="100" r="11" fill="#0f766e"/><text x="276" y="104" class="step">2</text>
+  <text x="298" y="104" class="ctitle">定时扫描与校验</text>
+  <text x="272" y="126" class="ctext">GitHub Actions 每小时运行：</text>
+  <rect x="272" y="138" width="182" height="148" class="inner"/>
+  <text x="282" y="158" class="ctext">1. 搜 topic:cc-stand-plugin</text>
+  <text x="282" y="178" class="ctext">2. 复用 plugin check 校验</text>
+  <text x="282" y="194" class="ctext">   过滤无合法清单的空壳库</text>
+  <text x="282" y="214" class="ctext">3. 采集原仓库元数据：</text>
+  <text x="282" y="232" class="star">   ★ stargazers_count</text>
+  <text x="282" y="248" class="ctext">   • pushed_at / updated_at</text>
+  <text x="282" y="264" class="ctext">   • owner 头像与原仓库直链</text>
+  <text x="282" y="280" class="ctext">4. 产出静态 index.json</text>
+
+  <line x1="468" y1="188" x2="490" y2="188" class="line" marker-end="url(#garr)"/>
+
+  <!-- Step 3 -->
+  <rect x="492" y="78" width="214" height="222" class="card-teal"/>
+  <circle cx="514" cy="100" r="11" fill="#0f766e"/><text x="510" y="104" class="step">3</text>
+  <text x="532" y="104" class="ctitle">静态 Gallery 展示</text>
+  <text x="506" y="126" class="ctext">官网与控制台「插件库」消费：</text>
+  <rect x="506" y="138" width="186" height="58" class="inner"/>
+  <text x="516" y="156" class="ctitle">官方置顶（内置可用）</text>
+  <text x="516" y="174" class="ctext">待办（#44）· 日历（#45）</text>
+  <text x="516" y="188" class="ctext">离线可装，不与社区混排</text>
+  <rect x="506" y="204" width="186" height="82" class="inner"/>
+  <text x="516" y="222" class="ctitle">社区发现（可筛选排序）</text>
+  <text x="516" y="240" class="star">• 排序：★ 最多 / 最近更新</text>
+  <text x="516" y="256" class="ctext">• 搜索：按名称/标签/能力</text>
+  <text x="516" y="274" class="ctext">• 点 ★ 直达原仓库给 Credit</text>
+
+  <line x1="706" y1="188" x2="728" y2="188" class="line" marker-end="url(#garr)"/>
+
+  <!-- Step 4 -->
+  <rect x="730" y="78" width="206" height="222" class="card"/>
+  <circle cx="752" cy="100" r="11" fill="#0f766e"/><text x="748" y="104" class="step">4</text>
+  <text x="770" y="104" class="ctitle">安全安装落地</text>
+  <rect x="744" y="118" width="178" height="168" class="inner"/>
+  <text x="754" y="138" class="ctext">1. 一键复制给全局 Stand</text>
+  <text x="754" y="154" class="ctext">   或在插件页点「安装」</text>
+  <text x="754" y="174" class="ctext">2. 全局 Stand 读 RECIPE.md</text>
+  <text x="754" y="190" class="ctext">   与源码，汇总权限和风险</text>
+  <text x="754" y="210" class="ctext">3. 执行 cc-stand plugin check</text>
+  <text x="754" y="230" class="ctext">4. 控制台弹出权限确认卡</text>
+  <text x="754" y="250" class="ctitle">5. 本人点击「同意并安装」</text>
+  <text x="754" y="270" class="ctext">   仅本人点击才正式生效</text>
+
+  <!-- Bottom Return Arrow: Star Credit loop -->
+  <path d="M 599 300 L 599 342 L 129 342 L 129 304" class="line-dash" marker-end="url(#garr-gray)"/>
+  <rect x="278" y="330" width="286" height="24" rx="6" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="294" y="346" class="star">★ 用户点 Star 直接跳转原仓库，Credit 归贡献者本人</text>
+</svg>

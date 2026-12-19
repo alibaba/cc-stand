@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, Inbox, LibraryBig, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
+import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
 import { useNavLayout, useStandView } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
@@ -15,10 +15,21 @@ const NAV = [
 ]
 type NavItem = typeof NAV[number]
 
+const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
+  todos: ListTodo,
+  calendar: CalendarDays,
+}
+
 /** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
 function useNavGroups() {
-  const plugins: NavItem[] = usePlugins().filter(({ installed, enabled, page }) => installed && enabled && page)
-    .map(({ name, page }) => ({ to: page as string, label: name, icon: Puzzle, match: (p: string) => p === page || p.startsWith(`${page}/`) }))
+  const plugins: NavItem[] = usePlugins()
+    .filter(({ installed, enabled, page, status }) => installed && enabled && page && (!status || status === "active"))
+    .map(({ id, name, page, nav_icon }) => ({
+      to: page as string,
+      label: name,
+      icon: PLUGIN_ICONS[nav_icon ?? id] ?? Puzzle,
+      match: (p: string) => p === page || p.startsWith(`${page}/`),
+    }))
   return { core: NAV, plugins }
 }
 
@@ -70,7 +81,7 @@ export function Header() {
           {/* 核心之后是分隔线、装了的插件、添加插件 */}
           <span aria-hidden className="mx-1 h-5 w-px bg-border" />
           {plugins.map(tab)}
-          <Link to="/plugins" aria-label="添加插件" title="添加插件" aria-current={pathname === "/plugins" ? "page" : undefined}
+          <Link to="/plugins" activeOptions={{ exact: true }} aria-label="添加插件" title="添加插件" aria-current={pathname === "/plugins" ? "page" : undefined}
             className={cn("grid size-8 place-items-center rounded-md transition-colors duration-150",
               pathname === "/plugins" ? "bg-primary-soft text-primary" : "text-text-muted hover:bg-surface-muted hover:text-text-primary")}>
             <Plus className="size-4" aria-hidden />
@@ -144,7 +155,7 @@ export function NavRail() {
       {core.map(navLink)}
       <div aria-hidden className={cn("my-1 h-px shrink-0 bg-border", wide ? "mx-3" : "w-8")} />
       {plugins.map(navLink)}
-      <Link to="/plugins" aria-current={inPlugins ? "page" : undefined} aria-label="添加插件" title={wide ? undefined : "添加插件"} className={item(inPlugins)}>
+      <Link to="/plugins" activeOptions={{ exact: true }} aria-current={inPlugins ? "page" : undefined} aria-label="添加插件" title={wide ? undefined : "添加插件"} className={item(inPlugins)}>
         <Plus className="size-5 shrink-0" aria-hidden />
         {wide && "添加插件"}
       </Link>

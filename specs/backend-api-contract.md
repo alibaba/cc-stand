@@ -606,13 +606,71 @@ Response:
 
 ### GET `/api/plugins`
 
-返回插件列表；当前尚未开放插件，固定为空数组。
+返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。
 
 Response:
 
 ```json
-{"plugins":[]}
+{
+  "plugins": [
+    {
+      "id": "todos",
+      "name": "待办",
+      "official": true,
+      "builtin": true,
+      "installed": true,
+      "enabled": true,
+      "status": "active",
+      "page": "/plugins/todos",
+      "preview_url": "",
+      "permissions": [
+        {"id": "todo.read", "label": "读取你的待办列表与详情", "risk": "read"},
+        {"id": "todo.write", "label": "创建待办并标记完成状态", "risk": "external_write"}
+      ],
+      "granted_permissions": ["todo.read", "todo.write"],
+      "stand_ids": null,
+      "manifest_path": "plugins/todos/plugin.yaml"
+    }
+  ]
+}
 ```
+
+### GET `/api/plugins/{id}/recipe`
+
+读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录），供插件库详情弹窗与全局 Stand 查看。
+
+Response: `{"id": "todos", "recipe": "# 待办..."}`
+
+### POST `/api/plugins/{id}/actions/{action}`
+
+Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行四层权限检查：若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；再通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单，任一层不满足返回 403。
+
+Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
+
+### POST `/api/plugins/check`
+
+对本地插件目录（`{"dir": "..."}`）或单个清单文本（`{"id": "...", "manifest_yaml": "..."}`）执行无副作用静态校验，供控制台与全局 Stand 复用。
+
+### POST `/api/plugins/{id}/install`（仅本人）
+
+本人确认权限快照后安装插件并激活，落盘 `plugins/<id>/plugin.yaml`、写入 `state.db` `plugins` 表，并广播 SSE `plugins_changed`。来自 Agent 轮次的请求返回 403。
+
+Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..."}`
+
+### PUT `/api/plugins/{id}`（仅本人）
+
+修改插件 `enabled`、`stand_ids`（或 `reset_stand_ids: true` 恢复全部 Stand）或重审 `granted_permissions`，广播 `plugins_changed`。来自 Agent 轮次的请求返回 403。
+
+### DELETE `/api/plugins/{id}`（仅本人）
+
+卸载插件：删除 `plugins/<id>/` 与控制面授权行；默认保留独立数据目录 `plugin-data/<id>/`（传 `?purge_data=true` 时一并清除）；广播 `plugins_changed`。
+
+### 插件业务接口（待办 #44 与日历 #45）
+
+均在入口校验对应插件处于 `active` 且已授对应权限，写操作校验人工控制鉴权：
+
+- `GET /api/plugins/todos?done=all|false|true&size=100`、`POST /api/plugins/todos`、`POST /api/plugins/todos/{id}/done`
+- `GET /api/plugins/calendar/events?start=...&end=...`、`POST /api/plugins/calendar/events`、`PATCH /api/plugins/calendar/events/{id}`、`DELETE /api/plugins/calendar/events/{id}`
 
 ### GET `/api/cc?source_kind=&source_ref=&stand_id=&takeover=true`
 

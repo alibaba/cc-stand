@@ -15,6 +15,8 @@ import { StandsPage } from "@/stand/StandsPage"
 import { KnowledgePage } from "@/stand/KnowledgePage"
 import { ActivityPage } from "@/stand/ActivityPage"
 import { PluginsPage } from "@/stand/PluginsPage"
+import { TodosPage } from "@/stand/TodosPage"
+import { CalendarPage } from "@/stand/CalendarPage"
 import { ConversationDefaultsPage } from "@/stand/ConversationDefaultsPage"
 import { StandChatPage } from "@/stand/StandChatPage"
 
@@ -119,6 +121,30 @@ const pluginsRoute = createRoute({
   component: PluginsPage,
 })
 
+const todosRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/plugins/todos",
+  component: TodosPage,
+})
+
+const calendarRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/plugins/calendar",
+  component: CalendarPage,
+})
+
+const legacyTodosRedirectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/todos",
+  component: () => <Navigate to="/plugins/todos" replace />,
+})
+
+const legacyCalendarRedirectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/calendar",
+  component: () => <Navigate to="/plugins/calendar" replace />,
+})
+
 // 全局动态并进了首页
 const activityRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -153,6 +179,10 @@ const routeTree = rootRoute.addChildren([
   standActivityRoute,
   knowledgeRoute,
   pluginsRoute,
+  todosRoute,
+  calendarRoute,
+  legacyTodosRedirectRoute,
+  legacyCalendarRedirectRoute,
   conversationDefaultsRoute,
   standChatRoute,
   activityRoute,

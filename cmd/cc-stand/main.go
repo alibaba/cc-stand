@@ -90,6 +90,8 @@ func main() {
 		runRecall(os.Args[2:])
 	case "todo":
 		runTodo(os.Args[2:])
+	case "plugin":
+		runPlugin(os.Args[2:])
 	case "react":
 		runReact(os.Args[2:])
 	case "react-text":

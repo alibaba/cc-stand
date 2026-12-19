@@ -173,17 +173,44 @@ func (a *Adapter) UpdateTodo(ctx context.Context, profile, taskID string, patch 
 }
 
 func (a *Adapter) SetTodoDone(ctx context.Context, profile, taskID string, done bool) error {
-	if strings.TrimSpace(taskID) == "" {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
 		return fmt.Errorf("dingtalkdws: set todo done: task id is required")
 	}
-	_, err := a.withProfile(profile).runWriteCommand(ctx,
+	out, err := a.withProfile(profile).runWriteCommand(ctx,
 		"todo", "task", "done",
-		"--task-id", strings.TrimSpace(taskID),
+		"--task-id", id,
 		"--status", strconv.FormatBool(done),
 		"--format", "json",
 	)
 	if err != nil {
-		return fmt.Errorf("dingtalkdws: set todo done: %w", redactTodoError(err, taskID))
+		return fmt.Errorf("dingtalkdws: set todo done: %w", redactTodoError(err, id))
+	}
+	if err := checkTodoDoneResponse(out); err != nil {
+		return err
+	}
+	// 钉钉外部三方应用推送的待办（source=todo_open_*）有时会返回成功但实际未变更状态，
+	// 读回核验一次，避免前端误报「已完成」。
+	if task, getErr := a.GetTodo(ctx, profile, id); getErr == nil && task.ID != "" && task.Done != done {
+		return fmt.Errorf("该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理")
+	}
+	return nil
+}
+
+func checkTodoDoneResponse(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil
+	}
+	if ok, exists := root["success"].(bool); exists && !ok {
+		return fmt.Errorf("钉钉拒绝修改该待办状态")
+	}
+	if res, exists := root["result"].(bool); exists && !res {
+		return fmt.Errorf("钉钉未应用该待办状态变更（可能为外部应用待办）")
 	}
 	return nil
 }
@@ -322,9 +349,19 @@ func parseTodoListEnvelope(data []byte, profile string) ([]TodoTask, error) {
 	if err := json.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("decode JSON response: %w", err)
 	}
-	value := firstAny(root, "result", "data", "items", "tasks", "list")
+	value := firstAny(root, "result", "data", "todoCards", "items", "tasks", "list")
 	if envelope, ok := value.(map[string]any); ok {
-		value = firstAny(envelope, "items", "tasks", "list", "result", "data")
+		if inner := firstAny(envelope, "todoCards", "items", "tasks", "list", "result", "data"); inner != nil {
+			value = inner
+		} else {
+			// 空结果对象（例如 {"result": {}} 或 {"result": {"todoCards": null}}）
+			if _, hasCards := envelope["todoCards"]; hasCards || len(envelope) == 0 {
+				return []TodoTask{}, nil
+			}
+		}
+	}
+	if value == nil {
+		return []TodoTask{}, nil
 	}
 	items, ok := value.([]any)
 	if !ok {
@@ -345,16 +382,54 @@ func parseTodoListEnvelope(data []byte, profile string) ([]TodoTask, error) {
 }
 
 func todoTaskFromMap(m map[string]any, profile string) TodoTask {
-	done, _ := firstBool(m, "done", "isDone", "completed", "status")
-	priority, _ := strconv.Atoi(firstString(m, "priority"))
+	done, ok := firstBool(m, "done", "isDone", "completed", "status")
+	if !ok {
+		if stage, okStage := m["finalStatusStage"].(float64); okStage && stage >= 2 {
+			done = true
+		}
+	}
+	priority := 0
+	if p, okP := m["priority"].(float64); okP {
+		priority = int(p)
+	} else {
+		priority, _ = strconv.Atoi(firstString(m, "priority"))
+	}
+	dueAt := formatTodoDueTime(firstAny(m, "dueTime", "dueAt", "due", "due_time", "due_at"))
 	return TodoTask{
 		ID:       strings.TrimSpace(firstString(m, "todoTaskId", "taskId", "id", "task_id")),
 		Title:    firstString(m, "title", "subject", "name"),
 		Done:     done,
-		DueAt:    firstString(m, "dueTime", "dueAt", "due", "due_time", "due_at"),
+		DueAt:    dueAt,
 		Priority: priority,
 		Profile:  strings.TrimSpace(profile),
 	}
+}
+
+func formatTodoDueTime(raw any) string {
+	switch v := raw.(type) {
+	case float64:
+		if v <= 0 {
+			return ""
+		}
+		n := int64(v)
+		if n > 1e12 {
+			return time.UnixMilli(n).Format(time.RFC3339)
+		}
+		return time.Unix(n, 0).Format(time.RFC3339)
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return ""
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			if n > 1e12 {
+				return time.UnixMilli(n).Format(time.RFC3339)
+			}
+			return time.Unix(n, 0).Format(time.RFC3339)
+		}
+		return s
+	}
+	return ""
 }
 
 func redactTodoError(err error, values ...string) error {

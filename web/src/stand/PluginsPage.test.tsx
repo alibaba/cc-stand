@@ -1,0 +1,152 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { api } from "@/api/client"
+import type { PluginEntry } from "./plugins"
+import { PluginsPage } from "./PluginsPage"
+
+const officialPlugins: PluginEntry[] = [
+  {
+    id: "todos",
+    name: "待办",
+    version: "1.0.0",
+    summary: "让 Stand 替你建待办、跟进到期的事。",
+    author: "cc-stand 官方",
+    source: "钉钉 / 飞书",
+    official: true,
+    builtin: true,
+    page: "/plugins/todos",
+    installed: true,
+    enabled: true,
+    status: "active",
+    permissions: [{ id: "todo.read", label: "读取你的待办列表与详情", risk: "read" }],
+    granted_permissions: ["todo.read"],
+    triggers: [{ id: "due_soon", name: "待办快到期时" }],
+    actions: [{ id: "todo_create", name: "创建待办" }],
+    artifacts: [{ id: "todo", name: "待办" }],
+  },
+  {
+    id: "calendar",
+    name: "日历",
+    version: "1.0.0",
+    summary: "按日程触发 Stand，也让它替你约会议。",
+    author: "cc-stand 官方",
+    source: "钉钉 / 飞书",
+    official: true,
+    builtin: true,
+    page: "/plugins/calendar",
+    installed: true,
+    enabled: true,
+    status: "active",
+    permissions: [{ id: "calendar.read", label: "读取你的日程列表与详情", risk: "read" }],
+    granted_permissions: ["calendar.read"],
+    triggers: [{ id: "before_event", name: "日程开始前" }],
+    actions: [{ id: "event_create", name: "建日程" }],
+    artifacts: [{ id: "calendar_event", name: "日程" }],
+  },
+]
+
+const communityPlugin: PluginEntry = {
+  id: "people-graph",
+  name: "人际图谱",
+  version: "0.2.0",
+  summary: "从对话中沉淀联系人关系网络到独立 SQLite。",
+  author: "alice",
+  author_avatar: "https://github.com/alice.png?size=64",
+  source: "alice/cc-stand-people-graph",
+  repo_url: "https://github.com/alice/cc-stand-people-graph",
+  recipe_url: "https://github.com/alice/cc-stand-people-graph/blob/main/RECIPE.md",
+  official: false,
+  builtin: false,
+  stars: 342,
+  updated_at: "2026-12-18T10:00:00Z",
+  installed: false,
+  enabled: false,
+  status: "available",
+  permissions: [{ id: "graph.local", label: "写入 plugin-data/people-graph/", risk: "local_write" }],
+}
+
+function mountPlugins(plugins: PluginEntry[]) {
+  vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path === "/api/plugins" || path.startsWith("/api/plugins?sort=")) {
+      return { plugins }
+    }
+    if (path === "/api/stands") {
+      return { stands: [{ id: "root", name: "全局 Stand", path: "", parent_id: "", cc_count: 0 }] }
+    }
+    if (path.startsWith("/api/cc")) {
+      return { rules: [] }
+    }
+    if (path === "/api/plugins/todos/recipe") {
+      return { id: "todos", recipe: "# 待办（cc-stand 官方插件）\n测试 RECIPE 内容" }
+    }
+    throw new Error(`Unexpected GET ${path}`)
+  })
+
+  const rootRoute = createRootRoute({ component: PluginsPage })
+  const routes = [
+    createRoute({ getParentRoute: () => rootRoute, path: "/plugins" }),
+    createRoute({ getParentRoute: () => rootRoute, path: "/plugins/todos" }),
+    createRoute({ getParentRoute: () => rootRoute, path: "/plugins/calendar" }),
+  ]
+  const router = createRouter({
+    routeTree: rootRoute.addChildren(routes),
+    history: createMemoryHistory({ initialEntries: ["/plugins"] }),
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {})
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe("PluginsPage Gallery", () => {
+  it("defaults to 官方示例 cards when community index is empty and loads RECIPE.md in detail dialog", async () => {
+    mountPlugins(officialPlugins)
+
+    const officialTab = await screen.findByRole("tab", { name: /官方示例/ })
+    expect(officialTab).toHaveAttribute("aria-selected", "true")
+
+    const todosCard = await screen.findByRole("button", { name: "查看插件 待办" })
+    fireEvent.click(todosCard)
+
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText("打开待办")).toHaveAttribute("href", "/plugins/todos")
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /查看 RECIPE/ }))
+    expect(await within(dialog).findByText(/测试 RECIPE 内容/)).toBeInTheDocument()
+  })
+
+  it("shows 社区 cards with star credit and share-yours 3-step guide", async () => {
+    mountPlugins([...officialPlugins, communityPlugin])
+
+    const graphCard = await screen.findByRole("button", { name: "查看插件 人际图谱" })
+    const communityTab = screen.getByRole("tab", { name: /社区/ })
+    expect(communityTab).toHaveAttribute("aria-selected", "true")
+    expect(within(graphCard).getByText("342")).toBeInTheDocument()
+    expect(within(graphCard).getByText("alice")).toBeInTheDocument()
+
+    fireEvent.click(graphCard)
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByRole("button", { name: "交给全局 Stand" })).toBeInTheDocument()
+    expect(within(dialog).getByRole("link", { name: /查看 GitHub/ })).toHaveAttribute(
+      "href",
+      "https://github.com/alice/cc-stand-people-graph",
+    )
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "关闭" })[0])
+
+    fireEvent.click(screen.getByRole("button", { name: "展开步骤" }))
+    expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
+  })
+})

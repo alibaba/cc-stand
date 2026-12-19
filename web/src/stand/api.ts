@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { useMutation, useQueries, useQuery } from "@tanstack/react-query"
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
 import { missionRecordsQuery } from "@/api/missions"
 import { useInbox, useSubscriptions, useUpdateSubscription } from "@/api/queries"
@@ -14,7 +14,7 @@ import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import type { ActivityEntry, ActivityStatus } from "./activity"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
-import type { PluginEntry } from "./plugins"
+import type { CalendarEvent, PluginEntry, TodoTask } from "./plugins"
 
 // 页面读写 Stand、CC、动态的唯一入口。数据全部来自后端：Stand 与知识库是 /api/stands、/api/tree，
 // CC 是 /api/cc，动态由收件箱轮次（带着处理它的 Stand 和 CC）和事项现场拼成。
@@ -82,6 +82,7 @@ export function useAllCcRules(): Record<string, ConversationTrigger[]> {
     if (rules.length === 0) return noRecord as Record<string, ConversationTrigger[]>
     const grouped: Record<string, ConversationTrigger[]> = {}
     for (const rule of rules) {
+      if (rule.source.kind !== "conversation") continue
       const conversation = subscriptions.find(({ id }) => id === rule.source.ref)
       ;(grouped[rule.source.ref] ??= []).push(ruleToTrigger(rule, conversation))
     }
@@ -195,9 +196,186 @@ export function usePatchStand() {
 }
 
 const noPlugins: PluginEntry[] = []
-/** 已装的插件。底座还没有插件，后端返回空列表 */
-export function usePlugins(): PluginEntry[] {
-  return useQuery({ queryKey: standKeys.plugins, queryFn: () => api.get<{ plugins: PluginEntry[] }>("/api/plugins"), staleTime: 60_000 }).data?.plugins ?? noPlugins
+/** 插件列表（官方内置 + 本地已装 + 社区 Gallery），支持按 stars 或 updated 排序 */
+export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+  const path = sortBy === "updated" ? "/api/plugins?sort=updated" : "/api/plugins"
+  return useQuery({
+    queryKey: [...standKeys.plugins, sortBy] as const,
+    queryFn: () => api.get<{ plugins: PluginEntry[] }>(path),
+    staleTime: 10_000,
+  }).data?.plugins ?? noPlugins
+}
+
+export function usePluginRecipe(pluginId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [...standKeys.plugins, "recipe", pluginId ?? ""] as const,
+    queryFn: () => api.get<{ id: string; recipe: string }>(`/api/plugins/${encodeURIComponent(pluginId ?? "")}/recipe`),
+    enabled: Boolean(pluginId) && enabled,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+export function useInstallPlugin() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, grantedPermissions, sourceUrl }: { id: string; grantedPermissions: string[]; sourceUrl?: string }) =>
+      api.post<PluginEntry>(`/api/plugins/${encodeURIComponent(id)}/install`, {
+        granted_permissions: grantedPermissions,
+        ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      }),
+    onSuccess: () => void client.invalidateQueries({ queryKey: standKeys.plugins }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "安装失败"),
+  })
+}
+
+export function useUpdatePlugin() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      id,
+      enabled,
+      standIds,
+      resetStandIds,
+      grantedPermissions,
+    }: {
+      id: string
+      enabled?: boolean
+      standIds?: string[]
+      resetStandIds?: boolean
+      grantedPermissions?: string[]
+    }) =>
+      api.put<PluginEntry>(`/api/plugins/${encodeURIComponent(id)}`, {
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(standIds !== undefined ? { stand_ids: standIds } : {}),
+        ...(resetStandIds ? { reset_stand_ids: true } : {}),
+        ...(grantedPermissions !== undefined ? { granted_permissions: grantedPermissions } : {}),
+      }),
+    onSuccess: () => void client.invalidateQueries({ queryKey: standKeys.plugins }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "更新插件失败"),
+  })
+}
+
+export function useUninstallPlugin() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, purgeData }: { id: string; purgeData?: boolean }) =>
+      api.delete<{ ok: boolean; id: string }>(`/api/plugins/${encodeURIComponent(id)}${purgeData ? "?purge_data=true" : ""}`),
+    onSuccess: () => void client.invalidateQueries({ queryKey: standKeys.plugins }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "卸载失败"),
+  })
+}
+
+export function usePluginCcRules() {
+  return useCCList({ source_kind: "plugin" })
+}
+
+const noTodos: TodoTask[] = []
+
+export function useTodos(filter: "all" | "open" | "done" = "all", enabled = true) {
+  const doneParam = filter === "open" ? "false" : filter === "done" ? "true" : "all"
+  const query = useQuery({
+    queryKey: ["stand-workspace", "plugin-todos", doneParam] as const,
+    queryFn: () => api.get<{ tasks: TodoTask[] }>(`/api/plugins/todos?done=${doneParam}&size=100`),
+    enabled,
+    retry: false,
+  })
+  return { ...query, tasks: query.data?.tasks ?? noTodos }
+}
+
+export function useCreateTodo() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (input: { title: string; due_at?: string; priority?: number }) =>
+      api.post<TodoTask>("/api/plugins/todos", input),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "创建待办失败"),
+  })
+}
+
+export function useToggleTodoDone() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, done }: { id: string; done: boolean }) =>
+      api.post<{ ok: boolean; id: string; done: boolean }>(`/api/plugins/todos/${encodeURIComponent(id)}/done`, { done }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "更新待办状态失败"),
+  })
+}
+
+const noCalendarEvents: CalendarEvent[] = []
+
+export function useCalendarEvents(start: string, end: string, enabled = true) {
+  const query = useQuery({
+    queryKey: ["stand-workspace", "plugin-calendar", start, end] as const,
+    queryFn: () =>
+      api.get<{ events: CalendarEvent[]; start: string; end: string }>(
+        `/api/plugins/calendar/events?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+      ),
+    enabled: enabled && Boolean(start && end),
+    retry: false,
+  })
+  return { ...query, events: query.data?.events ?? noCalendarEvents }
+}
+
+export function useCreateCalendarEvent() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (input: {
+      title: string
+      start: string
+      end: string
+      is_all_day?: boolean
+      location?: string
+      description?: string
+      add_online_meeting?: boolean
+    }) => api.post<CalendarEvent>("/api/plugins/calendar/events", input),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-calendar"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "创建日程失败"),
+  })
+}
+
+export function useUpdateCalendarEvent() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      title,
+      start,
+      end,
+      location,
+      description,
+      is_all_day,
+    }: {
+      eventId: string
+      title?: string
+      start?: string
+      end?: string
+      location?: string
+      description?: string
+      is_all_day?: boolean
+    }) =>
+      api.patch<CalendarEvent>(`/api/plugins/calendar/events/${encodeURIComponent(eventId)}`, {
+        ...(title !== undefined ? { title } : {}),
+        ...(start !== undefined ? { start } : {}),
+        ...(end !== undefined ? { end } : {}),
+        ...(location !== undefined ? { location } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(is_all_day !== undefined ? { is_all_day } : {}),
+      }),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-calendar"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "修改日程失败"),
+  })
+}
+
+export function useDeleteCalendarEvent() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (eventId: string) =>
+      api.delete<{ ok: boolean; id: string }>(`/api/plugins/calendar/events/${encodeURIComponent(eventId)}`),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-calendar"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "取消日程失败"),
+  })
 }
 
 /** 保存一条 CC（新建或修改） */

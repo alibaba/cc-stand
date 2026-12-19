@@ -89,6 +89,11 @@ func (e *Engine) SetWorkspace(ws tree.Workspace) {
 	e.reloadCCs()
 }
 
+// SetPluginManager 为 Engine 装配插件管理器，使 Stand 提示词可按权限注入插件 Skills 与受控动作。
+func (e *Engine) SetPluginManager(pm *PluginManager) {
+	e.plugins.Store(pm)
+}
+
 func (e *Engine) ccWorkspace() tree.Workspace {
 	e.ccs.mu.RLock()
 	defer e.ccs.mu.RUnlock()
@@ -386,7 +391,55 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 	if !ok || b.broken != "" {
 		return ""
 	}
-	return buildCCStandPrompt(b)
+	base := buildCCStandPrompt(b)
+	if pm := e.plugins.Load(); pm != nil {
+		if extra := buildStandPluginPromptSection(pm, b); extra != "" {
+			return base + "\n" + extra
+		}
+	}
+	return base
+}
+
+func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
+	if pm == nil {
+		return ""
+	}
+	actions := pm.AllowedActionsForCC(b.stand.ID, b.rule.Boundary)
+	skills := pm.ActiveSkillsForStand(b.stand.ID)
+	if len(actions) == 0 && len(skills) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	writePromptHeading(&sb, 3, "可用插件能力（已通过插件授权与当前 CC 边界）")
+	if len(actions) > 0 {
+		writePromptBullet(&sb, fmt.Sprintf("可通过 `cc-stand plugin act <plugin>:<action> --stand %s --cc %s --params '<json>'` 调用以下受控动作（后端会再次校验权限与 CC 边界）：", b.stand.ID, b.rule.ID))
+		for _, item := range actions {
+			var params []string
+			for _, p := range item.Action.Params {
+				req := ""
+				if p.Required {
+					req = "*"
+				}
+				params = append(params, p.Name+req)
+			}
+			paramHint := ""
+			if len(params) > 0 {
+				paramHint = "，参数：" + strings.Join(params, ", ")
+			}
+			writePromptBullet(&sb, fmt.Sprintf("`%s`（%s · %s）：%s%s", item.CommandRef, item.PluginName, item.Action.Name, item.Action.Description, paramHint))
+		}
+	}
+	if len(skills) > 0 {
+		writePromptHeading(&sb, 4, "插件 Skills 指南")
+		for _, sk := range skills {
+			content := truncatePromptRunes(strings.TrimSpace(sk.Content), 1200)
+			if content == "" {
+				continue
+			}
+			fmt.Fprintf(&sb, "##### %s / %s\n%s\n\n", sk.PluginName, sk.Path, content)
+		}
+	}
+	return strings.TrimSpace(sb.String()) + "\n"
 }
 
 func buildCCStandPrompt(b ccBinding) string {

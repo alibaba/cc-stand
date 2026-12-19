@@ -11,15 +11,16 @@ import (
 // CCWhen 是 CC 的「什么时候」；对话来源沿用订阅的消息触发字段。
 // 定义放在这里，是因为新对话的默认规则（存在 config.yaml）和 CC（存在 state.db）共用这一个形状。
 type CCWhen struct {
-	TriggerScope    string        `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
-	TriggerKeywords []string      `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
-	TriggerMatch    *TriggerMatch `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
-	ReactionEmoji   string        `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
+	TriggerScope    string         `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
+	TriggerKeywords []string       `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
+	TriggerMatch    *TriggerMatch  `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
+	ReactionEmoji   string         `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
+	PluginParams    map[string]any `yaml:"plugin_params,omitempty" json:"plugin_params,omitempty"`
 }
 
 // IsZero：一项都没写。
 func (w CCWhen) IsZero() bool {
-	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == ""
+	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == "" && len(w.PluginParams) == 0
 }
 
 // Clone 返回不共享切片和指针的副本。
@@ -29,6 +30,13 @@ func (w CCWhen) Clone() CCWhen {
 		out.TriggerKeywords = append([]string{}, w.TriggerKeywords...)
 	}
 	out.TriggerMatch = cloneTriggerMatch(w.TriggerMatch)
+	if w.PluginParams != nil {
+		cp := make(map[string]any, len(w.PluginParams))
+		for k, v := range w.PluginParams {
+			cp[k] = v
+		}
+		out.PluginParams = cp
+	}
 	return out
 }
 

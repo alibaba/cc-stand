@@ -67,6 +67,8 @@ export type ConversationTrigger = {
   instruction?: string
   /** 边界：允许 Stand 自行采取的动作；不填表示全部允许，空数组表示只整理信息、不对外动作。 */
   allowedActions?: DelegationAction[]
+  /** 边界：额外勾选的插件动作（格式 plugin:<plugin_id>:<action_id>） */
+  pluginActions?: string[]
   /** 边界：外发前的处理；不填表示请求批准。 */
   sendPolicy?: SendPolicy
   /** 接管：整个对话交给这个 Stand；每个对话有且只有一条，其他 CC 叠加在上面 */
