@@ -424,7 +424,8 @@ export function Sidebar({
           </div>
           {!standsCollapsed && <div className="space-y-0.5">
             {stands.map((stand) => (
-              <Link key={stand.id} to="/stands/$standId" params={{ standId: stand.id }} activeOptions={{ exact: true }}
+              // 对话 tab 里点 Stand 直接进它的对话；概览在左上角 Stand 入口
+              <Link key={stand.id} to="/stand-chats/$standId" params={{ standId: stand.id }}
                 aria-current={params.standId === stand.id ? "page" : undefined}
                 className={cn("group", sidebarRow, "min-h-13")}>
                 <StandAvatar name={stand.name} character={stand.character} className="size-9" />
