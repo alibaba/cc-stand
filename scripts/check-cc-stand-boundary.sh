@@ -53,6 +53,9 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/checkpoint
+bridge/dispatch
+bridge/eventinbox
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
@@ -143,6 +146,9 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/checkpoint
+bridge/dispatch
+bridge/eventinbox
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
