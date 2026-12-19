@@ -900,6 +900,12 @@ func (s *Server) Handler() http.Handler {
 			go s.engine.activateRecoveredExecutionResultRounds()
 			go s.engine.activateRecoveredExecutionProgressRounds()
 			go s.engine.activateRecoveredSubscriptionMessages()
+			// 上一个进程接收了、还没落到轮次上的事件，在这里重新交付：它们开出的轮次同样会回调本服务。
+			go func() {
+				if n := s.engine.RecoverEvents(context.Background()); n > 0 {
+					slog.Info("redelivered unfinished events from previous process", "count", n)
+				}
+			}()
 		})
 		handler.ServeHTTP(w, r)
 	})
@@ -2401,7 +2407,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.checkManagement(r, checkpoint.OpConversationDirectSend); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationProactive); err != nil {
 			return nil, err
 		}
 		return s.handleConsoleSubmission(w, r, id, false)
@@ -2411,7 +2417,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.checkManagement(r, checkpoint.OpConversationProactive); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDirectSend); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -3120,7 +3126,10 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 				continue
 			}
 		} else if !activeSubscriptions[item.SubscriptionID] {
-			continue
+			// Stand 对话的范围不在 config.yaml 里，它的轮次照常列出（前端按 chat_session 归到对话里）。
+			if _, isChat := standChatScopeStand(item.SubscriptionID); !isChat {
+				continue
+			}
 		}
 		if !includeSystem && isMemoryRunItemID(item.ID) {
 			continue
@@ -3222,7 +3231,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	switch rest {
 	case "steer":
-		if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundSteer); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3239,7 +3248,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		return map[string]string{"status": "ok"}, nil
 	case "instruction":
-		if err := s.checkManagement(r, checkpoint.OpRoundSteer); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundInstruction); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3264,7 +3273,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.ApproveExpected(ctx, id, body.PlanID)
 	case "reply":
-		if err := s.checkManagement(r, checkpoint.OpRoundInstruction); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -5044,6 +5053,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 		dreamCancel()
 		if now := time.Now(); now.Sub(lastInboxEviction) >= inboxEvictionInterval {
 			s.engine.EvictArchivedInbox(now)
+			s.engine.PruneEvents(now)
 			lastInboxEviction = now
 		}
 		// Wait after the completed cycle. A fixed ticker can already be ready when

@@ -21,7 +21,12 @@ type ProxyContextFile struct {
 }
 
 func proxyContextFilePath(stateDir string) string {
-	return filepath.Join(stateDir, "tool-context.json")
+	return proxyContextFilePathForLane(stateDir, "")
+}
+
+// proxyContextFilePathForLane 是某条通道的绑定文件；每条通道各一个（见 lane.go）。
+func proxyContextFilePathForLane(stateDir, lane string) string {
+	return filepath.Join(stateDir, proxyContextFileName(lane))
 }
 
 func (e *Engine) writeProxyContextFile(path, subID, capability string) error {

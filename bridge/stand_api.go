@@ -122,9 +122,6 @@ func (s *Server) postStandChat(w http.ResponseWriter, r *http.Request, id string
 	if _, err := s.engine.StandChat(id); err != nil {
 		return nil, standChatAPIError(err)
 	}
-	if _, ok := s.engine.standChatBase(); !ok {
-		return nil, standChatAPIError(ErrStandChatNoSelf)
-	}
 	input, err := s.readConsoleSubmission(w, r)
 	if err != nil {
 		return nil, err
@@ -147,7 +144,7 @@ func standChatAPIError(err error) error {
 		return httpError{status: http.StatusServiceUnavailable, msg: "workspace unavailable"}
 	case errors.Is(err, tree.ErrNotFound):
 		return httpError{status: http.StatusNotFound, msg: "stand not found"}
-	case errors.Is(err, ErrStandChatNoSelf), errors.Is(err, ErrStandChatBusy):
+	case errors.Is(err, ErrStandChatBusy):
 		return httpError{status: http.StatusConflict, msg: err.Error()}
 	}
 	return treeAPIError(err)

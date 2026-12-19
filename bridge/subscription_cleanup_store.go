@@ -665,6 +665,16 @@ FROM todo_intent_index WHERE item_id IN (SELECT id FROM inbox WHERE json_extract
 	if _, err := tx.Exec("INSERT OR IGNORE INTO meta(key,value) SELECT ?||id, ? FROM inbox WHERE json_extract(data,'$.subscription_id')=?", cleanupItemPrefix, sid, sid); err != nil {
 		return err
 	}
+	// 收件箱里这个对话的事件带着消息正文，和处理记录一起清掉；清理之后重新摄取的消息是新的事件。
+	var hasEvents int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='events'").Scan(&hasEvents); err != nil {
+		return err
+	}
+	if hasEvents > 0 {
+		if _, err := tx.Exec("DELETE FROM events WHERE scope=?", sid); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec("DELETE FROM inbox WHERE json_extract(data,'$.subscription_id')=?", sid)
 	return err
 }

@@ -298,6 +298,9 @@ type InboxItem struct {
 	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
 	// ChatSession：Stand 对话的轮次属于哪个会话（见 stand_chat.go）；其余轮次为空。
 	ChatSession string `json:"chat_session,omitempty"`
+	// EventID：这个轮次由事件收件箱里的哪一行事件开出（见 events.go）。同一事件重新交付时
+	// 据此找到已经开出的轮次，不再开第二个。由多条消息聚合成的轮次为 0。
+	EventID int64 `json:"event_id,omitempty"`
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方

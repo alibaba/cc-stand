@@ -24,6 +24,7 @@ import (
 
 	"github.com/alibaba/cc-stand/agent/acpsession"
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -262,6 +263,8 @@ type Engine struct {
 	ccs ccCache
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
+	// events 是事件入口：事件收件箱和派发器（见 events.go）。
+	events eventPipeline
 
 	cfg         *dingconfig.Config
 	store       *Store
@@ -357,7 +360,7 @@ type Engine struct {
 	cleanupUnsafeTeardown atomic.Bool
 	// sessionGate 限制同时运行的 agent turn 数（SVIP-3）；nil = 不限制。
 	// 超限 turn FIFO 排队不丢，防止多订阅并发拉起 claude 子进程打爆内存。
-	sessionGate *sessionGate
+	sessionGate *dispatch.Gate
 	// roundWorkers covers the whole claimed-round goroutine lifetime, including
 	// final state writes after worker.running is cleared. Tests use it to join
 	// asynchronous rounds before removing their temporary store.
@@ -1307,13 +1310,16 @@ func (rt *agentRuntime) endTurn(cancel context.CancelFunc) {
 }
 
 type agentRuntimeSpec struct {
-	key                    string
-	ccID                   string
-	agentCfg               dingconfig.AgentConfig
-	options                map[string]any
-	agentType              string
-	role                   string
-	subID                  string
+	key       string
+	ccID      string
+	agentCfg  dingconfig.AgentConfig
+	options   map[string]any
+	agentType string
+	role      string
+	subID     string
+	// binding 是这个 Proxy 会话的绑定值（处理键，见 lane.go）；lane 是它所在的通道。
+	binding                string
+	lane                   string
 	promptHash             string
 	configHash             string
 	promptDeliveryContract string
@@ -1406,7 +1412,7 @@ func newEngineWithPlatforms(cfg *dingconfig.Config, store *Store, configPath str
 		dreamAgentGate:               make(chan struct{}, 1),
 		dreamNow:                     time.Now,
 		dreamResourceProbe:           defaultDreamResourceProbe,
-		sessionGate:                  newSessionGate(cfg.Runtime.MaxConcurrentSessions),
+		sessionGate:                  dispatch.NewGate(cfg.Runtime.MaxConcurrentSessions),
 		startedAt:                    time.Now(),
 		executionProcessKiller:       signalExecutionProcess,
 		executionProcessForceKiller:  forceKillExecutionProcess,
@@ -4865,7 +4871,8 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 		}
 		if msg.IsSelf {
 			if command, ok := parseCCStandDingTalkCommand(msg.Content); ok {
-				if _, err := e.startProactiveForSubscription(sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
+				// 本人在对话里发的命令：同一条消息只开一轮。
+				if _, err := e.submitProactive(ctx, eventSourceIM, "owner-command\x00"+sub.ID+"\x00"+msg.ID, sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
 					ownerCommand: &OwnerCommand{MessageID: msg.ID, Content: command},
 				}); err != nil {
 					return count, err
@@ -5648,7 +5655,7 @@ func (e *Engine) ProcessInbox(ctx context.Context, sub dingconfig.SubscriptionCo
 // ProcessRound 处理一个轮次：将消息发送给 proxy agent。所有正常 user/group
 // Proxy 都通过统一 Turn Context 使用 reply/act/ignore/execute。
 func (e *Engine) ProcessRound(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID string) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if !w.beginRound(itemID) {
 		return nil
 	}
@@ -6350,24 +6357,10 @@ type ProactiveOptions struct {
 	TriggeredAt         time.Time
 }
 
-// StartConsoleInstruction creates an operator control-plane round. Plain Agent
-// output stays in the console; only an explicit publish request may produce a
-// DingTalk Action Plan, still subject to bridge validation and send policy.
-func (e *Engine) StartConsoleInstruction(_ context.Context, subscriptionID, content string, attachments ...platformapi.Attachment) (*InboxItem, error) {
-	content = strings.TrimSpace(content)
-	if content == "" && len(attachments) == 0 {
-		return nil, fmt.Errorf("console instruction is empty")
-	}
-	sub, ok := e.subscription(subscriptionID)
-	if !ok {
-		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
-	}
-	return e.startConsoleRound(sub, content, attachments, nil)
-}
-
-// startConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
-// （Stand 对话用，见 stand_chat.go），不需要时传 nil。
-func (e *Engine) startConsoleRound(sub dingconfig.SubscriptionConfig, content string, attachments []platformapi.Attachment, mark func(*InboxItem)) (*InboxItem, error) {
+// openConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
+// （来自哪个事件、Stand 对话的会话，见 events.go、stand_chat.go），不需要时传 nil。
+// 只由派发器的处理方调用；控制台入口是 StartConsoleInstruction、StartStandChat（见 events.go）。
+func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content string, attachments []platformapi.Attachment, mark func(*InboxItem)) (*InboxItem, error) {
 	now := time.Now()
 	item := newRoundItem(sub, nil, []UserInstruction{{At: now, Content: content, OwnerAuthored: true, Attachments: append([]platformapi.Attachment(nil), attachments...)}})
 	item.ConsoleOrigin = true
@@ -6413,25 +6406,9 @@ func isProactiveItem(item *InboxItem) bool {
 	return false
 }
 
-// StartProactive 显式发起一轮允许对外发送的主动处理（仍经 proxy 与发送策略）。
-// 立即返回创建的轮次，处理异步进行。
-func (e *Engine) StartProactive(ctx context.Context, subscriptionID, content string) (*InboxItem, error) {
-	return e.StartProactiveWithOptions(ctx, subscriptionID, content, ProactiveOptions{})
-}
-
-func (e *Engine) StartProactiveWithOptions(ctx context.Context, subscriptionID, content string, opts ProactiveOptions) (*InboxItem, error) {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return nil, fmt.Errorf("proactive content is empty")
-	}
-	sub, ok := e.subscription(subscriptionID)
-	if !ok {
-		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
-	}
-	return e.startProactiveForSubscription(sub, content, opts)
-}
-
-func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions) (*InboxItem, error) {
+// openProactiveRound 建一个主动发起的轮次并开始处理；eventID 是开出它的事件。
+// 只由派发器的处理方调用；入口是 StartProactive、submitProactive（见 events.go）。
+func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions, eventID int64) (*InboxItem, error) {
 	if e.talkOwnsSource(sub) {
 		return nil, talkError("route_conflict", "该单聊正在原 App 临时会话中处理")
 	}
@@ -6453,6 +6430,7 @@ func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig
 		CreateTime:    now.Format("2006-01-02 15:04:05"),
 	}
 	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
+	item.EventID = eventID
 	if opts.ownerCommand != nil {
 		command := *opts.ownerCommand
 		item.OwnerCommand = &command
@@ -7030,7 +7008,7 @@ func (e *Engine) replyResultStatus(itemID, status string) string {
 }
 
 func (e *Engine) closeContinuedTurn(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, reason string, expectedRevision int64, expectedPlanID string) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if err := w.lockAfterTriggerReactionAdds(ctx); err != nil {
 		return fmt.Errorf("wait for trigger reactions: %w", err)
 	}
@@ -7787,7 +7765,7 @@ func (e *Engine) ResolveExternalExecuteItem(itemID, proxySubscriptionID string) 
 			return "", fmt.Errorf("no active proxy round for subscription %q", proxySubscriptionID)
 		}
 		item := e.store.Item(id)
-		if item == nil || item.SubscriptionID != proxySubscriptionID {
+		if item == nil || item.SubscriptionID != proxyBindingScope(proxySubscriptionID) {
 			return "", fmt.Errorf("active proxy round %q does not belong to subscription %q", id, proxySubscriptionID)
 		}
 		return id, nil
@@ -7814,20 +7792,22 @@ func (e *Engine) ResolveProxyTurnContext(proxySubscriptionID string) (ProxyTurnC
 
 // The caller holds pollMu, avoiding nested RWMutex reads during config writes.
 func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID string) (ProxyTurnContext, error) {
+	// proxySubscriptionID 是 CLI 带回的绑定值：处理键（见 lane.go）。范围自己的通道上它就是对话的 id。
 	proxySubscriptionID = strings.TrimSpace(proxySubscriptionID)
 	if proxySubscriptionID == "" {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
-	_, ok := e.subscriptionWithConfigLockHeld(proxySubscriptionID)
+	scopeID := proxyBindingScope(proxySubscriptionID)
+	_, ok := e.subscriptionWithConfigLockHeld(scopeID)
 	if !ok {
-		return ProxyTurnContext{}, fmt.Errorf("subscription %q not found", proxySubscriptionID)
+		return ProxyTurnContext{}, fmt.Errorf("subscription %q not found", scopeID)
 	}
 	itemID, deliveredRevision := e.activeProxyContextForSubscription(proxySubscriptionID)
 	if itemID == "" {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
 	item := e.store.Item(itemID)
-	if item == nil || item.SubscriptionID != proxySubscriptionID {
+	if item == nil || item.SubscriptionID != scopeID {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
 	if item.ControlOnly {
@@ -7836,7 +7816,8 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	if deliveredRevision < 1 {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
-	rtKey := e.proxyRuntimeKey(proxySubscriptionID, "")
+	// 按这条通道上活动的那个轮次找会话：同一个对话上并行的通道各有各的会话。
+	rtKey := e.proxyRuntimeKey(scopeID, itemID)
 	e.mu.Lock()
 	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
@@ -7857,7 +7838,7 @@ func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability s
 	if capability == "" {
 		return false
 	}
-	rtKey := e.proxyRuntimeKey(subscriptionID, itemID)
+	rtKey := e.proxyRuntimeKey(proxyBindingScope(subscriptionID), itemID)
 	e.mu.Lock()
 	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
@@ -7873,7 +7854,12 @@ func (e *Engine) proxyTurnHadGlobalAuthority(subscriptionID, capability string) 
 	if strings.TrimSpace(capability) == "" {
 		return false
 	}
-	rtKey := e.proxyRuntimeKey(subscriptionID, "")
+	// subscriptionID 可能是 CLI 带回的绑定值（处理键）：叠加 CC 的通道用它自己那条 CC 的会话。
+	scopeID, lane := dispatch.SplitProcessingKey(strings.TrimSpace(subscriptionID))
+	rtKey := e.proxyRuntimeKey(scopeID, "")
+	if ccID := dispatch.LaneCC(lane); ccID != "" {
+		rtKey = ccSessionKey(ccID)
+	}
 	e.mu.Lock()
 	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
@@ -7885,6 +7871,8 @@ func (e *Engine) proxyTurnHadGlobalAuthority(subscriptionID, capability string) 
 	return rt.turnCancel != nil && rt.turnCapability == capability && rt.turnGlobalAuthority
 }
 
+// activeProxyItemIDForSubscription / activeProxyContextForSubscription 按处理键找那条通道上
+// 活动的 Proxy 轮次；范围自己的通道上处理键就是对话的 id。
 func (e *Engine) activeProxyItemIDForSubscription(subscriptionID string) string {
 	e.mu.Lock()
 	w := e.workers[subscriptionID]
@@ -8236,7 +8224,7 @@ func (e *Engine) InternalTurnIgnoreContext(ctx context.Context, itemID, reason s
 }
 
 func (e *Engine) ignoreItemAtRevision(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, reason string, expectedRevision int64) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if err := w.lockAfterTriggerReactionAdds(ctx); err != nil {
 		return fmt.Errorf("wait for trigger reactions: %w", err)
 	}
@@ -8955,10 +8943,10 @@ func (e *Engine) runAgentTurnInternalWithRuntime(ctx context.Context, sub dingco
 	// FIFO 排队（不丢）。闸在 activeTurns/lifecycle 锁之前获取，排队期间
 	// 不持有任何引擎锁。
 	if gate := e.sessionGate; gate != nil {
-		if err := gate.acquire(ctx); err != nil {
+		if err := gate.Acquire(ctx); err != nil {
 			return "", fmt.Errorf("wait session concurrency slot: %w", err)
 		}
-		defer gate.release()
+		defer gate.Release()
 	}
 	e.activeTurns.Add(1)
 	defer e.activeTurns.Add(-1)
@@ -9048,7 +9036,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	turnCtx, cancelTurn := rt.beginTurn(ctx, itemID)
 	defer func() {
 		rt.endTurn(cancelTurn)
-		if err := e.writeProxyContextFile(rt.contextFile, sub.ID, ""); err != nil {
+		if err := e.writeProxyContextFile(rt.contextFile, processingKey(sub), ""); err != nil {
 			slog.Warn("revoke proxy context file failed", "error", err)
 		}
 	}()
@@ -9057,10 +9045,11 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 		rt.turnGlobalAuthority = sub.IsGlobalAgent()
 		turnCapability := rt.turnCapability
 		rt.turnMu.Unlock()
-		if err := e.writeProxyContextFile(rt.contextFile, sub.ID, turnCapability); err != nil {
+		// 绑定值是处理键：同一个对话上并行的几条通道各有各的绑定，CLI 的回调不会落到别的通道上。
+		if err := e.writeProxyContextFile(rt.contextFile, processingKey(sub), turnCapability); err != nil {
 			return "", fmt.Errorf("%w: %v", errNotDelivered, err)
 		}
-		if err := injectAgentSessionEnvWithCapability(rt.agent, e.configPath, sub.ID, turnCapability); err != nil {
+		if err := injectAgentSessionEnvWithCapability(rt.agent, e.configPath, processingKey(sub), turnCapability); err != nil {
 			return "", fmt.Errorf("configure proxy turn capability: %w", err)
 		}
 		// Agent subprocesses snapshot their environment when StartSession is
@@ -9716,6 +9705,7 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 	spec := agentRuntimeSpec{key: e.runtimeKey(sub, role), role: role, subID: sub.ID}
 	if role == "proxy" {
 		spec.ccID = sub.CCID
+		spec.binding, spec.lane = processingKey(sub), sub.Lane
 	}
 	agentCfg, err := e.effectiveAgentConfig(sub, role)
 	spec.agentCfg = agentCfg
@@ -9843,7 +9833,7 @@ func (e *Engine) newRuntimeFromSpec(spec agentRuntimeSpec) (*agentRuntime, error
 	}
 	proxySubscriptionID := ""
 	if spec.role == "proxy" {
-		proxySubscriptionID = spec.subID
+		proxySubscriptionID = firstNonEmpty(spec.binding, spec.subID)
 	}
 	if err := injectAgentSessionEnv(agent, e.configPath, proxySubscriptionID); err != nil {
 		if stopErr := agent.Stop(); stopErr != nil {
@@ -9862,8 +9852,8 @@ func (e *Engine) newRuntimeFromSpec(spec agentRuntimeSpec) (*agentRuntime, error
 		configHash:            spec.configHash,
 	}
 	if spec.role == "proxy" {
-		rt.contextFile = proxyContextFilePath(ProxyWorkDir(spec.dataDir, spec.subID))
-		if err := e.writeProxyContextFile(rt.contextFile, spec.subID, ""); err != nil {
+		rt.contextFile = proxyContextFilePathForLane(ProxyWorkDir(spec.dataDir, spec.subID), spec.lane)
+		if err := e.writeProxyContextFile(rt.contextFile, firstNonEmpty(spec.binding, spec.subID), ""); err != nil {
 			if stopErr := agent.Stop(); stopErr != nil {
 				e.cleanupUnsafeTeardown.Store(true)
 			}
@@ -10472,15 +10462,16 @@ const sessionSummaryMaxRunes = 32000
 // proxy turn while async execution is running, so status alone is not enough
 // to decide that an external terminal action may defer summary persistence.
 func (e *Engine) activeProxyWillSummarize(subID, itemID string) bool {
-	e.mu.Lock()
-	w := e.workers[subID]
-	e.mu.Unlock()
-	if w == nil {
-		return false
+	// 这个轮次可能在对话上的任意一条通道里。
+	for _, w := range e.workersOfScope(subID) {
+		w.mu.Lock()
+		active := w.activeProxy == itemID
+		w.mu.Unlock()
+		if active {
+			return true
+		}
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.activeProxy == itemID
+	return false
 }
 
 // appendSessionSummary records canonical Store state after action fallback and
@@ -10718,14 +10709,19 @@ func (e *Engine) rawSubscription(id string) (dingconfig.SubscriptionConfig, bool
 	return e.rawSubscriptionLocked(id)
 }
 
-// rawSubscriptionLocked 是 config.yaml 里的对话配置本身，不叠加任何 CC。
+// rawSubscriptionLocked 按范围键取配置本身，不叠加任何 CC：config.yaml 里的对话，
+// 或一个 Stand 对话的范围（现算，见 standChatScopeLocked）。
 func (e *Engine) rawSubscriptionLocked(id string) (dingconfig.SubscriptionConfig, bool) {
-	for _, sub := range e.cfg.Subscriptions {
-		if sub.ID == id {
-			return sub, true
+	// 有的调用方手里是 Proxy 会话的绑定值（处理键）：它指的还是这个范围。
+	id = proxyBindingScope(id)
+	if e.cfg != nil {
+		for _, sub := range e.cfg.Subscriptions {
+			if sub.ID == id {
+				return sub, true
+			}
 		}
 	}
-	return dingconfig.SubscriptionConfig{}, false
+	return e.standChatScopeLocked(id)
 }
 
 func (e *Engine) emit(event string, payload any) {

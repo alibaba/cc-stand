@@ -29,6 +29,8 @@ import (
 type subWorker struct {
 	engine *Engine
 	subID  string
+	// lane 是这个 worker 所在的通道（见 lane.go）；空是范围自己的通道。
+	lane string
 
 	mu                   sync.Mutex
 	sub                  dingconfig.SubscriptionConfig
@@ -60,17 +62,20 @@ type deferredTriggerReactionAdd struct {
 	msg platformapi.Message
 }
 
+// workerFor 返回一份配置对应处理键上的 worker（见 lane.go）：每个处理键一个，同键串行。
 func (e *Engine) workerFor(sub dingconfig.SubscriptionConfig) *subWorker {
+	key := processingKey(sub)
 	e.mu.Lock()
-	w := e.workers[sub.ID]
+	w := e.workers[key]
 	if w == nil {
 		w = &subWorker{
 			engine:  e,
 			subID:   sub.ID,
+			lane:    sub.Lane,
 			running: map[string]bool{},
 			reenter: map[string]bool{},
 		}
-		e.workers[sub.ID] = w
+		e.workers[key] = w
 	}
 	e.mu.Unlock()
 	// Never hold Engine.mu while acquiring the subscription boundary. Stale
@@ -88,7 +93,7 @@ func (w *subWorker) subscriptionSnapshot() dingconfig.SubscriptionConfig {
 	return w.sub
 }
 
-// EnqueueMessage 接收一条新到的订阅消息。
+// EnqueueMessage 接收一条新到的订阅消息：写入事件收件箱，由派发器交给对话的 worker（acceptMessage）。
 // 默认所有消息都进入 pending 上下文（供下一次合法 trigger 时 agent 查看），
 // 但只有满足触发条件的消息才会重置批量窗口计时器、启动或 steer agent。
 // trigger_scope=none 是只读订阅例外：消息只由 PollOnce 同步到本地消息仓库，
@@ -100,12 +105,23 @@ func (e *Engine) EnqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 // enqueueMessage accepts an authoritative mention signal from DWS
 // list-mentions. The signal only satisfies the special {me} keyword; custom
 // trigger keywords and trigger_scope still apply normally.
+//
+// 这是事件源一侧的入口：只把消息写入事件收件箱（见 events.go），不直接开轮次。
 func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention bool) {
+	if err := e.submitMessage(context.Background(), sub, msg, verifiedMention); err != nil {
+		slog.Error("accept inbound message event failed", "subscription", sub.ID, "message_id", msg.ID, "error", err)
+	}
+}
+
+// acceptMessage 是消息事件的处理方：把一条消息放进对话 worker 的 pending 上下文，按触发条件决定
+// 是否唤醒 agent，并逐条判断叠加 CC。只由派发器经 handleMessageEvent 调用。
+// 返回 true 表示消息此刻留在 pending 里、还没有落到任何轮次上。
+func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention bool) bool {
 	if e.cleanupPending.Load() || !e.store.SubscriptionCleanupAllowsMessage(sub.ID, msg) {
-		return
+		return false
 	}
 	if e.talkOwnsSource(sub) {
-		return
+		return false
 	}
 	base := sub
 	sub = e.applyCCTakeover(sub)
@@ -117,7 +133,7 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	// 触发判断：决定是否唤醒 agent，不影响消息入库。
 	scope := sub.EffectiveTriggerScope()
 	if scope == "none" {
-		return
+		return false
 	}
 	shouldTrigger := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
 	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
@@ -134,7 +150,7 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 	// optimistic precheck and a concurrent durable handoff.
 	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || e.store.MessageInInbox(sub.ID, msg.ID) {
 		w.mu.Unlock()
-		return
+		return false
 	}
 	pendingIndex := -1
 	if msg.ID != "" {
@@ -173,6 +189,7 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 		w.resetTimerLocked()
 	}
 	w.mu.Unlock()
+	return true
 }
 
 // messageTriggers 判断一条消息是否唤醒这份配置（对话本身或某条 CC）的 agent；
@@ -737,6 +754,8 @@ func (w *subWorker) dispatchRound(sub dingconfig.SubscriptionConfig, msgs []plat
 	}
 	if result == nil && len(msgs) > 0 {
 		w.clearInflightMessages(msgs)
+		// 这批消息已经落到轮次上：结束它们在事件收件箱里的事件。
+		w.engine.settleMessageEvents(w.subID, msgs, item.ID)
 	}
 	if result != nil {
 		w.activateExecutionResultRound(item, created)

@@ -130,7 +130,7 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 		agentDefinition, _ = selectAgentRegistry([]*agentruntime.Registry{ctxOpt[0].Agents}).Lookup(ctxOpt[0].AgentType)
 	}
 	if agentDefinition.Prompt.ContextFile {
-		prefixArgs = []string{"--context-file", proxyContextFilePath(proxyWorkDir)}
+		prefixArgs = []string{"--context-file", proxyContextFilePathForLane(proxyWorkDir, sub.Lane)}
 	}
 	pilot := shellCommandPrefix(runtime.GOOS, binary, prefixArgs...)
 	stateDir := proxyWorkDir
