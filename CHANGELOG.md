@@ -10,6 +10,28 @@
 
 ## Unreleased
 
+### 处理入口改为事件收件箱；Stand 对话不再依赖「我自己」对话
+
+所有会开出新轮次的外部触发（对话消息、控制台指令、和 Stand 说话、手动与定时的主动发起）现在先写入
+`state.db` 的事件收件箱，再由派发器交给处理链。设计见 `docs/event-pipeline-design.md`。
+
+可见的变化：
+
+- **和 Stand 的对话是独立的**：没有连接钉钉（没有「我自己」对话）时也能和 Stand 对话；不同 Stand 的对话、
+  和各个钉钉对话之间不再互相排队；新会话不再读到「我自己」单聊的画像和风格。轮次的 `subscription_id`
+  为 `standchat_<stand id>`。升级前的 Stand 对话记录仍在对话页里。
+- **叠加 CC 不再等对话自己的轮次**：每条叠加 CC 各自排队，和对话自己的处理并行；整体并发仍受
+  `runtime.max_concurrent_sessions` 约束。
+- **已接收、还没处理的消息不再因重启丢失**：消息在聚合窗或等待触发的上下文里时进程退出，下次启动会
+  重新交给对话处理（6 小时内接收的）。
+
+⚠️ **状态库升级到第 10 版**（新增 `events` 表）。升级后的 `state.db` 不能再被旧版本打开；需要回退时
+请先备份 `state.db`。
+
+对 Agent 适配器的影响：叠加 CC 会话的 `CC_STAND_PROXY_SUBSCRIPTION_ID` 带通道后缀
+（`<对话 id>~cc:<CC id>`），绑定文件为 `tool-context.<CC id>.json`；`cc-stand` 命令原样带回即可，
+不需要解析。对话自己的会话不变。
+
 ### 修复 SSE 经反向代理被缓冲
 
 `GET /api/events` 现在连接建立时立即发出响应头，并返回 `X-Accel-Buffering: no`。此前经云桌面流网关

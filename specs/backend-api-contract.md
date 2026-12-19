@@ -568,7 +568,7 @@ Response:
 {"session_id":"chat_3f9a1c2b4d5e","started_at":"2026-12-17T10:00:00.123+08:00","items":[]}
 ```
 
-`items` 的每一项是一条 `InboxItem`：`console_origin` 为 `true`，没有钉钉消息（本人说的话在 `instructions`），`stand_id` 是这个 Stand，`cc_id` 是这个 Stand 的对话 CC（见 `GET /api/cc`），`cc_stacked` 为 `true`，`chat_session` 等于所属会话的 `session_id`，`send_policy` 固定为 `approval`，`subscription_id` 是「我自己」对话。Agent 直接输出的答复在 `reply_draft`，状态为 `pending_reply`。
+`items` 的每一项是一条 `InboxItem`：`console_origin` 为 `true`，没有钉钉消息（本人说的话在 `instructions`），`stand_id` 是这个 Stand，`cc_id` 是这个 Stand 的对话 CC（见 `GET /api/cc`），`cc_stacked` 为 `true`，`chat_session` 等于所属会话的 `session_id`，`send_policy` 固定为 `approval`，`subscription_id` 是这个 Stand 的对话范围 `standchat_<stand id>`（不是任何钉钉对话；2026-12-19 之前建的轮次是「我自己」对话的 id，照常列出）。Agent 直接输出的答复在 `reply_draft`，状态为 `pending_reply`。
 
 Stand 不存在返回 404 `{"error":"stand not found"}`，下面两个接口相同。
 
@@ -585,12 +585,11 @@ Request:
 Response: 新建的 `InboxItem`（200，`status` 通常为 `queued`）。处理异步进行，进展和其他轮次一样经 `/api/events` 的 `inbox_created`、`inbox_updated`、`agent_event` 等事件推送。
 
 规则：
-- 这一轮由这个 Stand 处理：用 Stand 的 Agent（没配就用「我自己」对话的）和从根到它的 `AGENTS.md`，工作目录是 Stand 底下的 `对话` 目录（第一次说话时建好，放一份 `MEMORY.md` 和 `memory/`；这个名字已经是另一个 Stand 时用 `对话-<8 位十六进制>`）。同一个会话里的各轮共用一个缓存的 Agent 会话。
-- 账号、平台和默认 Agent 借「我自己」对话（`owner_name` 非空的订阅）的配置，轮次在它的队列里排队：同一时间只跑一轮，它或别的 Stand 对话有轮次在跑时，新的一轮保持 `queued`，轮到再处理。排队中的一句可以用 `POST /api/inbox/{id}/steer` 并进同一个 Stand 对话正在跑的那一轮；并进别的轮次返回 409。
-- 直接输出只在控制台显示。Agent 提交的对外动作（回复、表情、待办、附件、撤回，都作用在「我自己」这个钉钉会话上）一律落成草稿（`status` 为 `draft`，带 `action_plan`），本人 `POST /api/inbox/{id}/approve` 之后才执行。这不看「我自己」对话接管 CC 的 `send_policy`；要求 `auto` / `always` 的续接发送被拒绝；对话里的 Agent 不带「我自己」对话的全局管理权限，不能替本人批准。
+- 这一轮由这个 Stand 处理：用 Stand 的 Agent（没配就用全局默认的）和从根到它的 `AGENTS.md`，工作目录是 Stand 底下的 `对话` 目录（第一次说话时建好，放一份 `MEMORY.md` 和 `memory/`；这个名字已经是另一个 Stand 时用 `对话-<8 位十六进制>`）。同一个会话里的各轮共用一个缓存的 Agent 会话。
+- 每个 Stand 的对话有自己的队列：同一个 Stand 的对话同一时间只跑一轮，还有轮次在跑时新的一轮保持 `queued`，轮到再处理；和别的 Stand 的对话、和各个钉钉对话互不等待（整体并发仍受 `runtime.max_concurrent_sessions` 约束）。排队中的一句可以用 `POST /api/inbox/{id}/steer` 并进同一个 Stand 对话正在跑的那一轮；并进别的轮次返回 409。
+- 不依赖任何平台连接：没有「我自己」对话（`owner_name` 非空的订阅）时照样建轮次、得到答复。
+- 直接输出只在控制台显示。Agent 提交的对外动作（回复、表情、待办、附件、撤回，沿用「我自己」对话所在的平台、账号和发送目标；没有「我自己」对话时没有发送目标，提交会被拒绝）一律落成草稿（`status` 为 `draft`，带 `action_plan`），本人 `POST /api/inbox/{id}/approve` 之后才执行。这不看「我自己」对话接管 CC 的 `send_policy`；要求 `auto` / `always` 的续接发送被拒绝；对话里的 Agent 不带「我自己」对话的全局管理权限，不能替本人批准。
 - 不进 `GET /api/subscriptions/{id}/messages` 的 `pending`，不触发「我自己」对话的接管 CC；在 `GET /api/inbox`、`GET /api/activity` 里照常出现，用 `chat_session` 区分。
-
-没有「我自己」对话时返回 409 `{"error":"还没有「我自己」对话，Stand 对话要借它的账号和 Agent 设置；登录钉钉、等它建好后再试"}`，不建轮次（此时 GET 和新开会话照常）。
 
 ### POST `/api/stands/{id}/chat/new`
 
@@ -1225,6 +1224,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
 | 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |
 | 2026-12-16 | 新增 workspace 树、Stand、CC、插件占位和动态接口；树与 CC 变化新增 `tree_changed`、`cc_changed` SSE 事件；删除订阅时连带删除其 CC |

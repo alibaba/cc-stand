@@ -336,10 +336,15 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     const chat = state.standChats[standId] ??= session()
     if (method === "GET" && !match[2]) return response({ ...chat, items: state.inbox.filter((entry) => entry.chat_session === chat.session_id) })
     if (method === "POST") {
-      // 账号和 Agent 借「我自己」对话的；说的话在 instructions 里，答复只在控制台显示。
+      // Stand 的对话是独立的范围（standchat_<stand id>），不记在任何钉钉对话名下，没有「我自己」对话也能说；
+      // 对外发送沿用「我自己」对话的账号。说的话在 instructions 里，答复只在控制台显示。
       const self = state.subscriptions.find((entry) => entry.owner_name)
-      if (!self) return response({ error: "还没有「我自己」对话，Stand 对话要借它的账号和 Agent 设置；登录钉钉、等它建好后再试" }, 409)
-      const turn = createTurn(state, self, "")
+      const scope = {
+        ...(self ?? { source: { type: "user", target: "", target_open_id: "" }, mode: "translate_private", send_policy: "approval" }),
+        id: `standchat_${standId}`,
+        name: "Stand 对话",
+      } as Subscription
+      const turn = createTurn(state, scope, "")
       const entry: InboxItem = Object.assign(turn, {
         stand_id: standId, cc_id: `cc-chat-${standId}`, cc_stacked: true, chat_session: chat.session_id, send_policy: "approval" as const,
         status: "pending_reply" as const, messages: [], triggered_message_ids: [], decision: undefined, events: [],
