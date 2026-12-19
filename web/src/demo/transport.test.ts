@@ -105,18 +105,30 @@ it("keeps Stand chat rounds out of the conversations", async () => {
   const round = await (await send("POST", "/api/stands/root/chat", { content: "今天有什么要我处理的？" })).json()
   // 说的话在 instructions 里，答复只在控制台显示；轮次记着所属会话，产品据此把它从对话时间线和动态里滤掉。
   expect(round).toMatchObject({
-    stand_id: "root", chat_session: chat.session_id, console_origin: true, status: "pending_reply", subscription_id: "sub-direct",
+    stand_id: "root", chat_session: chat.session_id, console_origin: true, status: "pending_reply", subscription_id: "standchat_root",
     instructions: [{ content: "今天有什么要我处理的？" }], messages: [],
   })
   expect(round.reply_draft).toBeTruthy()
   expect((await get("/api/stands/root/chat")).items).toMatchObject([{ id: round.id }])
   expect((await get("/api/inbox")).filter((item: { chat_session?: string }) => item.chat_session)).toHaveLength(1)
   expect((await get("/api/subscriptions/sub-direct/messages")).pending).toEqual([])
+  // Stand 对话是独立范围，不是钉钉对话，没有消息接口。
+  expect((await fetchResponse("/api/subscriptions/standchat_root/messages")).status).toBe(404)
   // 开新对话：换一个会话，之前的轮次不再出现。
   const next = await (await send("POST", "/api/stands/root/chat/new")).json()
   expect(next.session_id).not.toBe(chat.session_id)
   expect(await get("/api/stands/root/chat")).toEqual({ ...next, items: [] })
   expect((await fetchResponse("/api/stands/stand-missing/chat")).status).toBe(404)
+})
+
+it("talks to a Stand even without a self conversation", async () => {
+  // 「我自己」对话整份写回时去掉 owner_name，模拟没有它的状态；说完再还原。
+  const self = await get("/api/subscriptions/sub-direct")
+  expect((await send("PUT", "/api/subscriptions/sub-direct", { ...self, owner_name: undefined })).ok).toBe(true)
+  const round = await (await send("POST", "/api/stands/root/chat", { content: "没有「我自己」也能说话" })).json()
+  expect(round).toMatchObject({ stand_id: "root", subscription_id: "standchat_root", status: "pending_reply" })
+  expect(round.reply_draft).toBeTruthy()
+  expect((await send("PUT", "/api/subscriptions/sub-direct", self)).ok).toBe(true)
 })
 
 it("no longer answers the endpoints of deleted pages and controls", async () => {
