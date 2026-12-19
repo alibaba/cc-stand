@@ -591,9 +591,15 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		}
 		rule = stored
 	}
+	pm := e.plugins.Load()
 	for _, a := range actions {
 		if !rule.allows(a) {
 			return fmt.Errorf("cc %s does not allow action %q", item.CCID, a)
+		}
+		if pm != nil && (a == ActionTypeTodoCreate || a == ActionTypeTodoUpdate || a == ActionTypeTodoDone) {
+			if _, _, _, err := pm.AuthorizeAction("todos", string(a), rule.StandID); err != nil {
+				return fmt.Errorf("todos plugin denied action %q for stand %q: %w", a, rule.StandID, err)
+			}
 		}
 	}
 	return nil

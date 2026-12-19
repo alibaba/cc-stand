@@ -617,6 +617,8 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
   const [triggerId, setTriggerId] = useState("")
   const [standId, setStandId] = useState("")
   const [leadMinutes, setLeadMinutes] = useState("30")
+  const [delayMinutes, setDelayMinutes] = useState("5")
+  const [graceMinutes, setGraceMinutes] = useState("0")
   const [keywords, setKeywords] = useState("")
   const [prompt, setPrompt] = useState("")
 
@@ -635,6 +637,14 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
     if (currentTrigger?.when_schema?.lead_minutes) {
       const n = Number(leadMinutes)
       if (!Number.isNaN(n) && n >= 5) pluginParams.lead_minutes = n
+    }
+    if (currentTrigger?.when_schema?.delay_minutes) {
+      const n = Number(delayMinutes)
+      if (!Number.isNaN(n) && n >= 0) pluginParams.delay_minutes = n
+    }
+    if (currentTrigger?.when_schema?.grace_minutes) {
+      const n = Number(graceMinutes)
+      if (!Number.isNaN(n) && n >= 0) pluginParams.grace_minutes = n
     }
     if (currentTrigger?.when_schema?.title_keywords && keywords.trim()) {
       pluginParams.title_keywords = keywords.split(/[,，、\n]/).map((s) => s.trim()).filter(Boolean)
@@ -674,11 +684,21 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
                 const tName = triggers.find((t) => t.id === tid)?.name ?? tid
                 const stand = stands.find((s) => s.id === rule.stand_id)
                 const lead = rule.when?.plugin_params?.lead_minutes
+                const delay = rule.when?.plugin_params?.delay_minutes
+                const grace = rule.when?.plugin_params?.grace_minutes
+                const paramHint =
+                  lead !== undefined
+                    ? `（提前 ${String(lead)} 分钟）`
+                    : delay !== undefined
+                      ? `（结束后 ${String(delay)} 分钟）`
+                      : grace !== undefined && Number(grace) > 0
+                        ? `（逾期 ${String(grace)} 分钟）`
+                        : ""
                 return (
                   <div key={rule.id} className="flex items-center justify-between gap-2 rounded-lg bg-surface-muted/45 px-3 py-2 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="font-medium text-text-primary">
-                        {tName}{lead ? `（提前 ${String(lead)} 分钟）` : ""} → {stand?.name ?? rule.stand_id}
+                        {tName}{paramHint} → {stand?.name ?? rule.stand_id}
                       </div>
                       {rule.prompt && <div className="mt-0.5 truncate text-text-muted">{rule.prompt}</div>}
                     </div>
@@ -700,21 +720,38 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
           <form onSubmit={handleSubmit} className="mt-3 space-y-3 border-t border-border/60 pt-3 text-sm">
             <label className="block space-y-1">
               <span className="text-xs text-text-muted">触发条件</span>
-              <select
-                value={currentTriggerId}
-                onChange={(e) => setTriggerId(e.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text-primary"
-              >
-                {triggers.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name}</option>
-                ))}
-              </select>
+              <div className="relative">
+                <select
+                  value={currentTriggerId}
+                  onChange={(e) => setTriggerId(e.target.value)}
+                  className={cn(formControlClass, "h-9 w-full cursor-pointer appearance-none pl-2.5 pr-8 text-sm text-text-primary")}
+                >
+                  {triggers.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-text-muted" aria-hidden />
+              </div>
             </label>
 
             {currentTrigger?.when_schema?.lead_minutes && (
               <label className="block space-y-1">
                 <span className="text-xs text-text-muted">提前多少分钟触发（5 ～ 1440）</span>
                 <Input type="number" min={5} max={1440} value={leadMinutes} onChange={(e) => setLeadMinutes(e.target.value)} />
+              </label>
+            )}
+
+            {currentTrigger?.when_schema?.delay_minutes && (
+              <label className="block space-y-1">
+                <span className="text-xs text-text-muted">日程结束后延迟多少分钟触发（0 ～ 240）</span>
+                <Input type="number" min={0} max={240} value={delayMinutes} onChange={(e) => setDelayMinutes(e.target.value)} />
+              </label>
+            )}
+
+            {currentTrigger?.when_schema?.grace_minutes && (
+              <label className="block space-y-1">
+                <span className="text-xs text-text-muted">逾期超过多少分钟后提醒（0 ～ 1440）</span>
+                <Input type="number" min={0} max={1440} value={graceMinutes} onChange={(e) => setGraceMinutes(e.target.value)} />
               </label>
             )}
 

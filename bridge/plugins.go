@@ -55,6 +55,9 @@ type PluginTrigger struct {
 	Description        string                     `yaml:"description,omitempty" json:"description,omitempty"`
 	RequiresPermission string                     `yaml:"requires_permission,omitempty" json:"requires_permission,omitempty"`
 	WhenSchema         map[string]PluginWhenField `yaml:"when_schema,omitempty" json:"when_schema,omitempty"`
+	// Command 可选：脚本探测型触发器命令（相对插件目录脚本或可执行程序），由对账周期调用，JSON stdin/stdout。
+	Command    []string `yaml:"command,omitempty" json:"command,omitempty"`
+	TimeoutSec int      `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginActionParam struct {
@@ -74,6 +77,9 @@ type PluginAction struct {
 	Visibility         []string            `yaml:"visibility,omitempty" json:"visibility,omitempty"`   // model | app
 	SideEffect         string              `yaml:"side_effect,omitempty" json:"side_effect,omitempty"` // read | local_write | external_write
 	Params             []PluginActionParam `yaml:"params,omitempty" json:"params,omitempty"`
+	// Command 可选：runtime.kind == "cli" 时的动作执行命令，JSON stdin/stdout，超时上限 30s。
+	Command    []string `yaml:"command,omitempty" json:"command,omitempty"`
+	TimeoutSec int      `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginArtifact struct {
@@ -250,14 +256,39 @@ func officialPluginCatalog() []PluginManifest {
 						"lead_minutes": {Type: "integer", Default: 60, Min: intPtr(5), Max: intPtr(1440)},
 					},
 				},
+				{
+					ID:                 "overdue",
+					Name:               "待办已逾期时",
+					Description:        "待办超过截止时间仍未完成时触发 Stand 提醒跟进",
+					RequiresPermission: "todo.read",
+					WhenSchema: map[string]PluginWhenField{
+						"grace_minutes": {Type: "integer", Default: 0, Min: intPtr(0), Max: intPtr(1440)},
+					},
+				},
 			},
 			Actions: []PluginAction{
+				{
+					ID: "todo_list", Name: "查看待办", Description: "读取当前未完成或全部待办列表",
+					RequiresPermission: "todo.read", Visibility: []string{"model", "app"}, SideEffect: "read",
+					Params: []PluginActionParam{
+						{Name: "done", Label: "状态过滤", Type: "string", Placeholder: "false | true | all"},
+					},
+				},
 				{
 					ID: "todo_create", Name: "创建待办", Description: "在平台创建一条分配给自己的待办",
 					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
 					Params: []PluginActionParam{
 						{Name: "title", Label: "待办标题", Type: "string", Required: true},
 						{Name: "due_at", Label: "截止时间", Type: "string"},
+					},
+				},
+				{
+					ID: "todo_update", Name: "修改待办", Description: "更新已有待办的标题、截止时间或备注",
+					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
+					Params: []PluginActionParam{
+						{Name: "id", Label: "待办 ID", Type: "string", Required: true},
+						{Name: "title", Label: "新标题", Type: "string"},
+						{Name: "due_at", Label: "新截止时间", Type: "string"},
 					},
 				},
 				{
@@ -298,8 +329,26 @@ func officialPluginCatalog() []PluginManifest {
 						"title_keywords": {Type: "string_list"},
 					},
 				},
+				{
+					ID:                 "after_event",
+					Name:               "日程结束后",
+					Description:        "在日程结束后触发 Stand 整理会议纪要、提炼待办并沉淀到知识库；日程改期时随之重算",
+					RequiresPermission: "calendar.read",
+					WhenSchema: map[string]PluginWhenField{
+						"delay_minutes":  {Type: "integer", Default: 5, Min: intPtr(0), Max: intPtr(240)},
+						"title_keywords": {Type: "string_list"},
+					},
+				},
 			},
 			Actions: []PluginAction{
+				{
+					ID: "event_list", Name: "查看日程", Description: "读取指定时间窗口内的主日历日程",
+					RequiresPermission: "calendar.read", Visibility: []string{"model", "app"}, SideEffect: "read",
+					Params: []PluginActionParam{
+						{Name: "start", Label: "开始时间", Type: "string"},
+						{Name: "end", Label: "结束时间", Type: "string"},
+					},
+				},
 				{
 					ID: "event_create", Name: "建日程", Description: "在平台日历创建一条日程或会议",
 					RequiresPermission: "calendar.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
@@ -452,7 +501,8 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 todos:due_soon：待办临近截止时间前（默认提前 60 分钟，可按 lead_minutes 调整）触发目标 Stand 跟进。
-- 动作 todos:todo_create / todos:todo_done：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建或完成待办。
+- 触发器 todos:overdue：待办超过截止时间仍未完成时（可设 grace_minutes 宽限分钟）触发 Stand 提醒跟进。
+- 动作 todos:todo_list（只读）/ todos:todo_create / todos:todo_update / todos:todo_done：Stand 在 CC 边界与发送策略允许的前提下，可通过 cc-stand plugin act 或标准动作计划受控查看、创建、修改或完成待办。
 
 ## 权限与数据边界
 - todo.read（只读）：读取你的待办列表与详情。
@@ -476,7 +526,8 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 calendar:before_event：在日程开始前指定分钟数（默认 30 分钟，支持 title_keywords 过滤）触发 Stand 准备材料；日程改期后，旧时间点自动失效、新时间窗口重新触发。
-- 动作 calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建、调整时间或取消日程。
+- 触发器 calendar:after_event：在日程结束后指定分钟数（默认 5 分钟，支持 title_keywords 过滤）触发 Stand 整理会议纪要、提炼待办并沉淀到知识库；日程改期后随之重算。
+- 动作 calendar:event_list（只读）/ calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界与发送策略允许的前提下，可通过 cc-stand plugin act 受控查看、创建、调整时间或取消日程。
 
 ## 权限与数据边界
 - calendar.read（只读）：读取你的主日历日程列表与详情。
@@ -506,8 +557,10 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 
 ## plugin.yaml 最小格式（cc-stand.plugin/v1）
 - 必填：api_version (cc-stand.plugin/v1)、id (^[a-z0-9][a-z0-9-]{0,31}$)、name
+- 运行时：runtime.kind 支持 builtin | cli（cli 插件通过 actions[].command 和 triggers[].command 声明可执行命令或插件内相对脚本，单次超时上限 30 秒）
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
-- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID
+- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束
+- CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db
 `
 
 func (m *PluginManager) List(sortBy string) ([]PluginEntry, error) {
@@ -548,6 +601,7 @@ func (m *PluginManager) GetManifest(id string) (PluginManifest, PluginEntry, err
 		if loadErr != nil {
 			return PluginManifest{}, PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, loadErr)
 		}
+		manifest = m.enrichOfficialBuiltinManifest(id, manifest)
 		return manifest, m.buildEntryLocked(id, manifest, true, state), nil
 	}
 	if def, ok := m.catalog[id]; ok {
@@ -909,6 +963,14 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		if req := strings.TrimSpace(t.RequiresPermission); req != "" && !permSet[req] {
 			errs = append(errs, fmt.Sprintf("触发器 %q 引用了未在 permissions 声明的权限 %q", tid, req))
 		}
+		if t.TimeoutSec < 0 || t.TimeoutSec > 30 {
+			errs = append(errs, fmt.Sprintf("触发器 %q 的 timeout_sec 超出范围（0~30）", tid))
+		}
+		if len(t.Command) > 0 {
+			if err := validatePluginCommandPath(pluginDir, t.Command[0]); err != nil {
+				errs = append(errs, fmt.Sprintf("触发器 %q 的 command 路径非法：%v", tid, err))
+			}
+		}
 	}
 
 	// 校验动作
@@ -926,6 +988,16 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		}
 		if se := strings.TrimSpace(a.SideEffect); se != "" && normalizePermissionRisk(se) == "" {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect %q 无效", aid, se))
+		}
+		if a.TimeoutSec < 0 || a.TimeoutSec > 30 {
+			errs = append(errs, fmt.Sprintf("动作 %q 的 timeout_sec 超出范围（0~30）", aid))
+		}
+		if len(a.Command) > 0 {
+			if err := validatePluginCommandPath(pluginDir, a.Command[0]); err != nil {
+				errs = append(errs, fmt.Sprintf("动作 %q 的 command 路径非法：%v", aid, err))
+			}
+		} else if manifest.Runtime.Kind == "cli" {
+			warns = append(warns, fmt.Sprintf("CLI 插件动作 %q 未声明 command", aid))
 		}
 	}
 
@@ -982,6 +1054,28 @@ func normalizePermissionRisk(raw string) string {
 	default:
 		return ""
 	}
+}
+
+func validatePluginCommandPath(pluginDir, bin string) error {
+	trimmed := strings.TrimSpace(bin)
+	if trimmed == "" {
+		return errors.New("command executable is empty")
+	}
+	// 仅在看起来是相对路径或包含路径分隔符时执行目录逃逸检查；普通 PATH 命令名（如 python3 / sh / kbase）放行
+	if strings.HasPrefix(trimmed, "/") || filepath.IsAbs(trimmed) {
+		return errors.New("不允许在 command 中使用绝对路径，请使用插件内相对路径或 PATH 命令名")
+	}
+	if strings.ContainsAny(trimmed, `/\`) || strings.HasPrefix(trimmed, ".") {
+		if err := validateRelativePluginPath(trimmed); err != nil {
+			return err
+		}
+		if pluginDir != "" {
+			if _, err := resolveSafeSubpath(pluginDir, trimmed); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateRelativePluginPath(rel string) error {
@@ -1109,6 +1203,7 @@ func (m *PluginManager) listLocked(sortBy string) ([]PluginEntry, error) {
 				})
 				continue
 			}
+			loaded = m.enrichOfficialBuiltinManifest(id, loaded)
 			out = append(out, m.buildEntryLocked(id, loaded, true, state))
 			continue
 		}
@@ -1130,6 +1225,44 @@ func (m *PluginManager) listLocked(sortBy string) ([]PluginEntry, error) {
 	sortCommunityEntries(community, sortBy)
 	out = append(out, community...)
 	return out, nil
+}
+
+func (m *PluginManager) enrichOfficialBuiltinManifest(id string, manifest PluginManifest) PluginManifest {
+	def, ok := m.catalog[id]
+	if !ok || strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind)) != "builtin" {
+		return manifest
+	}
+	declaredPerms := make(map[string]bool, len(manifest.Permissions))
+	for _, p := range manifest.Permissions {
+		declaredPerms[p.ID] = true
+	}
+	existingTriggers := make(map[string]bool, len(manifest.Triggers))
+	for _, t := range manifest.Triggers {
+		existingTriggers[t.ID] = true
+	}
+	for _, t := range def.Triggers {
+		if existingTriggers[t.ID] {
+			continue
+		}
+		if t.RequiresPermission != "" && !declaredPerms[t.RequiresPermission] {
+			continue
+		}
+		manifest.Triggers = append(manifest.Triggers, t)
+	}
+	existingActions := make(map[string]bool, len(manifest.Actions))
+	for _, a := range manifest.Actions {
+		existingActions[a.ID] = true
+	}
+	for _, a := range def.Actions {
+		if existingActions[a.ID] {
+			continue
+		}
+		if a.RequiresPermission != "" && !declaredPerms[a.RequiresPermission] {
+			continue
+		}
+		manifest.Actions = append(manifest.Actions, a)
+	}
+	return manifest
 }
 
 func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onDisk bool, state PluginStateRecord) PluginEntry {

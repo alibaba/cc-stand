@@ -642,7 +642,12 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/{id}/actions/{action}`
 
-Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行四层权限检查：若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；再通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单，任一层不满足返回 403。
+Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
+1. 若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；
+2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；
+3. 若动作 `side_effect == "external_write"`，绑定 CC 时要求 `send_policy` 为 `auto` 或 `always`（默认 `approval` 返回 403），未绑定 CC 时要求通过人工控制鉴权。
+
+支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）和 `runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）。
 
 Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { PluginEntry } from "./plugins"
 import { PluginsPage } from "./PluginsPage"
+import { StandFollowing } from "./StandFollowing"
 
 const officialPlugins: PluginEntry[] = [
   {
@@ -148,5 +149,57 @@ describe("PluginsPage Gallery", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "展开步骤" }))
     expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
+  })
+
+  it("renders plugin-triggered CCs (calendar:after_event and todos:overdue) inside StandFollowing", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path) => {
+      if (path === "/api/cc") {
+        return {
+          cc: [
+            {
+              id: "cc-after-1",
+              stand_id: "review",
+              folder: "plugin-calendar",
+              state: "active",
+              source: { kind: "plugin", ref: "calendar:after_event" },
+              when: { plugin_params: { delay_minutes: 5 } },
+              prompt: "会后整理会议纪要",
+            },
+            {
+              id: "cc-overdue-1",
+              stand_id: "review",
+              folder: "plugin-todos",
+              state: "active",
+              source: { kind: "plugin", ref: "todos:overdue" },
+              when: { plugin_params: { grace_minutes: 15 } },
+              prompt: "提醒跟进逾期事项",
+            },
+          ],
+        }
+      }
+      if (path === "/api/subscriptions") return []
+      throw new Error(`Unexpected GET ${path}`)
+    })
+
+    const rootRoute = createRootRoute({ component: () => <StandFollowing standId="review" /> })
+    const routes = [
+      createRoute({ getParentRoute: () => rootRoute, path: "/stands/$standId" }),
+      createRoute({ getParentRoute: () => rootRoute, path: "/plugins" }),
+      createRoute({ getParentRoute: () => rootRoute, path: "/subscriptions/$subscriptionId" }),
+    ]
+    const router = createRouter({
+      routeTree: rootRoute.addChildren(routes),
+      history: createMemoryHistory({ initialEntries: ["/stands/review"] }),
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText(/日程结束后（结束后 5 分钟）/)).toBeInTheDocument()
+    expect(await screen.findByText(/待办已逾期时（逾期 15 分钟）/)).toBeInTheDocument()
+    expect(screen.getByText(/日历插件 · 会后整理会议纪要/)).toBeInTheDocument()
   })
 })

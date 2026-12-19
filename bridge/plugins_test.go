@@ -1,7 +1,11 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,5 +341,260 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 	bindingReadOnly.rule.Boundary = &CCBoundary{AllowedActions: []string{}}
 	if got := pm.AllowedActionsForCC("stand_ops", bindingReadOnly.rule.Boundary); len(got) != 0 {
 		t.Fatalf("expected 0 allowed actions for empty-slice boundary, got %+v", got)
+	}
+}
+
+func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	pm := NewPluginManager(dir, store)
+	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
+		t.Fatalf("Install calendar: %v", err)
+	}
+	if _, err := pm.Install("todos", []string{"todo.read", "todo.write"}, ""); err != nil {
+		t.Fatalf("Install todos: %v", err)
+	}
+
+	if _, err := store.PutCC(CCRule{
+		ID:      "cc-cal-after",
+		StandID: "stand_notes",
+		State:   CCStateActive,
+		Source:  CCSource{Kind: CCSourcePlugin, Ref: "calendar:after_event"},
+		When:    CCWhen{PluginParams: map[string]any{"delay_minutes": 5, "title_keywords": []string{"评审"}}},
+		Prompt:  "整理会议纪要沉淀进知识库",
+	}, time.Now()); err != nil {
+		t.Fatalf("PutCC cal after: %v", err)
+	}
+	if _, err := store.PutCC(CCRule{
+		ID:      "cc-todo-overdue",
+		StandID: "stand_notes",
+		State:   CCStateActive,
+		Source:  CCSource{Kind: CCSourcePlugin, Ref: "todos:overdue"},
+		When:    CCWhen{PluginParams: map[string]any{"grace_minutes": 10}},
+	}, time.Now()); err != nil {
+		t.Fatalf("PutCC todo overdue: %v", err)
+	}
+
+	events := []platformapi.CalendarEvent{{
+		ID:    "ev-after-1",
+		Title: "架构评审会",
+		Start: "2026-12-19T14:00:00+08:00",
+		End:   "2026-12-19T15:00:00+08:00",
+	}}
+	todos := []platformapi.TodoTask{
+		{ID: "t-overdue", Title: "提交设计终稿", DueAt: "2026-12-19T14:30:00+08:00", Done: false},
+		{ID: "t-done", Title: "已完成的事项", DueAt: "2026-12-19T13:00:00+08:00", Done: true},
+	}
+	deps := PluginTriggerDependencies{
+		ListCalendarEvents: func(ctx context.Context, start, end string) ([]platformapi.CalendarEvent, error) {
+			return events, nil
+		},
+		ListTodos: func(ctx context.Context) ([]platformapi.TodoTask, error) {
+			return todos, nil
+		},
+	}
+
+	// 15:02：会议刚结束 2 分钟（未满 delay=5 分钟），但 t-overdue 已逾期 32 分钟应命中
+	t1 := time.Date(2026, 12, 19, 15, 2, 0, 0, time.FixedZone("CST", 8*3600))
+	m1, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t1)
+	if err != nil {
+		t.Fatalf("Reconcile 1: %v", err)
+	}
+	if len(m1) != 1 || m1[0].TriggerID != "overdue" || m1[0].EntityID != "t-overdue" {
+		t.Fatalf("expected only todos:overdue at 15:02, got %+v", m1)
+	}
+
+	// 15:06：会议结束已满 6 分钟，应命中 calendar:after_event，且 t-overdue 已被去重不重复触发
+	t2 := time.Date(2026, 12, 19, 15, 6, 0, 0, time.FixedZone("CST", 8*3600))
+	m2, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t2)
+	if err != nil {
+		t.Fatalf("Reconcile 2: %v", err)
+	}
+	if len(m2) != 1 || m2[0].TriggerID != "after_event" || m2[0].EntityID != "ev-after-1" {
+		t.Fatalf("expected calendar:after_event at 15:06, got %+v", m2)
+	}
+
+	// 会议改期延长到 16:00 结束：16:06 按新结束时间重新触发
+	events[0].End = "2026-12-19T16:00:00+08:00"
+	t3 := time.Date(2026, 12, 19, 16, 6, 0, 0, time.FixedZone("CST", 8*3600))
+	m3, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t3)
+	if err != nil {
+		t.Fatalf("Reconcile 3: %v", err)
+	}
+	if len(m3) != 1 || m3[0].TriggerID != "after_event" {
+		t.Fatalf("expected rescheduled after_event at 16:06, got %+v", m3)
+	}
+}
+
+func TestCLIPluginActionExecutorProbeTriggerAndSendPolicyGate(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	// 构造一个真实可运行的 CLI 插件（模拟人际图谱写入 plugin-data/<id>/ 与脚本探测触发）
+	pluginDir := filepath.Join(dir, "plugins", "people-graph")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir pluginDir: %v", err)
+	}
+	actionScript := `#!/bin/sh
+cat > "$CC_STAND_PLUGIN_DATA_DIR/last_req.json"
+printf '{"saved":true,"data_dir":"%s","leaked_secret":"%s"}\n' "$CC_STAND_PLUGIN_DATA_DIR" "$CC_STAND_TEST_SECRET"
+`
+	probeScript := `#!/bin/sh
+printf '{"events":[{"entity_id":"contact-42","title":"新增关键联系人","occurrence_time":"2026-12-19T12:00:00Z","context":"检测到新合作关系"}]}\n'
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "act.sh"), []byte(actionScript), 0o755); err != nil {
+		t.Fatalf("write act.sh: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "probe.sh"), []byte(probeScript), 0o755); err != nil {
+		t.Fatalf("write probe.sh: %v", err)
+	}
+	manifestYAML := `api_version: cc-stand.plugin/v1
+id: people-graph
+name: 人际图谱
+version: 0.1.0
+summary: 记录联系人关系到独立数据目录
+runtime:
+  kind: cli
+  timeout_sec: 10
+permissions:
+  - id: graph.local
+    label: 读写独立数据目录
+    risk: local_write
+  - id: graph.ext
+    label: 同步到外部 CRM
+    risk: external_write
+triggers:
+  - id: new_contact
+    name: 发现新联系人
+    requires_permission: graph.local
+    command: ["./probe.sh"]
+actions:
+  - id: record_local
+    name: 记录关系
+    requires_permission: graph.local
+    side_effect: local_write
+    command: ["./act.sh"]
+  - id: push_external
+    name: 推送外部
+    requires_permission: graph.ext
+    side_effect: external_write
+    command: ["./act.sh"]
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(manifestYAML), 0o644); err != nil {
+		t.Fatalf("write plugin.yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "RECIPE.md"), []byte("# 人际图谱\n"), 0o644); err != nil {
+		t.Fatalf("write RECIPE.md: %v", err)
+	}
+
+	if rep := CheckPluginDir(pluginDir); !rep.OK {
+		t.Fatalf("CheckPluginDir failed: %+v", rep)
+	}
+
+	t.Setenv("CC_STAND_TEST_SECRET", "super-secret-must-not-leak")
+	cfg := dingconfig.DefaultConfig()
+	cfg.Runtime.DataDir = dir
+	engine := NewEngine(cfg, store)
+	srv := mustNewServer(t, "", cfg, engine)
+	if _, err := srv.pluginManager().Install("people-graph", []string{"graph.local", "graph.ext"}, ""); err != nil {
+		t.Fatalf("Install people-graph: %v", err)
+	}
+
+	// 1. 准备两条 CC：approval（默认需批准）与 auto（自动）
+	if _, err := store.PutCC(CCRule{
+		ID:       "cc-graph-approval",
+		StandID:  "root",
+		State:    CCStateActive,
+		Source:   CCSource{Kind: CCSourcePlugin, Ref: "people-graph:new_contact"},
+		Boundary: &CCBoundary{AllowedActions: []string{"plugin:people-graph:record_local", "plugin:people-graph:push_external"}, SendPolicy: dingconfig.SendPolicyApproval},
+	}, time.Now()); err != nil {
+		t.Fatalf("PutCC approval: %v", err)
+	}
+	if _, err := store.PutCC(CCRule{
+		ID:       "cc-graph-auto",
+		StandID:  "root",
+		State:    CCStateActive,
+		Source:   CCSource{Kind: CCSourcePlugin, Ref: "people-graph:new_contact"},
+		Boundary: &CCBoundary{AllowedActions: []string{"plugin:people-graph:push_external"}, SendPolicy: dingconfig.SendPolicyAuto},
+	}, time.Now()); err != nil {
+		t.Fatalf("PutCC auto: %v", err)
+	}
+
+	// 2. local_write 在 approval 策略下允许直接执行，写入 plugin-data/people-graph/ 且不泄露宿主环境变量
+	reqBody := `{"stand_id":"root","cc_id":"cc-graph-approval","params":{"name":"张三"}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/record_local", bytes.NewBufferString(reqBody))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local_write expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode local_write resp: %v", err)
+	}
+	resultMap, _ := resp["result"].(map[string]any)
+	if resultMap["leaked_secret"] != "" {
+		t.Fatalf("secret env var leaked into CLI plugin subprocess: %+v", resultMap)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugin-data", "people-graph", "last_req.json")); err != nil {
+		t.Fatalf("expected plugin-data/people-graph/last_req.json written: %v", err)
+	}
+
+	// 3. external_write 在 approval 策略下必须被 403 拦住！
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(reqBody))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("external_write under approval policy expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. external_write 在 auto 策略下允许执行
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(`{"stand_id":"root","cc_id":"cc-graph-auto","params":{"name":"张三"}}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("external_write under auto policy expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. CLI 脚本探测型触发器应命中一次，并在二次对账时被 SQLite 去重
+	now := time.Date(2026, 12, 19, 12, 1, 0, 0, time.UTC)
+	matches, err := ReconcilePluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now)
+	if err != nil {
+		t.Fatalf("ReconcilePluginTriggers cli probe 1: %v", err)
+	}
+	if len(matches) != 2 { // cc-graph-approval 和 cc-graph-auto 各命中一次
+		t.Fatalf("expected 2 cli probe matches (one per CC), got %d: %+v", len(matches), matches)
+	}
+	matches2, err := ReconcilePluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("ReconcilePluginTriggers cli probe 2: %v", err)
+	}
+	if len(matches2) != 0 {
+		t.Fatalf("expected cli probe dedup to suppress repeat fire, got %+v", matches2)
+	}
+
+	// 6. 存量 ActionTypeTodoCreate 受 todos 插件归口校验（未安装 todos 时拒绝，安装后放行）
+	todoCC := CCRule{ID: "cc-todo-gate", StandID: "root", State: CCStateActive, Source: CCSource{Kind: CCSourceConversation, Ref: "sub-1"}}
+	if _, err := store.PutCC(todoCC, time.Now()); err != nil {
+		t.Fatalf("PutCC todo gate: %v", err)
+	}
+	item := &InboxItem{ID: "item-1", CCID: "cc-todo-gate"}
+	if err := engine.ccActionAllowed(item, ActionTypeTodoCreate); err == nil {
+		t.Fatalf("expected ccActionAllowed(todo_create) denied when todos plugin is not installed")
+	}
+	if _, err := srv.pluginManager().Install("todos", []string{"todo.read", "todo.write"}, ""); err != nil {
+		t.Fatalf("Install todos: %v", err)
+	}
+	if err := engine.ccActionAllowed(item, ActionTypeTodoCreate); err != nil {
+		t.Fatalf("expected ccActionAllowed(todo_create) allowed when todos plugin active: %v", err)
 	}
 }

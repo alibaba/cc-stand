@@ -71,7 +71,8 @@ func ReconcilePluginTriggers(
 			continue
 		}
 		pluginID, triggerID := parts[0], parts[1]
-		if _, _, _, err := pm.AuthorizeTrigger(pluginID, triggerID, rule.StandID); err != nil {
+		manifest, _, trig, err := pm.AuthorizeTrigger(pluginID, triggerID, rule.StandID)
+		if err != nil {
 			// 插件停用、待重审或 Stand 不在白名单时，按失败降级静默跳过，不删用户 CC
 			continue
 		}
@@ -82,7 +83,7 @@ func ReconcilePluginTriggers(
 				continue
 			}
 			if !eventsLoaded {
-				windowStart := now.Add(-5 * time.Minute).Format(time.RFC3339)
+				windowStart := now.Add(-4 * time.Hour).Format(time.RFC3339)
 				windowEnd := now.Add(25 * time.Hour).Format(time.RFC3339)
 				evs, err := deps.ListCalendarEvents(ctx, windowStart, windowEnd)
 				if err != nil {
@@ -91,7 +92,7 @@ func ReconcilePluginTriggers(
 				cachedEvents = evs
 				eventsLoaded = true
 			}
-			lead := extractLeadMinutes(rule.When.PluginParams, 30)
+			lead := extractIntParam(rule.When.PluginParams, "lead_minutes", 30, 5, 1440)
 			keywords := extractStringListParam(rule.When.PluginParams, "title_keywords")
 			for _, ev := range cachedEvents {
 				if ev.IsAllDay || strings.TrimSpace(ev.ID) == "" || strings.TrimSpace(ev.Start) == "" {
@@ -123,7 +124,61 @@ func ReconcilePluginTriggers(
 					EntityTitle:    ev.Title,
 					OccurrenceTime: occ,
 					PromptContext: fmt.Sprintf(
-						"日程即将开始（%s ~ %s）：「%s」%s",
+						"[插件触发 · 日历 / 日程开始前]\n日程即将开始（%s ~ %s）：「%s」%s",
+						ev.Start, ev.End, ev.Title, formatOptionalDetail("，地点：", ev.Location),
+					),
+				})
+			}
+
+		case "calendar:after_event":
+			if deps.ListCalendarEvents == nil {
+				continue
+			}
+			if !eventsLoaded {
+				windowStart := now.Add(-4 * time.Hour).Format(time.RFC3339)
+				windowEnd := now.Add(25 * time.Hour).Format(time.RFC3339)
+				evs, err := deps.ListCalendarEvents(ctx, windowStart, windowEnd)
+				if err != nil {
+					return matches, err
+				}
+				cachedEvents = evs
+				eventsLoaded = true
+			}
+			delay := extractIntParam(rule.When.PluginParams, "delay_minutes", 5, 0, 240)
+			keywords := extractStringListParam(rule.When.PluginParams, "title_keywords")
+			for _, ev := range cachedEvents {
+				if ev.IsAllDay || strings.TrimSpace(ev.ID) == "" || strings.TrimSpace(ev.End) == "" {
+					continue
+				}
+				endTime, err := time.Parse(time.RFC3339, ev.End)
+				if err != nil {
+					continue
+				}
+				if !matchesAnyKeyword(ev.Title, keywords) {
+					continue
+				}
+				elapsed := now.Sub(endTime)
+				minElapsed := time.Duration(delay) * time.Minute
+				// 在结束后 delay ~ delay+2h 窗口内触发一次；若会议改期则 occ 变化自动重算
+				if elapsed < minElapsed || elapsed > minElapsed+2*time.Hour {
+					continue
+				}
+				occ := endTime.UTC().Format(time.RFC3339)
+				dedupKey := fmt.Sprintf("%s|calendar:after_event|%s|%s", rule.ID, ev.ID, occ)
+				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, ev.ID, occ, now)
+				if err != nil || !inserted {
+					continue
+				}
+				matches = append(matches, PluginTriggerMatch{
+					DedupKey:       dedupKey,
+					CC:             rule,
+					PluginID:       pluginID,
+					TriggerID:      triggerID,
+					EntityID:       ev.ID,
+					EntityTitle:    ev.Title,
+					OccurrenceTime: occ,
+					PromptContext: fmt.Sprintf(
+						"[插件触发 · 日历 / 日程结束后]\n日程已结束（%s ~ %s）：「%s」%s",
 						ev.Start, ev.End, ev.Title, formatOptionalDetail("，地点：", ev.Location),
 					),
 				})
@@ -141,7 +196,7 @@ func ReconcilePluginTriggers(
 				cachedTodos = tasks
 				todosLoaded = true
 			}
-			lead := extractLeadMinutes(rule.When.PluginParams, 60)
+			lead := extractIntParam(rule.When.PluginParams, "lead_minutes", 60, 5, 1440)
 			for _, task := range cachedTodos {
 				if task.Done || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.DueAt) == "" {
 					continue
@@ -168,7 +223,93 @@ func ReconcilePluginTriggers(
 					EntityID:       task.ID,
 					EntityTitle:    task.Title,
 					OccurrenceTime: occ,
-					PromptContext:  fmt.Sprintf("待办临近截止（%s）：「%s」", task.DueAt, task.Title),
+					PromptContext:  fmt.Sprintf("[插件触发 · 待办 / 待办快到期时]\n待办临近截止（%s）：「%s」", task.DueAt, task.Title),
+				})
+			}
+
+		case "todos:overdue":
+			if deps.ListTodos == nil {
+				continue
+			}
+			if !todosLoaded {
+				tasks, err := deps.ListTodos(ctx)
+				if err != nil {
+					return matches, err
+				}
+				cachedTodos = tasks
+				todosLoaded = true
+			}
+			grace := extractIntParam(rule.When.PluginParams, "grace_minutes", 0, 0, 1440)
+			for _, task := range cachedTodos {
+				if task.Done || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.DueAt) == "" {
+					continue
+				}
+				dueTime, err := time.Parse(time.RFC3339, task.DueAt)
+				if err != nil {
+					continue
+				}
+				if now.Sub(dueTime) < time.Duration(grace)*time.Minute {
+					continue
+				}
+				occ := dueTime.UTC().Format(time.RFC3339)
+				dedupKey := fmt.Sprintf("%s|todos:overdue|%s|%s", rule.ID, task.ID, occ)
+				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, task.ID, occ, now)
+				if err != nil || !inserted {
+					continue
+				}
+				matches = append(matches, PluginTriggerMatch{
+					DedupKey:       dedupKey,
+					CC:             rule,
+					PluginID:       pluginID,
+					TriggerID:      triggerID,
+					EntityID:       task.ID,
+					EntityTitle:    task.Title,
+					OccurrenceTime: occ,
+					PromptContext:  fmt.Sprintf("[插件触发 · 待办 / 待办已逾期时]\n待办已超过截止时间（%s）且未完成：「%s」", task.DueAt, task.Title),
+				})
+			}
+
+		default:
+			if len(trig.Command) == 0 {
+				continue
+			}
+			events, err := runCLIPluginTriggerProbe(ctx, pm, manifest, trig, rule, now)
+			if err != nil {
+				slog.Warn("cli plugin trigger probe failed",
+					"plugin", pluginID,
+					"trigger", triggerID,
+					"cc_id", rule.ID,
+					"error", err,
+				)
+				continue
+			}
+			for _, ev := range events {
+				entityID := strings.TrimSpace(ev.EntityID)
+				if entityID == "" {
+					continue
+				}
+				occ := strings.TrimSpace(ev.OccurrenceTime)
+				if occ == "" {
+					occ = now.UTC().Format(time.RFC3339)
+				}
+				dedupKey := fmt.Sprintf("%s|%s:%s|%s|%s", rule.ID, pluginID, triggerID, entityID, occ)
+				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, entityID, occ, now)
+				if err != nil || !inserted {
+					continue
+				}
+				ctxText := strings.TrimSpace(ev.Context)
+				if ctxText == "" {
+					ctxText = firstNonEmpty(strings.TrimSpace(ev.Title), entityID)
+				}
+				matches = append(matches, PluginTriggerMatch{
+					DedupKey:       dedupKey,
+					CC:             rule,
+					PluginID:       pluginID,
+					TriggerID:      triggerID,
+					EntityID:       entityID,
+					EntityTitle:    firstNonEmpty(strings.TrimSpace(ev.Title), entityID),
+					OccurrenceTime: occ,
+					PromptContext:  fmt.Sprintf("[插件触发 · %s / %s]\n%s", firstNonEmpty(manifest.Name, pluginID), firstNonEmpty(trig.Name, triggerID), ctxText),
 				})
 			}
 		}
@@ -177,11 +318,11 @@ func ReconcilePluginTriggers(
 	return matches, nil
 }
 
-func extractLeadMinutes(params map[string]any, fallback int) int {
+func extractIntParam(params map[string]any, key string, fallback, minVal, maxVal int) int {
 	if params == nil {
 		return fallback
 	}
-	v, ok := params["lead_minutes"]
+	v, ok := params[key]
 	if !ok || v == nil {
 		return fallback
 	}
@@ -196,11 +337,11 @@ func extractLeadMinutes(params map[string]any, fallback int) int {
 	default:
 		return fallback
 	}
-	if n < 5 {
-		return 5
+	if n < minVal {
+		return minVal
 	}
-	if n > 1440 {
-		return 1440
+	if n > maxVal {
+		return maxVal
 	}
 	return n
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
+	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -193,6 +194,10 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 
 	// 若带有 CC，先反查 CC 校验归属与第四层边界（allowed_actions）
+	var (
+		boundRule CCRule
+		hasRule   bool
+	)
 	if ccID != "" && s.engine != nil && s.engine.Store() != nil {
 		rule, ok, err := s.engine.Store().GetCC(ccID)
 		if err != nil {
@@ -212,11 +217,32 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 				msg:    fmt.Sprintf("CC %q 的动作边界未允许执行 plugin:%s:%s", ccID, pluginID, actionID),
 			}
 		}
+		boundRule = rule
+		hasRule = true
 	}
 
 	// 前三层闸门：插件激活 ∩ 权限已授 ∩ Stand 白名单
-	if _, _, _, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID); err != nil {
+	manifest, _, action, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID)
+	if err != nil {
 		return nil, pluginAPIError(err)
+	}
+
+	// 发送策略门禁：凡 external_write 动作，绑定 CC 时必须显式为 auto/always；
+	// 未绑定 CC 时要求通过人工控制鉴权，防止 Agent 会话省略 cc_id 绕过审批策略。
+	if normalizePermissionRisk(action.SideEffect) == "external_write" {
+		if hasRule {
+			policy := boundRule.EffectiveSendPolicy()
+			if policy != dingconfig.SendPolicyAuto && policy != dingconfig.SendPolicyAlways {
+				return nil, httpError{
+					status: http.StatusForbidden,
+					msg:    fmt.Sprintf("CC %q 的发送策略为需要批准（%s），禁止直接执行对外写入动作 plugin:%s:%s；请整理草稿或请本人确认后再执行", ccID, policy, pluginID, actionID),
+				}
+			}
+		} else {
+			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	params := body.Params
@@ -246,7 +272,38 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 
 	ctx := r.Context()
+	if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "cli") {
+		out, err := executeCLIPluginAction(ctx, s.pluginManager(), manifest, action, standID, ccID, params)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return out, nil
+	}
+
 	switch pluginID + ":" + actionID {
+	case "todos:todo_list":
+		doneStr := strings.ToLower(strParam("done"))
+		size := intParam("size", 50)
+		if size <= 0 || size > 100 {
+			size = 50
+		}
+		var doneFilter *bool
+		if doneStr == "true" {
+			v := true
+			doneFilter = &v
+		} else if doneStr == "" || doneStr == "false" {
+			v := false
+			doneFilter = &v
+		}
+		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		if tasks == nil {
+			tasks = []platformapi.TodoTask{}
+		}
+		return map[string]any{"ok": true, "action": "todos:todo_list", "result": tasks}, nil
+
 	case "todos:todo_create":
 		title := strParam("title")
 		if title == "" {
@@ -258,6 +315,26 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_create", "result": task}, nil
 
+	case "todos:todo_update":
+		id := strParam("id")
+		if id == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
+		}
+		var patch platformapi.TodoPatch
+		if title := strParam("title"); title != "" {
+			patch.Title = &title
+		}
+		if dueAt := strParam("due_at"); dueAt != "" {
+			patch.DueAt = &dueAt
+		}
+		if p := intParam("priority", 0); p > 0 {
+			patch.Priority = &p
+		}
+		if err := s.engine.UpdateTodoDirect(ctx, "", id, patch); err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		return map[string]any{"ok": true, "action": "todos:todo_update", "id": id}, nil
+
 	case "todos:todo_done":
 		id := strParam("id")
 		if id == "" {
@@ -268,6 +345,27 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
+
+	case "calendar:event_list":
+		start := strParam("start")
+		end := strParam("end")
+		if start == "" || end == "" {
+			now := time.Now()
+			if start == "" {
+				start = now.Add(-2 * time.Hour).Format(time.RFC3339)
+			}
+			if end == "" {
+				end = now.Add(7 * 24 * time.Hour).Format(time.RFC3339)
+			}
+		}
+		events, err := s.engine.ListCalendarEvents(ctx, "", start, end, 100)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+		}
+		if events == nil {
+			events = []platformapi.CalendarEvent{}
+		}
+		return map[string]any{"ok": true, "action": "calendar:event_list", "result": events}, nil
 
 	case "calendar:event_create":
 		title := strParam("title")
@@ -611,6 +709,14 @@ func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, 
 		return fmt.Errorf("当前平台不支持待办能力")
 	}
 	return adapter.SetTodoDone(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), done)
+}
+
+func (e *Engine) UpdateTodoDirect(ctx context.Context, profile, taskID string, patch platformapi.TodoPatch) error {
+	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
+	if adapter == nil {
+		return fmt.Errorf("当前平台不支持待办能力")
+	}
+	return adapter.UpdateTodo(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), patch)
 }
 
 func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end string, limit int) ([]platformapi.CalendarEvent, error) {
