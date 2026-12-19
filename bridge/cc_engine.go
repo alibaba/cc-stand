@@ -29,7 +29,8 @@ import (
 //   - 接管 CC：每个对话始终有一条（见 cc_ensure.go），对话的消息整体由它处理。读订阅配置的唯一
 //     入口（subscriptionWithConfigLockHeld）直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
 //   - 叠加 CC：每条消息单独按它的触发条件判断，命中就为这条 CC 建一个独立轮次（CCStacked），
-//     在对话的 worker 里排队；它不进对话的消息去重索引，也不接收对话的新消息。
+//     在这条 CC 自己的通道上排队（见 lane.go），和对话自己的轮次并行；它不进对话的消息去重索引，
+//     也不接收对话的新消息。
 //   - 旧的订阅路径只剩没接 Stand 树（workspace 打不开、只起引擎）时还会走到；它同时是 CC 轮次
 //     叠加覆盖的底子。
 //
@@ -37,7 +38,8 @@ import (
 // 旧体系或根 Stand；叠加 CC 只是不触发。接管 CC 指向的 Stand 没了是例外：对话回到它自己的 Stand。
 //
 //   - Stand 对话的 CC（来源 kind 为 chat，见 stand_chat.go）：不由消息触发，本人在控制台里对 Stand
-//     说一句就建一个轮次，照叠加 CC 的轮次跑；它不进 takeover 和 stacked 两张表。
+//     说一句就建一个轮次，照叠加 CC 的轮次跑；它不进 takeover 和 stacked 两张表。它所在的范围是
+//     Stand 对话自己的（standChatScopeID），不是任何对话。
 //
 // 会话只是缓存：Stand 说明、交办说明和工作目录都进 system prompt 和 runtime 指纹，换 Stand、
 // 换工作子目录、改说明都会让旧会话失配，下一轮自然开新会话；冷启动只读对话资料和工作子目录。
@@ -71,8 +73,8 @@ type ccCache struct {
 	takeover  map[string]string    // 对话 → 接管 CC
 	stacked   map[string][]string  // 对话 → 叠加 CC（只含 active）
 	// pinned 是正在跑的 CC 轮次固定下来的那份解析：一轮从开始到结束只按一份配置跑，
-	// 中途改 CC 只影响下一轮。running 记每个对话此刻在跑哪条 CC 的轮次（每个对话一个 worker，
-	// 同一时间只跑一个轮次）。
+	// 中途改 CC 只影响下一轮。running 记每个范围自己那条通道上此刻在跑哪条 CC 的轮次
+	// （一条通道同一时间只跑一个轮次）；叠加 CC 的通道不记在这里（见 lane.go）。
 	pinned  map[string]ccBinding
 	running map[string]string
 }
@@ -186,7 +188,13 @@ func (e *Engine) ccBinding(ccID string) (ccBinding, bool) {
 }
 
 // ccTakeoverFor 返回这个对话的接管 CC（可能用不了）。
+// Stand 对话的范围只有一条 CC（它的对话 CC），整个范围由它处理；这条 CC 还没建或还没载入时
+// 返回 false，读到的就是范围自己的配置。
 func (e *Engine) ccTakeoverFor(subID string) (ccBinding, bool) {
+	if standID, isChat := standChatScopeStand(subID); isChat {
+		b, found := e.ccBinding(standChatCCID(standID))
+		return b, found
+	}
 	e.ccs.mu.RLock()
 	id, ok := e.ccs.takeover[subID]
 	e.ccs.mu.RUnlock()
@@ -341,12 +349,16 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 	if !found {
 		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
 	}
-	return deriveCCSub(base, b), true
+	sub := deriveCCSub(base, b)
+	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
+	sub.Lane = itemLane(item)
+	return sub, true
 }
 
 // proxyRuntimeKey 找某个对话（某个轮次）此刻对应的 Proxy runtime：轮次属于 CC 就是 CC 的会话；
 // 不知道轮次时，看这个对话正在跑的 CC 轮次，再看接管 CC，最后是对话原来的会话。
 func (e *Engine) proxyRuntimeKey(subID, itemID string) string {
+	subID = proxyBindingScope(subID) // 调用方手里可能是 Proxy 会话的绑定值（处理键）
 	if itemID != "" {
 		if item := e.store.ItemSnapshot(itemID); item != nil && item.SubscriptionID == subID {
 			if item.CCID != "" {
@@ -358,6 +370,10 @@ func (e *Engine) proxyRuntimeKey(subID, itemID string) string {
 	e.ccs.mu.RLock()
 	running, takeover := e.ccs.running[subID], e.ccs.takeover[subID]
 	e.ccs.mu.RUnlock()
+	if standID, isChat := standChatScopeStand(subID); isChat {
+		// Stand 对话的范围只有它的对话 CC 这一个会话。
+		return ccSessionKey(standChatCCID(standID))
+	}
 	if running != "" {
 		return ccSessionKey(running)
 	}
@@ -386,10 +402,21 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 	if !ok || b.broken != "" {
 		return ""
 	}
+	if b.rule.Source.Kind == CCSourceChat && !hasSendTarget(sub) {
+		// 没有连接任何消息平台账号的 Stand 对话：明说不能对外发送，免得 Agent 反复提交被拒绝的动作。
+		return buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：这个对话里不能对外发送消息、表情或待办，提交这类动作会被拒绝。本人要求对外发送时，直接告诉本人需要先在控制台连接消息平台（例如登录钉钉）。")
+	}
 	return buildCCStandPrompt(b)
 }
 
-func buildCCStandPrompt(b ccBinding) string {
+// hasSendTarget 报告一份配置有没有对外发送的目标（对话、对端或账号）。
+func hasSendTarget(sub dingconfig.SubscriptionConfig) bool {
+	source := sub.Source
+	return strings.TrimSpace(source.Target) != "" || strings.TrimSpace(source.TargetOpenID) != "" || strings.TrimSpace(source.ConversationID) != ""
+}
+
+// buildCCStandPrompt 拼出接到 system prompt 末尾的 Stand 说明；notes 是追加在工作约定里的额外条目。
+func buildCCStandPrompt(b ccBinding, notes ...string) string {
 	var sb strings.Builder
 	writePromptHeading(&sb, 2, "Stand："+b.stand.Name)
 	if b.rule.Source.Kind == CCSourceChat {
@@ -409,6 +436,9 @@ func buildCCStandPrompt(b ccBinding) string {
 		} else {
 			writePromptBullet(&sb, "这条 CC 只允许这些对外动作："+strings.Join(allowed.AllowedActions, "、")+"。")
 		}
+	}
+	for _, note := range notes {
+		writePromptBullet(&sb, note)
 	}
 	if prompt := strings.TrimSpace(b.rule.Prompt); prompt != "" {
 		writePromptHeading(&sb, 3, "交办说明")
@@ -561,7 +591,10 @@ func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBin
 		return // 同一条消息已经为这条 CC 开过轮次
 	}
 	e.emit("inbox_created", item)
-	w := e.workerFor(e.applyCCTakeover(base))
+	// 叠加 CC 的轮次在这条 CC 自己的通道上排队：不等对话自己的轮次，也不等别的叠加 CC。
+	laneSub := deriveCCSub(base, b)
+	laneSub.Lane = itemLane(item)
+	w := e.workerFor(laneSub)
 	if w.beginRound(item.ID) {
 		w.launchClaimedRound(w.subscriptionSnapshot(), item.ID)
 	}
@@ -649,7 +682,11 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		e.ccs.running = map[string]string{}
 	}
 	e.ccs.pinned[b.rule.ID] = b
-	e.ccs.running[subID] = b.rule.ID
+	// running 记的是范围自己那条通道上此刻在跑的 CC（不知道轮次时用它找会话）。
+	// 叠加 CC 的通道和它并行，不能记进同一格里互相覆盖。
+	if itemLane(item) == "" {
+		e.ccs.running[subID] = b.rule.ID
+	}
 	e.ccs.mu.Unlock()
 	return b, ccRoundActive, ""
 }

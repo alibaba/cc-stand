@@ -43,7 +43,8 @@ func (s *Server) handleInternalHandoffIdentity(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return nil, err
 	}
-	subID := strings.TrimSpace(body.ProxySubscriptionID)
+	// 绑定值是处理键；交接标识按对话记账。
+	subID := proxyBindingScope(body.ProxySubscriptionID)
 	var id string
 	switch {
 	case body.StableKey != "" && strings.TrimSpace(body.StableKey) == "":

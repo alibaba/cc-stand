@@ -287,7 +287,7 @@ func TestConsoleQueueIMCommandProvenanceAndPersistence(t *testing.T) {
 			e, _, targetID, _ := queueFixture(t)
 			target := e.store.ItemSnapshot(targetID)
 			sub, _ := e.subscription(target.SubscriptionID)
-			q, err := e.startProactiveForSubscription(sub, withCCStandDingTalkCommandSource("合成 IM 指令"), ProactiveOptions{ownerCommand: &OwnerCommand{MessageID: "im-source", Content: "合成 IM 指令"}})
+			q, err := e.submitProactive(context.Background(), eventSourceIM, "", sub, withCCStandDingTalkCommandSource("合成 IM 指令"), ProactiveOptions{ownerCommand: &OwnerCommand{MessageID: "im-source", Content: "合成 IM 指令"}})
 			if err != nil {
 				t.Fatal(err)
 			}

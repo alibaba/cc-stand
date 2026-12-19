@@ -101,6 +101,8 @@ func (w *subWorker) adoptPendingForPlanLocked(itemID string) (*InboxItem, bool, 
 	}
 	if adopted {
 		w.clearPendingEpisodeLocked()
+		// 领养的消息已经落到这个轮次上：结束它们在事件收件箱里的事件。
+		w.engine.settleMessageEvents(w.subID, msgs, itemID)
 	}
 	return item, adopted, nil
 }
