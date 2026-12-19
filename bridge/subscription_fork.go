@@ -411,7 +411,7 @@ func (e *Engine) bootstrapForkedSubscription(ctx context.Context, bootstrap subs
 		return fmt.Errorf("send forked subscription receipt: %w", err)
 	}
 	helloInstruction := withCCStandDingTalkCommandSource("这是新订阅创建后的首次问候。请立即在当前会话回复且只回复：你好")
-	if _, err := e.startProactiveForSubscription(sub, helloInstruction, ProactiveOptions{}); err != nil {
+	if _, err := e.submitProactive(context.Background(), eventSourceSystem, "", sub, helloInstruction, ProactiveOptions{}); err != nil {
 		return fmt.Errorf("start forked subscription hello: %w", err)
 	}
 	return nil

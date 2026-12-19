@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
 
@@ -73,7 +74,7 @@ func (s *Server) handleStandByID(w http.ResponseWriter, r *http.Request) (any, e
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpStandChatNewSession); err != nil {
 			return nil, err
 		}
 		chat, err := s.engine.NewStandChatSession(id)
@@ -114,15 +115,12 @@ func (s *Server) standChat(r *http.Request, id string) (any, error) {
 // postStandChat 把本人说的一句话交给这个 Stand。请求体和控制台给对话发指令的一样（文字加图片），
 // 权限也一样：只给本人用。
 func (s *Server) postStandChat(w http.ResponseWriter, r *http.Request, id string) (any, error) {
-	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpStandChatSay); err != nil {
 		return nil, err
 	}
 	// 先确认能聊再读请求体，免得图片落了盘才发现聊不了。
 	if _, err := s.engine.StandChat(id); err != nil {
 		return nil, standChatAPIError(err)
-	}
-	if _, ok := s.engine.standChatBase(); !ok {
-		return nil, standChatAPIError(ErrStandChatNoSelf)
 	}
 	input, err := s.readConsoleSubmission(w, r)
 	if err != nil {
@@ -146,7 +144,7 @@ func standChatAPIError(err error) error {
 		return httpError{status: http.StatusServiceUnavailable, msg: "workspace unavailable"}
 	case errors.Is(err, tree.ErrNotFound):
 		return httpError{status: http.StatusNotFound, msg: "stand not found"}
-	case errors.Is(err, ErrStandChatNoSelf), errors.Is(err, ErrStandChatBusy):
+	case errors.Is(err, ErrStandChatBusy):
 		return httpError{status: http.StatusConflict, msg: err.Error()}
 	}
 	return treeAPIError(err)
@@ -182,7 +180,7 @@ func firstBodyLine(content string, maxRunes int) string {
 // patchStand 改 Stand 用的 Agent、形象和名字；字段不传表示不改，Agent 和形象传空串表示用默认。
 // 改名字时，还没起名的对话 Stand 从 conversations/ 移到根下并转正，其余 Stand 原地改名。
 func (s *Server) patchStand(r *http.Request, id string) (any, error) {
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpStandWrite); err != nil {
 		return nil, err
 	}
 	var body struct {

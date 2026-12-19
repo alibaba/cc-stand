@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
@@ -72,15 +73,10 @@ func (c CCRule) EffectiveSendPolicy() string {
 
 // allows 判断这条 CC 是否允许某个对外动作；没写 allowed_actions 就是全部允许。
 func (c CCRule) allows(a ActionType) bool {
-	if c.Boundary == nil || c.Boundary.AllowedActions == nil {
+	if c.Boundary == nil {
 		return true
 	}
-	for _, allowed := range c.Boundary.AllowedActions {
-		if ActionType(allowed) == a {
-			return true
-		}
-	}
-	return false
+	return checkpoint.ActionAllowed(c.Boundary.AllowedActions, string(a))
 }
 
 var ccActionTypes = map[ActionType]bool{

@@ -796,6 +796,10 @@ type SubscriptionConfig struct {
 	// CCID 只在运行时出现：这份配置是按某条 CC 叠加出来的（见 bridge/cc_engine.go），
 	// 不落盘、不出接口。
 	CCID string `yaml:"-" json:"-"`
+	// Lane 只在运行时出现：这份配置属于对话上的哪条处理通道（见 bridge/lane.go）。
+	// 空是对话自己的通道（接管 CC 也在这条上）；叠加 CC 各有一条。同一通道上的轮次串行，
+	// 不同通道并行。不落盘、不出接口。
+	Lane string `yaml:"-" json:"-"`
 }
 
 func (s *SubscriptionConfig) UnmarshalYAML(value *yaml.Node) error {

@@ -245,7 +245,7 @@ func (s *Store) loadLocked(retention time.Duration) error {
 		switch version {
 		case sqliteSchemaVersion:
 			// Current schema.
-		case sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+		case sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -305,17 +305,22 @@ func (s *Store) loadLocked(retention time.Duration) error {
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
 		if version != sqliteSchemaVersion {
-			if version != sqliteV8SchemaVersion {
-				if version != sqliteV7SchemaVersion {
-					if err := s.db.migrateSQLiteV6ToV7(); err != nil {
+			if version != sqliteV9SchemaVersion {
+				if version != sqliteV8SchemaVersion {
+					if version != sqliteV7SchemaVersion {
+						if err := s.db.migrateSQLiteV6ToV7(); err != nil {
+							return err
+						}
+					}
+					if err := s.db.migrateSQLiteV7ToV8(); err != nil {
 						return err
 					}
 				}
-				if err := s.db.migrateSQLiteV7ToV8(); err != nil {
+				if err := s.db.migrateSQLiteV8ToV9(); err != nil {
 					return err
 				}
 			}
-			if err := s.db.migrateSQLiteV8ToV9(); err != nil {
+			if err := s.db.migrateSQLiteV9ToV10(); err != nil {
 				return err
 			}
 		}
@@ -2346,6 +2351,9 @@ func (s *Store) AdoptOrphanItems(activeIDs map[string]bool, deriveID func(dingco
 		if activeIDs[item.SubscriptionID] {
 			continue
 		}
+		if _, isChat := standChatScopeStand(item.SubscriptionID); isChat {
+			continue // Stand 对话的范围不在 config.yaml 里，它的轮次不是哪个对话走失的
+		}
 		if item.Message.Platform != "" && item.Message.Platform != "dingtalkdws" {
 			continue
 		}
@@ -2371,6 +2379,23 @@ func (s *Store) AdoptOrphanItems(activeIDs map[string]bool, deriveID func(dingco
 		s.syncResidentSizesLocked()
 	}
 	return stats, nil
+}
+
+// ItemForEvent 找由某一行事件开出的轮次（见 InboxItem.EventID）；只看还在内存里的轮次，
+// 没有返回 nil。事件重新交付只发生在重放窗口内，那时它开出的轮次还没有移出内存。
+func (s *Store) ItemForEvent(eventID int64) *InboxItem {
+	if eventID <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.state.Inbox {
+		if item.EventID == eventID {
+			cp := *item
+			return &cp
+		}
+	}
+	return nil
 }
 
 // ListInbox returns the memory-resident rounds sorted by CreatedAt desc.

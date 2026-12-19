@@ -32,11 +32,13 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/alibaba/cc-stand/bridge/eventinbox"
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 const (
-	sqliteSchemaVersion         = "9"
+	sqliteSchemaVersion         = "10"
+	sqliteV9SchemaVersion       = "9"
 	sqliteV8SchemaVersion       = "8"
 	sqliteV7SchemaVersion       = "7"
 	sqliteV6SchemaVersion       = "6"
@@ -575,6 +577,9 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	if err := createStandChatSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db stand chat schema: %w", err)
 	}
+	if err := eventinbox.CreateSchemaTx(tx); err != nil {
+		return fmt.Errorf("bridge: create state.db event inbox schema: %w", err)
+	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",
 		migrationMarkerFresh, metaSchemaVersion, sqliteSchemaVersion,
@@ -1046,6 +1051,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 		return err
 	}
 	if err := createStandChatSchemaTx(tx); err != nil {
+		return err
+	}
+	if err := eventinbox.CreateSchemaTx(tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM kv"); err != nil {

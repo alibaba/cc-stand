@@ -82,6 +82,9 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 
 - `docs/architecture-heavy-daemon.md`：daemon/server 权责、单写者状态、健康检查、恢复、
   未来事件日志方向。
+- `docs/event-pipeline-design.md`：事件收件箱、派发器与处理键——外部触发怎样变成轮次、
+  轮次按什么排队、Stand 对话的范围、叠加 CC 的通道、Proxy 会话绑定值、管理操作的检查点、
+  启动重放与失败模式。新增事件源或开轮次的入口前先读它。
 - `docs/poll-cursor-design.md`：`PollOnce`、`poll_cursor`、`sync_cursor`、滑动窗口、
   消息摄取可靠性。
 - `docs/trigger-matcher-design.md`：订阅结构化触发条件 `trigger_match`——组与条件的

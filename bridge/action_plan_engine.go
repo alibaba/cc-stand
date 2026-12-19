@@ -433,7 +433,7 @@ func actionRequestHasTodoCreate(request ActionPlanRequest) bool {
 }
 
 func (e *Engine) appendReplyToActionPlan(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID string, request ActionRequest, forceDraft bool) (string, error) {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	e.pollMu.RLock()
 	locked, workerLocked := true, false
 	defer func() {

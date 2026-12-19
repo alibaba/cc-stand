@@ -30,6 +30,19 @@ Round 可见失败。合法消息/人工引导不设这个上限；stale fence �
 control 计数。预期重入只把旧 turn 已看到的消息/引导端点标为 delivered，新追加输入仍留在游标之后
 供下一 turn 投递；provider 异常本身不推进这些游标。三类重入互不消耗对方预算。
 
+### 2026-12-19：处理键与事件入口（L1，待 L3）
+
+轮次的入口和排队键见 [事件收件箱、派发器与处理键](event-pipeline-design.md)。对本文的影响只有键的含义：
+
+- 本文里「订阅 Mailbox」「每个订阅一个 worker」的「订阅」指**处理键**：范围键（对话的 id，或一个 Stand 对话的
+  范围）加可选的通道。范围自己的通道上处理键就是对话的 id，本文其余内容逐字成立；叠加 CC 各有一条通道，
+  和对话自己的轮次并行。同一处理键上仍然只有一个活跃 Proxy turn。
+- `CC_STAND_PROXY_SUBSCRIPTION_ID` 的值是处理键。Turn Context resolver 用它找到发起调用的那条通道的
+  `activeProxy`，再按那个轮次找会话核对 capability；不扫描同一对话上的其他通道。
+- 新轮次由派发器的处理方开出，事件源不直接调用 worker。消息在 pending 上下文里时，事件收件箱里有一行
+  `held` 的事件，进程退出后下次启动会重新放回 worker。
+- revision CAS、capability 栅栏、Action Plan 关口、人工操作优先均未改动。
+
 ## 状态
 
 本文统一描述 cc-stand 消息摄取、订阅内编排、Proxy 与 Execution session、回复投递、并发控制
@@ -318,7 +331,7 @@ flowchart LR
 
 | 资源 | 并发键 | 同键行为 | 不同键行为 |
 |---|---|---|---|
-| Proxy session | `subscription_id` | 最多一个活跃 turn | 可并行 |
+| Proxy session | 处理键（对话自己的通道上即 `subscription_id`） | 最多一个活跃 turn | 可并行 |
 | Execution session | `workspace + session_id` | 最多一个活跃 run | 可并行 |
 | Round 状态 | `subscription_id + round_id` | Mailbox 串行提交 | 不同订阅可并行 |
 | 钉钉发送 | `dws_identity + conversation_id` | 顺序发送、revision 校验 | 可并行 |

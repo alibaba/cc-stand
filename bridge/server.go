@@ -31,6 +31,7 @@ import (
 
 	"github.com/alibaba/cc-stand/a2a"
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
@@ -892,6 +893,12 @@ func (s *Server) Handler() http.Handler {
 			go s.engine.activateRecoveredExecutionResultRounds()
 			go s.engine.activateRecoveredExecutionProgressRounds()
 			go s.engine.activateRecoveredSubscriptionMessages()
+			// 上一个进程接收了、还没落到轮次上的事件，在这里重新交付：它们开出的轮次同样会回调本服务。
+			go func() {
+				if n := s.engine.RecoverEvents(context.Background()); n > 0 {
+					slog.Info("redelivered unfinished events from previous process", "count", n)
+				}
+			}()
 		})
 		handler.ServeHTTP(w, r)
 	})
@@ -1137,7 +1144,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		w.Header().Set("ETag", etag)
 		return snapshot, nil
 	case http.MethodPut:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConfigWrite); err != nil {
 			return nil, err
 		}
 		expectETag, ok := parseIfMatch(r.Header.Get("If-Match"))
@@ -1301,7 +1308,7 @@ func (s *Server) handleGlobalSettings(w http.ResponseWriter, r *http.Request) (a
 	case http.MethodGet:
 		return s.globalRulesSettings(), nil
 	case http.MethodPatch:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpGlobalSettingsWrite); err != nil {
 			return nil, err
 		}
 		var updates struct {
@@ -2093,7 +2100,7 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) (an
 	case http.MethodGet:
 		return s.subscriptionViews(s.configSnapshot().Subscriptions), nil
 	case http.MethodPost:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationCreate); err != nil {
 			return nil, err
 		}
 		var sub dingconfig.SubscriptionConfig
@@ -2238,7 +2245,7 @@ func (s *Server) handleSubscriptionPromptProfile(r *http.Request, id string) (an
 		}
 		return cfg.Subscriptions[idx].PromptProfile, nil
 	case http.MethodPatch:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationPromptProfile); err != nil {
 			return nil, err
 		}
 		var updates promptProfilePatch
@@ -2302,7 +2309,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationFork); err != nil {
 			return nil, err
 		}
 		var body SubscriptionForkRequest
@@ -2343,7 +2350,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationSync); err != nil {
 			return nil, err
 		}
 		if _, ok := s.engine.subscription(id); !ok {
@@ -2363,7 +2370,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDismissAll); err != nil {
 			return nil, err
 		}
 		if _, ok := s.engine.subscription(id); !ok {
@@ -2393,7 +2400,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationProactive); err != nil {
 			return nil, err
 		}
 		return s.handleConsoleSubmission(w, r, id, false)
@@ -2403,7 +2410,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDirectSend); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -2487,7 +2494,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		resp.ExecutionSession = s.engine.ExecutionSessionForSubscription(id)
 		return resp, nil
 	case http.MethodPut:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationWrite); err != nil {
 			return nil, err
 		}
 		var sub dingconfig.SubscriptionConfig
@@ -2549,7 +2556,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(after.Subscriptions))
 		return s.subscriptionView(updated), nil
 	case http.MethodDelete:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDelete); err != nil {
 			return nil, err
 		}
 		if _, err := s.withNarrowConfigCommit(func(cfg *dingconfig.Config) error {
@@ -2585,70 +2592,6 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 	default:
 		return nil, methodNotAllowed()
 	}
-}
-
-func (s *Server) authorizeProactiveRequest(r *http.Request) error {
-	return s.authorizeManualSubscriptionControl(r)
-}
-
-// Conversation input belongs to the owner control plane. Global Agents retain
-// management authority, but communicate with other Agents through subs message.
-// Checking every active Proxy also prevents a global Turn from becoming an
-// anonymous manual request merely by omitting its identity headers.
-func (s *Server) authorizeManualSubscriptionControl(r *http.Request) error {
-	if strings.TrimSpace(r.Header.Get(ProxyTurnCapabilityHeader)) != "" || strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader)) != "" {
-		return httpError{status: http.StatusForbidden, msg: "此入口仅供本人操作；Agent 跨订阅沟通请使用 subs message"}
-	}
-	if len(s.engine.activeProxyItemIDs()) == 0 {
-		return nil
-	}
-	if strings.TrimSpace(r.Header.Get(OwnerControlTokenHeader)) != "" {
-		if err := requireLocalOwnerControl(r, s.ownerControlToken); err == nil {
-			return nil
-		}
-	}
-	if s.isSameOriginBrowserControl(r) {
-		return nil
-	}
-	return httpError{status: http.StatusForbidden, msg: "活动 Agent 期间需要本人控制权限；Agent 跨订阅沟通请使用 subs message"}
-}
-
-// authorizeManualOrGlobalSubscriptionControl preserves the trusted manual
-// control plane while ensuring an active standard Proxy cannot become
-// anonymous merely by omitting its Turn headers. Legacy global Proxy Turns
-// retain their established cross-subscription authority.
-//
-// This is a harness boundary, not isolation from a malicious same-UID process:
-// a process that can deliberately impersonate the browser or steal owner
-// authority still requires an OS sandbox/independent user boundary.
-func (s *Server) authorizeManualOrGlobalSubscriptionControl(r *http.Request) error {
-	capability := strings.TrimSpace(r.Header.Get(ProxyTurnCapabilityHeader))
-	if capability == "" {
-		if strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader)) != "" {
-			return httpError{status: http.StatusForbidden, msg: "active Proxy Turn authority required"}
-		}
-		if !s.hasActiveStandardProxyTurn() {
-			return nil
-		}
-		if strings.TrimSpace(r.Header.Get(OwnerControlTokenHeader)) != "" {
-			if err := requireLocalOwnerControl(r, s.ownerControlToken); err == nil {
-				return nil
-			}
-		}
-		if s.isSameOriginBrowserControl(r) {
-			return nil
-		}
-		return httpError{status: http.StatusForbidden, msg: "manual control authority required while a standard Proxy Turn is active"}
-	}
-	sourceID := strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader))
-	if err := s.authorizeProxyTurnView(sourceID, capability); err != nil {
-		return httpError{status: http.StatusForbidden, msg: "active Proxy Turn authority required"}
-	}
-	source, ok := s.engine.subscription(sourceID)
-	if !ok || !source.IsGlobalAgent() || !s.engine.proxyTurnHadGlobalAuthority(sourceID, capability) {
-		return httpError{status: http.StatusForbidden, msg: "ordinary subscription proxy cannot use proactive; use subs message"}
-	}
-	return nil
 }
 
 func (s *Server) hasActiveStandardProxyTurn() bool {
@@ -2935,7 +2878,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) (any, e
 	case http.MethodGet:
 		return schedules.ListViews(), nil
 	case http.MethodPost:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpScheduleCreate); err != nil {
 			return nil, err
 		}
 		var body ScheduleCreateRequest
@@ -2954,7 +2897,7 @@ func (s *Server) handleScheduleByID(w http.ResponseWriter, r *http.Request) (any
 		return nil, err
 	}
 	if r.Method != http.MethodGet {
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpScheduleWrite); err != nil {
 			return nil, err
 		}
 	}
@@ -3176,7 +3119,10 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 				continue
 			}
 		} else if !activeSubscriptions[item.SubscriptionID] {
-			continue
+			// Stand 对话的范围不在 config.yaml 里，它的轮次照常列出（前端按 chat_session 归到对话里）。
+			if _, isChat := standChatScopeStand(item.SubscriptionID); !isChat {
+				continue
+			}
 		}
 		if !includeSystem && isMemoryRunItemID(item.ID) {
 			continue
@@ -3202,7 +3148,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	// response differences as a control-plane oracle, much less approve, edit,
 	// reconcile, resend, or dismiss work in another subscription.
 	if r.Method == http.MethodPost {
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundControl); err != nil {
 			return nil, err
 		}
 	}
@@ -3278,7 +3224,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	switch rest {
 	case "steer":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundSteer); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3295,7 +3241,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		return map[string]string{"status": "ok"}, nil
 	case "instruction":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundInstruction); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3320,7 +3266,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.ApproveExpected(ctx, id, body.PlanID)
 	case "reply":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -4693,7 +4639,7 @@ func (s *Server) proxyAgentTypeForSubscription(subID string) string {
 
 func (s *Server) handleExecutionSessions(w http.ResponseWriter, r *http.Request) (any, error) {
 	if r.Method == http.MethodPost {
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpExecutionSessionCreate); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -4749,7 +4695,7 @@ func (s *Server) handleExecutionSessionByKey(w http.ResponseWriter, r *http.Requ
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpExecutionSessionSend); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -5093,6 +5039,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 		dreamCancel()
 		if now := time.Now(); now.Sub(lastInboxEviction) >= inboxEvictionInterval {
 			s.engine.EvictArchivedInbox(now)
+			s.engine.PruneEvents(now)
 			lastInboxEviction = now
 		}
 		// Wait after the completed cycle. A fixed ticker can already be ready when

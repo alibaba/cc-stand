@@ -53,6 +53,9 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/checkpoint
+bridge/dispatch
+bridge/eventinbox
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
@@ -143,6 +146,9 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 bridge
+bridge/checkpoint
+bridge/dispatch
+bridge/eventinbox
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
@@ -710,8 +716,65 @@ check_action_platform_boundary() {
 	fi
 }
 
+# The event pipeline (docs/event-pipeline-design.md). Event sources only write
+# to the event inbox; the functions that open a new round from an outside
+# trigger are reachable from the dispatcher's handlers only.
+check_event_pipeline_boundary() {
+	hits="$TMP_ROOT/event-pipeline-openers"
+	status=0
+	git grep --untracked -n -E '\.(acceptMessage|openConsoleRound|openStandChatRound|openProactiveRound|startStackedCCRound)\(' -- \
+		'bridge/*.go' ':!bridge/*_test.go' >"$hits" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect round-opening call sites"
+		return
+	fi
+	# Allowed: the handlers in events.go, and the two openers that delegate to
+	# another opener (a stand chat opens a console round; an accepted message
+	# opens its stacked CC rounds).
+	offenders="$TMP_ROOT/event-pipeline-offenders"
+	grep -v -E '^bridge/events\.go:' "$hits" |
+		grep -v -E '^bridge/stand_chat\.go:[0-9]+:.*\.openConsoleRound\(' |
+		grep -v -E '^bridge/(worker|cc_engine)\.go:[0-9]+:.*\.(dispatchStackedCCs|startStackedCCRound)\(' >"$offenders" || true
+	if [ -s "$offenders" ]; then
+		fail "event sources must submit to the event inbox instead of opening rounds directly"
+		print_indented "$offenders"
+		printf '%s\n' \
+			"  Only the dispatcher's handlers in bridge/events.go may call these functions." \
+			"  A new trigger submits an event (see submit* in bridge/events.go) and registers a handler." >&2
+	else
+		pass "rounds are opened from the dispatcher's handlers only"
+	fi
+
+	imports="$TMP_ROOT/event-pipeline-imports"
+	status=0
+	git grep --untracked -n -E '"github\.com/alibaba/cc-stand/(bridge"|bridge/tree"|dingconfig"|platform|agent/|cmd/)' -- \
+		'bridge/eventinbox/*.go' 'bridge/dispatch/*.go' 'bridge/checkpoint/*.go' >"$imports" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect event pipeline package imports"
+	elif [ -s "$imports" ]; then
+		fail "bridge/eventinbox, bridge/dispatch and bridge/checkpoint must not depend on bridge, config, platforms or agents"
+		print_indented "$imports"
+	else
+		pass "event inbox, dispatcher and checkpoint stay independent of bridge, platforms and agents"
+	fi
+
+	manual="$TMP_ROOT/event-pipeline-manual-auth"
+	status=0
+	git grep --untracked -n -E 's\.authorizeManual(OrGlobal)?SubscriptionControl\(' -- \
+		'bridge/*.go' ':!bridge/*_test.go' ':!bridge/server_checkpoint.go' >"$manual" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect management authorization call sites"
+	elif [ -s "$manual" ]; then
+		fail "management endpoints must name their operation at the checkpoint (s.checkManagement)"
+		print_indented "$manual"
+	else
+		pass "management endpoints are authorized at the checkpoint by operation name"
+	fi
+}
+
 check_runtime_dependencies
 check_repository_packages
+check_event_pipeline_boundary
 check_selected_surface_directories
 check_legacy_tracked_paths
 check_legacy_go_imports
