@@ -40,6 +40,11 @@ const (
 	OpExecutionSessionCreate Operation = "execution_session.create"   // 新建执行会话
 	OpExecutionSessionSend   Operation = "execution_session.command"  // 向执行会话下指令
 	OpMissionRecordsManage   Operation = "mission.records.manage"     // 管理事项记录
+	OpPluginInstall          Operation = "plugin.install"             // 安装插件并授权
+	OpPluginWrite            Operation = "plugin.write"               // 改插件的启停、权限与白名单
+	OpPluginDelete           Operation = "plugin.delete"              // 卸载插件
+	OpPluginTodoWrite        Operation = "plugin.todo.write"          // 建待办、改待办完成状态
+	OpPluginCalendarWrite    Operation = "plugin.calendar.write"      // 建、改、删日程
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -75,6 +80,11 @@ var policies = map[Operation]Policy{
 	OpExecutionSessionCreate: OwnerOnly,
 	OpExecutionSessionSend:   OwnerOnly,
 	OpMissionRecordsManage:   OwnerOnly,
+	OpPluginInstall:          OwnerOnly,
+	OpPluginWrite:            OwnerOnly,
+	OpPluginDelete:           OwnerOnly,
+	OpPluginTodoWrite:        OwnerOnly,
+	OpPluginCalendarWrite:    OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,

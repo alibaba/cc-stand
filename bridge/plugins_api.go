@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -112,7 +113,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpPluginInstall); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -142,7 +143,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			}
 			return entry, nil
 		case http.MethodPut:
-			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			if err := s.checkManagement(r, checkpoint.OpPluginWrite); err != nil {
 				return nil, err
 			}
 			var patch PluginPatch
@@ -156,7 +157,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
 			return entry, nil
 		case http.MethodDelete:
-			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			if err := s.checkManagement(r, checkpoint.OpPluginDelete); err != nil {
 				return nil, err
 			}
 			purgeData := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("purge_data")), "true")
@@ -410,7 +411,7 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 		if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
 			return nil, err
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpPluginTodoWrite); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -435,7 +436,7 @@ func (s *Server) handlePluginTodoDone(r *http.Request, taskID string) (any, erro
 	if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpPluginTodoWrite); err != nil {
 		return nil, err
 	}
 	var body struct {
@@ -483,7 +484,7 @@ func (s *Server) handlePluginCalendarEvents(r *http.Request) (any, error) {
 		if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
 			return nil, err
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -520,7 +521,7 @@ func (s *Server) handlePluginCalendarEventUpdate(r *http.Request, eventID string
 	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
 		return nil, err
 	}
 	var body struct {
@@ -552,7 +553,7 @@ func (s *Server) handlePluginCalendarEventDelete(r *http.Request, eventID string
 	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
 		return nil, err
 	}
 	if err := s.engine.DeleteCalendarEvent(r.Context(), "", eventID); err != nil {

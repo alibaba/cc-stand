@@ -554,7 +554,8 @@ func TestTodoUpdateAndDoneResolveVisibleTaskBeforeWriting(t *testing.T) {
 	}
 	data, _ := os.ReadFile(callsPath)
 	calls := string(data)
-	if strings.Count(calls, "todo task get --task-id task-visible") != 2 ||
+	// update、done 各解析一次可见任务，done 写完再读回核验一次。
+	if strings.Count(calls, "todo task get --task-id task-visible") != 3 ||
 		!strings.Contains(calls, "todo task update --task-id task-visible --title 新标题") ||
 		!strings.Contains(calls, "todo task reset-reminder --task-id task-visible") ||
 		!strings.Contains(calls, "todo task done --task-id task-visible --status true") {
@@ -816,14 +817,26 @@ esac
 
 func todoExistingTaskDWS(t *testing.T, callsPath string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "dws")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dws")
+	statePath := filepath.Join(dir, "done-state")
+	// SetTodoDone 会读回核验完成状态：假 DWS 要真的记下 done 的变化，get 按状态回答。
 	script := fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$*" >> %q
 case "$*" in
-  *"todo task get"*) echo '{"success":true,"result":{"taskId":"task-visible","title":"旧标题","done":false}}' ;;
+  *"todo task done"*)
+    case "$*" in
+      *"--status true"*) printf true > %q ;;
+      *) printf false > %q ;;
+    esac
+    echo '{"success":true,"result":{}}' ;;
+  *"todo task get"*)
+    done=false
+    [ -f %q ] && done=$(cat %q)
+    echo "{\"success\":true,\"result\":{\"taskId\":\"task-visible\",\"title\":\"旧标题\",\"done\":$done}}" ;;
   *) echo '{"success":true,"result":{}}' ;;
 esac
-`, callsPath)
+`, callsPath, statePath, statePath, statePath, statePath)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
