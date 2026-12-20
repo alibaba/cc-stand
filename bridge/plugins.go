@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/dingconfig"
 	"gopkg.in/yaml.v3"
 )
@@ -467,24 +468,15 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 }
 
 func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoundary) bool {
-	if boundary == nil || boundary.AllowedActions == nil {
+	if boundary == nil {
 		return true
 	}
-	if len(boundary.AllowedActions) == 0 {
-		return false
-	}
 	fullRef := "plugin:" + pluginID + ":" + actionID
-	for _, a := range boundary.AllowedActions {
-		a = strings.TrimSpace(a)
-		if a == fullRef {
-			return true
-		}
-		// 兼容旧 CC 的 "todo" 动作名映射到官方 todos 插件
-		if a == "todo" && pluginID == "todos" {
-			return true
-		}
+	if checkpoint.ActionAllowed(boundary.AllowedActions, fullRef) {
+		return true
 	}
-	return false
+	// 兼容旧 CC 的 "todo" 动作名映射到官方 todos 插件
+	return pluginID == "todos" && checkpoint.ActionAllowed(boundary.AllowedActions, "todo")
 }
 
 func officialPluginRecipe(id string) string {
@@ -1291,9 +1283,12 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		DataDir:            filepath.ToSlash(filepath.Join("plugin-data", id)),
 	}
 	if manifest.Page != nil {
-		entry.PageKind = firstNonEmpty(manifest.Page.Kind, "builtin")
+		entry.PageKind = firstNonEmpty(strings.ToLower(strings.TrimSpace(manifest.Page.Kind)), "builtin")
 		route := strings.TrimSpace(manifest.Page.Route)
-		if isOfficial {
+		if entry.PageKind == "html" {
+			// 第三方 HTML 沙箱页面强制收口在 /plugins/app/<id>，防止清单声明劫持主控制台核心路由。
+			route = "/plugins/app/" + id
+		} else if isOfficial {
 			switch route {
 			case "/todos":
 				route = "/plugins/todos"

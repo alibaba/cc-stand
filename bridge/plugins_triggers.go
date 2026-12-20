@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -30,15 +31,23 @@ type PluginTriggerDependencies struct {
 	ListCalendarEvents func(ctx context.Context, start, end string) ([]platformapi.CalendarEvent, error)
 }
 
-// ReconcilePluginTriggers 扫描全部启用中的插件来源 CC（source.kind = "plugin"），
-// 按平台实时日程与待办状态动态计算命中项，并用 SQLite plugin_trigger_runs 去重。
-func ReconcilePluginTriggers(
-	ctx context.Context,
-	store *Store,
-	pm *PluginManager,
-	deps PluginTriggerDependencies,
-	now time.Time,
-) ([]PluginTriggerMatch, error) {
+// PluginWatch 表示 CC 引擎向插件登记的一条有效监听规格（对应 4.0 处理链里的「登记 Watch」）。
+// 每次对账和自省都从当前启用中的插件 CC 与已授权插件清单解析得到，确保插件停用、待重审或
+// Stand 移出白名单时自动撤销监听而不删用户的 CC 配置。
+type PluginWatch struct {
+	CCID        string         `json:"cc_id"`
+	StandID     string         `json:"stand_id"`
+	PluginID    string         `json:"plugin_id"`
+	TriggerID   string         `json:"trigger_id"`
+	RuntimeKind string         `json:"runtime_kind"`
+	Params      map[string]any `json:"params,omitempty"`
+	cc          CCRule
+	manifest    PluginManifest
+	trigger     PluginTrigger
+}
+
+// ResolveActivePluginWatches 扫描当前处于 active 的插件 CC，过滤出插件已激活且已授权的监听列表。
+func ResolveActivePluginWatches(store *Store, pm *PluginManager) ([]PluginWatch, error) {
 	if store == nil || pm == nil {
 		return nil, nil
 	}
@@ -46,15 +55,63 @@ func ReconcilePluginTriggers(
 	if err != nil {
 		return nil, err
 	}
-	var activeRules []CCRule
+	watches := make([]PluginWatch, 0, len(rules))
 	for _, rule := range rules {
 		if rule.State != CCStateActive {
 			continue
 		}
-		activeRules = append(activeRules, rule)
+		parts := strings.SplitN(rule.Source.Ref, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pluginID, triggerID := parts[0], parts[1]
+		manifest, _, trig, err := pm.AuthorizeTrigger(pluginID, triggerID, rule.StandID)
+		if err != nil {
+			// 插件停用、待重审或 Stand 不在白名单时静默跳过，不删用户 CC
+			continue
+		}
+		runtimeKind := strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind))
+		if runtimeKind == "" {
+			runtimeKind = "builtin"
+		}
+		watches = append(watches, PluginWatch{
+			CCID:        rule.ID,
+			StandID:     rule.StandID,
+			PluginID:    pluginID,
+			TriggerID:   triggerID,
+			RuntimeKind: runtimeKind,
+			Params:      rule.When.PluginParams,
+			cc:          rule,
+			manifest:    manifest,
+			trigger:     trig,
+		})
 	}
-	if len(activeRules) == 0 {
-		return nil, nil
+	return watches, nil
+}
+
+func (s *Server) handlePluginWatches(_ *http.Request) (any, error) {
+	if s.engine == nil || s.engine.Store() == nil {
+		return map[string]any{"watches": []PluginWatch{}}, nil
+	}
+	watches, err := ResolveActivePluginWatches(s.engine.Store(), s.pluginManager())
+	if err != nil {
+		return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+	}
+	return map[string]any{"watches": watches}, nil
+}
+
+// ReconcilePluginTriggers 按当前生效的 PluginWatch 清单动态计算命中项，
+// 并用 SQLite plugin_trigger_runs 去重后交给调用方写入事件收件箱。
+func ReconcilePluginTriggers(
+	ctx context.Context,
+	store *Store,
+	pm *PluginManager,
+	deps PluginTriggerDependencies,
+	now time.Time,
+) ([]PluginTriggerMatch, error) {
+	watches, err := ResolveActivePluginWatches(store, pm)
+	if err != nil || len(watches) == 0 {
+		return nil, err
 	}
 
 	var (
@@ -65,17 +122,10 @@ func ReconcilePluginTriggers(
 		matches      []PluginTriggerMatch
 	)
 
-	for _, rule := range activeRules {
-		parts := strings.SplitN(rule.Source.Ref, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		pluginID, triggerID := parts[0], parts[1]
-		manifest, _, trig, err := pm.AuthorizeTrigger(pluginID, triggerID, rule.StandID)
-		if err != nil {
-			// 插件停用、待重审或 Stand 不在白名单时，按失败降级静默跳过，不删用户 CC
-			continue
-		}
+	for _, watch := range watches {
+		rule := watch.cc
+		pluginID, triggerID := watch.PluginID, watch.TriggerID
+		manifest, trig := watch.manifest, watch.trigger
 
 		switch rule.Source.Ref {
 		case "calendar:before_event":

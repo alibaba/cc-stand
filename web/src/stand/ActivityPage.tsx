@@ -20,7 +20,7 @@ export function ActivityPage() {
   const focusRound = useAppStore((state) => state.setFocusedInboxId)
   const [addOpen, setAddOpen] = useState(false)
   const conversationName = (id: string) => subscriptions.data?.find(sub => sub.id === id)?.name ?? id
-  const hasNoSubscriptions = subscriptions.data?.length === 0
+  const hasNoSubscriptions = subscriptions.data?.length === 0 && entries.length === 0
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden sm:flex-row">

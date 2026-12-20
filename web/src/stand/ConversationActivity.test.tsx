@@ -102,6 +102,33 @@ describe("ActivityList", () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
+  it("approves or rejects a pending plugin external_write card", async () => {
+    const post = vi.spyOn(api, "post").mockResolvedValue({ ok: true })
+    const user = userEvent.setup()
+    const pluginEntry: ActivityEntry = {
+      id: "plugin-approval-pact_1",
+      kind: "plugin_action",
+      status: "pending",
+      title: "日历 · 创建日程",
+      detail: "创建日程「架构评审」（2026-12-20T10:00:00+08:00 ~ 2026-12-20T11:00:00+08:00）",
+      at,
+      subscriptionId: "standchat_review",
+      standIds: ["review"],
+      target: { pluginApprovalId: "pact_1" },
+    }
+    mount({ pendingCards: true, entries: [pluginEntry] })
+
+    const card = within(screen.getByRole("region", { name: "待你处理" })).getByRole("listitem")
+    expect(card).toHaveTextContent("日历 · 创建日程")
+    expect(card).toHaveTextContent("创建日程「架构评审」")
+
+    await user.click(within(card).getByRole("button", { name: "批准执行" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/approvals/pact_1/approve"))
+
+    await user.click(within(card).getByRole("button", { name: "拒绝" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/approvals/pact_1/reject"))
+  })
+
   it("only offers the card actions on pending cards, not on the recent rows", () => {
     mount({ pendingCards: true, entries: [reply("p", { status: "pending" }), reply("done"), mission("m1")] })
     expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1)

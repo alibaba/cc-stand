@@ -68,6 +68,25 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, httpError{status: http.StatusBadRequest, msg: "dir or manifest_yaml is required"}
 	}
 
+	// 插件对外写入审批单（接入「待你处理」卡片）
+	if parts[0] == "approvals" {
+		if len(parts) == 1 {
+			return s.handlePluginApprovals(r)
+		}
+		if len(parts) == 3 && (parts[2] == "approve" || parts[2] == "reject") {
+			return s.handlePluginApprovalAction(r, parts[1], parts[2])
+		}
+		return nil, httpError{status: http.StatusNotFound, msg: "plugin approval route not found"}
+	}
+
+	// 当前生效的插件 Watch 登记清单（只读自省）
+	if len(parts) == 1 && parts[0] == "watches" {
+		if r.Method != http.MethodGet {
+			return nil, methodNotAllowed()
+		}
+		return s.handlePluginWatches(r)
+	}
+
 	// 官方内置插件业务接口：待办（#44）与日历（#45）
 	if parts[0] == "todos" {
 		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
@@ -227,28 +246,90 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		return nil, pluginAPIError(err)
 	}
 
-	// 发送策略门禁：凡 external_write 动作，绑定 CC 时必须显式为 auto/always；
-	// 未绑定 CC 时要求通过人工控制鉴权，防止 Agent 会话省略 cc_id 绕过审批策略。
+	// 发送策略门禁：凡 external_write 动作，
+	// 1. 绑定 CC 且 send_policy 为 auto/always 时直接执行；
+	// 2. 绑定 CC 且 send_policy 为 approval（默认）时写入 plugin_action_approvals，进入「待你处理」由本人批准后再执行；
+	// 3. 未绑定 CC 时必须通过检查点 OwnerOnly 校验（控制台本人/沙箱页面桥接可直接执行，防止 Agent 省略 cc_id 绕过）。
+	params := body.Params
+	if params == nil {
+		params = map[string]any{}
+	}
 	if normalizePermissionRisk(action.SideEffect) == "external_write" {
 		if hasRule {
 			policy := boundRule.EffectiveSendPolicy()
 			if policy != dingconfig.SendPolicyAuto && policy != dingconfig.SendPolicyAlways {
-				return nil, httpError{
-					status: http.StatusForbidden,
-					msg:    fmt.Sprintf("CC %q 的发送策略为需要批准（%s），禁止直接执行对外写入动作 plugin:%s:%s；请整理草稿或请本人确认后再执行", ccID, policy, pluginID, actionID),
+				if s.engine == nil || s.engine.Store() == nil {
+					return nil, httpError{
+						status: http.StatusForbidden,
+						msg:    fmt.Sprintf("CC %q 的发送策略为需要批准（%s），当前存储不可用，无法创建审批单", ccID, policy),
+					}
 				}
+				subID := ""
+				itemID := strings.TrimSpace(body.ItemID)
+				if itemID != "" {
+					if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
+						subID = strings.TrimSpace(item.SubscriptionID)
+					}
+				}
+				if subID == "" && boundRule.Source.Kind == CCSourceConversation {
+					subID = strings.TrimSpace(boundRule.Source.Ref)
+				}
+				if subID == "" && standID != "" {
+					subID = standChatScopeID(standID)
+				}
+				summary := summarizePluginActionParams(manifest.Name, action.Name, pluginID, actionID, params)
+				rec, createErr := s.engine.Store().CreatePluginActionApproval(PluginActionApproval{
+					PluginID:       pluginID,
+					PluginName:     firstNonEmpty(manifest.Name, pluginID),
+					ActionID:       actionID,
+					ActionTitle:    firstNonEmpty(action.Name, actionID),
+					StandID:        standID,
+					CCID:           ccID,
+					ItemID:         itemID,
+					SubscriptionID: subID,
+					Params:         params,
+					Summary:        summary,
+					Status:         "pending",
+				})
+				if createErr != nil {
+					return nil, httpError{status: http.StatusInternalServerError, msg: fmt.Sprintf("创建插件动作审批单失败：%v", createErr)}
+				}
+				s.Broadcast("plugin_approvals_changed", map[string]any{
+					"id":        rec.ID,
+					"plugin_id": pluginID,
+					"status":    rec.Status,
+				})
+				return map[string]any{
+					"ok":          true,
+					"status":      "pending_approval",
+					"approval_id": rec.ID,
+					"approval":    rec,
+					"action":      pluginID + ":" + actionID,
+					"message":     "已提交「待你处理」等待本人批准后执行",
+				}, nil
 			}
 		} else {
-			if err := s.authorizeManualSubscriptionControl(r); err != nil {
+			if err := s.checkManagement(r, checkpoint.OpPluginActionExternalWrite); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	params := body.Params
+	return s.executePluginAction(r.Context(), manifest, action, standID, ccID, params)
+}
+
+func (s *Server) executePluginAction(
+	ctx context.Context,
+	manifest PluginManifest,
+	action PluginAction,
+	standID, ccID string,
+	params map[string]any,
+) (any, error) {
 	if params == nil {
 		params = map[string]any{}
 	}
+	pluginID := manifest.ID
+	actionID := action.ID
 	strParam := func(k string) string {
 		if v, ok := params[k].(string); ok {
 			return strings.TrimSpace(v)
@@ -271,7 +352,6 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		return def
 	}
 
-	ctx := r.Context()
 	if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "cli") {
 		out, err := executeCLIPluginAction(ctx, s.pluginManager(), manifest, action, standID, ccID, params)
 		if err != nil {

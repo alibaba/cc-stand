@@ -81,6 +81,11 @@ export function startEventStream(queryClient: QueryClient): () => void {
   source.addEventListener("plugins_changed", () => {
     invalidate({ queryKey: standKeys.plugins })
   })
+  source.addEventListener("plugin_approvals_changed", () => {
+    invalidate({ queryKey: ["stand-workspace", "plugin-approvals"] })
+    invalidate({ queryKey: ["stand-workspace", "plugin-todos"] })
+    invalidate({ queryKey: ["stand-workspace", "plugin-calendar"] })
+  })
 
   source.addEventListener("config_changed", () => {
     invalidate({ queryKey: queryKeys.config })

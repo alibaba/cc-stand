@@ -4,7 +4,7 @@ import { useActivity } from "./api"
 // 动态：Stand 做了什么、在做什么、在等你什么。对话侧栏、全局动态页、各处动态看的是同一份，只是筛选不同。
 // 条目由 api.ts 从收件箱轮次和事项现场拼好。
 
-export type ActivityKind = "reply" | "mission"
+export type ActivityKind = "reply" | "mission" | "plugin_action"
 export type ActivityStatus = "pending" | "active" | "done" | "failed"
 
 export type ActivityEntry = {
@@ -21,12 +21,13 @@ export type ActivityEntry = {
   trigger?: string
   /** 回复草稿的行动方案 id：在动态里直接发送时用 */
   planId?: string
-  target: { inboxId: string } | { missionId: string }
+  target: { inboxId: string } | { missionId: string } | { pluginApprovalId: string }
 }
 
 export const activityKinds: { value: ActivityKind; label: string }[] = [
   { value: "reply", label: "回复" },
   { value: "mission", label: "事项" },
+  { value: "plugin_action", label: "插件动作" },
 ]
 
 export const activityStatusLabel: Record<ActivityStatus, string> = {

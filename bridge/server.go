@@ -762,6 +762,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
 	mux.HandleFunc("/api/plugins/", s.json(s.handlePluginRoute))
+	mux.HandleFunc("/api/plugin-pages/", s.handlePluginPageAsset)
 	mux.HandleFunc("/api/cc", s.json(s.handleCC))
 	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
 	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))

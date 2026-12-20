@@ -131,3 +131,53 @@ func TestUnfinishedPluginTriggerEventIsRedeliveredAfterRestart(t *testing.T) {
 		t.Fatalf("event after redelivery = %+v", got)
 	}
 }
+
+// Watch 登记清单随 CC 暂停与插件停用实时收缩；重放时已暂停的插件 CC 不再补开轮次。
+func TestPluginWatchRegistryAndPausedReplayDropped(t *testing.T) {
+	f, matches := pluginTriggerFixture(t)
+	watches, err := ResolveActivePluginWatches(f.store, f.server.pluginManager())
+	if err != nil || len(watches) != 1 || watches[0].CCID != "cc-cal-prep" || watches[0].PluginID != "calendar" {
+		t.Fatalf("active watches = %+v, %v", watches, err)
+	}
+
+	// 暂停该 CC：Watch 清单立即清空，且滞留事件重放时直接丢弃不开新轮次。
+	rule, ok, err := f.store.GetCC("cc-cal-prep")
+	if err != nil || !ok {
+		t.Fatalf("GetCC: ok=%v err=%v", ok, err)
+	}
+	rule.State = CCStatePaused
+	if _, err := f.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatalf("pause cc: %v", err)
+	}
+	watchesAfterPause, err := ResolveActivePluginWatches(f.store, f.server.pluginManager())
+	if err != nil || len(watchesAfterPause) != 0 {
+		t.Fatalf("expected 0 active watches after pause, got %+v err=%v", watchesAfterPause, err)
+	}
+
+	scope := standChatScopeID(f.stand.ID)
+	payload, err := encodeEventPayload(proactiveEventPayload{
+		SubscriptionID: scope, Content: "日程即将开始：「已暂停」", Source: "plugin",
+		PluginTrigger: &PluginTriggerSource{
+			StandID: f.stand.ID, CCID: matches[0].CC.ID, PluginID: "calendar", TriggerID: "before_event",
+			EntityID: "ev-paused", OccurrenceTime: matches[0].OccurrenceTime,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, _, err := f.engine.eventDispatcher().Inbox().Put(eventinbox.Event{
+		Source: eventSourcePlugin, Kind: eventKindProactive, SourceKey: matches[0].DedupKey + "|paused", Scope: scope, Payload: payload,
+	}, eventinbox.PutOnce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.engine.RecoverEvents(context.Background()); n != 1 {
+		t.Fatalf("RecoverEvents redelivered %d, want 1", n)
+	}
+	if len(f.store.ListInbox()) != 0 {
+		t.Fatalf("paused plugin cc replay should not open a round, got %d", len(f.store.ListInbox()))
+	}
+	if got, _, _ := f.engine.eventDispatcher().Inbox().Get(ev.ID); got.Status != eventinbox.StatusDone {
+		t.Fatalf("dropped plugin event status = %+v", got)
+	}
+}

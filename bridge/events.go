@@ -420,6 +420,21 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	}
 	sub, ok := dingconfig.SubscriptionConfig{}, false
 	if pt := payload.PluginTrigger; pt != nil {
+		// 重放时若插件 CC 已被暂停或删除，或插件本身已被停用/待重审，直接结束事件不再补开轮次。
+		if pt.CCID != "" && e.store != nil {
+			rule, found, err := e.store.GetCC(pt.CCID)
+			if err != nil {
+				return dispatch.Outcome{}, fmt.Errorf("load plugin cc %q: %w", pt.CCID, err)
+			}
+			if !found || rule.State != CCStateActive {
+				return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin cc is gone or paused"}, nil
+			}
+		}
+		if pm := e.plugins.Load(); pm != nil && pt.PluginID != "" && pt.TriggerID != "" {
+			if _, _, _, err := pm.AuthorizeTrigger(pt.PluginID, pt.TriggerID, pt.StandID); err != nil {
+				return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin trigger unauthorized"}, nil
+			}
+		}
 		// 插件触发在 Stand 对话的范围上开轮次：先确认 Stand 还在，并备好它的对话 CC
 		// （还没人和这个 Stand 说过话时它可能还没建）；配置在 CC 备好之后现取，不用提交时的快照。
 		ws, err := e.standChatWorkspace(pt.StandID)

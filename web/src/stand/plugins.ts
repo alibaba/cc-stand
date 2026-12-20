@@ -102,6 +102,27 @@ export type CalendarEvent = {
   profile?: string
 }
 
+export type PluginActionApprovalStatus = "pending" | "executing" | "executed" | "rejected" | "failed"
+
+export type PluginActionApproval = {
+  id: string
+  plugin_id: string
+  plugin_name: string
+  action_id: string
+  action_title: string
+  stand_id: string
+  cc_id?: string
+  item_id?: string
+  subscription_id?: string
+  params: Record<string, unknown>
+  summary: string
+  status: PluginActionApprovalStatus
+  result?: unknown
+  error?: string
+  created_at: string
+  updated_at: string
+}
+
 export function pluginCCActionId(pluginId: string, actionId: string): `plugin:${string}:${string}` {
   return `plugin:${pluginId}:${actionId}`
 }

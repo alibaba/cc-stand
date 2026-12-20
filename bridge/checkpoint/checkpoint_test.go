@@ -109,6 +109,15 @@ func TestEveryOperationHasAPolicyAndUnknownOnesAreDenied(t *testing.T) {
 	if Check(OpStandChatSay, global).Allowed || Check(OpRoundReply, global).Allowed {
 		t.Fatal("owner-only operations must stay closed to agent turns")
 	}
+	for _, op := range []Operation{
+		OpPluginInstall, OpPluginWrite, OpPluginDelete,
+		OpPluginTodoWrite, OpPluginCalendarWrite,
+		OpPluginActionExternalWrite, OpPluginActionApprove,
+	} {
+		if Check(op, global).Allowed {
+			t.Fatalf("plugin owner-only operation %s must stay closed to agent turns", op)
+		}
+	}
 	global = &facts{capability: true, identity: true, turnVerified: true, turnGlobal: true}
 	if !Check(OpCCWrite, global).Allowed || !Check(OpStandWrite, global).Allowed {
 		t.Fatal("management operations must stay open to global agent turns")

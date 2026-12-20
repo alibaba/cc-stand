@@ -549,15 +549,75 @@ actions:
 		t.Fatalf("expected plugin-data/people-graph/last_req.json written: %v", err)
 	}
 
-	// 3. external_write 在 approval 策略下必须被 403 拦住！
+	// 3. external_write 在 approval 策略下进入「待你处理」审批单（不直接执行）
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(reqBody))
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("external_write under approval policy expected 403, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("external_write under approval policy expected 200 pending_approval, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var approvalResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &approvalResp); err != nil {
+		t.Fatalf("decode approval resp: %v", err)
+	}
+	if approvalResp["status"] != "pending_approval" {
+		t.Fatalf("expected status=pending_approval, got %+v", approvalResp)
+	}
+	approvalID, _ := approvalResp["approval_id"].(string)
+	if approvalID == "" {
+		t.Fatalf("expected non-empty approval_id, got %+v", approvalResp)
 	}
 
-	// 4. external_write 在 auto 策略下允许执行
+	// 3a. 列表接口应返回待审批卡片，且 Agent 轮次不能自己批准
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/approvals?status=pending", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), approvalID) {
+		t.Fatalf("GET /api/plugins/approvals missing %s: code=%d body=%s", approvalID, rec.Code, rec.Body.String())
+	}
+	agentApproveReq := httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", nil)
+	agentApproveReq.Header.Set(ProxyTurnCapabilityHeader, "agent-cap")
+	agentApproveReq.Header.Set(ProxySubscriptionHeader, "sub-agent")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, agentApproveReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent approving plugin action expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3b. 本人批准后真正执行 CLI 动作；重复批准返回 409 防重入
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"executed"`) {
+		t.Fatalf("owner approve expected 200 executed, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate approve expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3c. 再提一条并由本人拒绝：状态变为 rejected
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(reqBody)))
+	var secondResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &secondResp)
+	secondID, _ := secondResp["approval_id"].(string)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+secondID+"/reject", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"rejected"`) {
+		t.Fatalf("owner reject expected 200 rejected, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3d. 未绑定 CC 时，Agent 省略 cc_id 调 external_write 必须被检查点 403 拦住
+	noCCReq := httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(`{"params":{"name":"张三"}}`))
+	noCCReq.Header.Set(ProxyTurnCapabilityHeader, "agent-cap")
+	noCCReq.Header.Set(ProxySubscriptionHeader, "sub-agent")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, noCCReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent calling external_write without cc_id expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. external_write 在 auto 策略下允许直接执行
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(`{"stand_id":"root","cc_id":"cc-graph-auto","params":{"name":"张三"}}`))
 	srv.Handler().ServeHTTP(rec, req)
@@ -596,5 +656,124 @@ actions:
 	}
 	if err := engine.ccActionAllowed(item, ActionTypeTodoCreate); err != nil {
 		t.Fatalf("expected ccActionAllowed(todo_create) allowed when todos plugin active: %v", err)
+	}
+}
+
+func TestPluginSandboxPageAssetServingAndV11Migration(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// 验证从 v11（缺少 plugin_action_approvals）平滑升到 v12
+	if _, err := store.db.db.Exec("DROP TABLE plugin_action_approvals; UPDATE meta SET value='11' WHERE key='schema_version'"); err != nil {
+		t.Fatalf("downgrade to v11 for test: %v", err)
+	}
+	_ = store.Close()
+
+	store, err = NewStore(dir)
+	if err != nil {
+		t.Fatalf("reopen v11 store: %v", err)
+	}
+	defer store.Close()
+	if v, _, err := store.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
+		t.Fatalf("schema version after v11->v12 = %q, %v", v, err)
+	}
+
+	pluginDir := filepath.Join(dir, "plugins", "graph-ui")
+	if err := os.MkdirAll(filepath.Join(pluginDir, "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "ui", "index.html"), []byte("<!doctype html><h1>Graph UI</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".secret"), []byte("hidden"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `api_version: cc-stand.plugin/v1
+id: graph-ui
+name: 图谱视图
+version: 0.1.0
+runtime:
+  kind: cli
+page:
+  kind: html
+  route: /settings
+  entry: ui/index.html
+permissions:
+  - id: graph.read
+    label: 读取图谱
+    risk: read
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := dingconfig.DefaultConfig()
+	cfg.Runtime.DataDir = dir
+	cfg.ApplyDefaults()
+	engine := NewEngine(cfg, store)
+	srv := mustNewServer(t, "", cfg, engine)
+	defer srv.Close()
+
+	// 未安装时拒绝访问沙箱静态页
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("inactive html plugin page expected 403, got %d", rec.Code)
+	}
+
+	entry, err := srv.pluginManager().Install("graph-ui", []string{"graph.read"}, "")
+	if err != nil {
+		t.Fatalf("Install graph-ui: %v", err)
+	}
+	// 清单试图把 route 写成 /settings，必须被强制收口到 /plugins/app/graph-ui
+	if entry.Page != "/plugins/app/graph-ui" || entry.PageKind != "html" {
+		t.Fatalf("expected sandbox route /plugins/app/graph-ui (html), got page=%q kind=%q", entry.Page, entry.PageKind)
+	}
+
+	// 激活后正常下发入口 HTML，并带严格沙箱安全响应头
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active html plugin page expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "connect-src 'none'") ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("missing strict sandbox headers: %+v", rec.Header())
+	}
+	if !strings.Contains(rec.Body.String(), "Graph UI") {
+		t.Fatalf("unexpected html body: %s", rec.Body.String())
+	}
+
+	// 禁止读取 plugin.yaml、隐藏文件或目录逃逸
+	for _, badPath := range []string{
+		"/api/plugin-pages/graph-ui/plugin.yaml",
+		"/api/plugin-pages/graph-ui/.secret",
+		"/api/plugin-pages/graph-ui/%2e%2e/state.db",
+	} {
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+			t.Fatalf("unsafe plugin asset %s expected 403/404, got %d", badPath, rec.Code)
+		}
+	}
+	// 直接调用 handler 验证 raw ".." 路径逃逸同样返回 403
+	rec = httptest.NewRecorder()
+	srv.handlePluginPageAsset(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui/../state.db", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("direct handler traversal expected 403, got %d", rec.Code)
+	}
+
+	// 停用插件后立即拒绝页面资源
+	disabled := false
+	if _, err := srv.pluginManager().Update("graph-ui", PluginPatch{Enabled: &disabled}); err != nil {
+		t.Fatalf("disable graph-ui: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("disabled html plugin page expected 403, got %d", rec.Code)
 	}
 }

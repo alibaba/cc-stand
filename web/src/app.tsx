@@ -17,6 +17,7 @@ import { ActivityPage } from "@/stand/ActivityPage"
 import { PluginsPage } from "@/stand/PluginsPage"
 import { TodosPage } from "@/stand/TodosPage"
 import { CalendarPage } from "@/stand/CalendarPage"
+import { PluginSandboxPage } from "@/stand/PluginSandboxPage"
 import { ConversationDefaultsPage } from "@/stand/ConversationDefaultsPage"
 import { StandChatPage } from "@/stand/StandChatPage"
 
@@ -133,6 +134,12 @@ const calendarRoute = createRoute({
   component: CalendarPage,
 })
 
+const pluginSandboxRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/plugins/app/$pluginId",
+  component: PluginSandboxPage,
+})
+
 const legacyTodosRedirectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/todos",
@@ -181,6 +188,7 @@ const routeTree = rootRoute.addChildren([
   pluginsRoute,
   todosRoute,
   calendarRoute,
+  pluginSandboxRoute,
   legacyTodosRedirectRoute,
   legacyCalendarRedirectRoute,
   conversationDefaultsRoute,
