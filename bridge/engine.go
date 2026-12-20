@@ -6355,6 +6355,7 @@ type ProactiveOptions struct {
 	ScheduleID          string
 	ScheduleDescription string
 	TriggeredAt         time.Time
+	PluginTrigger       *PluginTriggerSource
 }
 
 // openConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
@@ -6422,6 +6423,9 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	if opts.Source == "schedule" {
 		sender = "你（定时任务）"
 	}
+	if opts.Source == "plugin" {
+		sender = "你（插件触发）"
+	}
 	msg := platformapi.Message{
 		ID:            msgID,
 		OpenMessageID: msgID,
@@ -6450,6 +6454,23 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 				"schedule_id":          opts.ScheduleID,
 				"schedule_description": opts.ScheduleDescription,
 				"triggered_at":         triggeredAt.Format(time.RFC3339),
+			},
+		})
+	}
+	if pt := opts.PluginTrigger; pt != nil {
+		item.Events = append(item.Events, EventRecord{
+			At:      now,
+			Role:    "system",
+			Type:    agentruntime.EventText,
+			Content: "plugin trigger opened proactive round",
+			Metadata: map[string]any{
+				"source":          "plugin",
+				"cc_id":           pt.CCID,
+				"plugin_id":       pt.PluginID,
+				"trigger_id":      pt.TriggerID,
+				"entity_id":       pt.EntityID,
+				"entity_title":    pt.EntityTitle,
+				"occurrence_time": pt.OccurrenceTime,
 			},
 		})
 	}

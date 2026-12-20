@@ -19,7 +19,7 @@ import (
 //
 // 一切会开出新轮次的外部触发，都先成为事件收件箱里的一行，再由派发器交给这里的处理方：
 //
-//	事件源（消息平台轮询、控制台、定时、程序自己）── submit*() ──▶ 收件箱 ──▶ 派发器 ──▶ handle*Event()
+//	事件源（消息平台轮询、控制台、定时、插件触发、程序自己）── submit*() ──▶ 收件箱 ──▶ 派发器 ──▶ handle*Event()
 //
 // 约束（scripts/check-cc-stand-boundary.sh 检查）：
 //   - 开新轮次的几个函数（acceptMessage、openConsoleRound、openStandChatRound、openProactiveRound）
@@ -35,13 +35,14 @@ const (
 	eventSourceIM      = "im"      // 消息平台：对话里来了消息
 	eventSourceConsole = "console" // 控制台、CLI、TUI 里本人的操作
 	eventSourceCron    = "cron"    // 定时任务到期
+	eventSourcePlugin  = "plugin"  // 插件触发器（日历、待办）对账命中
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
 	eventKindMessage     = "message"     // 对话里的一条消息
 	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
 	eventKindStandChat   = "stand_chat"  // 本人对某个 Stand 说的一句话
-	eventKindProactive   = "proactive"   // 主动发起的一轮（手动、定时、本人在对话里发的命令、开场指令）
+	eventKindProactive   = "proactive"   // 主动发起的一轮（手动、定时、插件触发、本人在对话里发的命令、开场指令）
 
 	// eventReplayWindow：启动时只重新交付这段时间内接收的未结束事件，更早的记为过期。
 	// 和轮询补历史的上限（profileCatchupMaxWindow）一致：停机更久之后，不再对旧事件自动开轮次。
@@ -67,7 +68,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
-		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourceSystem} {
+		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceSystem} {
 			d.Handle(source, eventKindProactive, e.handleProactiveEvent)
 		}
 		e.events.dispatcher = d
@@ -340,6 +341,20 @@ type proactiveEventPayload struct {
 	TriggeredAt         time.Time `json:"triggered_at,omitempty"`
 	// OwnerCommand：本人在对话里发的命令（见 parseCCStandDingTalkCommand）触发的那一轮。
 	OwnerCommand *OwnerCommand `json:"owner_command,omitempty"`
+	// PluginTrigger：插件触发器触发的那一轮，记着是哪条 CC、哪个触发器、关于哪个实体。
+	PluginTrigger *PluginTriggerSource `json:"plugin_trigger,omitempty"`
+}
+
+// PluginTriggerSource 是插件触发器的一次命中：哪条 CC、哪个插件的哪个触发器、关于哪个实体。
+// 随事件落库，处理方把它记到轮次的来源记录上。
+type PluginTriggerSource struct {
+	StandID        string `json:"stand_id"`
+	CCID           string `json:"cc_id"`
+	PluginID       string `json:"plugin_id"`
+	TriggerID      string `json:"trigger_id"`
+	EntityID       string `json:"entity_id"`
+	EntityTitle    string `json:"entity_title,omitempty"`
+	OccurrenceTime string `json:"occurrence_time"`
 }
 
 // StartProactive 显式发起一轮允许对外发送的主动处理（仍经 proxy 与发送策略）。
@@ -374,6 +389,7 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 	payload, err := encodeEventPayload(proactiveEventPayload{
 		SubscriptionID: sub.ID, Content: content, Source: opts.Source, ScheduleID: opts.ScheduleID,
 		ScheduleDescription: opts.ScheduleDescription, TriggeredAt: opts.TriggeredAt, OwnerCommand: opts.ownerCommand,
+		PluginTrigger: opts.PluginTrigger,
 	})
 	if err != nil {
 		return nil, err
@@ -403,7 +419,21 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 		return dispatch.Outcome{}, fmt.Errorf("decode proactive event: %w", err)
 	}
 	sub, ok := dingconfig.SubscriptionConfig{}, false
-	if hinted := eventHintsFrom(ctx).sub; hinted != nil {
+	if pt := payload.PluginTrigger; pt != nil {
+		// 插件触发在 Stand 对话的范围上开轮次：先确认 Stand 还在，并备好它的对话 CC
+		// （还没人和这个 Stand 说过话时它可能还没建）；配置在 CC 备好之后现取，不用提交时的快照。
+		ws, err := e.standChatWorkspace(pt.StandID)
+		if err != nil {
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand chat workspace unavailable"}, nil
+		}
+		e.ccs.chatMu.Lock()
+		_, err = e.ensureStandChatCC(ws, pt.StandID)
+		e.ccs.chatMu.Unlock()
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		sub, ok = e.subscription(payload.SubscriptionID)
+	} else if hinted := eventHintsFrom(ctx).sub; hinted != nil {
 		sub, ok = *hinted, true
 	} else {
 		sub, ok = e.subscription(payload.SubscriptionID)
@@ -414,9 +444,29 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
 		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
 		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
+		PluginTrigger: payload.PluginTrigger,
 	}, ev.ID)
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}
 	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
+}
+
+// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器在
+// 这个 Stand 的对话范围上开主动发起轮次，轮次带插件触发的来源记录。同一个去重键只开一轮。
+func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch, prompt string) (*InboxItem, error) {
+	if _, err := e.standChatWorkspace(m.CC.StandID); err != nil {
+		return nil, err
+	}
+	sub, ok := e.subscription(standChatScopeID(m.CC.StandID))
+	if !ok {
+		return nil, fmt.Errorf("stand chat scope for %q is unavailable", m.CC.StandID)
+	}
+	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, prompt, ProactiveOptions{
+		Source: "plugin",
+		PluginTrigger: &PluginTriggerSource{
+			StandID: m.CC.StandID, CCID: m.CC.ID, PluginID: m.PluginID, TriggerID: m.TriggerID,
+			EntityID: m.EntityID, EntityTitle: m.EntityTitle, OccurrenceTime: m.OccurrenceTime,
+		},
+	})
 }

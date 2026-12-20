@@ -26,7 +26,7 @@
 
 ```text
 事件源                    事件收件箱              派发器                 处理方
-(轮询 / 控制台 / 定时)  ──▶  bridge/eventinbox  ──▶  bridge/dispatch  ──▶  bridge/events.go 里的 handle*Event
+(轮询 / 控制台 / 定时 / 插件触发)  ──▶  bridge/eventinbox  ──▶  bridge/dispatch  ──▶  bridge/events.go 里的 handle*Event
         submit*()               events 表                                   └─▶ 轮次（按处理键排队）
 ```
 
@@ -44,6 +44,7 @@
 | `console` | `stand_chat` | `POST /api/stands/{id}/chat` | 在这个 Stand 的对话范围上建一个轮次 |
 | `console` | `proactive` | 手动主动发起 | 建一个主动发起的轮次 |
 | `cron` | `proactive` | 定时任务到期 | 同上，轮次上带定时任务的来源记录 |
+| `plugin` | `proactive` | 插件触发器（日历、待办）对账命中 | 同上，轮次上带插件触发的来源记录；在触发 CC 所属 Stand 的对话范围上开轮次，同一个去重键只开一轮 |
 | `system` | `proactive` | 新对话建好后的开场指令 | 同上 |
 
 平台的事件来源名是 `im`，不带具体平台的名字；消息来自哪个平台、哪个账号由消息自己携带。
@@ -116,6 +117,7 @@ Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 
 - 配置不在 `config.yaml` 里，按需现算：Agent 取全局默认（Stand 自己配了就用 Stand 的），发送策略固定为请求批准，不带全局管理身份。
 - 有自己的 worker、自己的 Agent 会话、自己的资料目录（`subscriptions/standchat_<stand id>/`，里面没有任何平台对话的画像和风格）。
 - 不依赖任何平台连接：没有「我自己」对话时照样能对话。对话里需要对外发送时，沿用「我自己」对话所在的平台、账号和发送目标（和改造前一致）；没有时提交的对外动作因缺少发送目标而被拒绝，Agent 的直接答复不受影响。
+- 插件触发器（日历、待办）的命中也在这个范围上开主动发起轮次（`plugin`/`proactive`，见事件种类表）：和这个 Stand 的对话轮次同队串行，带插件触发的来源记录，不挂当前聊天会话。
 - 升级前建的 Stand 对话轮次仍记在「我自己」对话名下，不迁移：对话页按 `chat_session` 列出，照常可见；各处继续用 `chat_session` 把它们从「我自己」的视图里排除。
 
 ## 管理操作的检查点
