@@ -1,0 +1,371 @@
+// Package eventinbox 是事件收件箱：所有事件源写入的一张持久表。
+//
+// 规则：
+//   - 事件源只做一件事：Put 一行。谁来处理、怎么处理由派发器（bridge/dispatch）决定，
+//     事件源不直接启动处理。
+//   - 一行事件 = 来源 + 来源内的类型 + 来源侧标识 + 范围键 + 发起人 + 内容 + 状态。
+//     (来源, 来源侧标识) 唯一：重复提交不产生第二行。
+//   - 状态只往前走：pending（已接收）→ held（已交给处理链，还在内存里等着进轮次）→ done / failed。
+//     进程退出时留下的 pending 和 held 由派发器在下次启动时重新交付。
+//   - 内容只为重新交付而留：一行结束（done / failed）时清掉内容，只剩元数据供排查。
+//   - 这个包只管这张表，不认识任何具体的事件源或处理方；范围键对它是不透明的字符串。
+//   - 表在 state.db 里，和处理记录共用一个写连接；调用方通过 Conn 借出连接，借出期间不能再借。
+package eventinbox
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Status 是一行事件的状态。
+type Status string
+
+const (
+	// StatusPending：已接收，还没交给处理链。
+	StatusPending Status = "pending"
+	// StatusHeld：已交给处理链，但还在内存里（消息的聚合窗、等下一条触发消息一起处理的上下文），
+	// 没有落到任何轮次上。进程退出后要重新交付。
+	StatusHeld Status = "held"
+	// StatusDone：处理链已经持久地接住（建出或并入了轮次），或确认不需要处理。
+	StatusDone Status = "done"
+	// StatusFailed：交付失败或过期，不再重试。
+	StatusFailed Status = "failed"
+)
+
+// Finished 报告这个状态是不是终态。
+func (s Status) Finished() bool { return s == StatusDone || s == StatusFailed }
+
+// PutMode 决定来源侧标识已经存在时怎么办。
+type PutMode int
+
+const (
+	// PutOnce：已存在就不动，返回已有的那一行（created=false）。用于「同一件事只处理一次」的来源，
+	// 例如定时任务的某一次到期。
+	PutOnce PutMode = iota
+	// PutAgain：已存在就用新内容覆盖并回到 pending。用于来源自己负责去重、同一条内容可能合法地
+	// 再交付一次的情况，例如平台消息的补充投递（附件补全、@ 验证后重投）。
+	PutAgain
+)
+
+// Event 是收件箱里的一行。
+type Event struct {
+	ID int64 `json:"id"`
+	// Source 是来源插件的名字（dingtalk、console、cron……），Kind 是来源内的事件类型。
+	Source string `json:"source"`
+	Kind   string `json:"kind"`
+	// SourceKey 是来源侧的唯一标识，用于去重；空则由收件箱生成（不去重）。
+	SourceKey string `json:"source_key"`
+	// Scope 是范围键：这个事件「关于哪件事」。同一个范围上的事件由处理链排队。
+	Scope string `json:"scope"`
+	// Actor 是发起人：本人、某个对端、某条规则。只作记录，不参与路由。
+	Actor   string          `json:"actor,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Status  Status          `json:"status"`
+	// Outcome 是处理结果的引用（例如建出的轮次 id）；Error 是失败原因。
+	Outcome   string    `json:"outcome,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ErrInvalid：事件缺少必填项。
+var ErrInvalid = errors.New("eventinbox: invalid event")
+
+// Conn 借出 state.db 的写连接；release 归还。借出期间不能再次借出（同一把锁）。
+type Conn func() (db *sql.DB, release func(), err error)
+
+// Inbox 是收件箱的读写入口。零值不可用，用 New 创建。
+type Inbox struct {
+	conn Conn
+	now  func() time.Time
+}
+
+// New 用一个借连接的函数创建收件箱。
+func New(conn Conn) *Inbox {
+	return &Inbox{conn: conn, now: time.Now}
+}
+
+// SetClockForTest 替换取当前时间的函数。
+func (in *Inbox) SetClockForTest(now func() time.Time) { in.now = now }
+
+// CreateSchemaTx 建表；由状态库的建库和升级路径在同一个事务里调用。
+func CreateSchemaTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ source TEXT NOT NULL, kind TEXT NOT NULL, source_key TEXT NOT NULL, scope TEXT NOT NULL,
+ actor TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+ CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_key ON events(source, source_key);
+ CREATE INDEX IF NOT EXISTS idx_events_status ON events(status, id);
+ CREATE INDEX IF NOT EXISTS idx_events_scope ON events(scope);`)
+	return err
+}
+
+const selectColumns = "id, source, kind, source_key, scope, actor, payload, status, outcome, error, created_at, updated_at"
+
+func scan(row interface{ Scan(...any) error }) (Event, error) {
+	var (
+		ev               Event
+		payload, status  string
+		created, updated int64
+	)
+	if err := row.Scan(&ev.ID, &ev.Source, &ev.Kind, &ev.SourceKey, &ev.Scope, &ev.Actor, &payload, &status, &ev.Outcome, &ev.Error, &created, &updated); err != nil {
+		return Event{}, err
+	}
+	if payload != "" {
+		ev.Payload = json.RawMessage(payload)
+	}
+	ev.Status = Status(status)
+	ev.CreatedAt, ev.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	return ev, nil
+}
+
+func newSourceKey() (string, error) {
+	var random [12]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("eventinbox: generate source key: %w", err)
+	}
+	return "auto:" + hex.EncodeToString(random[:]), nil
+}
+
+// Put 写入一行事件，返回落库后的那一行。created 报告这次调用是不是让它（重新）进入了 pending：
+// 新建、或 PutAgain 覆盖已有行时为 true；PutOnce 遇到已有行时为 false，返回的是已有行。
+// 返回时事件已经落盘。
+func (in *Inbox) Put(ev Event, mode PutMode) (stored Event, created bool, err error) {
+	ev.Source, ev.Kind = strings.TrimSpace(ev.Source), strings.TrimSpace(ev.Kind)
+	ev.SourceKey, ev.Scope = strings.TrimSpace(ev.SourceKey), strings.TrimSpace(ev.Scope)
+	if ev.Source == "" || ev.Kind == "" {
+		return Event{}, false, fmt.Errorf("%w: source and kind are required", ErrInvalid)
+	}
+	if ev.SourceKey == "" {
+		if ev.SourceKey, err = newSourceKey(); err != nil {
+			return Event{}, false, err
+		}
+	}
+	db, release, err := in.conn()
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer release()
+	tx, err := db.Begin()
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := in.now().UnixMilli()
+	existing, scanErr := scan(tx.QueryRow("SELECT "+selectColumns+" FROM events WHERE source=? AND source_key=?", ev.Source, ev.SourceKey))
+	switch {
+	case errors.Is(scanErr, sql.ErrNoRows):
+		result, err := tx.Exec(`INSERT INTO events (source, kind, source_key, scope, actor, payload, status, created_at, updated_at)
+ VALUES (?,?,?,?,?,?,?,?,?)`, ev.Source, ev.Kind, ev.SourceKey, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, now)
+		if err != nil {
+			return Event{}, false, err
+		}
+		if ev.ID, err = result.LastInsertId(); err != nil {
+			return Event{}, false, err
+		}
+		ev.Status, ev.Outcome, ev.Error = StatusPending, "", ""
+		ev.CreatedAt, ev.UpdatedAt = time.UnixMilli(now), time.UnixMilli(now)
+		stored, created = ev, true
+	case scanErr != nil:
+		return Event{}, false, scanErr
+	case mode == PutOnce:
+		return existing, false, nil
+	default:
+		if _, err := tx.Exec(`UPDATE events SET kind=?, scope=?, actor=?, payload=?, status=?, outcome='', error='', updated_at=? WHERE id=?`,
+			ev.Kind, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, existing.ID); err != nil {
+			return Event{}, false, err
+		}
+		ev.ID, ev.Status, ev.Outcome, ev.Error = existing.ID, StatusPending, "", ""
+		ev.CreatedAt, ev.UpdatedAt = existing.CreatedAt, time.UnixMilli(now)
+		stored, created = ev, true
+	}
+	if err := tx.Commit(); err != nil {
+		return Event{}, false, err
+	}
+	return stored, created, nil
+}
+
+// Get 读一行。
+func (in *Inbox) Get(id int64) (Event, bool, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer release()
+	ev, err := scan(db.QueryRow("SELECT "+selectColumns+" FROM events WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	if err != nil {
+		return Event{}, false, err
+	}
+	return ev, true, nil
+}
+
+// Mark 推进一行的状态。已经是终态的行不再改动（返回 false）。推进到终态时清掉内容。
+func (in *Inbox) Mark(id int64, status Status, outcome, errText string) (bool, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	query := `UPDATE events SET status=?, outcome=?, error=?, updated_at=? WHERE id=? AND status IN (?,?)`
+	if status.Finished() {
+		query = `UPDATE events SET status=?, outcome=?, error=?, updated_at=?, payload='' WHERE id=? AND status IN (?,?)`
+	}
+	result, err := db.Exec(query,
+		string(status), outcome, errText, in.now().UnixMilli(), id, string(StatusPending), string(StatusHeld))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+// Settle 把一个来源下若干来源侧标识对应的、还没结束的行标成 done，outcome 记它们落到了哪里。
+// 处理链在内存里的输入落到轮次上之后调用；标识不存在或已经结束的行不动。
+func (in *Inbox) Settle(source string, sourceKeys []string, outcome string) (int, error) {
+	if len(sourceKeys) == 0 {
+		return 0, nil
+	}
+	db, release, err := in.conn()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := in.now().UnixMilli()
+	settled := 0
+	for _, key := range sourceKeys {
+		if key == "" {
+			continue
+		}
+		result, err := tx.Exec(`UPDATE events SET status=?, outcome=?, error='', updated_at=?, payload='' WHERE source=? AND source_key=? AND status IN (?,?)`,
+			string(StatusDone), outcome, now, source, key, string(StatusPending), string(StatusHeld))
+		if err != nil {
+			return 0, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		settled += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return settled, nil
+}
+
+// Unfinished 列出还没结束的行（pending 和 held），按接收顺序。
+func (in *Inbox) Unfinished() ([]Event, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := db.Query("SELECT "+selectColumns+" FROM events WHERE status IN (?,?) ORDER BY id", string(StatusPending), string(StatusHeld))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Event
+	for rows.Next() {
+		ev, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// Counts 按状态统计行数，供状态页和诊断使用。
+func (in *Inbox) Counts() (map[Status]int, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := db.Query("SELECT status, COUNT(*) FROM events GROUP BY status")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[Status]int{}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		out[Status(status)] = n
+	}
+	return out, rows.Err()
+}
+
+// Prune 删掉 finishedBefore 之前结束的行，并把 unfinishedBefore 之前接收、至今没结束的行标成过期失败。
+// 两个时间为零值时对应的那一步不做。返回删掉和过期的行数。
+func (in *Inbox) Prune(finishedBefore, unfinishedBefore time.Time) (deleted, expired int, err error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer release()
+	if !unfinishedBefore.IsZero() {
+		result, err := db.Exec(`UPDATE events SET status=?, error=?, updated_at=?, payload='' WHERE status IN (?,?) AND created_at<?`,
+			string(StatusFailed), "expired before it was processed", in.now().UnixMilli(), string(StatusPending), string(StatusHeld), unfinishedBefore.UnixMilli())
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		expired = int(n)
+	}
+	if !finishedBefore.IsZero() {
+		result, err := db.Exec(`DELETE FROM events WHERE status IN (?,?) AND updated_at<?`,
+			string(StatusDone), string(StatusFailed), finishedBefore.UnixMilli())
+		if err != nil {
+			return 0, expired, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, expired, err
+		}
+		deleted = int(n)
+	}
+	return deleted, expired, nil
+}
+
+// DeleteScope 删掉一个范围下的全部行：范围本身被清理（对话被删除并清数据）时调用。
+func (in *Inbox) DeleteScope(scope string) (int, error) {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return 0, nil
+	}
+	db, release, err := in.conn()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	result, err := db.Exec("DELETE FROM events WHERE scope=?", scope)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
+}

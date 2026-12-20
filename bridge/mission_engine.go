@@ -119,11 +119,13 @@ func (e *Engine) missionRecordAccess(r *MissionRecord, subID string, owner bool)
 }
 
 func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req MissionRecordRequest, capability string, owner bool) (any, error) {
+	// Agent 带来的是 Proxy 会话的绑定值（处理键）：用它定位活动轮次，之后按对话记账。
 	turn, release, err := e.leaseMissionActor(req.ProxySubscriptionID, capability, owner)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 	switch operation {
 	case "start":
 		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
@@ -218,6 +220,7 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 			return err
 		}
 		defer release()
+		req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 		source, sourceOK := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
 		target, targetOK := e.subscriptionWithConfigLockHeld(req.To)
 		if !sourceOK || !source.IsEnabled() || !targetOK || !target.IsEnabled() {

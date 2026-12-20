@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
 
@@ -60,7 +61,7 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 	case http.MethodPut:
 		return s.putCC(r, id)
 	case http.MethodDelete:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpCCDelete); err != nil {
 			return nil, err
 		}
 		old, _, _ := s.engine.store.GetCC(id)
@@ -83,7 +84,7 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 }
 
 func (s *Server) putCC(r *http.Request, id string) (any, error) {
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpCCWrite); err != nil {
 		return nil, err
 	}
 	if current, _, _ := s.engine.store.GetCC(id); current.Source.Kind == CCSourceChat {

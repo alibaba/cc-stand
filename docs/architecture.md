@@ -46,6 +46,9 @@ desktop       ──▶  local cc-stand server sidecar + Web URL
 | `cmd/cc-stand/` | CLI commands, flags, build stamps, server/daemon startup, embedded WebUI (`webdist`), `tui/` |
 | `dingconfig/` | `~/.cc-stand/config.yaml` schema, defaults, validation, env overrides, subscription templates |
 | `bridge/` | Poll loop, cursor/residency/eviction, Proxy & Execution sessions, Action Plans, `send_policy`, HTTP/SSE server |
+| `bridge/eventinbox/` | Durable event inbox (`events` table in `state.db`): every outside trigger is written here before anything processes it |
+| `bridge/dispatch/` | Dispatcher that hands inbox events to their handlers, processing-key helpers, and the global concurrency gate |
+| `bridge/checkpoint/` | Checkpoint for management operations and CC action boundaries: endpoints name an operation, the checkpoint decides and explains |
 | `agent/runtime/` | Minimal `Agent` / `AgentSession` / optional capability interfaces (`ExternalSessionDiscoverer`, `SessionRotatable`) |
 | `agent/acpsession/` | Shared ACP v1 stdio lifecycle, block/event mapping, pagination, cancel & error normalization |
 | `internal/oneshotcli/` | Shared runner for non-ACP single-turn streaming CLIs (`antigravity`, `qwen`) |
@@ -57,7 +60,7 @@ desktop       ──▶  local cc-stand server sidecar + Web URL
 | `web/` | React + Vite + TanStack + Zustand control plane + cross-language guard tests (`web/scripts/*.test.mjs`) |
 | `desktop/` | Tauri shell managing local sidecar lifecycle |
 
-`agent/*` and `platform/*` packages must never import `bridge/`, `dingconfig/`, or `cmd/cc-stand` (enforced by `scripts/check-cc-stand-boundary.sh`).
+`agent/*` and `platform/*` packages must never import `bridge/`, `dingconfig/`, or `cmd/cc-stand` (enforced by `scripts/check-cc-stand-boundary.sh`). The same script keeps `bridge/eventinbox`, `bridge/dispatch` and `bridge/checkpoint` independent of `bridge`, and checks that new rounds are opened only from the dispatcher's handlers. See [Event Inbox, Dispatcher and Processing Keys](event-pipeline-design.md).
 
 ---
 

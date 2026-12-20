@@ -300,7 +300,7 @@ func (e *Engine) bootstrapSubscriptionCommand(ctx context.Context, bootstrap sub
 		return fmt.Errorf("send subscription command receipt: %w", err)
 	}
 	helloInstruction := withCCStandDingTalkCommandSource("这是新订阅创建后的首次问候。请立即在当前会话回复且只回复：你好")
-	if _, err := e.startProactiveForSubscription(bootstrap.subscription, helloInstruction, ProactiveOptions{}); err != nil {
+	if _, err := e.submitProactive(context.Background(), eventSourceSystem, "", bootstrap.subscription, helloInstruction, ProactiveOptions{}); err != nil {
 		return fmt.Errorf("start subscription command hello: %w", err)
 	}
 	return nil

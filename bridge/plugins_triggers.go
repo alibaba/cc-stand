@@ -325,12 +325,18 @@ func (s *Server) reconcilePluginTriggersOnce(ctx context.Context, now time.Time)
 	if err != nil {
 		slog.Warn("reconcile plugin triggers failed", "error", err)
 	}
+	s.dispatchPluginTriggerMatches(ctx, matches)
+}
+
+// dispatchPluginTriggerMatches 把命中的触发逐条提交事件收件箱（plugin/proactive，见 events.go），
+// 由派发器在对应 Stand 的对话范围上开主动发起轮次；先落库再交付，同一个去重键只开一轮。
+func (s *Server) dispatchPluginTriggerMatches(ctx context.Context, matches []PluginTriggerMatch) {
 	for _, m := range matches {
 		prompt := m.PromptContext
 		if instr := strings.TrimSpace(m.CC.Prompt); instr != "" {
 			prompt = fmt.Sprintf("%s\n\n触发要求：%s", prompt, instr)
 		}
-		if _, err := s.engine.StartStandChat(m.CC.StandID, prompt); err != nil {
+		if _, err := s.engine.submitPluginTrigger(ctx, m, prompt); err != nil {
 			slog.Warn("dispatch plugin trigger to stand failed",
 				"cc_id", m.CC.ID,
 				"stand_id", m.CC.StandID,
