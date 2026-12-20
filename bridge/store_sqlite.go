@@ -37,7 +37,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "10"
+	sqliteSchemaVersion         = "11"
+	sqliteV10SchemaVersion      = "10"
 	sqliteV9SchemaVersion       = "9"
 	sqliteV8SchemaVersion       = "8"
 	sqliteV7SchemaVersion       = "7"
@@ -1054,6 +1055,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 		return err
 	}
 	if err := createStandChatSchemaTx(tx); err != nil {
+		return err
+	}
+	if err := createPluginsSchemaTx(tx); err != nil {
 		return err
 	}
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {

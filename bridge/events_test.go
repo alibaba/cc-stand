@@ -254,6 +254,41 @@ func TestMessageEventKey(t *testing.T) {
 	}
 }
 
+// 第 10 版有两条来路：dev/4.0 的插件体系（只有 plugins 表）和本分支 rebase 前的构建
+// （只有 events 表）；升到第 11 版时两张表都补齐。
+func TestEventInboxSchemaMigrationFromBothV10Lineages(t *testing.T) {
+	for _, lineage := range []string{"plugins", "events"} {
+		t.Run(lineage, func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			drop := "DROP TABLE events;"
+			if lineage == "events" {
+				drop = "DROP TABLE plugins; DROP TABLE plugin_trigger_runs;"
+			}
+			if _, err := s.db.db.Exec(drop + " UPDATE meta SET value='10' WHERE key='schema_version'"); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
+			if s, err = NewStore(dir); err != nil {
+				t.Fatalf("upgrade from the %s lineage: %v", lineage, err)
+			}
+			defer func() { _ = s.Close() }()
+			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
+				t.Fatalf("schema version after upgrade = %q, %v", v, err)
+			}
+			if _, _, err := s.EventInbox().Put(eventinbox.Event{Source: "plugin", Kind: "proactive", Scope: "standchat_x"}, eventinbox.PutOnce); err != nil {
+				t.Fatalf("event inbox after upgrade: %v", err)
+			}
+			if _, err := s.db.db.Exec("SELECT COUNT(*) FROM plugins; SELECT COUNT(*) FROM plugin_trigger_runs"); err != nil {
+				t.Fatalf("plugin tables after upgrade: %v", err)
+			}
+		})
+	}
+}
+
 // 状态库从第 9 版升上来时补上 events 表。
 func TestEventInboxSchemaMigration(t *testing.T) {
 	dir := t.TempDir()

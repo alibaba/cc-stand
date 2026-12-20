@@ -11,16 +11,22 @@ import (
 // 事件落盘和轮次落盘因此有同样的持久性保证（每次提交都 fsync）。
 // 这里只负责建表、升级，以及把写连接借给收件箱；表里的内容由 eventinbox 包自己读写。
 
-func (b *sqliteBackend) migrateSQLiteV9ToV10() error {
+// migrateSQLiteV10ToV11 补上事件收件箱的表。第 10 版有两条来路：dev/4.0 的插件体系
+// （只有 plugins 表）和本分支 rebase 前的构建（只有 events 表）；两张表都幂等补齐，
+// 无论从哪条线升上来，第 11 版的对象都完整。
+func (b *sqliteBackend) migrateSQLiteV10ToV11() error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err = createPluginsSchemaTx(tx); err != nil {
+		return err
+	}
 	if err = eventinbox.CreateSchemaTx(tx); err != nil {
 		return err
 	}
-	result, err := tx.Exec("UPDATE meta SET value='10' WHERE key=? AND value='9'", metaSchemaVersion)
+	result, err := tx.Exec("UPDATE meta SET value='11' WHERE key=? AND value='10'", metaSchemaVersion)
 	if err != nil {
 		return err
 	}
