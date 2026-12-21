@@ -48,6 +48,33 @@ func printPluginUsage() {
   cc-stand plugin act    <plugin>:<action> [flags]         经由四层权限闸门执行受控插件动作`)
 }
 
+// reorderPluginFlags 允许用户把 --flag 写在位置参数后面（例如 `plugin check ./dir --publish` 或 `plugin init foo --with-page`），
+// 弥补 Go 标准库 flag.FlagSet 遇到首个位置参数即停止解析的限制。
+func reorderPluginFlags(args []string, boolFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if strings.Contains(name, "=") || boolFlags[name] {
+				continue
+			}
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
 func runPluginInit(args []string) {
 	fs := flag.NewFlagSet("plugin init", flag.ExitOnError)
 	dir := fs.String("dir", "", "parent directory (default: current directory)")
@@ -57,7 +84,7 @@ func runPluginInit(args []string) {
 	summary := fs.String("summary", "", "short summary")
 	withPage := fs.Bool("with-page", false, "include sandbox HTML page starter (ui/index.html)")
 	asJSON := fs.Bool("json", false, "output JSON result")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderPluginFlags(args, map[string]bool{"with-page": true, "json": true}))
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin init <id> [--dir <parent>] [--name <title>] [--author <name>] [--with-page]")
 		os.Exit(2)
@@ -95,7 +122,7 @@ func runPluginCheck(args []string) {
 	fs := flag.NewFlagSet("plugin check", flag.ExitOnError)
 	publish := fs.Bool("publish", false, "run publish-readiness checks (RECIPE.md/README.md, metadata, no secrets)")
 	asJSON := fs.Bool("json", false, "output JSON report")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderPluginFlags(args, map[string]bool{"publish": true, "json": true}))
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin check <plugin-dir> [--publish] [--json]")
 		os.Exit(2)
@@ -142,7 +169,7 @@ func runPluginImport(args []string) {
 	fs := flag.NewFlagSet("plugin import", flag.ExitOnError)
 	configPath := fs.String("config", "", "config path")
 	asJSON := fs.Bool("json", false, "output JSON response")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderPluginFlags(args, map[string]bool{"json": true}))
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin import <github:owner/repo[/subdir] | github-url | local-dir> [--config <path>]")
 		os.Exit(2)
@@ -251,7 +278,7 @@ func runPluginAct(args []string) {
 	due := fs.String("due", "", "shortcut param: due_at")
 	location := fs.String("location", "", "shortcut param: location")
 	desc := fs.String("desc", "", "shortcut param: description")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderPluginFlags(args, nil))
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin act <plugin>:<action> [--stand <id>] [--cc <id>] [--params '<json>']")
 		os.Exit(2)
