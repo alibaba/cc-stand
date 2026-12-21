@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from "lucide-react"
+import { CalendarClock, ChevronLeft, ChevronRight, Clock, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
 const QUICK_TIMES = ["09:30", "14:00", "18:00", "20:00"]
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"))
-const MINUTE_STEPS = ["00", "15", "30", "45"]
+
+function clampInt(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n))
+}
 
 function pad(n: number): string {
   return String(n).padStart(2, "0")
@@ -150,19 +152,52 @@ export function DueDatePicker({
 
   const currentHour = selectedDate ? pad(selectedDate.getHours()) : "18"
   const currentMinute = selectedDate ? pad(selectedDate.getMinutes()) : "00"
-  const minuteOptions = MINUTE_STEPS.includes(currentMinute)
-    ? MINUTE_STEPS
-    : [...MINUTE_STEPS, currentMinute].sort()
+
+  const [hourDraft, setHourDraft] = useState(currentHour)
+  const [minuteDraft, setMinuteDraft] = useState(currentMinute)
+
+  useEffect(() => {
+    setHourDraft(currentHour)
+    setMinuteDraft(currentMinute)
+  }, [currentHour, currentMinute, open])
 
   const applyDate = (day: Date) => {
-    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(currentHour), Number(currentMinute))
+    const h = clampInt(Number.parseInt(hourDraft, 10) || 0, 0, 23)
+    const m = clampInt(Number.parseInt(minuteDraft, 10) || 0, 0, 59)
+    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m)
     onChange(toLocalValue(next))
   }
 
-  const applyTime = (hh: string, mm: string) => {
+  const applyTime = (hh: string | number, mm: string | number) => {
+    const h = clampInt(typeof hh === "number" ? hh : Number.parseInt(hh, 10) || 0, 0, 23)
+    const m = clampInt(typeof mm === "number" ? mm : Number.parseInt(mm, 10) || 0, 0, 59)
     const base = selectedDate ?? new Date()
-    const next = new Date(base.getFullYear(), base.getMonth(), base.getDate(), Number(hh), Number(mm))
+    const next = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)
+    setHourDraft(pad(h))
+    setMinuteDraft(pad(m))
     onChange(toLocalValue(next))
+  }
+
+  const handleHourChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, "").slice(0, 2)
+    setHourDraft(digits)
+    if (digits !== "") {
+      const h = clampInt(Number.parseInt(digits, 10), 0, 23)
+      const m = clampInt(Number.parseInt(minuteDraft, 10) || 0, 0, 59)
+      const base = selectedDate ?? new Date()
+      onChange(toLocalValue(new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)))
+    }
+  }
+
+  const handleMinuteChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, "").slice(0, 2)
+    setMinuteDraft(digits)
+    if (digits !== "") {
+      const h = clampInt(Number.parseInt(hourDraft, 10) || 0, 0, 23)
+      const m = clampInt(Number.parseInt(digits, 10), 0, 59)
+      const base = selectedDate ?? new Date()
+      onChange(toLocalValue(new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)))
+    }
   }
 
   const stepMonth = (delta: number) => {
@@ -314,33 +349,51 @@ export function DueDatePicker({
                   时间
                 </span>
                 <div className="flex items-center gap-1">
-                  <div className="relative inline-flex items-center">
-                    <select
-                      aria-label="小时"
-                      value={currentHour}
-                      onChange={(e) => applyTime(e.target.value, currentMinute)}
-                      className="h-6 cursor-pointer appearance-none rounded-md bg-surface-muted/70 pl-2 pr-5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                    >
-                      {HOURS.map((h) => (
-                        <option key={h} value={h}>{h}</option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1 size-3 text-text-muted" aria-hidden />
-                  </div>
-                  <span className="text-xs text-text-muted">:</span>
-                  <div className="relative inline-flex items-center">
-                    <select
-                      aria-label="分钟"
-                      value={currentMinute}
-                      onChange={(e) => applyTime(currentHour, e.target.value)}
-                      className="h-6 cursor-pointer appearance-none rounded-md bg-surface-muted/70 pl-2 pr-5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                    >
-                      {minuteOptions.map((m) => (
-                        <option key={m} value={m}>{m}</option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-1 size-3 text-text-muted" aria-hidden />
-                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    aria-label="小时"
+                    value={hourDraft}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => handleHourChange(e.target.value)}
+                    onBlur={() => applyTime(hourDraft === "" ? 0 : hourDraft, minuteDraft === "" ? 0 : minuteDraft)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault()
+                        const nextH = ((Number.parseInt(hourDraft, 10) || 0) + 1) % 24
+                        applyTime(nextH, minuteDraft)
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault()
+                        const nextH = ((Number.parseInt(hourDraft, 10) || 0) + 23) % 24
+                        applyTime(nextH, minuteDraft)
+                      }
+                    }}
+                    className="h-7 w-10 rounded-md bg-surface-muted/70 text-center text-xs font-medium text-text-primary tabular-nums ring-1 ring-border/60 focus:bg-surface focus:outline-none focus:ring-primary/50"
+                  />
+                  <span className="text-xs font-medium text-text-muted">:</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    aria-label="分钟"
+                    value={minuteDraft}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => handleMinuteChange(e.target.value)}
+                    onBlur={() => applyTime(hourDraft === "" ? 0 : hourDraft, minuteDraft === "" ? 0 : minuteDraft)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault()
+                        const nextM = ((Number.parseInt(minuteDraft, 10) || 0) + 1) % 60
+                        applyTime(hourDraft, nextM)
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault()
+                        const nextM = ((Number.parseInt(minuteDraft, 10) || 0) + 59) % 60
+                        applyTime(hourDraft, nextM)
+                      }
+                    }}
+                    className="h-7 w-10 rounded-md bg-surface-muted/70 text-center text-xs font-medium text-text-primary tabular-nums ring-1 ring-border/60 focus:bg-surface focus:outline-none focus:ring-primary/50"
+                  />
                 </div>
               </div>
 

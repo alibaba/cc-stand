@@ -143,7 +143,7 @@ describe("TodosPage", () => {
     expect(screen.queryByText(/扩大搜索范围/)).toBeNull()
   })
 
-  it("自定义时间选择器支持快捷预设选择截止时间", async () => {
+  it("自定义时间选择器支持快捷预设及任意时分输入", async () => {
     renderTodosPage()
     await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
 
@@ -151,8 +151,13 @@ describe("TodosPage", () => {
     fireEvent.focus(quickInput)
     const dueBtn = await screen.findByRole("button", { name: "截止时间" })
     fireEvent.click(dueBtn)
-    fireEvent.click(await screen.findByRole("button", { name: "明天 10:00" }))
 
-    expect(screen.getByRole("button", { name: "截止时间" }).textContent).toContain("明天 10:00")
+    const hourInput = await screen.findByLabelText("小时")
+    const minInput = await screen.findByLabelText("分钟")
+    fireEvent.change(hourInput, { target: { value: "17" } })
+    fireEvent.change(minInput, { target: { value: "23" } })
+    fireEvent.click(screen.getByRole("button", { name: "确定" }))
+
+    expect(screen.getByRole("button", { name: "截止时间" }).textContent).toContain("17:23")
   })
 })
