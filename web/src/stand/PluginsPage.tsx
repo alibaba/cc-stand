@@ -554,7 +554,7 @@ export function PluginsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <ShieldCheck className="size-3.5 shrink-0 text-primary" aria-hidden />
-                  <span>插件是第三方代码：权限与外发动作均受 cc-stand 授权与发送策略约束，请只安装信任来源。</span>
+                  <span>非官方插件来自社区或本地目录，请只安装信任来源并核对权限。</span>
                 </div>
                 <button
                   type="button"
@@ -1375,9 +1375,13 @@ function PluginDetailDialog({
             </div>
           </div>
 
-          {/* 弹窗固定底栏：安全边界说明 + 关闭 */}
+          {/* 弹窗固定底栏：仅非官方插件展示提示，官方内置不贴第三方代码提醒 */}
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-surface-muted/30 px-5 py-3 text-xs text-text-muted">
-            <span className="truncate">插件是第三方代码：权限与外发动作受 cc-stand 授权与发送策略约束。</span>
+            <span className="truncate">
+              {plugin.official
+                ? "cc-stand 官方内置插件，动作执行受授权与发送策略约束。"
+                : "非官方插件代码由作者提供，权限与外发动作受 cc-stand 授权约束。"}
+            </span>
             <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 px-2.5 text-xs" onClick={onClose}>
               关闭
             </Button>
