@@ -161,6 +161,9 @@ export function startEventStream(queryClient: QueryClient): () => void {
       if (item.subscription_id) {
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
         if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)
+        if (item.subscription_id.startsWith("standchat_") && name !== "agent_event") {
+          invalidate({ queryKey: standKeys.plugins })
+        }
       }
     })
   }

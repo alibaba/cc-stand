@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { PluginEntry } from "./plugins"
@@ -201,5 +201,42 @@ describe("PluginsPage Gallery", () => {
     expect(await screen.findByText(/日程结束后（结束后 5 分钟）/)).toBeInTheDocument()
     expect(await screen.findByText(/待办已逾期时（逾期 15 分钟）/)).toBeInTheDocument()
     expect(screen.getByText(/日历插件 · 会后整理会议纪要/)).toBeInTheDocument()
+  })
+
+  it("surfaces locally prepared third-party plugins in 待确认安装 with one-click 同意并安装", async () => {
+    const localDraft: PluginEntry = {
+      id: "ding-approvals",
+      name: "钉钉审批同步",
+      version: "1.0.0",
+      summary: "读取当前账号的钉钉审批列表",
+      official: false,
+      builtin: false,
+      runtime_kind: "cli",
+      page: "/plugins/app/ding-approvals",
+      page_kind: "html",
+      installed: false,
+      enabled: false,
+      status: "available",
+      manifest_path: "plugins/ding-approvals/plugin.yaml",
+      permissions: [{ id: "approvals.read", label: "读取个人钉钉审批列表", risk: "read" }],
+      actions: [{ id: "sync", name: "同步个人审批列表", side_effect: "read", requires_permission: "approvals.read" }],
+    }
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({ ...localDraft, installed: true, enabled: true, status: "active" })
+    mountPlugins([officialPlugins[0], localDraft])
+
+    expect(await screen.findByRole("heading", { name: /待确认安装 · 1/ })).toBeInTheDocument()
+    expect(screen.getAllByText("钉钉审批同步").length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole("button", { name: "同意并安装" }))
+    // 弹出权限确认对话框，再点击确认按钮触发 POST /api/plugins/ding-approvals/install
+    const confirmButtons = await screen.findAllByRole("button", { name: "同意并安装" })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        "/api/plugins/ding-approvals/install",
+        expect.objectContaining({ granted_permissions: ["approvals.read"] }),
+      ),
+    )
   })
 })

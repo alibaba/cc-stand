@@ -66,6 +66,10 @@ export function PluginsPage() {
   const uninstallPlugin = useUninstallPlugin()
 
   const installed = plugins.filter((p) => p.installed)
+  const pendingLocal = useMemo(
+    () => plugins.filter((p) => !p.installed && !p.official && Boolean(p.manifest_path)),
+    [plugins],
+  )
   const officialAll = useMemo(() => plugins.filter((p) => p.official), [plugins])
   const communityAll = useMemo(() => plugins.filter((p) => !p.official), [plugins])
 
@@ -136,6 +140,50 @@ export function PluginsPage() {
           </div>
           <AskStand />
         </header>
+
+        {pendingLocal.length > 0 && (
+          <section aria-labelledby="plugins-pending-install" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="plugins-pending-install" className="text-sm font-semibold">
+                待确认安装 · {pendingLocal.length}
+              </h2>
+              <span className="text-xs text-text-muted">已由全局 Stand 或本地就绪，需你核对权限后安装生效</span>
+            </div>
+            {pendingLocal.map((plugin) => (
+              <div
+                key={plugin.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-primary-soft/25 px-4 py-3"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-text-primary">{plugin.name}</span>
+                    <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-muted">{plugin.id}</span>
+                    {plugin.status === "error" ? (
+                      <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">清单异常</span>
+                    ) : (
+                      <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-primary">本地已校验</span>
+                    )}
+                  </div>
+                  {plugin.summary && <p className="text-xs text-text-secondary">{plugin.summary}</p>}
+                  {plugin.error && <p className="text-xs text-destructive">{plugin.error}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setInspecting(plugin)}>
+                    查看详情
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={plugin.status === "error"}
+                    onClick={() => setConfirming(plugin)}
+                  >
+                    同意并安装
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         <section aria-labelledby="plugins-installed" className="space-y-3">
           <h2 id="plugins-installed" className="text-sm font-semibold">已安装</h2>
@@ -834,6 +882,11 @@ function GalleryCard({
               已安装
             </span>
           )}
+          {!plugin.installed && !plugin.official && plugin.manifest_path && (
+            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/30 backdrop-blur-xs">
+              待安装
+            </span>
+          )}
           {plugin.official && !plugin.installed && (
             <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-text-secondary ring-1 ring-border/70 backdrop-blur-xs">
               官方
@@ -954,7 +1007,8 @@ function GalleryDetailDialog({
   const sendChat = useSendStandChat(globalStandId)
   const openLauncher = useStandLauncherControl((state) => state.openForStand)
 
-  const canFetchLocalRecipe = Boolean(plugin && (plugin.official || plugin.installed))
+  const isLocalReady = Boolean(plugin && (plugin.official || plugin.installed || plugin.manifest_path))
+  const canFetchLocalRecipe = isLocalReady
   const recipeQuery = usePluginRecipe(plugin?.id ?? null, Boolean(plugin && showRecipe && canFetchLocalRecipe))
 
   const promptText =
@@ -1157,22 +1211,25 @@ function GalleryDetailDialog({
 
             <div className="flex items-center gap-2">
               <Button type="button" size="sm" variant="ghost" onClick={onClose}>关闭</Button>
-              {plugin.official ? (
-                plugin.installed ? (
-                  plugin.page ? (
-                    <Link
-                      to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
-                      onClick={onClose}
-                      className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-                    >
-                      打开{plugin.name}
-                    </Link>
-                  ) : null
-                ) : (
-                  <Button type="button" size="sm" onClick={() => onRequestInstall(plugin)}>
-                    安装并确认授权
-                  </Button>
-                )
+              {plugin.installed ? (
+                plugin.page ? (
+                  <Link
+                    to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                    onClick={onClose}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    打开{plugin.name}
+                  </Link>
+                ) : null
+              ) : isLocalReady ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={plugin.status === "error"}
+                  onClick={() => onRequestInstall(plugin)}
+                >
+                  同意并安装
+                </Button>
               ) : (
                 <Button type="button" size="sm" disabled={sendChat.isPending} onClick={handleSendToStand}>
                   {sendChat.isPending ? "发送中..." : "交给全局 Stand"}
