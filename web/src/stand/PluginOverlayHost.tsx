@@ -206,8 +206,8 @@ function PluginPermissionModal() {
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) closePermissionModal() }}>
-      <DialogContent className="max-w-lg">
-        <div className="flex items-start gap-3">
+      <DialogContent className="flex max-h-[85vh] max-w-lg flex-col gap-0 overflow-hidden p-0">
+        <div className="flex shrink-0 items-start gap-3 border-b border-border/60 px-5 py-4 pr-11">
           <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-muted text-primary">
             <Icon className="size-5" aria-hidden />
           </span>
@@ -221,67 +221,69 @@ function PluginPermissionModal() {
           </div>
         </div>
 
-        {!plugin.official && (
-          <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2.5 text-xs leading-relaxed text-warning">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <div>
-              <span className="font-medium">非官方插件：</span>
-              来自本地目录{plugin.manifest_path ? `（${plugin.manifest_path}）` : ""}或社区仓库，未经官方审阅。授权后将按声明执行本地命令或访问对应数据；独立数据目录位于{" "}
-              <code className="font-mono">plugin-data/{plugin.id}/</code>，不共享主库。
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
+          {!plugin.official && (
+            <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2.5 text-xs leading-relaxed text-warning">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <div>
+                <span className="font-medium">非官方插件：</span>
+                来自本地目录{plugin.manifest_path ? `（${plugin.manifest_path}）` : ""}或社区仓库，未经官方审阅。授权后将按声明执行本地命令或访问对应数据；独立数据目录位于{" "}
+                <code className="font-mono">plugin-data/{plugin.id}/</code>，不共享主库。
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-text-secondary">
-            {isReapproval ? "当前声明的全部权限" : "需要授予的权限"}
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-text-secondary">
+              {isReapproval ? "当前声明的全部权限" : "需要授予的权限"}
+            </div>
+            {perms.length > 0 ? (
+              <ul className="space-y-1.5 text-sm">
+                {perms.map((perm) => {
+                  const risk = permissionRiskLabel(perm.risk)
+                  const isNew = isReapproval && !grantedSet.has(perm.id)
+                  return (
+                    <li key={perm.id} className="flex items-center justify-between gap-2 rounded-md bg-surface-muted/60 px-3 py-2">
+                      <span className="min-w-0 flex-1 text-text-primary">
+                        {perm.label}
+                        {isNew && (
+                          <span className="ml-1.5 rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                            新增
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded px-1.5 py-0.5 text-[11px]",
+                          risk.tone === "warn" ? "bg-warning-soft text-warning" : "bg-surface text-text-muted",
+                        )}
+                      >
+                        {risk.text}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="rounded-md bg-surface-muted/50 px-3 py-2 text-xs text-text-muted">
+                该插件未声明额外敏感权限。
+              </p>
+            )}
           </div>
-          {perms.length > 0 ? (
-            <ul className="space-y-1.5 text-sm">
-              {perms.map((perm) => {
-                const risk = permissionRiskLabel(perm.risk)
-                const isNew = isReapproval && !grantedSet.has(perm.id)
-                return (
-                  <li key={perm.id} className="flex items-center justify-between gap-2 rounded-md bg-surface-muted/60 px-3 py-2">
-                    <span className="min-w-0 flex-1 text-text-primary">
-                      {perm.label}
-                      {isNew && (
-                        <span className="ml-1.5 rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                          新增
-                        </span>
-                      )}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1.5 py-0.5 text-[11px]",
-                        risk.tone === "warn" ? "bg-warning-soft text-warning" : "bg-surface text-text-muted",
-                      )}
-                    >
-                      {risk.text}
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
-          ) : (
-            <p className="rounded-md bg-surface-muted/50 px-3 py-2 text-xs text-text-muted">
-              该插件未声明额外敏感权限。
-            </p>
+
+          {(Boolean(plugin.triggers?.length) || Boolean(plugin.actions?.length)) && (
+            <div className="space-y-1 rounded-md bg-surface-muted/40 px-3 py-2 text-xs text-text-secondary">
+              {Boolean(plugin.triggers?.length) && (
+                <div>触发器：{plugin.triggers?.map((t) => t.name).join("、")}</div>
+              )}
+              {Boolean(plugin.actions?.length) && (
+                <div>动作：{plugin.actions?.map((a) => a.name).join("、")}</div>
+              )}
+            </div>
           )}
         </div>
 
-        {(Boolean(plugin.triggers?.length) || Boolean(plugin.actions?.length)) && (
-          <div className="space-y-1 rounded-md bg-surface-muted/40 px-3 py-2 text-xs text-text-secondary">
-            {Boolean(plugin.triggers?.length) && (
-              <div>触发器：{plugin.triggers?.map((t) => t.name).join("、")}</div>
-            )}
-            {Boolean(plugin.actions?.length) && (
-              <div>动作：{plugin.actions?.map((a) => a.name).join("、")}</div>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-center justify-between gap-2 pt-1">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-surface-muted/25 px-5 py-3">
           <Link
             to="/plugins"
             onClick={closePermissionModal}

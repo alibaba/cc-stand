@@ -603,25 +603,27 @@ export function PluginsPage() {
         )}
       </div>
 
-      {/* 安装前权限确认（三档风险：只读 / 本地写入 / 对外写入） */}
+      {/* 安装前权限确认（三档风险：只读 / 本地写入 / 对外写入）：顶栏与底栏固定，仅中间滚动 */}
       <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open) setConfirming(null) }}>
         {confirming && (
-          <DialogContent className="max-w-lg">
-            <DialogTitle>安装「{confirming.name}」</DialogTitle>
-            <DialogDescription>
-              {[confirming.author, confirming.source, confirming.version ? `v${confirming.version}` : ""].filter(Boolean).join(" · ")}
-            </DialogDescription>
-            {!confirming.official && (
-              <div className="mt-2 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2 text-xs leading-relaxed text-warning">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                <div>
-                  <span className="font-medium">非官方插件：</span>
-                  来自社区或本机目录，未经官方审阅。确认授权后将按以下权限运行，数据隔离在{" "}
-                  <code className="font-mono">plugin-data/{confirming.id}/</code>。
+          <DialogContent className="flex max-h-[85vh] max-w-lg flex-col gap-0 overflow-hidden p-0">
+            <div className="shrink-0 border-b border-border/60 px-5 py-4 pr-11">
+              <DialogTitle>安装「{confirming.name}」</DialogTitle>
+              <DialogDescription className="mt-0.5">
+                {[confirming.author, confirming.source, confirming.version ? `v${confirming.version}` : ""].filter(Boolean).join(" · ")}
+              </DialogDescription>
+            </div>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4 text-sm">
+              {!confirming.official && (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2 text-xs leading-relaxed text-warning">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <div>
+                    <span className="font-medium">非官方插件：</span>
+                    来自社区或本机目录，未经官方审阅。确认授权后将按以下权限运行，数据隔离在{" "}
+                    <code className="font-mono">plugin-data/{confirming.id}/</code>。
+                  </div>
                 </div>
-              </div>
-            )}
-            <div className="mt-3 space-y-3 text-sm">
+              )}
               <div className="rounded-lg bg-surface-muted/55 p-3">
                 <div className="mb-1.5 text-xs font-medium text-text-secondary">需要授权</div>
                 {(confirming.permissions ?? []).length > 0 ? (
@@ -672,7 +674,7 @@ export function PluginsPage() {
                 <dd><code>plugins/{confirming.id}/</code></dd>
               </dl>
             </div>
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-surface-muted/25 px-5 py-3">
               <Button type="button" variant="ghost" onClick={() => setConfirming(null)}>取消</Button>
               <Button type="button" disabled={installPlugin.isPending} onClick={handleConfirmInstall}>
                 {installPlugin.isPending ? "安装中..." : "同意并安装"}
@@ -1163,8 +1165,8 @@ function PluginDetailDialog({
     <Dialog open={Boolean(plugin)} onOpenChange={(open) => { if (!open) onClose() }}>
       {plugin && (
         <DialogContent showClose={false} className="flex max-h-[85vh] max-w-xl flex-col gap-0 overflow-hidden p-0">
-          {/* 弹窗顶部：图标 + 标题 + 来源 + 右上角主操作按钮 */}
-          <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
+          {/* 弹窗顶部：固定不滚动，图标 + 标题 + 来源 + 右上角主操作按钮 */}
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
             <div className="flex min-w-0 items-start gap-3">
               {plugin.author_avatar ? (
                 <img
@@ -1233,7 +1235,7 @@ function PluginDetailDialog({
           </div>
 
           {/* 弹窗可滚动主体 */}
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
             {plugin.summary && (
               <p className="text-sm leading-relaxed text-text-primary">{plugin.summary}</p>
             )}
@@ -1411,7 +1413,7 @@ function PluginDetailDialog({
           </div>
 
           {/* 弹窗固定底栏：安全边界说明 + 关闭 */}
-          <div className="flex items-center justify-between gap-3 border-t border-border/60 bg-surface-muted/30 px-5 py-3 text-xs text-text-muted">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-surface-muted/30 px-5 py-3 text-xs text-text-muted">
             <span className="truncate">插件是第三方代码：权限与外发动作受 cc-stand 授权与发送策略约束。</span>
             <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 px-2.5 text-xs" onClick={onClose}>
               关闭
