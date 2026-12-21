@@ -212,16 +212,28 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
     const approvals: ActivityEntry[] = pluginApprovals
       .filter(rec => isGlobal || (rec.subscription_id ? inScope.has(rec.subscription_id) : false))
       .map((rec): ActivityEntry => {
+        const baseTitle = `${rec.plugin_name || rec.plugin_id} · ${rec.action_title || rec.action_id}`
         const suffix = rec.status === "rejected" ? "（已拒绝）" : rec.status === "failed" && rec.error ? `（失败：${rec.error}）` : ""
+        let detail = rec.summary || undefined
+        if (detail && detail.startsWith(baseTitle + "（") && detail.endsWith("）")) {
+          detail = detail.slice(baseTitle.length + 1, -1)
+        } else if (detail === baseTitle) {
+          detail = undefined
+        }
         return {
           id: `plugin-approval-${rec.id}`,
           kind: "plugin_action",
           status: pluginApprovalStatus(rec.status),
-          title: `${rec.plugin_name || rec.plugin_id} · ${rec.action_title || rec.action_id}${suffix}`,
-          detail: rec.summary || undefined,
+          title: `${baseTitle}${suffix}`,
+          detail,
           at: rec.updated_at || rec.created_at,
           subscriptionId: rec.subscription_id ?? "",
           standIds: rec.stand_id ? [rec.stand_id] : [],
+          pluginApprovalDetail: {
+            params: rec.params,
+            result: rec.result,
+            error: rec.error,
+          },
           target: { pluginApprovalId: rec.id },
         }
       })

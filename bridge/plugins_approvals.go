@@ -99,9 +99,9 @@ func summarizePluginActionParams(pluginName, actionTitle, pluginID, actionID str
 		parts = append(parts, fmt.Sprintf("%s=%s", k, v))
 	}
 	if len(parts) == 0 {
-		return label
+		return ""
 	}
-	return truncateRunes(label+"（"+strings.Join(parts, "，")+"）", 240)
+	return truncateRunes(strings.Join(parts, "，"), 240)
 }
 
 func (s *Server) handlePluginApprovals(r *http.Request) (any, error) {

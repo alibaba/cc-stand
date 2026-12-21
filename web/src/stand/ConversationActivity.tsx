@@ -127,21 +127,83 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
   conversationName?: (subscriptionId: string) => string
 }) {
   const stands = useEntryStands(entry)
+  const [expanded, setExpanded] = useState(false)
+  const isPluginAction = "pluginApprovalId" in entry.target
+  const hasExpandableDetail = isPluginAction && Boolean(
+    entry.pluginApprovalDetail && (
+      (entry.pluginApprovalDetail.params && Object.keys(entry.pluginApprovalDetail.params).length > 0) ||
+      entry.pluginApprovalDetail.result !== undefined ||
+      entry.pluginApprovalDetail.error
+    ),
+  )
+
+  const rowContent = (
+    <>
+      <EntryAvatar entry={entry} stands={stands} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{entry.title}</span>
+        {entry.detail && <span className="block truncate text-xs text-text-secondary">{entry.detail}</span>}
+        <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
+      </span>
+      {/* 待你处理已由分组表达，不再重复写状态 */}
+      {entry.status !== "pending" && (
+        <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{activityStatusLabel[entry.status]}</span>
+      )}
+      {(!isPluginAction || hasExpandableDetail) && (
+        <ChevronRight className={cn("size-3.5 shrink-0 text-text-muted/70 transition-transform group-hover:text-text-primary", expanded && "rotate-90")} aria-hidden />
+      )}
+    </>
+  )
+
+  if (isPluginAction) {
+    return (
+      <li>
+        {hasExpandableDetail ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(v => !v)}
+            className="group flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left hover:bg-surface-muted/60"
+          >
+            {rowContent}
+          </button>
+        ) : (
+          <div className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left">
+            {rowContent}
+          </div>
+        )}
+        {expanded && entry.pluginApprovalDetail && (
+          <div className="mb-2 ml-10 space-y-1.5 rounded-lg border border-border/60 bg-surface-muted/40 p-2.5 text-xs">
+            {entry.pluginApprovalDetail.params && Object.keys(entry.pluginApprovalDetail.params).length > 0 && (
+              <div>
+                <span className="text-text-muted">参数：</span>
+                <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-text-secondary">
+                  {JSON.stringify(entry.pluginApprovalDetail.params, null, 2)}
+                </pre>
+              </div>
+            )}
+            {entry.pluginApprovalDetail.result !== undefined && (
+              <div>
+                <span className="text-text-muted">执行结果：</span>
+                <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-text-secondary">
+                  {JSON.stringify(entry.pluginApprovalDetail.result, null, 2)}
+                </pre>
+              </div>
+            )}
+            {entry.pluginApprovalDetail.error && (
+              <p className="text-destructive">错误：{entry.pluginApprovalDetail.error}</p>
+            )}
+          </div>
+        )}
+      </li>
+    )
+  }
+
   return (
     <li>
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
         className="group flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left hover:bg-surface-muted/60">
-        <EntryAvatar entry={entry} stands={stands} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{entry.title}</span>
-          {entry.detail && <span className="block truncate text-xs text-text-secondary">{entry.detail}</span>}
-          <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
-        </span>
-        {/* 待你处理已由分组表达，不再重复写状态 */}
-        {entry.status !== "pending" && (
-          <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{activityStatusLabel[entry.status]}</span>
-        )}
-        <ChevronRight className="size-3.5 shrink-0 text-text-muted/70 group-hover:text-text-primary" aria-hidden />
+        {rowContent}
       </EntryLink>
     </li>
   )

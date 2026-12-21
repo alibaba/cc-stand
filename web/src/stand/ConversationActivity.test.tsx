@@ -129,6 +129,35 @@ describe("ActivityList", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/approvals/pact_1/reject"))
   })
 
+  it("expands params and result when clicking a completed plugin_action row", async () => {
+    const user = userEvent.setup()
+    const donePlugin: ActivityEntry = {
+      id: "plugin-approval-pact_2",
+      kind: "plugin_action",
+      status: "done",
+      title: "迷你人脉图谱 · 对外发送合作同步",
+      detail: "partner=验收伙伴，topic=4.0 插件联调",
+      at,
+      subscriptionId: "standchat_root",
+      standIds: ["root"],
+      pluginApprovalDetail: {
+        params: { partner: "验收伙伴" },
+        result: { ok: true, count: 2 },
+      },
+      target: { pluginApprovalId: "pact_2" },
+    }
+    mount({ entries: [donePlugin] })
+
+    const rowBtn = screen.getByRole("button", { name: /迷你人脉图谱 · 对外发送合作同步/ })
+    expect(rowBtn).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText(/执行结果/)).not.toBeInTheDocument()
+
+    await user.click(rowBtn)
+    expect(rowBtn).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(/执行结果/)).toBeInTheDocument()
+    expect(screen.getByText(/"count": 2/)).toBeInTheDocument()
+  })
+
   it("only offers the card actions on pending cards, not on the recent rows", () => {
     mount({ pendingCards: true, entries: [reply("p", { status: "pending" }), reply("done"), mission("m1")] })
     expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1)

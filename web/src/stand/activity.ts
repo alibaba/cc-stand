@@ -21,6 +21,12 @@ export type ActivityEntry = {
   trigger?: string
   /** 回复草稿的行动方案 id：在动态里直接发送时用 */
   planId?: string
+  /** 插件动作审批单的参数与执行结果，供列表行展开查看 */
+  pluginApprovalDetail?: {
+    params?: Record<string, unknown>
+    result?: unknown
+    error?: string
+  }
   target: { inboxId: string } | { missionId: string } | { pluginApprovalId: string }
 }
 
