@@ -225,6 +225,101 @@ func TestRoutedCCMainAndSideShareDecision(t *testing.T) {
 	}
 }
 
+func TestRoutedCCDispatchSelectsAmongHits(t *testing.T) {
+	e, sub, side := routeFixture(t)
+	main := mustTakeoverCC(t, e.store, sub.ID)
+	plain := mustPutCCRule(t, e.store, CCRule{ID: "cc_plain", Folder: "plain", StandID: side.StandID,
+		Source: side.Source, When: CCWhen{TriggerScope: "all", TriggerKeywords: []string{"default-trigger"}}})
+	e.reloadCCs()
+	// Keep pure rule rounds queued so this test never starts an agent.
+	if !routedWorker(e, sub, plain).beginRound("busy") {
+		t.Fatal("cannot reserve rule-only lane")
+	}
+	var calls atomic.Int32
+	e.semantic.matcher = routeMatcherFunc(func(context.Context, MatchEvent, []MatchCondition) (MatchResult, error) {
+		calls.Add(1)
+		return MatchResult{Matches: []MatchHit{{Ref: "r1"}}}, nil
+	})
+	// All three CCs share a Stand. Select a different CC for each message.
+	e.ccPolicy = func(c ccCandidate) bool {
+		return c.subID == sub.ID && c.ccID == c.messageID && c.takeover == (c.ccID == main.ID)
+	}
+	for _, id := range []string{main.ID, plain.ID, side.ID} {
+		body := "default-trigger"
+		if id == plain.ID {
+			body += " review" // rule hit on a semantic lane, no model call
+		}
+		enqueueRoute(t, e, sub, id, body)
+		e.semantic.wg.Wait()
+		if got := e.store.ItemSnapshot(stackedRoundID(plain.ID, sub.ID, id)); (got != nil) != (id == plain.ID) {
+			t.Fatalf("unexpected rule-only dispatch for %q", id)
+		}
+	}
+	for _, rule := range []CCRule{main, side} {
+		if got := routePending(routedWorker(e, sub, rule)); !slices.Equal(got, []string{rule.ID}) {
+			t.Fatalf("cc %s got triggers %v", rule.ID, got)
+		}
+	}
+	rows, err := e.store.routes("sub_id=? AND cc_id=? ORDER BY seq", sub.ID, side.ID)
+	if err != nil || len(rows) != 3 || calls.Load() != 2 {
+		t.Fatalf("receipts=%d calls=%d err=%v", len(rows), calls.Load(), err)
+	}
+	for _, r := range rows {
+		if !r.Hit || r.Error != "" || r.ByRule != (r.MessageID == plain.ID) || (r.Stage == "aggregating") != (r.MessageID == side.ID) {
+			t.Fatalf("message %q: hit=%t byRule=%t stage=%s error=%s", r.MessageID, r.Hit, r.ByRule, r.Stage, r.Error)
+		}
+	}
+}
+
+func TestRoutedCCReplaysOnlyTakeoverContext(t *testing.T) {
+	e, sub, side := routeFixture(t)
+	main := mustTakeoverCC(t, e.store, sub.ID)
+	main.When = CCWhen{TriggerScope: "all", Semantic: &dingconfig.SemanticTrigger{Description: "check"}}
+	main = mustPutCCRule(t, e.store, main)
+	e.reloadCCs()
+	var calls atomic.Int32
+	e.ccPolicy = func(ccCandidate) bool { return false }
+	e.semantic.matcher = routeMatcherFunc(func(_ context.Context, ev MatchEvent, cs []MatchCondition) (MatchResult, error) {
+		calls.Add(1)
+		if ev.Text == "matched" {
+			var result MatchResult
+			for _, c := range cs {
+				result.Matches = append(result.Matches, MatchHit{Ref: c.Ref})
+			}
+			return result, nil
+		}
+		return MatchResult{}, nil
+	})
+	enqueueRoute(t, e, sub, "m", "background")
+	e.semantic.wg.Wait()
+	enqueueRoute(t, e, sub, "n", "matched")
+	e.semantic.wg.Wait()
+	w := routedWorker(e, sub, main)
+	check := func(w *subWorker, want int) {
+		t.Helper()
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if len(w.pendingMsgs) != want || w.hasTrigger || len(w.pendingTriggerIDs) != 0 || w.timer != nil {
+			t.Fatalf("lane %q: messages=%d triggers=%v timer=%v", w.lane, len(w.pendingMsgs), w.pendingTriggerIDs, w.timer != nil)
+		}
+	}
+	check(w, 2)
+	check(routedWorker(e, sub, side), 0)
+	// Simulate losing the in-memory context before the held IM event is replayed.
+	w.mu.Lock()
+	w.clearPendingEpisodeLocked()
+	w.mu.Unlock()
+	if n := e.RecoverEvents(context.Background()); n != 2 {
+		t.Fatalf("replayed %d events, want two held messages", n)
+	}
+	e.semantic.wg.Wait()
+	check(w, 2)
+	check(routedWorker(e, sub, side), 0)
+	if calls.Load() != 2 || len(nonDirectRounds(e)) != 0 {
+		t.Fatalf("calls=%d, want one evaluation per message and no rounds", calls.Load())
+	}
+}
+
 func TestRoutedCCContextBounds(t *testing.T) {
 	e, sub, _ := routeFixture(t)
 	at := time.Now().UnixMilli()

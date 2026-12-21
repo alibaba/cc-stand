@@ -28,9 +28,8 @@ import (
 //
 //   - 接管 CC：每个对话始终有一条（见 cc_ensure.go），对话的消息整体由它处理。读订阅配置的唯一
 //     入口（subscriptionWithConfigLockHeld）直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
-//   - 叠加 CC：每条消息单独按它的触发条件判断，命中就为这条 CC 建一个独立轮次（CCStacked），
-//     在这条 CC 自己的通道上排队（见 lane.go），和对话自己的轮次并行；它不进对话的消息去重索引，
-//     也不接收对话的新消息。
+//   - 叠加 CC：分派后在自己的通道上排队（见 lane.go），不进对话的消息去重索引。
+//     纯规则逐条开轮，开启语义匹配的 CC 可聚合和续接本通道命中的消息。
 //   - 旧的订阅路径只剩没接 Stand 树（workspace 打不开、只起引擎）时还会走到；它同时是 CC 轮次
 //     叠加覆盖的底子。
 //
@@ -612,7 +611,37 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	return nil
 }
 
-// dispatchStackedCCs 对一条新消息逐条判断这个对话的叠加 CC，命中的各开一个独立轮次。
+// ccCandidate 标识一条消息对应的 CC。策略不能改绑 Stand 或改写匹配结果。
+type ccCandidate struct {
+	subID, messageID, ccID string
+	takeover               bool
+}
+
+// ccDispatchPolicy 只筛选已命中项。零值是独立处理，所有命中项立即获准交付。
+// 启动后固定，可并发调用；同一消息可能重放，判断须无副作用且不等待其他 CC。
+type ccDispatchPolicy func(ccCandidate) bool
+
+type ccDispatchAction uint8
+
+const (
+	ccIgnore ccDispatchAction = iota
+	ccContextOnly
+	ccTrigger
+)
+
+// decide 在规则或语义结果就绪后调用。接管通道即使不触发，仍负责上下文和原事件结算。
+// 策略只能从命中项中筛选，不能把未命中、跳过或失败提升为一次触发。
+func (p ccDispatchPolicy) decide(c ccCandidate, hit bool) ccDispatchAction {
+	if hit && (p == nil || p(c)) {
+		return ccTrigger
+	}
+	if c.takeover {
+		return ccContextOnly
+	}
+	return ccIgnore
+}
+
+// dispatchStackedCCs 只处理纯规则叠加 CC，选中的每条消息各开一个独立轮次。
 func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) error {
 	e.ccs.mu.RLock()
 	ids := append([]string(nil), e.ccs.stacked[base.ID]...)
@@ -639,7 +668,12 @@ func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg plat
 			continue
 		}
 		ccSub := deriveCCSub(base, b)
-		if ccSub.EffectiveTriggerScope() == dingconfig.TriggerScopeNone || !e.messageTriggers(ccSub, msg, verifiedMention, isSelf, identityErr) {
+		if ccSub.EffectiveTriggerScope() == dingconfig.TriggerScopeNone {
+			continue
+		}
+		hit := e.messageTriggers(ccSub, msg, verifiedMention, isSelf, identityErr)
+		candidate := ccCandidate{subID: base.ID, messageID: msgKey, ccID: id}
+		if e.ccPolicy.decide(candidate, hit) != ccTrigger {
 			continue
 		}
 		if err := e.startStackedCCRound(base, b, msg, msgKey); err != nil {

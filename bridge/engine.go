@@ -262,6 +262,7 @@ type Engine struct {
 	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
 	ccs      ccCache
 	semantic semanticState
+	ccPolicy ccDispatchPolicy
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。

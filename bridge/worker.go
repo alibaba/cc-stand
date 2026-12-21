@@ -144,8 +144,13 @@ func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformap
 	if sub.EffectiveTriggerScope() == "none" {
 		return false, nil
 	}
-	trigger := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
-	return e.queueConversationMessage(sub, msg, verifiedMention, trigger, nil), nil
+	hit := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
+	candidate := ccCandidate{subID: sub.ID, messageID: firstNonEmpty(msg.ID, msg.OpenMessageID), ccID: sub.CCID, takeover: true}
+	action := e.ccPolicy.decide(candidate, hit)
+	if action == ccIgnore {
+		return false, nil
+	}
+	return e.queueConversationMessage(sub, msg, verifiedMention, action == ccTrigger, nil), nil
 }
 
 func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, shouldTrigger bool, guard *routeBinding) bool {

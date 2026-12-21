@@ -204,7 +204,7 @@ func (e *Engine) registerMessageRoutes(base dingconfig.SubscriptionConfig, m pla
 			if !ok {
 				continue
 			}
-			if !r.Hit {
+			if e.ccPolicy.decide(r.candidate(), r.Hit) == ccContextOnly {
 				e.queueConversationMessage(sub, m, verified, false, nil)
 			}
 		}
@@ -454,40 +454,34 @@ func (e *Engine) drainRoutes(subID string) error {
 	return nil
 }
 
+func (r routeRecord) candidate() ccCandidate {
+	return ccCandidate{subID: r.SubID, messageID: r.MessageID, ccID: r.Rule.ID, takeover: r.Main}
+}
+
 func (e *Engine) handoffRoute(r routeRecord) error {
 	r.DeliveryFailed = false
 	sub, b, ok := e.checkRoute(r)
 	input := e.readRouteInput(r)
-	m, event := input.message, input.event
 	if !ok || r.Created < time.Now().Add(-eventReplayWindow).UnixMilli() {
 		r.fail("stale")
 		r.Stage = "failed"
 	} else if input.problem != "" {
 		r.fail(input.problem)
 		r.Stage = "failed"
-	} else if !r.Hit && !r.Main {
-		r.Stage = "closed"
-		if r.Error != "" {
-			r.Stage = "failed"
-		}
 	} else {
-		m.IsSelf, _ = e.classifySelfMessage(m)
-		var background []routeBackground
-		if !r.Main {
-			for i, h := range event.Context {
-				if slices.Contains(r.Selected, h.Ref) {
-					background = append(background, routeBackground{MessageID: r.Material[i].ID, TriggerID: r.MessageID, Text: h.Text})
-				}
-			}
-		}
-		var guard *routeBinding
-		if r.Hit {
-			guard = &routeBinding{ID: r.ID, CCID: b.rule.ID, Version: r.Rule.Version, StandID: b.rule.StandID, Context: background, At: time.UnixMilli(r.Created)}
-		}
-		held := e.queueConversationMessage(sub, m, r.Verified, r.Hit, guard)
+		action := e.ccPolicy.decide(r.candidate(), r.Hit)
 		r.Stage = "closed"
-		if held && r.Hit {
-			r.Stage = "aggregating"
+		if action != ccIgnore {
+			m := input.message
+			m.IsSelf, _ = e.classifySelfMessage(m)
+			var guard *routeBinding
+			if action == ccTrigger {
+				guard = r.triggerBinding(b, input.event)
+			}
+			held := e.queueConversationMessage(sub, m, r.Verified, action == ccTrigger, guard)
+			if held && action == ccTrigger {
+				r.Stage = "aggregating"
+			}
 		}
 		if r.Error != "" {
 			r.Stage = "failed"
@@ -498,4 +492,16 @@ func (e *Engine) handoffRoute(r routeRecord) error {
 	}
 	e.routeChanged(r.SubID)
 	return nil
+}
+
+func (r routeRecord) triggerBinding(b ccBinding, event MatchEvent) *routeBinding {
+	guard := &routeBinding{ID: r.ID, CCID: b.rule.ID, Version: r.Rule.Version, StandID: b.rule.StandID, At: time.UnixMilli(r.Created)}
+	if !r.Main {
+		for i, h := range event.Context {
+			if slices.Contains(r.Selected, h.Ref) {
+				guard.Context = append(guard.Context, routeBackground{MessageID: r.Material[i].ID, TriggerID: r.MessageID, Text: h.Text})
+			}
+		}
+	}
+	return guard
 }
