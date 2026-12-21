@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"cc-stand/dingconfig"
-	"cc-stand/platform/dingtalkdws"
+	"github.com/alibaba/cc-stand/dingconfig"
+	"github.com/alibaba/cc-stand/platform/dingtalkdws"
 )
 
 const (

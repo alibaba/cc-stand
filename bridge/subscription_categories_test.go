@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"cc-stand/dingconfig"
+	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 func writeCategoryTestDWS(t *testing.T, dir, categoryListScript string) string {
