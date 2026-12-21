@@ -67,7 +67,7 @@ const pluginIcons: Record<string, LucideIcon> = {
   sparkles: Sparkles,
 }
 
-function resolvePluginIcon(plugin: Pick<PluginEntry, "id" | "nav_icon" | "runtime_kind">): LucideIcon {
+export function resolvePluginIcon(plugin: Pick<PluginEntry, "id" | "nav_icon" | "runtime_kind">): LucideIcon {
   const key = (plugin.nav_icon || plugin.id || "").toLowerCase()
   if (pluginIcons[key]) return pluginIcons[key]
   if (key.includes("approv") || key.includes("oa")) return FileCheck2
@@ -1015,12 +1015,13 @@ function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
   }
 
   const Icon = resolvePluginIcon(plugin)
-  const runtimeBadge =
-    plugin.page_kind === "html"
-      ? "沙箱页面 · CLI"
-      : plugin.runtime_kind === "cli"
-        ? "本地 CLI 插件"
-        : "社区插件"
+  const previewTitle =
+    plugin.category ||
+    (plugin.page_kind === "html"
+      ? `${plugin.name} · 独立页面`
+      : plugin.triggers?.length
+        ? `${plugin.name} · 自动触发`
+        : plugin.name)
   const capabilityRows: { kind: "trigger" | "action"; label: string }[] = [
     ...(plugin.triggers ?? []).slice(0, 1).map((t) => ({ kind: "trigger" as const, label: t.name })),
     ...(plugin.actions ?? []).slice(0, 2).map((a) => ({ kind: "action" as const, label: a.name })),
@@ -1031,7 +1032,7 @@ function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
       <div className="space-y-1">
         <div className="flex items-center gap-1.5 pr-16 text-[11px] font-medium text-text-secondary">
           <Icon className="size-3.5 shrink-0 text-primary" aria-hidden />
-          <span className="truncate">{runtimeBadge}</span>
+          <span className="truncate">{previewTitle}</span>
         </div>
         <p className="line-clamp-2 text-[11px] leading-relaxed text-text-muted">
           {plugin.summary || "社区贡献的 cc-stand 插件"}

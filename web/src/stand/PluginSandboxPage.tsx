@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useParams } from "@tanstack/react-router"
-import { ArrowLeft, Puzzle, RefreshCw, ShieldAlert } from "lucide-react"
+import { ArrowLeft, RefreshCw, ShieldAlert } from "lucide-react"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { useAppStore } from "@/stores/app-store"
 import { usePlugins } from "./api"
 import { pageBody } from "./layout"
+import { resolvePluginIcon } from "./PluginsPage"
 
 type OriginLike = {
   readonly opaque: boolean
@@ -231,15 +232,21 @@ export function PluginSandboxPage() {
   }
 
   const iframeSrc = `/api/plugin-pages/${encodeURIComponent(plugin.id)}?v=${reloadNonce}`
+  const Icon = resolvePluginIcon(plugin)
 
   return (
     <section aria-label={plugin.name} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-surface px-4">
         <div className="flex min-w-0 items-center gap-2">
-          <Puzzle className="size-4 shrink-0 text-primary" aria-hidden />
+          <Icon className="size-4 shrink-0 text-primary" aria-hidden />
           <h1 className="truncate text-sm font-semibold text-text-primary">{plugin.name}</h1>
           {plugin.version && <span className="text-xs text-text-muted">v{plugin.version}</span>}
-          <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-text-secondary">沙箱隔离</span>
+          <span
+            className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-text-secondary"
+            title="在独立环境中运行，所有动作调用均受插件授权约束"
+          >
+            扩展页面
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           {bridgeError && (
