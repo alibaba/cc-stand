@@ -10,6 +10,10 @@
 
 ## Unreleased
 
+### ⚠️ Antigravity 迁移至官方 `agy acp`，不再支持仅提供 `agy -p` 的旧版 CLI
+
+Antigravity 适配器现在通过 `agy acp` 在标准输入输出上运行 ACP v1，移除旧的 `agy -p` + `--conversation` 调用方式。升级前请先确认本机 CLI 支持 `agy acp`（执行 `agy acp --help` 检查）；旧版仅支持 `agy -p` 的 CLI 升级后将无法运行，且出错时不会回退到打印模式。升级后旧托管会话首次运行会建立新的模型上下文，订阅历史、记忆与业务执行记录保持不变。
+
 ### 修复 SSE 经反向代理被缓冲
 
 `GET /api/events` 现在连接建立时立即发出响应头，并返回 `X-Accel-Buffering: no`。此前经云桌面流网关

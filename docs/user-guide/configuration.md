@@ -213,6 +213,7 @@ platforms:
 
 | Agent | 当前 transport / 跨轮方式 | External Execution |
 | --- | --- | --- |
+| Antigravity | `agy acp`，多轮复用同一会话，进程重启后按 ID 恢复 | 否 |
 | Claude Code | 持久 `stream-json` stdio；已知 ID 用 `--resume` | 是；只展示 transcript 中工作目录明确匹配的会话 |
 | Codex | App Server stdio；Desktop owner 通过 IPC 续接 | 是 |
 | Cursor | `cursor-agent acp`；持久 session 与 load 恢复 | 否 |
@@ -234,7 +235,7 @@ Qoder 仅在 provider 宣告 ACP `session/fork` 时支持分叉。OpenClaw 当�
 完整能力边界、ACP-first 接入规范和原生 transport 例外见
 [Agent 接入现状与 ACP-first 规范](../agent-adapter-integration.md)。
 
-Cursor、DeepSeek、Hermes、OpenCode、OpenClaw 和 Qoder 共用 ACP 会话实现，均可配置为 Proxy 与 Execution；DeepSeek 的真实模型 L2 尚未完成。
+Antigravity、Cursor、DeepSeek、Hermes、Kimi、OpenCode、OpenClaw、Qoder（含 CN）和 Trae CLI 共用 ACP 会话实现，均可配置为 Proxy 与 Execution。DeepSeek 的真实模型 L2 尚未完成。
 同一连接中的下一轮会使用原会话；连接关闭后，cc-stand 用已保存的 provider session ID 恢复。
 旧 Hermes one-shot 和旧 OpenCode prompt contract 下的 managed 会话会在下次执行时新建 provider
 上下文，订阅消息历史、memory 和业务 Execution 记录仍保留。恢复出错会明确失败，不自动重放任务。
@@ -257,6 +258,25 @@ Cursor 的 `session/set_model` 只有在 initialize 声明
 `clientCapabilities._meta.parameterizedModelPicker` 后才可用，adapter 固定携带该声明；自动权限
 仅批准 ACP 的 `allow_once`。CLI 未提供 session 删除命令，provider session 的删除需在 Cursor
 原生界面操作。
+
+### Antigravity
+
+先运行 `agy acp --help` 确认 CLI 支持 ACP。如需登录，运行 `agy acp --login`。
+将所需角色的 `type` 设为 `antigravity`。cc-stand 默认查找 `agy`，也支持原有的
+`options.antigravity_bin` 和 `options.agy_bin`。两者同时设置时，前者优先。
+
+```yaml
+agents:
+  execution:
+    type: antigravity
+    options:
+      agy_bin: /path/to/agy
+```
+
+`model` 留空沿用 Antigravity 的选择，也可填写当前账号可用的模型 ID，包括
+`agy models` 列出的带推理档位的 ID。旧版仅支持 `agy -p` 的 CLI 需要升级。
+从旧版 cc-stand 升级后，原托管会话首次使用时会新建模型上下文，订阅历史和记忆保留。
+Antigravity 中已预授权的工具可以直接运行。要让工具向 cc-stand 请求许可，请先检查 CLI 的权限规则。
 
 ### DeepSeek Harness
 

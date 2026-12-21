@@ -6,7 +6,7 @@
 ## 准备环境
 
 - 在 macOS、Linux 或 Windows 上安装 [Node.js](https://nodejs.org/)（含 npm 和 npx）。
-- 安装并登录一个受支持的 **AI Agent**，例如 Claude Code 或 Codex。确认它能独立回答一个简单问题。
+- 安装并登录一个受支持的 **AI Agent**，例如 Claude Code 或 Codex。确认它能独立回答一个简单问题。Antigravity 的 ACP 版本检查和登录方式见[配置指南](./configuration.md#antigravity)。
 - 准备好**个人钉钉账号**。cc-stand 通过钉钉官方命令行工具 DWS 收发消息，启动后可按提示安装、登录。
 
 ## 最快启动

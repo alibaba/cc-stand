@@ -17,11 +17,9 @@ const modelProbeTimeout = 2 * time.Minute
 
 var ErrModelCatalogUnavailable = errors.New("acp: agent did not advertise a model config option")
 
-// ListModelOptions probes the model catalog the agent advertises in session/new
-// configOptions. That catalog is authoritative for session/set_model: ids that
-// only appear in a CLI display list (e.g. `cursor-agent --list-models`) are
-// rejected over ACP. The caller's Config decides the capability handshake, so
-// agents that gate their catalog on a client capability still expose it here.
+// ListModelOptions returns the model choices advertised in session/new.
+// Providers decide which IDs session/set_model accepts. Cursor requires a
+// listed ID, while Antigravity also accepts CLI IDs that include effort.
 func ListModelOptions(ctx context.Context, cfg Config) ([]agentruntime.ModelOption, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
