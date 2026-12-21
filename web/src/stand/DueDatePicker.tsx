@@ -1,15 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { CalendarClock, ChevronLeft, ChevronRight, Clock, X } from "lucide-react"
+import { CalendarClock, ChevronLeft, ChevronRight, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
-const QUICK_TIMES = ["09:30", "14:00", "18:00", "20:00"]
-
-function clampInt(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, n))
-}
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"))
+const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"))
 
 function pad(n: number): string {
   return String(n).padStart(2, "0")
@@ -60,7 +57,7 @@ function buildPresets(): { label: string; value: string }[] {
           value: toLocalValue(new Date(now.getTime() + 60 * 60 * 1000)),
         }
   const tomorrow10 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0)
-  const dayOfWeek = (now.getDay() + 6) % 7 // 0=Mon..6=Sun
+  const dayOfWeek = (now.getDay() + 6) % 7
   const daysUntilNextMon = 7 - dayOfWeek
   const nextMon10 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilNextMon, 10, 0)
   return [
@@ -82,6 +79,8 @@ export function DueDatePicker({
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const hourListRef = useRef<HTMLDivElement | null>(null)
+  const minuteListRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
 
   const selectedDate = useMemo(() => parseLocalValue(value), [value])
@@ -90,21 +89,31 @@ export function DueDatePicker({
     return { year: base.getFullYear(), month: base.getMonth() }
   })
 
-  // 打开面板时同步展示月份到当前已选日期
+  const currentHour = selectedDate ? pad(selectedDate.getHours()) : "18"
+  const currentMinute = selectedDate ? pad(selectedDate.getMinutes()) : "00"
+
+  // 打开面板时同步展示月份，并将当前选中时/分滚入可视区
   useEffect(() => {
     if (!open) return
     const base = parseLocalValue(value) ?? new Date()
     setViewMonth({ year: base.getFullYear(), month: base.getMonth() })
-  }, [open, value])
+    const raf = window.requestAnimationFrame(() => {
+      const hEl = hourListRef.current?.querySelector<HTMLElement>(`[data-hour="${currentHour}"]`)
+      const mEl = minuteListRef.current?.querySelector<HTMLElement>(`[data-minute="${currentMinute}"]`)
+      hEl?.scrollIntoView?.({ block: "center" })
+      mEl?.scrollIntoView?.({ block: "center" })
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [open])
 
-  // 计算浮层位置（通过 Portal 挂载到 body，避免被固定顶栏或滚动容器裁切）
+  // 计算浮层位置（通过 Portal 挂载到 body，避免被顶栏或滚动容器裁切）
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return
     const updatePosition = () => {
       const rect = triggerRef.current?.getBoundingClientRect()
       if (!rect) return
-      const panelWidth = 284
-      const panelHeight = 356
+      const panelWidth = 388
+      const panelHeight = 336
       const gap = 6
       const spaceBelow = window.innerHeight - rect.bottom
       const top =
@@ -150,54 +159,15 @@ export function DueDatePicker({
   const presets = useMemo(() => buildPresets(), [open])
   const cells = useMemo(() => buildMonthGrid(viewMonth.year, viewMonth.month), [viewMonth.year, viewMonth.month])
 
-  const currentHour = selectedDate ? pad(selectedDate.getHours()) : "18"
-  const currentMinute = selectedDate ? pad(selectedDate.getMinutes()) : "00"
-
-  const [hourDraft, setHourDraft] = useState(currentHour)
-  const [minuteDraft, setMinuteDraft] = useState(currentMinute)
-
-  useEffect(() => {
-    setHourDraft(currentHour)
-    setMinuteDraft(currentMinute)
-  }, [currentHour, currentMinute, open])
-
   const applyDate = (day: Date) => {
-    const h = clampInt(Number.parseInt(hourDraft, 10) || 0, 0, 23)
-    const m = clampInt(Number.parseInt(minuteDraft, 10) || 0, 0, 59)
-    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m)
+    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(currentHour), Number(currentMinute))
     onChange(toLocalValue(next))
   }
 
-  const applyTime = (hh: string | number, mm: string | number) => {
-    const h = clampInt(typeof hh === "number" ? hh : Number.parseInt(hh, 10) || 0, 0, 23)
-    const m = clampInt(typeof mm === "number" ? mm : Number.parseInt(mm, 10) || 0, 0, 59)
+  const applyTime = (hh: string, mm: string) => {
     const base = selectedDate ?? new Date()
-    const next = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)
-    setHourDraft(pad(h))
-    setMinuteDraft(pad(m))
+    const next = new Date(base.getFullYear(), base.getMonth(), base.getDate(), Number(hh), Number(mm))
     onChange(toLocalValue(next))
-  }
-
-  const handleHourChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, "").slice(0, 2)
-    setHourDraft(digits)
-    if (digits !== "") {
-      const h = clampInt(Number.parseInt(digits, 10), 0, 23)
-      const m = clampInt(Number.parseInt(minuteDraft, 10) || 0, 0, 59)
-      const base = selectedDate ?? new Date()
-      onChange(toLocalValue(new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)))
-    }
-  }
-
-  const handleMinuteChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, "").slice(0, 2)
-    setMinuteDraft(digits)
-    if (digits !== "") {
-      const h = clampInt(Number.parseInt(hourDraft, 10) || 0, 0, 23)
-      const m = clampInt(Number.parseInt(digits, 10), 0, 59)
-      const base = selectedDate ?? new Date()
-      onChange(toLocalValue(new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m)))
-    }
   }
 
   const stepMonth = (delta: number) => {
@@ -259,10 +229,10 @@ export function DueDatePicker({
             role="dialog"
             aria-label="选择截止时间"
             style={{ top: pos.top, left: pos.left }}
-            className="fixed z-50 w-[284px] rounded-xl border border-border bg-surface p-3 shadow-lg"
+            className="fixed z-50 w-[388px] overflow-hidden rounded-xl border border-border bg-surface shadow-lg"
           >
-            {/* 快捷预设 */}
-            <div className="mb-2.5 flex flex-wrap gap-1.5">
+            {/* 顶部快捷预设 */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-surface-muted/30 px-3 py-2">
               {presets.map((preset) => (
                 <button
                   key={preset.label}
@@ -275,7 +245,7 @@ export function DueDatePicker({
                     "cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
                     value === preset.value
                       ? "bg-primary text-primary-foreground"
-                      : "bg-surface-muted/80 text-text-secondary hover:bg-primary-soft hover:text-primary",
+                      : "bg-surface text-text-secondary ring-1 ring-border/60 hover:border-primary/40 hover:bg-primary-soft hover:text-primary",
                   )}
                 >
                   {preset.label}
@@ -283,156 +253,162 @@ export function DueDatePicker({
               ))}
             </div>
 
-            {/* 月份切换 */}
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="text-xs font-medium text-text-primary tabular-nums">
-                {viewMonth.year}年{viewMonth.month + 1}月
-              </span>
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  aria-label="上个月"
-                  onClick={() => stepMonth(-1)}
-                  className="grid size-6 cursor-pointer place-items-center rounded-md text-text-secondary hover:bg-surface-muted hover:text-text-primary"
-                >
-                  <ChevronLeft className="size-3.5" aria-hidden />
-                </button>
-                <button
-                  type="button"
-                  aria-label="下个月"
-                  onClick={() => stepMonth(1)}
-                  className="grid size-6 cursor-pointer place-items-center rounded-md text-text-secondary hover:bg-surface-muted hover:text-text-primary"
-                >
-                  <ChevronRight className="size-3.5" aria-hidden />
-                </button>
-              </div>
-            </div>
+            {/* 主体：左侧月历 + 右侧可滚动 00-23 时 / 00-59 分双列选择器 */}
+            <div className="flex">
+              <div className="w-[252px] shrink-0 p-3">
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <span className="text-xs font-medium text-text-primary tabular-nums">
+                    {viewMonth.year}年{viewMonth.month + 1}月
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label="上个月"
+                      onClick={() => stepMonth(-1)}
+                      className="grid size-6 cursor-pointer place-items-center rounded-md text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                    >
+                      <ChevronLeft className="size-3.5" aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="下个月"
+                      onClick={() => stepMonth(1)}
+                      className="grid size-6 cursor-pointer place-items-center rounded-md text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                    >
+                      <ChevronRight className="size-3.5" aria-hidden />
+                    </button>
+                  </div>
+                </div>
 
-            {/* 星期标题 + 日期网格 */}
-            <div className="grid grid-cols-7 text-center text-[11px] text-text-muted">
-              {WEEKDAYS.map((w) => (
-                <div key={w} className="py-1 font-medium">{w}</div>
-              ))}
-            </div>
-            <div className="grid grid-cols-7 gap-0.5 text-center">
-              {cells.map((day) => {
-                const inMonth = day.getMonth() === viewMonth.month
-                const isToday = sameDay(day, today)
-                const isSelected = selectedDate ? sameDay(day, selectedDate) : false
-                return (
-                  <button
-                    key={day.toISOString()}
-                    type="button"
-                    onClick={() => applyDate(day)}
-                    className={cn(
-                      "mx-auto grid size-7 cursor-pointer place-items-center rounded-md text-xs tabular-nums transition-colors",
-                      isSelected
-                        ? "bg-primary font-medium text-primary-foreground"
-                        : isToday
-                          ? "font-medium text-primary ring-1 ring-primary/45 hover:bg-primary-soft"
-                          : inMonth
-                            ? "text-text-primary hover:bg-surface-muted"
-                            : "text-text-muted/45 hover:bg-surface-muted/60",
-                    )}
-                  >
-                    {day.getDate()}
-                  </button>
-                )
-              })}
-            </div>
-
-            {/* 时间选择区 */}
-            <div className="mt-2.5 space-y-2 border-t border-border/60 pt-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] text-text-muted">
-                  <Clock className="size-3" aria-hidden />
-                  时间
-                </span>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={2}
-                    aria-label="小时"
-                    value={hourDraft}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onChange={(e) => handleHourChange(e.target.value)}
-                    onBlur={() => applyTime(hourDraft === "" ? 0 : hourDraft, minuteDraft === "" ? 0 : minuteDraft)}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowUp") {
-                        e.preventDefault()
-                        const nextH = ((Number.parseInt(hourDraft, 10) || 0) + 1) % 24
-                        applyTime(nextH, minuteDraft)
-                      } else if (e.key === "ArrowDown") {
-                        e.preventDefault()
-                        const nextH = ((Number.parseInt(hourDraft, 10) || 0) + 23) % 24
-                        applyTime(nextH, minuteDraft)
-                      }
-                    }}
-                    className="h-7 w-10 rounded-md bg-surface-muted/70 text-center text-xs font-medium text-text-primary tabular-nums ring-1 ring-border/60 focus:bg-surface focus:outline-none focus:ring-primary/50"
-                  />
-                  <span className="text-xs font-medium text-text-muted">:</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={2}
-                    aria-label="分钟"
-                    value={minuteDraft}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onChange={(e) => handleMinuteChange(e.target.value)}
-                    onBlur={() => applyTime(hourDraft === "" ? 0 : hourDraft, minuteDraft === "" ? 0 : minuteDraft)}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowUp") {
-                        e.preventDefault()
-                        const nextM = ((Number.parseInt(minuteDraft, 10) || 0) + 1) % 60
-                        applyTime(hourDraft, nextM)
-                      } else if (e.key === "ArrowDown") {
-                        e.preventDefault()
-                        const nextM = ((Number.parseInt(minuteDraft, 10) || 0) + 59) % 60
-                        applyTime(hourDraft, nextM)
-                      }
-                    }}
-                    className="h-7 w-10 rounded-md bg-surface-muted/70 text-center text-xs font-medium text-text-primary tabular-nums ring-1 ring-border/60 focus:bg-surface focus:outline-none focus:ring-primary/50"
-                  />
+                <div className="grid grid-cols-7 text-center text-[11px] text-text-muted">
+                  {WEEKDAYS.map((w) => (
+                    <div key={w} className="py-1 font-medium">{w}</div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-0.5 text-center">
+                  {cells.map((day) => {
+                    const inMonth = day.getMonth() === viewMonth.month
+                    const isToday = sameDay(day, today)
+                    const isSelected = selectedDate ? sameDay(day, selectedDate) : false
+                    return (
+                      <button
+                        key={day.toISOString()}
+                        type="button"
+                        onClick={() => applyDate(day)}
+                        className={cn(
+                          "mx-auto grid size-7 cursor-pointer place-items-center rounded-md text-xs tabular-nums transition-colors",
+                          isSelected
+                            ? "bg-primary font-medium text-primary-foreground"
+                            : isToday
+                              ? "font-medium text-primary ring-1 ring-primary/45 hover:bg-primary-soft"
+                              : inMonth
+                                ? "text-text-primary hover:bg-surface-muted"
+                                : "text-text-muted/45 hover:bg-surface-muted/60",
+                        )}
+                      >
+                        {day.getDate()}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 
-              <div className="flex items-center gap-1">
-                {QUICK_TIMES.map((t) => {
-                  const [h, m] = t.split(":")
-                  const active = selectedDate && currentHour === h && currentMinute === m
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => applyTime(h, m)}
-                      className={cn(
-                        "flex-1 cursor-pointer rounded-md py-1 text-[11px] tabular-nums transition-colors",
-                        active
-                          ? "bg-primary-soft font-medium text-primary"
-                          : "bg-surface-muted/60 text-text-secondary hover:bg-surface-muted hover:text-text-primary",
-                      )}
-                    >
-                      {t}
-                    </button>
-                  )
-                })}
+              {/* 右侧时/分双列下拉滚动选择（00-23 / 00-59 全覆盖） */}
+              <div className="flex min-w-0 flex-1 flex-col border-l border-border/60">
+                <div className="grid grid-cols-2 border-b border-border/50 py-1.5 text-center text-[11px] font-medium text-text-muted">
+                  <span>时</span>
+                  <span>分</span>
+                </div>
+                <div className="grid h-[218px] grid-cols-2 divide-x divide-border/40">
+                  <div
+                    ref={hourListRef}
+                    role="listbox"
+                    aria-label="选择小时"
+                    className="overflow-y-auto overscroll-contain p-1"
+                  >
+                    {HOURS.map((h) => {
+                      const active = currentHour === h && Boolean(selectedDate)
+                      return (
+                        <button
+                          key={h}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          data-hour={h}
+                          onClick={() => applyTime(h, currentMinute)}
+                          className={cn(
+                            "flex h-7 w-full cursor-pointer items-center justify-center rounded-md text-xs tabular-nums transition-colors",
+                            active
+                              ? "bg-primary font-medium text-primary-foreground"
+                              : currentHour === h
+                                ? "bg-primary-soft/70 font-medium text-primary"
+                                : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
+                          )}
+                        >
+                          {h}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div
+                    ref={minuteListRef}
+                    role="listbox"
+                    aria-label="选择分钟"
+                    className="overflow-y-auto overscroll-contain p-1"
+                  >
+                    {MINUTES.map((m) => {
+                      const active = currentMinute === m && Boolean(selectedDate)
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          data-minute={m}
+                          onClick={() => applyTime(currentHour, m)}
+                          className={cn(
+                            "flex h-7 w-full cursor-pointer items-center justify-center rounded-md text-xs tabular-nums transition-colors",
+                            active
+                              ? "bg-primary font-medium text-primary-foreground"
+                              : currentMinute === m
+                                ? "bg-primary-soft/70 font-medium text-primary"
+                                : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
+                          )}
+                        >
+                          {m}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
 
-            {/* 底栏 */}
-            <div className="mt-2.5 flex items-center justify-between border-t border-border/60 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onChange("")
-                  setOpen(false)
-                }}
-                className="cursor-pointer text-xs text-text-muted hover:text-text-primary"
-              >
-                清除
-              </button>
-              <Button type="button" size="sm" onClick={() => setOpen(false)} className="h-6 px-2.5 text-xs">
+            {/* 底栏：清除 / 此刻 / 确定 */}
+            <div className="flex items-center justify-between border-t border-border/60 bg-surface-muted/25 px-3 py-2">
+              <div className="flex items-center gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange("")
+                    setOpen(false)
+                  }}
+                  className="cursor-pointer text-text-muted hover:text-text-primary"
+                >
+                  清除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(toLocalValue(new Date()))
+                    setOpen(false)
+                  }}
+                  className="cursor-pointer text-primary hover:underline"
+                >
+                  此刻
+                </button>
+              </div>
+              <Button type="button" size="sm" onClick={() => setOpen(false)} className="h-6 px-3 text-xs">
                 确定
               </Button>
             </div>

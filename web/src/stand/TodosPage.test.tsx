@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import { clearRecentCreatedTodosForTest } from "./api"
@@ -143,7 +143,7 @@ describe("TodosPage", () => {
     expect(screen.queryByText(/扩大搜索范围/)).toBeNull()
   })
 
-  it("自定义时间选择器支持快捷预设及任意时分输入", async () => {
+  it("自定义时间选择器支持时/分双列下拉点选任意分钟", async () => {
     renderTodosPage()
     await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
 
@@ -152,10 +152,10 @@ describe("TodosPage", () => {
     const dueBtn = await screen.findByRole("button", { name: "截止时间" })
     fireEvent.click(dueBtn)
 
-    const hourInput = await screen.findByLabelText("小时")
-    const minInput = await screen.findByLabelText("分钟")
-    fireEvent.change(hourInput, { target: { value: "17" } })
-    fireEvent.change(minInput, { target: { value: "23" } })
+    const hourList = await screen.findByRole("listbox", { name: "选择小时" })
+    const minList = await screen.findByRole("listbox", { name: "选择分钟" })
+    fireEvent.click(within(hourList).getByRole("option", { name: "17" }))
+    fireEvent.click(within(minList).getByRole("option", { name: "23" }))
     fireEvent.click(screen.getByRole("button", { name: "确定" }))
 
     expect(screen.getByRole("button", { name: "截止时间" }).textContent).toContain("17:23")
