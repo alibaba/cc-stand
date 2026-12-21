@@ -691,7 +691,7 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 均在入口校验对应插件处于 `active` 且已授对应权限，写操作校验人工控制鉴权：
 
-- `GET /api/plugins/todos?done=all|false|true&size=100`、`POST /api/plugins/todos`、`POST /api/plugins/todos/{id}/done`
+- `GET /api/plugins/todos?done=all|false|true&page=1&size=20&q=...`、`POST /api/plugins/todos`、`PATCH /api/plugins/todos/{id}`、`POST /api/plugins/todos/{id}/done`
 - `GET /api/plugins/calendar/events?start=...&end=...`、`POST /api/plugins/calendar/events`、`PATCH /api/plugins/calendar/events/{id}`、`DELETE /api/plugins/calendar/events/{id}`
 
 ### GET `/api/cc?source_kind=&source_ref=&stand_id=&takeover=true`

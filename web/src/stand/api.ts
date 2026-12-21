@@ -471,17 +471,22 @@ function mergeRecentCreatedTodos(filter: "all" | "open" | "done", tasks: TodoTas
   return missing.length > 0 ? [...missing, ...tasks] : tasks
 }
 
-export function useTodos(filter: "all" | "open" | "done" = "all", enabled = true) {
+export function useTodos(filter: "all" | "open" | "done" = "all", enabled = true, searchQuery = "") {
   const doneParam = filter === "open" ? "false" : filter === "done" ? "true" : "all"
+  const q = searchQuery.trim()
   const query = useInfiniteQuery({
-    queryKey: ["stand-workspace", "plugin-todos", doneParam] as const,
+    queryKey: ["stand-workspace", "plugin-todos", doneParam, q] as const,
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
-      const res = await api.get<Partial<TodoPageResponse>>(
-        `/api/plugins/todos?done=${doneParam}&page=${pageParam}&size=${TODO_PAGE_SIZE}`,
-      )
+      const qs = new URLSearchParams({
+        done: doneParam,
+        page: String(pageParam),
+        size: String(TODO_PAGE_SIZE),
+      })
+      if (q) qs.set("q", q)
+      const res = await api.get<Partial<TodoPageResponse>>(`/api/plugins/todos?${qs.toString()}`)
       const rawTasks = res.tasks ?? []
-      const pageTasks = pageParam === 1 ? mergeRecentCreatedTodos(filter, rawTasks) : rawTasks
+      const pageTasks = pageParam === 1 && !q ? mergeRecentCreatedTodos(filter, rawTasks) : rawTasks
       const size = res.size ?? TODO_PAGE_SIZE
       const hasMore = typeof res.has_more === "boolean" ? res.has_more : rawTasks.length >= size
       return {
@@ -542,7 +547,7 @@ export function useCreateTodo() {
       }
       recentCreatedTodos.set(task.id, { task, expiresAt: Date.now() + RECENT_TODO_TTL_MS })
       for (const doneParam of ["false", "all"] as const) {
-        client.setQueryData<InfiniteData<TodoPageResponse>>(["stand-workspace", "plugin-todos", doneParam], (prev) => {
+        client.setQueryData<InfiniteData<TodoPageResponse>>(["stand-workspace", "plugin-todos", doneParam, ""], (prev) => {
           if (!prev || prev.pages.length === 0) {
             return {
               pages: [{ tasks: [task], page: 1, size: TODO_PAGE_SIZE, has_more: false }],
@@ -569,6 +574,63 @@ export function useCreateTodo() {
   })
 }
 
+export function useUpdateTodo() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      id,
+      title,
+      due_at,
+      priority,
+    }: {
+      id: string
+      title?: string
+      due_at?: string
+      priority?: number
+    }) =>
+      api.patch<{ ok: boolean; id: string }>(`/api/plugins/todos/${encodeURIComponent(id)}`, {
+        ...(title !== undefined ? { title } : {}),
+        ...(due_at !== undefined ? { due_at } : {}),
+        ...(priority !== undefined ? { priority } : {}),
+      }),
+    onSuccess: (_res, { id, title, due_at, priority }) => {
+      const existingRecent = recentCreatedTodos.get(id)
+      if (existingRecent) {
+        recentCreatedTodos.set(id, {
+          ...existingRecent,
+          task: {
+            ...existingRecent.task,
+            ...(title !== undefined ? { title } : {}),
+            ...(due_at !== undefined ? { due_at } : {}),
+            ...(priority !== undefined ? { priority } : {}),
+          },
+        })
+      }
+      client.setQueriesData<InfiniteData<TodoPageResponse>>({ queryKey: ["stand-workspace", "plugin-todos"] }, (prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          pages: prev.pages.map((p) => ({
+            ...p,
+            tasks: p.tasks.map((t) =>
+              t.id === id
+                ? {
+                    ...t,
+                    ...(title !== undefined ? { title } : {}),
+                    ...(due_at !== undefined ? { due_at } : {}),
+                    ...(priority !== undefined ? { priority } : {}),
+                  }
+                : t,
+            ),
+          })),
+        }
+      })
+      void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
+    },
+    onError: (error) => errorToast(error instanceof Error ? error.message : "更新待办失败"),
+  })
+}
+
 export function useToggleTodoDone() {
   const client = useQueryClient()
   return useMutation({
@@ -576,24 +638,27 @@ export function useToggleTodoDone() {
       api.post<{ ok: boolean; id: string; done: boolean }>(`/api/plugins/todos/${encodeURIComponent(id)}/done`, { done }),
     onSuccess: (_res, { id, done }) => {
       if (done) recentCreatedTodos.delete(id)
-      const updatePages = (
-        key: "false" | "true" | "all",
+      const updateGroup = (
+        doneKey: "false" | "true" | "all",
         mapPage: (tasks: TodoTask[]) => TodoTask[],
       ) => {
-        client.setQueryData<InfiniteData<TodoPageResponse>>(["stand-workspace", "plugin-todos", key], (prev) => {
-          if (!prev) return prev
-          return {
-            ...prev,
-            pages: prev.pages.map((p) => ({ ...p, tasks: mapPage(p.tasks) })),
-          }
-        })
+        client.setQueriesData<InfiniteData<TodoPageResponse>>(
+          { queryKey: ["stand-workspace", "plugin-todos", doneKey] },
+          (prev) => {
+            if (!prev) return prev
+            return {
+              ...prev,
+              pages: prev.pages.map((p) => ({ ...p, tasks: mapPage(p.tasks) })),
+            }
+          },
+        )
       }
       if (done) {
-        updatePages("false", (list) => list.filter((t) => t.id !== id))
+        updateGroup("false", (list) => list.filter((t) => t.id !== id))
       } else {
-        updatePages("true", (list) => list.filter((t) => t.id !== id))
+        updateGroup("true", (list) => list.filter((t) => t.id !== id))
       }
-      updatePages("all", (list) => list.map((t) => (t.id === id ? { ...t, done } : t)))
+      updateGroup("all", (list) => list.map((t) => (t.id === id ? { ...t, done } : t)))
       return client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
     },
     onError: (error) => errorToast(error instanceof Error ? error.message : "更新待办状态失败"),
