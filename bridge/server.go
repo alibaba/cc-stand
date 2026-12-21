@@ -61,6 +61,8 @@ type Server struct {
 
 	usageMaintenanceCancel context.CancelFunc
 	usageMaintenanceDone   chan struct{}
+	pluginWatchCancel      context.CancelFunc
+	pluginWatchDone        chan struct{}
 
 	daemonMu          sync.Mutex
 	daemonHealth      atomic.Bool
@@ -272,6 +274,10 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	s.usageMaintenanceCancel = usageCancel
 	s.usageMaintenanceDone = make(chan struct{})
 	go s.runUsageMaintenance(usageCtx)
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	s.pluginWatchCancel = watchCancel
+	s.pluginWatchDone = make(chan struct{})
+	go s.runPluginDirWatcher(watchCtx)
 	return s, nil
 }
 
@@ -437,6 +443,10 @@ func (s *Server) runtimeDistribution() RuntimeDistribution {
 // provider session IDs remain available for normal resume on the next start.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		if s.pluginWatchCancel != nil {
+			s.pluginWatchCancel()
+			<-s.pluginWatchDone
+		}
 		if s.usageMaintenanceCancel != nil {
 			s.usageMaintenanceCancel()
 			<-s.usageMaintenanceDone
@@ -5121,10 +5131,12 @@ type httpError struct {
 	msg    string
 	// body 可选：非 nil 时作为完整 JSON 错误响应体
 	//（例如配置 409 冲突携带当前配置与 ETag）。
-	body any
+	body  any
+	cause error
 }
 
 func (e httpError) Error() string { return e.msg }
+func (e httpError) Unwrap() error { return e.cause }
 
 func methodNotAllowed() error {
 	return httpError{status: http.StatusMethodNotAllowed, msg: "method not allowed"}

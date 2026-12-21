@@ -638,26 +638,36 @@ Response:
 
 读取插件的 `RECIPE.md`（或 `README.md`）正文：优先本地目录与官方内置，社区插件经白名单（`raw.githubusercontent.com`）代理拉取并短缓存，供详情弹窗骨架屏加载后直接渲染 Markdown。
 
+Response: `{"id": "todos", "recipe": "# 待办..."}`
+
 ### POST `/api/plugins/import`
 
 仅本人可调用（`checkpoint.OpPluginImport`）。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
 
+### POST `/api/plugins/{id}/update`（仅本人）
+
+仅本人可调用（`checkpoint.OpPluginImport`）。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；若新版新增未授权限则自动进入 `pending_reapproval`），广播 `plugins_changed`。
+
 ### GET / PUT `/api/plugins/source`
 
 读取或修改（仅本人，`checkpoint.OpPluginSourceWrite`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
-
-Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/{id}/actions/{action}`
 
 Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
 1. 若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；
 2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；
-3. 若动作 `side_effect == "external_write"`，绑定 CC 时要求 `send_policy` 为 `auto` 或 `always`（默认 `approval` 返回 403），未绑定 CC 时要求通过人工控制鉴权。
+3. 若动作 `side_effect == "external_write"`，绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；未绑定 CC 时要求通过人工控制鉴权。
 
-支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）和 `runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）。
+支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）、`runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）与 `runtime.kind: http`（防回环/链路本地 SSRF、禁止自动重定向、超时上限 30s、响应 64 KiB 上限）。
 
 Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
+
+### GET `/api/plugins/approvals` & POST `/api/plugins/approvals/{id}/approve|reject|resolve`
+
+- `GET /api/plugins/approvals?status=pending|all`：列出插件对外写入审批单。
+- `POST /api/plugins/approvals/{id}/approve|reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作；若批准执行发生超时，状态转为 `unknown`（返回 HTTP 504），需人工核对外部平台后处理。
+- `POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：将处于 `unknown` 状态的审批单人工确认为 `{"outcome": "executed" | "failed", "note": "..."}`，广播 `plugin_approvals_changed`。
 
 ### POST `/api/plugins/check`
 

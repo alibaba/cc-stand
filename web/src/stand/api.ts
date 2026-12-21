@@ -141,7 +141,7 @@ function replyTitle(item: InboxItem) {
 const noPluginApprovals: PluginActionApproval[] = []
 
 function pluginApprovalStatus(status: PluginActionApproval["status"]): ActivityStatus {
-  if (status === "pending") return "pending"
+  if (status === "pending" || status === "unknown") return "pending"
   if (status === "executing") return "active"
   if (status === "failed") return "failed"
   return "done"
@@ -185,6 +185,19 @@ export function useRejectPluginAction() {
   })
 }
 
+export function useResolvePluginAction() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ approvalId, outcome, note }: { approvalId: string; outcome: "executed" | "failed"; note?: string }) =>
+      api.post<{ ok: boolean; approval: PluginActionApproval }>(
+        `/api/plugins/approvals/${encodeURIComponent(approvalId)}/resolve`,
+        { outcome, ...(note ? { note } : {}) },
+      ),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-approvals"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "确认核对结果失败"),
+  })
+}
+
 /** 动态：不传对话即全部对话。收件箱轮次、事项现场与插件外发审批拼成同一种条目，按时间倒序；跨对话的事项只算一次 */
 export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntry[] } {
   const inbox = useInbox().data ?? noInbox
@@ -215,7 +228,14 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
       .filter(rec => isGlobal || (rec.subscription_id ? inScope.has(rec.subscription_id) : false))
       .map((rec): ActivityEntry => {
         const baseTitle = `${rec.plugin_name || rec.plugin_id} · ${rec.action_title || rec.action_id}`
-        const suffix = rec.status === "rejected" ? "（已拒绝）" : rec.status === "failed" && rec.error ? `（失败：${rec.error}）` : ""
+        const suffix =
+          rec.status === "rejected"
+            ? "（已拒绝）"
+            : rec.status === "unknown"
+              ? "（执行超时，待人工核对）"
+              : rec.status === "failed" && rec.error
+                ? `（失败：${rec.error}）`
+                : ""
         let detail = rec.summary || undefined
         if (detail && detail.startsWith(baseTitle + "（") && detail.endsWith("）")) {
           detail = detail.slice(baseTitle.length + 1, -1)
@@ -232,6 +252,7 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
           subscriptionId: rec.subscription_id ?? "",
           standIds: rec.stand_id ? [rec.stand_id] : [],
           pluginApprovalDetail: {
+            status: rec.status,
             params: rec.params,
             result: rec.result,
             error: rec.error,
@@ -337,6 +358,18 @@ export function useImportPlugin() {
       void client.invalidateQueries({ queryKey: standKeys.plugins })
     },
     onError: (error) => errorToast(error instanceof Error ? error.message : "导入插件失败"),
+  })
+}
+
+export function useRefreshPluginFromSource() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, source }: { id: string; source?: string }) =>
+      api.post<{ plugin: PluginEntry }>(`/api/plugins/${encodeURIComponent(id)}/update`, source ? { source } : {}),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: standKeys.plugins })
+    },
+    onError: (error) => errorToast(error instanceof Error ? error.message : "从来源更新插件失败"),
   })
 }
 

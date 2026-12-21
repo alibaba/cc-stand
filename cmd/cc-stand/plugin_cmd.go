@@ -20,8 +20,12 @@ func runPlugin(args []string) {
 		os.Exit(2)
 	}
 	switch args[0] {
+	case "init":
+		runPluginInit(args[1:])
 	case "check":
 		runPluginCheck(args[1:])
+	case "import":
+		runPluginImport(args[1:])
 	case "list":
 		runPluginList(args[1:])
 	case "act":
@@ -37,17 +41,63 @@ func runPlugin(args []string) {
 
 func printPluginUsage() {
 	fmt.Println(`Usage:
-  cc-stand plugin check <dir> [--json]                  静态校验插件目录与 plugin.yaml
-  cc-stand plugin list  [--data-dir <dir>] [--json]     列出已安装与可用插件
-  cc-stand plugin act   <plugin>:<action> [flags]       经由四层权限闸门执行受控插件动作`)
+  cc-stand plugin init   <id> [flags]                      生成可发布的插件目录脚手架（plugin.yaml + RECIPE.md + 脚本）
+  cc-stand plugin check  <dir> [--publish] [--json]        静态校验插件目录与 plugin.yaml（--publish 含发布前检查）
+  cc-stand plugin import <source> [--config <path>]        从 GitHub 仓库（github:owner/repo）或本机目录导入到待确认态
+  cc-stand plugin list   [--data-dir <dir>] [--json]       列出已安装与可用插件
+  cc-stand plugin act    <plugin>:<action> [flags]         经由四层权限闸门执行受控插件动作`)
+}
+
+func runPluginInit(args []string) {
+	fs := flag.NewFlagSet("plugin init", flag.ExitOnError)
+	dir := fs.String("dir", "", "parent directory (default: current directory)")
+	name := fs.String("name", "", "display name")
+	author := fs.String("author", "", "author or GitHub handle")
+	category := fs.String("category", "", "plugin category")
+	summary := fs.String("summary", "", "short summary")
+	withPage := fs.Bool("with-page", false, "include sandbox HTML page starter (ui/index.html)")
+	asJSON := fs.Bool("json", false, "output JSON result")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin init <id> [--dir <parent>] [--name <title>] [--author <name>] [--with-page]")
+		os.Exit(2)
+	}
+	res, err := bridge.InitPluginScaffold(bridge.PluginScaffoldOptions{
+		ParentDir: *dir,
+		ID:        fs.Arg(0),
+		Name:      *name,
+		Author:    *author,
+		Category:  *category,
+		Summary:   *summary,
+		WithPage:  *withPage,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "plugin init failed: %v\n", err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return
+	}
+	fmt.Printf("Created plugin scaffold %q at %s\n", res.ID, res.Dir)
+	for _, f := range res.Files {
+		fmt.Printf("  + %s\n", f)
+	}
+	fmt.Println("Next:")
+	fmt.Printf("  1. Check locally: cc-stand plugin check %s --publish\n", res.Dir)
+	fmt.Printf("  2. Import locally: cc-stand plugin import %s\n", res.Dir)
+	fmt.Println("  3. Publish: push to a public GitHub repo and add topic `cc-stand-plugin`")
 }
 
 func runPluginCheck(args []string) {
 	fs := flag.NewFlagSet("plugin check", flag.ExitOnError)
+	publish := fs.Bool("publish", false, "run publish-readiness checks (RECIPE.md/README.md, metadata, no secrets)")
 	asJSON := fs.Bool("json", false, "output JSON report")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin check <plugin-dir> [--json]")
+		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin check <plugin-dir> [--publish] [--json]")
 		os.Exit(2)
 	}
 	dir := fs.Arg(0)
@@ -56,14 +106,23 @@ func runPluginCheck(args []string) {
 			dir = filepath.Join(home, dir[2:])
 		}
 	}
-	report := bridge.CheckPluginDir(dir)
+	var report bridge.PluginCheckReport
+	if *publish {
+		report = bridge.CheckPluginDirForPublish(dir)
+	} else {
+		report = bridge.CheckPluginDir(dir)
+	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(report)
 	} else {
 		if report.OK {
-			fmt.Printf("OK: plugin %q (%s) passed static check\n", report.ID, report.Path)
+			label := "static check"
+			if *publish {
+				label = "publish check"
+			}
+			fmt.Printf("OK: plugin %q (%s) passed %s\n", report.ID, report.Path, label)
 		} else {
 			fmt.Fprintf(os.Stderr, "FAILED: plugin %q (%s)\n", report.ID, report.Path)
 			for _, e := range report.Errors {
@@ -76,6 +135,41 @@ func runPluginCheck(args []string) {
 	}
 	if !report.OK {
 		os.Exit(1)
+	}
+}
+
+func runPluginImport(args []string) {
+	fs := flag.NewFlagSet("plugin import", flag.ExitOnError)
+	configPath := fs.String("config", "", "config path")
+	asJSON := fs.Bool("json", false, "output JSON response")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin import <github:owner/repo[/subdir] | github-url | local-dir> [--config <path>]")
+		os.Exit(2)
+	}
+	cfgPath := strings.TrimSpace(*configPath)
+	if cfgPath == "" {
+		cfgPath = dingconfig.DefaultPath()
+	}
+	payload := map[string]any{"source": strings.TrimSpace(fs.Arg(0))}
+	var out struct {
+		Plugin bridge.PluginEntry `json:"plugin"`
+	}
+	if err := apiRequest(cfgPath, "POST", "/api/plugins/import", payload, &out); err != nil {
+		fmt.Fprintf(os.Stderr, "plugin import failed: %v\n", err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return
+	}
+	fmt.Printf("Imported plugin %q (%s) -> status=%s\n", out.Plugin.ID, out.Plugin.Name, out.Plugin.Status)
+	if !out.Plugin.Installed {
+		fmt.Println("请在 cc-stand 控制台「插件」页核对权限并点击「同意并安装」。")
+	} else if out.Plugin.Status == "pending_reapproval" {
+		fmt.Println("新版插件申请了额外权限，请在控制台「插件」页重新确认授权。")
 	}
 }
 

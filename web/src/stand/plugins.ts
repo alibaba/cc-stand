@@ -102,7 +102,7 @@ export type CalendarEvent = {
   profile?: string
 }
 
-export type PluginActionApprovalStatus = "pending" | "executing" | "executed" | "rejected" | "failed"
+export type PluginActionApprovalStatus = "pending" | "executing" | "executed" | "rejected" | "failed" | "unknown"
 
 export type PluginActionApproval = {
   id: string

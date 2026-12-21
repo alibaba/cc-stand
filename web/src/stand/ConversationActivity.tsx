@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { useAppStore } from "@/stores/app-store"
 import { activityKinds, activityStatusLabel, useConversationActivity, type ActivityEntry, type ActivityKind } from "./activity"
 import { ConversationMark } from "./CcStand"
-import { useApprovePluginAction, useRejectPluginAction, useStands } from "./api"
+import { useApprovePluginAction, useRejectPluginAction, useResolvePluginAction, useStands } from "./api"
 import { usePluginOverlayStore } from "./plugin-ui"
 import type { Stand } from "./stands"
 
@@ -244,9 +244,11 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
   const ignore = useIgnoreItem()
   const approvePlugin = useApprovePluginAction()
   const rejectPlugin = useRejectPluginAction()
+  const resolvePlugin = useResolvePluginAction()
   const target = entry.target
   const inboxId = "inboxId" in target ? target.inboxId : undefined
   const pluginApprovalId = "pluginApprovalId" in target ? target.pluginApprovalId : undefined
+  const isUnknownPluginApproval = entry.pluginApprovalDetail?.status === "unknown"
   const pluginInstallTarget = "pluginInstallId" in target ? target : undefined
   const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
   return (
@@ -268,12 +270,20 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
             onClick={() => approve.mutate({ id: inboxId, subscriptionId: entry.subscriptionId, body: { plan_id: entry.planId } })}>发送</Button>
         </div>
       )}
-      {pluginApprovalId && entry.kind === "plugin_action" && entry.status === "pending" && (
+      {pluginApprovalId && entry.kind === "plugin_action" && entry.status === "pending" && !isUnknownPluginApproval && (
         <div className="flex justify-end gap-1">
           <Button variant="ghost" size="sm" disabled={rejectPlugin.isPending || approvePlugin.isPending}
             onClick={() => rejectPlugin.mutate(pluginApprovalId)}>拒绝</Button>
           <Button size="sm" disabled={approvePlugin.isPending || rejectPlugin.isPending}
             onClick={() => approvePlugin.mutate(pluginApprovalId)}>批准执行</Button>
+        </div>
+      )}
+      {pluginApprovalId && entry.kind === "plugin_action" && isUnknownPluginApproval && (
+        <div className="flex justify-end gap-1">
+          <Button variant="ghost" size="sm" disabled={resolvePlugin.isPending}
+            onClick={() => resolvePlugin.mutate({ approvalId: pluginApprovalId, outcome: "failed", note: "人工核对确认未生效" })}>确认未生效</Button>
+          <Button size="sm" disabled={resolvePlugin.isPending}
+            onClick={() => resolvePlugin.mutate({ approvalId: pluginApprovalId, outcome: "executed", note: "人工核对已生效" })}>已核对生效</Button>
         </div>
       )}
       {pluginInstallTarget && entry.kind === "plugin_install" && entry.status === "pending" && (

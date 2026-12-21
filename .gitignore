@@ -104,6 +104,7 @@ scripts/*
 !scripts/publish-npm.sh
 !scripts/publish-npm-release.mjs
 !scripts/build-plugin-gallery.mjs
+!scripts/build-plugin-gallery.test.mjs
 !scripts/publish-npm-release.test.mjs
 !scripts/sync-version.sh
 # Internal-overlay drop-ins: the internal repository's sync copies these into

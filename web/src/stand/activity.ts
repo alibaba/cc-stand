@@ -23,6 +23,7 @@ export type ActivityEntry = {
   planId?: string
   /** 插件动作审批单的参数与执行结果，供列表行展开查看 */
   pluginApprovalDetail?: {
+    status?: string
     params?: Record<string, unknown>
     result?: unknown
     error?: string

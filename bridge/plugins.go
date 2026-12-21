@@ -80,8 +80,11 @@ type PluginAction struct {
 	SideEffect         string              `yaml:"side_effect,omitempty" json:"side_effect,omitempty"` // read | local_write | external_write
 	Params             []PluginActionParam `yaml:"params,omitempty" json:"params,omitempty"`
 	// Command 可选：runtime.kind == "cli" 时的动作执行命令，JSON stdin/stdout，超时上限 30s。
-	Command    []string `yaml:"command,omitempty" json:"command,omitempty"`
-	TimeoutSec int      `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
+	Command []string `yaml:"command,omitempty" json:"command,omitempty"`
+	// Endpoint / Method 可选：runtime.kind == "http" 时的请求目标与方法（默认 POST）。
+	Endpoint   string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Method     string `yaml:"method,omitempty" json:"method,omitempty"`
+	TimeoutSec int    `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginArtifact struct {
@@ -100,6 +103,7 @@ type PluginPage struct {
 type PluginRuntime struct {
 	Kind       string `yaml:"kind" json:"kind"` // builtin | cli | http | mcp
 	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"`
+	Endpoint   string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
 	TimeoutSec int    `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
@@ -1028,8 +1032,13 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 			if err := validatePluginCommandPath(pluginDir, a.Command[0]); err != nil {
 				errs = append(errs, fmt.Sprintf("动作 %q 的 command 路径非法：%v", aid, err))
 			}
-		} else if manifest.Runtime.Kind == "cli" {
+		} else if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "cli") {
 			warns = append(warns, fmt.Sprintf("CLI 插件动作 %q 未声明 command", aid))
+		}
+		if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "http") {
+			if _, _, err := validatePluginHTTPTarget(manifest.Runtime.Endpoint, a.Endpoint, a.Method); err != nil {
+				errs = append(errs, fmt.Sprintf("HTTP 插件动作 %q 配置非法：%v", aid, err))
+			}
 		}
 	}
 

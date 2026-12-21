@@ -12,6 +12,7 @@ import {
   FolderInput,
   Pin,
   PinOff,
+  RefreshCw,
   Search,
   Share2,
   ShieldAlert,
@@ -49,6 +50,7 @@ import {
   usePluginCcRules,
   usePluginRecipe,
   usePlugins,
+  useRefreshPluginFromSource,
   useStands,
   useUninstallPlugin,
   useUpdatePlugin,
@@ -1084,6 +1086,7 @@ function PluginDetailDialog({
   const sendChat = useSendStandChat(globalStandId)
   const openLauncher = useStandLauncherControl((state) => state.openForStand)
   const update = useUpdatePlugin()
+  const refreshFromSource = useRefreshPluginFromSource()
   const stands = useStands().filter((stand) => stand.global || isNamedStand(stand))
 
   // 打开弹窗即异步加载 RECIPE.md / README.md（支持本地、官方及远程社区仓库）
@@ -1276,6 +1279,30 @@ function PluginDetailDialog({
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-surface px-2.5 text-text-secondary transition-colors hover:border-primary/40 hover:text-primary"
                 >
                   {sendChat.isPending ? "发送中..." : "交给全局 Stand 审计"}
+                </button>
+              )}
+              {!plugin.official && plugin.installed && repoHref && (
+                <button
+                  type="button"
+                  disabled={refreshFromSource.isPending}
+                  onClick={() =>
+                    refreshFromSource.mutate(
+                      { id: plugin.id },
+                      {
+                        onSuccess: ({ plugin: refreshed }) => {
+                          if (refreshed.status === "pending_reapproval") {
+                            toast.info(`已更新「${refreshed.name}」，新版申请了新权限，请重新确认授权`)
+                          } else {
+                            toast.success(`已从来源更新「${refreshed.name}」`)
+                          }
+                        },
+                      },
+                    )
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-surface px-2.5 text-text-secondary transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50"
+                >
+                  <RefreshCw className={cn("size-3", refreshFromSource.isPending && "animate-spin")} aria-hidden />
+                  <span>{refreshFromSource.isPending ? "更新中..." : "从源更新"}</span>
                 </button>
               )}
             </div>

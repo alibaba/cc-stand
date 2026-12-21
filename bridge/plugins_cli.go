@@ -155,7 +155,7 @@ func runCLIPluginSubprocess(
 
 	if err := cmd.Run(); err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("plugin %q command timed out after %s", pluginID, timeout)
+			return nil, fmt.Errorf("plugin %q command timed out after %s: %w", pluginID, timeout, context.DeadlineExceeded)
 		}
 		errMsg := strings.TrimSpace(stderrBuf.String())
 		if errMsg != "" {

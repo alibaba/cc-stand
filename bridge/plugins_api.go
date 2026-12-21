@@ -73,7 +73,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		if len(parts) == 1 {
 			return s.handlePluginApprovals(r)
 		}
-		if len(parts) == 3 && (parts[2] == "approve" || parts[2] == "reject") {
+		if len(parts) == 3 && (parts[2] == "approve" || parts[2] == "reject" || parts[2] == "resolve") {
 			return s.handlePluginApprovalAction(r, parts[1], parts[2])
 		}
 		return nil, httpError{status: http.StatusNotFound, msg: "plugin approval route not found"}
@@ -175,6 +175,27 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			return nil, methodNotAllowed()
 		}
 		return s.handlePluginActionExecute(r, pluginID, parts[2])
+	}
+
+	if len(parts) == 2 && parts[1] == "update" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		if err := s.checkManagement(r, checkpoint.OpPluginImport); err != nil {
+			return nil, err
+		}
+		var body struct {
+			Source string `json:"source"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		entry, err := s.pluginManager().UpdateInstalledPluginFromSource(r.Context(), pluginID, body.Source)
+		if err != nil {
+			return nil, pluginAPIError(err)
+		}
+		s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+		return map[string]any{"plugin": entry}, nil
 	}
 
 	if len(parts) == 2 && parts[1] == "install" {
@@ -400,10 +421,17 @@ func (s *Server) executePluginAction(
 		return def
 	}
 
-	if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "cli") {
+	switch strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind)) {
+	case "cli":
 		out, err := executeCLIPluginAction(ctx, s.pluginManager(), manifest, action, standID, ccID, params)
 		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error(), cause: err}
+		}
+		return out, nil
+	case "http":
+		out, err := executeHTTPPluginAction(ctx, manifest, action, standID, ccID, params)
+		if err != nil {
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error(), cause: err}
 		}
 		return out, nil
 	}

@@ -306,10 +306,139 @@ func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef)
 		}
 	}
 
-	return m.stageValidatedPluginDir(candidateDir)
+	return m.stageValidatedPluginDir(candidateDir, formatGitHubSourceURL(ref), false, "")
+}
+
+func formatGitHubSourceURL(ref githubRepoRef) string {
+	base := fmt.Sprintf("https://github.com/%s/%s", ref.Owner, ref.Repo)
+	if ref.Subdir != "" {
+		branch := ref.Branch
+		if branch == "" {
+			branch = "main"
+		}
+		return fmt.Sprintf("%s/tree/%s/%s", base, branch, ref.Subdir)
+	}
+	if ref.Branch != "" {
+		return fmt.Sprintf("%s/tree/%s", base, ref.Branch)
+	}
+	return base
+}
+
+// UpdateInstalledPluginFromSource 按已记录的 GitHub 来源或显式提供的源地址重新拉取并替换插件代码目录。
+// 严格校验插件 ID 一致，保留 plugin-data/<id>/ 与已有授权记录；若新版声明了未授权限，将自动进入 pending_reapproval 暂停运行。
+func (m *PluginManager) UpdateInstalledPluginFromSource(ctx context.Context, id, overrideSource string) (PluginEntry, error) {
+	id = strings.TrimSpace(id)
+	if !pluginIDPattern.MatchString(id) {
+		return PluginEntry{}, fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
+	}
+	if _, official := m.catalog[id]; official {
+		return PluginEntry{}, fmt.Errorf("%w: 官方内置插件随 cc-stand 版本更新，无需从外部源拉取", ErrPluginInvalid)
+	}
+	m.mu.Lock()
+	st, ok, err := m.getStateLocked(id)
+	m.mu.Unlock()
+	if err != nil {
+		return PluginEntry{}, err
+	}
+	if !ok || !st.Installed {
+		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 尚未安装", ErrPluginNotFound, id)
+	}
+	source := strings.TrimSpace(overrideSource)
+	if source == "" {
+		source = strings.TrimSpace(st.SourceURL)
+	}
+	if source == "" {
+		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 未记录可更新的来源地址，请在导入栏输入新的 GitHub 仓库或本机目录", ErrPluginInvalid, id)
+	}
+	if ref, isGH, err := parseGitHubPluginSource(source); isGH {
+		if err != nil {
+			return PluginEntry{}, err
+		}
+		return m.importFromGitHubWithOptions(ctx, ref, true, id)
+	}
+	if strings.HasPrefix(strings.ToLower(source), "http://") || strings.HasPrefix(strings.ToLower(source), "https://") {
+		return PluginEntry{}, fmt.Errorf("%w: 仅支持从 GitHub 仓库或本机目录更新插件", ErrPluginInvalid)
+	}
+	return m.importFromLocalDirWithOptions(source, true, id)
+}
+
+func (m *PluginManager) importFromGitHubWithOptions(ctx context.Context, ref githubRepoRef, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
+	base := strings.TrimRight(m.githubArchiveBaseURL, "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	tarURL := fmt.Sprintf("%s/repos/%s/%s/tarball", base, url.PathEscape(ref.Owner), url.PathEscape(ref.Repo))
+	if ref.Branch != "" {
+		tarURL += "/" + url.PathEscape(ref.Branch)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, tarURL, nil)
+	if err != nil {
+		return PluginEntry{}, fmt.Errorf("build github download request: %w", err)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "cc-stand-plugin-importer")
+	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" && base == "https://api.github.com" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return PluginEntry{}, fmt.Errorf("下载 GitHub 仓库失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return PluginEntry{}, fmt.Errorf("%w: 下载 GitHub 仓库失败（HTTP %d），请检查仓库是否公开以及路径是否正确", ErrPluginInvalid, resp.StatusCode)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "cc-stand-plugin-import-*")
+	if err != nil {
+		return PluginEntry{}, fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	repoRoot, err := extractSafeTarGz(io.LimitReader(resp.Body, maxPluginArchiveBytes+1), tmpDir)
+	if err != nil {
+		return PluginEntry{}, err
+	}
+
+	candidateDir := repoRoot
+	if ref.Subdir != "" {
+		resolved, err := resolveSafeSubdir(repoRoot, ref.Subdir)
+		if err != nil {
+			return PluginEntry{}, fmt.Errorf("%w: 子目录 %q 不存在或非法", ErrPluginInvalid, ref.Subdir)
+		}
+		candidateDir = resolved
+	} else {
+		if _, err := os.Stat(filepath.Join(repoRoot, pluginManifestFile)); err != nil {
+			found := findPluginDirsInTree(repoRoot, 3)
+			switch len(found) {
+			case 1:
+				candidateDir = found[0]
+			case 0:
+				return PluginEntry{}, fmt.Errorf("%w: 仓库中未找到 %s", ErrPluginInvalid, pluginManifestFile)
+			default:
+				rels := make([]string, 0, len(found))
+				for _, f := range found {
+					if rel, rErr := filepath.Rel(repoRoot, f); rErr == nil {
+						rels = append(rels, filepath.ToSlash(rel))
+					}
+				}
+				return PluginEntry{}, fmt.Errorf("%w: 仓库包含多个插件目录（%s），请使用 github:%s/%s/<子目录> 指定", ErrPluginInvalid, strings.Join(rels, "、"), ref.Owner, ref.Repo)
+			}
+		}
+	}
+
+	return m.stageValidatedPluginDir(candidateDir, formatGitHubSourceURL(ref), allowReplaceInstalled, expectedID)
 }
 
 func (m *PluginManager) importFromLocalDir(rawPath string) (PluginEntry, error) {
+	return m.importFromLocalDirWithOptions(rawPath, false, "")
+}
+
+func (m *PluginManager) importFromLocalDirWithOptions(rawPath string, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
 	expanded := rawPath
 	if expanded == "~" || strings.HasPrefix(expanded, "~/") || strings.HasPrefix(expanded, `~\`) {
 		home, err := os.UserHomeDir()
@@ -334,11 +463,12 @@ func (m *PluginManager) importFromLocalDir(rawPath string) (PluginEntry, error) 
 	if err != nil || !info.IsDir() {
 		return PluginEntry{}, fmt.Errorf("%w: 路径不是目录：%s", ErrPluginInvalid, rawPath)
 	}
-	return m.stageValidatedPluginDir(realPath)
+	return m.stageValidatedPluginDir(realPath, realPath, allowReplaceInstalled, expectedID)
 }
 
-// stageValidatedPluginDir 校验候选目录并将文件复制到 <data_dir>/plugins/<id>/（未安装待确认态）。
-func (m *PluginManager) stageValidatedPluginDir(srcDir string) (PluginEntry, error) {
+// stageValidatedPluginDir 校验候选目录并将文件复制到 <data_dir>/plugins/<id>/。
+// allowReplaceInstalled=false 时放入未安装待确认态；true 时原位替换已安装插件代码目录（保留 plugin-data/<id>/ 与原授权，新增权限自动进 pending_reapproval）。
+func (m *PluginManager) stageValidatedPluginDir(srcDir, sourceURL string, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
 	check := CheckPluginDir(srcDir)
 	if !check.OK || !pluginIDPattern.MatchString(check.ID) {
 		reason := strings.Join(check.Errors, "；")
@@ -348,6 +478,9 @@ func (m *PluginManager) stageValidatedPluginDir(srcDir string) (PluginEntry, err
 		return PluginEntry{}, fmt.Errorf("%w: %s", ErrPluginInvalid, reason)
 	}
 	id := check.ID
+	if expectedID != "" && id != expectedID {
+		return PluginEntry{}, fmt.Errorf("%w: 更新源的插件 id 为 %q，与目标插件 %q 不一致，已拒绝替换", ErrPluginInvalid, id, expectedID)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -357,35 +490,66 @@ func (m *PluginManager) stageValidatedPluginDir(srcDir string) (PluginEntry, err
 	}
 	dstDir := filepath.Join(m.rootDir, id)
 
-	// 如果源目录本身就已经在 plugins/<id>/，直接返回其待确认条目
+	// 如果源目录本身就已经在 plugins/<id>/，直接返回其当前条目
 	sameDir := false
 	if realDst, err := filepath.EvalSymlinks(dstDir); err == nil && realDst == srcDir {
 		sameDir = true
 	}
 
+	prevState, hasPrev, _ := m.getStateLocked(id)
+
 	if !sameDir {
 		if _, err := os.Stat(dstDir); err == nil {
-			if st, ok, _ := m.getStateLocked(id); ok && st.Installed {
-				return PluginEntry{}, fmt.Errorf("%w: 插件 %q 已安装，请先卸载后再重新导入", ErrPluginInvalid, id)
-			}
-			// 覆盖前先清理旧的未安装草稿目录
-			if err := os.RemoveAll(dstDir); err != nil {
-				return PluginEntry{}, fmt.Errorf("replace draft plugin dir: %w", err)
+			if hasPrev && prevState.Installed && !allowReplaceInstalled {
+				return PluginEntry{}, fmt.Errorf("%w: 插件 %q 已安装，请使用详情窗「从源更新」或先卸载后再导入", ErrPluginInvalid, id)
 			}
 		}
-		if err := copySafePluginDir(srcDir, dstDir); err != nil {
-			_ = os.RemoveAll(dstDir)
+		// 先复制到同目录临时位置再原子替换，防止中途失败破坏已安装目录
+		tmpStage, err := os.MkdirTemp(m.rootDir, ".stage-"+id+"-*")
+		if err != nil {
+			return PluginEntry{}, fmt.Errorf("create staging dir: %w", err)
+		}
+		_ = os.RemoveAll(tmpStage)
+		if err := copySafePluginDir(srcDir, tmpStage); err != nil {
+			_ = os.RemoveAll(tmpStage)
 			return PluginEntry{}, err
+		}
+		backupDir := ""
+		if _, err := os.Stat(dstDir); err == nil {
+			backupDir = dstDir + ".bak-" + fmt.Sprintf("%d", time.Now().UnixNano())
+			if err := os.Rename(dstDir, backupDir); err != nil {
+				_ = os.RemoveAll(tmpStage)
+				return PluginEntry{}, fmt.Errorf("backup existing plugin dir: %w", err)
+			}
+		}
+		if err := os.Rename(tmpStage, dstDir); err != nil {
+			_ = os.RemoveAll(tmpStage)
+			if backupDir != "" {
+				_ = os.Rename(backupDir, dstDir)
+			}
+			return PluginEntry{}, fmt.Errorf("install staged plugin dir: %w", err)
+		}
+		if backupDir != "" {
+			_ = os.RemoveAll(backupDir)
 		}
 	}
 
 	manifest, err := readAndValidateManifest(m.manifestPath(id), id)
 	if err != nil {
-		if !sameDir {
+		if !sameDir && (!hasPrev || !prevState.Installed) {
 			_ = os.RemoveAll(dstDir)
 		}
 		return PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, err)
 	}
+	if strings.TrimSpace(sourceURL) != "" {
+		rec := prevState
+		rec.ID = id
+		rec.SourceURL = strings.TrimSpace(sourceURL)
+		rec.UpdatedAt = time.Now()
+		_ = m.putStateLocked(rec)
+	}
+	// 清掉缓存的远程 RECIPE 以便立即读到新版
+	delete(m.recipeCache, id)
 	states, err := m.loadStatesLocked()
 	if err != nil {
 		return PluginEntry{}, err

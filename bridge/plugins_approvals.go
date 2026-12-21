@@ -1,8 +1,12 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +17,17 @@ import (
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
 )
+
+func isPluginActionTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // summarizePluginActionParams 把插件对外写入动作的参数整理成面向本人的简明预览，
 // 供「待你处理」卡片在批准前核对操作对象与关键内容。
@@ -143,8 +158,11 @@ func (s *Server) handlePluginApprovalAction(r *http.Request, approvalID, verb st
 	if !ok {
 		return nil, httpError{status: http.StatusNotFound, msg: "plugin action approval not found"}
 	}
-	if rec.Status != "pending" {
+	if verb != "resolve" && rec.Status != "pending" {
 		return nil, httpError{status: http.StatusConflict, msg: fmt.Sprintf("审批单状态为 %s，无法重复处理", rec.Status)}
+	}
+	if verb == "resolve" && rec.Status != "unknown" {
+		return nil, httpError{status: http.StatusConflict, msg: fmt.Sprintf("只有超时待核对（unknown）状态的审批单支持人工确认结果，当前状态为 %s", rec.Status)}
 	}
 
 	switch verb {
@@ -188,6 +206,16 @@ func (s *Server) handlePluginApprovalAction(r *http.Request, approvalID, verb st
 
 		res, execErr := s.executePluginAction(r.Context(), manifest, action, claimed.StandID, claimed.CCID, claimed.Params)
 		if execErr != nil {
+			if isPluginActionTimeoutError(execErr) {
+				errText := fmt.Sprintf("执行超时，外部操作可能已生效，请核对目标平台后再确认结果（%v）", execErr)
+				updated, _ := store.ResolvePluginActionApproval(approvalID, "unknown", nil, errText, time.Now())
+				s.Broadcast("plugin_approvals_changed", map[string]any{"id": approvalID, "status": "unknown"})
+				return nil, httpError{
+					status: http.StatusGatewayTimeout,
+					msg:    errText,
+					body:   map[string]any{"error": errText, "approval": updated},
+				}
+			}
 			updated, _ := store.ResolvePluginActionApproval(approvalID, "failed", nil, execErr.Error(), time.Now())
 			s.Broadcast("plugin_approvals_changed", map[string]any{"id": approvalID, "status": "failed"})
 			return nil, httpError{
@@ -206,6 +234,29 @@ func (s *Server) handlePluginApprovalAction(r *http.Request, approvalID, verb st
 			"status":    updated.Status,
 		})
 		return map[string]any{"ok": true, "approval": updated, "result": res}, nil
+
+	case "resolve":
+		var body struct {
+			Outcome string `json:"outcome"` // executed | failed
+			Note    string `json:"note"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		outcome := strings.ToLower(strings.TrimSpace(body.Outcome))
+		if outcome != "executed" && outcome != "failed" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "outcome must be executed or failed"}
+		}
+		errMsg := ""
+		if outcome == "failed" {
+			errMsg = firstNonEmpty(strings.TrimSpace(body.Note), "人工核对确认未生效")
+		}
+		updated, err := store.ResolvePluginActionApproval(approvalID, outcome, map[string]any{"manual_verified": true, "note": strings.TrimSpace(body.Note)}, errMsg, time.Now())
+		if err != nil {
+			return nil, httpError{status: http.StatusInternalServerError, msg: err.Error()}
+		}
+		s.Broadcast("plugin_approvals_changed", map[string]any{"id": approvalID, "status": updated.Status})
+		return map[string]any{"ok": true, "approval": updated}, nil
 
 	default:
 		return nil, httpError{status: http.StatusNotFound, msg: "unknown approval verb"}

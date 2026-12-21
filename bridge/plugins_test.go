@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1080,5 +1081,360 @@ actions:
 	srv.Handler().ServeHTTP(rec, agentSrcReq)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("agent PUT /api/plugins/source expected 403, got %d", rec.Code)
+	}
+}
+
+func TestInitPluginScaffoldAndPublishCheck(t *testing.T) {
+	parent := t.TempDir()
+	res, err := InitPluginScaffold(PluginScaffoldOptions{
+		ParentDir: parent,
+		ID:        "my-notes",
+		Name:      "我的笔记",
+		Author:    "alice",
+		Category:  "效率工具",
+		WithPage:  true,
+	})
+	if err != nil {
+		t.Fatalf("InitPluginScaffold failed: %v", err)
+	}
+	if !res.Check.OK || !res.Publish.OK {
+		t.Fatalf("expected scaffold to pass check & publish check, got check=%+v publish=%+v", res.Check, res.Publish)
+	}
+
+	// 官方保留 ID 必须被拒绝
+	if _, err := InitPluginScaffold(PluginScaffoldOptions{ParentDir: parent, ID: "todos"}); err == nil {
+		t.Fatalf("expected reserved ID todos to be rejected")
+	}
+
+	// 目录内出现 .env 敏感文件时发布检查必须失败
+	if err := os.WriteFile(filepath.Join(res.Dir, ".env"), []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	pub := CheckPluginDirForPublish(res.Dir)
+	if pub.OK {
+		t.Fatalf("expected publish check to fail when .env exists")
+	}
+}
+
+func TestHTTPPluginExecutorAndSSRFGuard(t *testing.T) {
+	// 1. 生产默认模式下必须静态拒绝回环与云元数据地址
+	for _, bad := range []string{
+		"http://127.0.0.1:8420/api/plugins/foo/install",
+		"http://localhost:8420/api/status",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://0.0.0.0:8080/hook",
+	} {
+		if _, _, err := validatePluginHTTPTarget(bad, "", "POST"); err == nil {
+			t.Fatalf("expected SSRF target %q to be blocked", bad)
+		}
+	}
+
+	// 2. 启动本地测试 HTTP 端点验证正常 POST / GET 与重定向拦截
+	var receivedMethod string
+	var receivedAction string
+	var receivedQuery string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/ok", http.StatusFound)
+			return
+		}
+		receivedMethod = r.Method
+		receivedAction = r.Header.Get("X-CC-Stand-Action-ID")
+		receivedQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"synced":true,"count":3}`))
+	}))
+	defer ts.Close()
+
+	prev := pluginHTTPAllowLoopbackForTest
+	pluginHTTPAllowLoopbackForTest = true
+	defer func() { pluginHTTPAllowLoopbackForTest = prev }()
+
+	manifest := PluginManifest{
+		APIVersion: pluginAPIVersion,
+		ID:         "webhook-demo",
+		Name:       "Webhook Demo",
+		Runtime:    PluginRuntime{Kind: "http", Endpoint: ts.URL, TimeoutSec: 5},
+	}
+
+	out, err := executeHTTPPluginAction(context.Background(), manifest, PluginAction{
+		ID:       "push",
+		Endpoint: "/push",
+		Method:   "POST",
+	}, "stand-1", "cc-1", map[string]any{"msg": "hello"})
+	if err != nil {
+		t.Fatalf("executeHTTPPluginAction POST failed: %v", err)
+	}
+	if receivedMethod != http.MethodPost || receivedAction != "push" {
+		t.Fatalf("unexpected POST headers/method: %s %s", receivedMethod, receivedAction)
+	}
+	outMap, ok := out.(map[string]any)
+	if !ok || outMap["ok"] != true {
+		t.Fatalf("unexpected POST result: %+v", out)
+	}
+
+	if _, err := executeHTTPPluginAction(context.Background(), manifest, PluginAction{
+		ID:       "fetch",
+		Endpoint: "/items",
+		Method:   "GET",
+	}, "stand-1", "", map[string]any{"limit": 10}); err != nil {
+		t.Fatalf("executeHTTPPluginAction GET failed: %v", err)
+	}
+	if receivedMethod != http.MethodGet || !strings.Contains(receivedQuery, "limit=10") {
+		t.Fatalf("unexpected GET method/query: %s %s", receivedMethod, receivedQuery)
+	}
+
+	// 禁止自动跟随重定向
+	if _, err := executeHTTPPluginAction(context.Background(), manifest, PluginAction{
+		ID:       "redir",
+		Endpoint: "/redirect",
+		Method:   "POST",
+	}, "stand-1", "", nil); err == nil {
+		t.Fatalf("expected 302 redirect to be rejected")
+	}
+}
+
+func TestPluginApprovalTimeoutUnknownAndManualResolve(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	// 起一个延迟超过 1s 超时阈值的测试端点
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer ts.Close()
+
+	prev := pluginHTTPAllowLoopbackForTest
+	pluginHTTPAllowLoopbackForTest = true
+	defer func() { pluginHTTPAllowLoopbackForTest = prev }()
+
+	pluginDir := filepath.Join(dataDir, "plugins", "slow-hook")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin: %v", err)
+	}
+	manifest := fmt.Sprintf(`api_version: cc-stand.plugin/v1
+id: slow-hook
+name: 慢接口插件
+version: 1.0.0
+runtime:
+  kind: http
+  endpoint: %s
+  timeout_sec: 1
+permissions:
+  - id: slow.write
+    label: 触发外部写入
+    risk: external_write
+actions:
+  - id: send
+    name: 发送
+    requires_permission: slow.write
+    side_effect: external_write
+    timeout_sec: 1
+`, ts.URL)
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	cfg := dingconfig.Config{Runtime: dingconfig.RuntimeConfig{DataDir: dataDir}}
+	cfg.ApplyDefaults()
+	engine := NewEngine(&cfg, store)
+	srv, err := NewServer(filepath.Join(dataDir, "config.yaml"), &cfg, engine)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	if _, err := srv.pluginManager().Install("slow-hook", []string{"slow.write"}, ""); err != nil {
+		t.Fatalf("Install slow-hook: %v", err)
+	}
+	// 创建一条绑定 approval 策略的 CC
+	cc := CCRule{
+		ID:      "cc-slow",
+		StandID: "root",
+		Source:  CCSource{Kind: CCSourcePlugin, Ref: "slow-hook:tick"},
+		Boundary: &CCBoundary{
+			AllowedActions: []string{"plugin:slow-hook:send"},
+			SendPolicy:     dingconfig.SendPolicyApproval,
+		},
+	}
+	if _, err := store.PutCC(cc, time.Now()); err != nil {
+		t.Fatalf("PutCC: %v", err)
+	}
+
+	// 1. 触发动作进入 pending 审批单
+	rec := httptest.NewRecorder()
+	actReq := httptest.NewRequest(http.MethodPost, "/api/plugins/slow-hook/actions/send", strings.NewReader(`{"stand_id":"root","cc_id":"cc-slow","params":{"x":"1"}}`))
+	srv.Handler().ServeHTTP(rec, actReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("action expected 200 pending_approval, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var actResp struct {
+		Status   string               `json:"status"`
+		Approval PluginActionApproval `json:"approval"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &actResp); err != nil {
+		t.Fatalf("decode actResp: %v", err)
+	}
+	if actResp.Status != "pending_approval" || actResp.Approval.ID == "" {
+		t.Fatalf("unexpected actResp: %+v", actResp)
+	}
+
+	// 2. 本人批准执行，由于端点超时应进入 unknown 人工核对状态
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+actResp.Approval.ID+"/approve", nil))
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("timed-out approve expected 504, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, ok, err := store.GetPluginActionApproval(actResp.Approval.ID)
+	if err != nil || !ok || got.Status != "unknown" {
+		t.Fatalf("expected approval status=unknown after timeout, got %+v err=%v", got, err)
+	}
+
+	// 3. 本人核对目标平台后手动标记为 executed
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPost,
+		"/api/plugins/approvals/"+actResp.Approval.ID+"/resolve",
+		strings.NewReader(`{"outcome":"executed","note":"已在目标系统确认生效"}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resolve expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _, _ = store.GetPluginActionApproval(actResp.Approval.ID)
+	if got.Status != "executed" {
+		t.Fatalf("expected resolved status=executed, got %s", got.Status)
+	}
+}
+
+func TestUpdateInstalledPluginFromSourcePreservesDataAndReapproves(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	pm := NewPluginManager(dataDir, store)
+
+	// 源目录 v1（仅 read 权限）
+	srcDir := filepath.Join(t.TempDir(), "crm-sync")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	v1YAML := `api_version: cc-stand.plugin/v1
+id: crm-sync
+name: CRM 同步
+version: 1.0.0
+summary: v1
+author: alice
+runtime:
+  kind: cli
+permissions:
+  - id: crm.read
+    label: 读取 CRM
+    risk: read
+actions:
+  - id: list
+    name: 列表
+    requires_permission: crm.read
+    side_effect: read
+    command: [sh, -c, "echo ok"]
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "plugin.yaml"), []byte(v1YAML), 0o644); err != nil {
+		t.Fatalf("write v1: %v", err)
+	}
+
+	if _, err := pm.ImportPluginFromSource(context.Background(), srcDir); err != nil {
+		t.Fatalf("import v1: %v", err)
+	}
+	if _, err := pm.Install("crm-sync", []string{"crm.read"}, ""); err != nil {
+		t.Fatalf("install v1: %v", err)
+	}
+	// 在 plugin-data/crm-sync/ 写入用户持久化数据，验证更新不会清掉
+	userDataFile := filepath.Join(pm.PluginDataDir("crm-sync"), "graph.db")
+	if err := os.MkdirAll(filepath.Dir(userDataFile), 0o700); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	if err := os.WriteFile(userDataFile, []byte("precious-user-data"), 0o600); err != nil {
+		t.Fatalf("write user data: %v", err)
+	}
+
+	// 源目录升级到 v2，新增 external_write 权限
+	v2YAML := v1YAML + `  - id: crm.write
+    label: 写入外部 CRM
+    risk: external_write
+`
+	// 把 crm.write 放到 permissions 段（直接写完整 v2 清单）
+	v2YAML = `api_version: cc-stand.plugin/v1
+id: crm-sync
+name: CRM 同步
+version: 2.0.0
+summary: v2
+author: alice
+runtime:
+  kind: cli
+permissions:
+  - id: crm.read
+    label: 读取 CRM
+    risk: read
+  - id: crm.write
+    label: 写入外部 CRM
+    risk: external_write
+actions:
+  - id: list
+    name: 列表
+    requires_permission: crm.read
+    side_effect: read
+    command: [sh, -c, "echo ok"]
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "plugin.yaml"), []byte(v2YAML), 0o644); err != nil {
+		t.Fatalf("write v2: %v", err)
+	}
+
+	updated, err := pm.UpdateInstalledPluginFromSource(context.Background(), "crm-sync", "")
+	if err != nil {
+		t.Fatalf("UpdateInstalledPluginFromSource: %v", err)
+	}
+	if updated.Version != "2.0.0" {
+		t.Fatalf("expected version 2.0.0, got %s", updated.Version)
+	}
+	if updated.Status != "pending_reapproval" {
+		t.Fatalf("expected pending_reapproval after permission expansion, got %s", updated.Status)
+	}
+	// 验证 plugin-data/crm-sync/graph.db 原封不动保留
+	raw, err := os.ReadFile(userDataFile)
+	if err != nil || string(raw) != "precious-user-data" {
+		t.Fatalf("plugin-data must survive plugin update: %q err=%v", string(raw), err)
+	}
+}
+
+func TestPluginDirFingerprintDetectsChanges(t *testing.T) {
+	root := t.TempDir()
+	fp0 := pluginDirFingerprint(root)
+	dir := filepath.Join(root, "alpha")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte("id: alpha\nname: Alpha\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	fp1 := pluginDirFingerprint(root)
+	if fp1 == fp0 || fp1 == "" {
+		t.Fatalf("expected fingerprint change after adding plugin: fp0=%q fp1=%q", fp0, fp1)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte("id: alpha\nname: Alpha v2\n"), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	fp2 := pluginDirFingerprint(root)
+	if fp2 == fp1 {
+		t.Fatalf("expected fingerprint change after editing plugin.yaml: fp1=%q fp2=%q", fp1, fp2)
 	}
 }
