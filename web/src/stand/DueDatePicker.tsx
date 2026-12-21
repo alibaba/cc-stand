@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { CalendarClock, ChevronLeft, ChevronRight, Clock, X } from "lucide-react"
+import { CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -314,27 +314,33 @@ export function DueDatePicker({
                   时间
                 </span>
                 <div className="flex items-center gap-1">
-                  <select
-                    aria-label="小时"
-                    value={currentHour}
-                    onChange={(e) => applyTime(e.target.value, currentMinute)}
-                    className="h-6 rounded-md bg-surface-muted/70 px-1.5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                  >
-                    {HOURS.map((h) => (
-                      <option key={h} value={h}>{h}</option>
-                    ))}
-                  </select>
+                  <div className="relative inline-flex items-center">
+                    <select
+                      aria-label="小时"
+                      value={currentHour}
+                      onChange={(e) => applyTime(e.target.value, currentMinute)}
+                      className="h-6 cursor-pointer appearance-none rounded-md bg-surface-muted/70 pl-2 pr-5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
+                    >
+                      {HOURS.map((h) => (
+                        <option key={h} value={h}>{h}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-1 size-3 text-text-muted" aria-hidden />
+                  </div>
                   <span className="text-xs text-text-muted">:</span>
-                  <select
-                    aria-label="分钟"
-                    value={currentMinute}
-                    onChange={(e) => applyTime(currentHour, e.target.value)}
-                    className="h-6 rounded-md bg-surface-muted/70 px-1.5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                  >
-                    {minuteOptions.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                  <div className="relative inline-flex items-center">
+                    <select
+                      aria-label="分钟"
+                      value={currentMinute}
+                      onChange={(e) => applyTime(currentHour, e.target.value)}
+                      className="h-6 cursor-pointer appearance-none rounded-md bg-surface-muted/70 pl-2 pr-5 text-xs text-text-primary tabular-nums ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
+                    >
+                      {minuteOptions.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-1 size-3 text-text-muted" aria-hidden />
+                  </div>
                 </div>
               </div>
 

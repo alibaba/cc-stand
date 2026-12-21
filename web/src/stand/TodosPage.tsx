@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { CalendarClock, CheckCircle2, Circle, ListTodo, Loader2, Plus, RefreshCw, Search, X } from "lucide-react"
+import { CalendarClock, CheckCircle2, ChevronDown, Circle, ListTodo, Loader2, Plus, RefreshCw, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -327,16 +327,19 @@ export function TodosPage() {
             {(showQuickOptions || quickTitle.trim() || quickDueLocal || quickPriority !== 20) && (
               <div className="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs">
                 <DueDatePicker value={quickDueLocal} onChange={setQuickDueLocal} ariaLabel="截止时间" />
-                <select
-                  aria-label="优先级"
-                  value={quickPriority}
-                  onChange={(e) => setQuickPriority(Number(e.target.value))}
-                  className="h-7 cursor-pointer rounded-md bg-background/80 px-2 text-xs text-text-secondary ring-1 ring-border/60 transition-colors hover:bg-surface hover:text-text-primary focus:outline-none focus:ring-primary/50"
-                >
-                  {priorityOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
-                  ))}
-                </select>
+                <div className="relative inline-flex items-center">
+                  <select
+                    aria-label="优先级"
+                    value={quickPriority}
+                    onChange={(e) => setQuickPriority(Number(e.target.value))}
+                    className="h-7 cursor-pointer appearance-none rounded-md bg-background/80 pl-2.5 pr-7 text-xs text-text-secondary ring-1 ring-border/60 transition-colors hover:bg-surface hover:text-text-primary focus:outline-none focus:ring-primary/50"
+                  >
+                    {priorityOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-text-muted" aria-hidden />
+                </div>
               </div>
             )}
           </form>
@@ -416,16 +419,19 @@ export function TodosPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-2">
                               <DueDatePicker value={editDueLocal} onChange={setEditDueLocal} ariaLabel="编辑截止时间" />
-                              <select
-                                aria-label="编辑优先级"
-                                value={editPriority}
-                                onChange={(e) => setEditPriority(Number(e.target.value))}
-                                className="h-7 cursor-pointer rounded-md bg-surface-muted/60 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                              >
-                                {priorityOptions.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
-                                ))}
-                              </select>
+                              <div className="relative inline-flex items-center">
+                                <select
+                                  aria-label="编辑优先级"
+                                  value={editPriority}
+                                  onChange={(e) => setEditPriority(Number(e.target.value))}
+                                  className="h-7 cursor-pointer appearance-none rounded-md bg-surface-muted/60 pl-2.5 pr-7 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
+                                >
+                                  {priorityOptions.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
+                                  ))}
+                                </select>
+                                <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-text-muted" aria-hidden />
+                              </div>
                             </div>
                             <div className="flex items-center gap-1.5">
                               <Button type="button" variant="ghost" size="sm" onClick={cancelEdit} className="h-7 px-2.5 text-xs">
