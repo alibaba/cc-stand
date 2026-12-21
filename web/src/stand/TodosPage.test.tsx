@@ -142,4 +142,17 @@ describe("TodosPage", () => {
     await waitFor(() => expect(screen.getByText("服务端命中：五点")).toBeTruthy(), { timeout: 1500 })
     expect(screen.queryByText(/扩大搜索范围/)).toBeNull()
   })
+
+  it("自定义时间选择器支持快捷预设选择截止时间", async () => {
+    renderTodosPage()
+    await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
+
+    const quickInput = screen.getByLabelText("添加待办")
+    fireEvent.focus(quickInput)
+    const dueBtn = await screen.findByRole("button", { name: "截止时间" })
+    fireEvent.click(dueBtn)
+    fireEvent.click(await screen.findByRole("button", { name: "明天 10:00" }))
+
+    expect(screen.getByRole("button", { name: "截止时间" }).textContent).toContain("明天 10:00")
+  })
 })

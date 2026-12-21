@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
+import { DueDatePicker } from "./DueDatePicker"
 import type { TodoTask } from "./plugins"
 import { useCreateTodo, usePlugins, useTodos, useToggleTodoDone, useUpdateTodo } from "./api"
 
@@ -325,35 +326,17 @@ export function TodosPage() {
             </div>
             {(showQuickOptions || quickTitle.trim() || quickDueLocal || quickPriority !== 20) && (
               <div className="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs">
-                <label className="inline-flex items-center gap-1.5 text-text-muted">
-                  <CalendarClock className="size-3.5" aria-hidden />
-                  <input
-                    type="datetime-local"
-                    aria-label="截止时间"
-                    value={quickDueLocal}
-                    onChange={(e) => setQuickDueLocal(e.target.value)}
-                    className="h-7 rounded-md bg-background/80 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                  />
-                </label>
+                <DueDatePicker value={quickDueLocal} onChange={setQuickDueLocal} ariaLabel="截止时间" />
                 <select
                   aria-label="优先级"
                   value={quickPriority}
                   onChange={(e) => setQuickPriority(Number(e.target.value))}
-                  className="h-7 rounded-md bg-background/80 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
+                  className="h-7 cursor-pointer rounded-md bg-background/80 px-2 text-xs text-text-secondary ring-1 ring-border/60 transition-colors hover:bg-surface hover:text-text-primary focus:outline-none focus:ring-primary/50"
                 >
                   {priorityOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
                   ))}
                 </select>
-                {quickDueLocal && (
-                  <button
-                    type="button"
-                    onClick={() => setQuickDueLocal("")}
-                    className="cursor-pointer text-text-muted hover:text-text-primary"
-                  >
-                    清除时间
-                  </button>
-                )}
               </div>
             )}
           </form>
@@ -432,18 +415,12 @@ export function TodosPage() {
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-2">
-                              <input
-                                type="datetime-local"
-                                aria-label="编辑截止时间"
-                                value={editDueLocal}
-                                onChange={(e) => setEditDueLocal(e.target.value)}
-                                className="h-7 rounded-md bg-surface-muted/60 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
-                              />
+                              <DueDatePicker value={editDueLocal} onChange={setEditDueLocal} ariaLabel="编辑截止时间" />
                               <select
                                 aria-label="编辑优先级"
                                 value={editPriority}
                                 onChange={(e) => setEditPriority(Number(e.target.value))}
-                                className="h-7 rounded-md bg-surface-muted/60 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
+                                className="h-7 cursor-pointer rounded-md bg-surface-muted/60 px-2 text-xs text-text-secondary ring-1 ring-border/60 focus:outline-none focus:ring-primary/50"
                               >
                                 {priorityOptions.map((opt) => (
                                   <option key={opt.value} value={opt.value}>优先级：{opt.label}</option>
