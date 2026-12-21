@@ -395,13 +395,15 @@ func todoTaskFromMap(m map[string]any, profile string) TodoTask {
 		priority, _ = strconv.Atoi(firstString(m, "priority"))
 	}
 	dueAt := formatTodoDueTime(firstAny(m, "dueTime", "dueAt", "due", "due_time", "due_at"))
+	createdAt := formatTodoDueTime(firstAny(m, "createdTime", "createdAt", "created_time", "created_at", "createTime"))
 	return TodoTask{
-		ID:       strings.TrimSpace(firstString(m, "todoTaskId", "taskId", "id", "task_id")),
-		Title:    firstString(m, "title", "subject", "name"),
-		Done:     done,
-		DueAt:    dueAt,
-		Priority: priority,
-		Profile:  strings.TrimSpace(profile),
+		ID:        strings.TrimSpace(firstString(m, "todoTaskId", "taskId", "id", "task_id")),
+		Title:     firstString(m, "title", "subject", "name"),
+		Done:      done,
+		DueAt:     dueAt,
+		CreatedAt: createdAt,
+		Priority:  priority,
+		Profile:   strings.TrimSpace(profile),
 	}
 }
 

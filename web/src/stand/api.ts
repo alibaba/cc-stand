@@ -542,6 +542,7 @@ export function useCreateTodo() {
         title: created?.title || input.title,
         done: false,
         due_at: created?.due_at || input.due_at,
+        created_at: created?.created_at || new Date().toISOString(),
         priority: created?.priority || input.priority,
         profile: created?.profile,
       }

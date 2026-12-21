@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { CalendarClock, CheckCircle2, ChevronDown, Circle, ListTodo, Loader2, Plus, RefreshCw, Search, X } from "lucide-react"
+import { CalendarClock, Check, ChevronDown, Clock, ListTodo, Loader2, Pencil, Plus, RefreshCw, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,10 +13,11 @@ import { useCreateTodo, usePlugins, useTodos, useToggleTodoDone, useUpdateTodo }
 
 type FilterKind = "open" | "done" | "all"
 
-const priorityLabels: Record<number, { text: string; tone: string }> = {
+const priorityMeta: Record<number, { text: string; tone: string }> = {
   40: { text: "紧急", tone: "bg-danger-soft text-danger" },
   30: { text: "高", tone: "bg-warning-soft text-warning" },
-  10: { text: "低", tone: "bg-surface-muted text-text-muted" },
+  20: { text: "普通", tone: "bg-surface-muted/80 text-text-secondary" },
+  10: { text: "低", tone: "bg-surface-muted/70 text-text-muted" },
 }
 
 const priorityOptions: { value: number; label: string }[] = [
@@ -26,27 +27,50 @@ const priorityOptions: { value: number; label: string }[] = [
   { value: 10, label: "低" },
 ]
 
-function formatDueAt(raw?: string): { text: string; overdue: boolean } | null {
+function pad2(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+function parseTodoDate(raw?: string): Date | null {
   if (!raw) return null
   const num = /^\d+$/.test(raw) ? Number(raw) : NaN
   const date = !Number.isNaN(num) ? new Date(num > 1e12 ? num : num * 1000) : new Date(raw)
-  if (Number.isNaN(date.getTime())) return { text: raw, overdue: false }
-  const text = new Intl.DateTimeFormat("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date)
-  return { text, overdue: date.getTime() < Date.now() }
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+function sameCalendarDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+}
+
+function formatFriendlyDateTime(raw?: string): string {
+  const date = parseTodoDate(raw)
+  if (!date) return raw || ""
+  const now = new Date()
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+  const timeStr = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  if (sameCalendarDay(date, now)) return `今天 ${timeStr}`
+  if (sameCalendarDay(date, tomorrow)) return `明天 ${timeStr}`
+  if (sameCalendarDay(date, yesterday)) return `昨天 ${timeStr}`
+  const yearPrefix = date.getFullYear() !== now.getFullYear() ? `${date.getFullYear()}/` : ""
+  return `${yearPrefix}${date.getMonth() + 1}月${date.getDate()}日 ${timeStr}`
+}
+
+function formatDueInfo(raw?: string): { text: string; overdue: boolean; soon: boolean } | null {
+  const date = parseTodoDate(raw)
+  if (!date) return raw ? { text: raw, overdue: false, soon: false } : null
+  const diff = date.getTime() - Date.now()
+  return {
+    text: formatFriendlyDateTime(raw),
+    overdue: diff < 0,
+    soon: diff >= 0 && diff <= 24 * 60 * 60 * 1000,
+  }
 }
 
 function toDateTimeLocalInput(raw?: string): string {
-  if (!raw) return ""
-  const num = /^\d+$/.test(raw) ? Number(raw) : NaN
-  const date = !Number.isNaN(num) ? new Date(num > 1e12 ? num : num * 1000) : new Date(raw)
-  if (Number.isNaN(date.getTime())) return ""
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const date = parseTodoDate(raw)
+  if (!date) return ""
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
 
 function toRFC3339Local(localDateTime: string): string {
@@ -55,10 +79,9 @@ function toRFC3339Local(localDateTime: string): string {
   const offsetMin = -date.getTimezoneOffset()
   const sign = offsetMin >= 0 ? "+" : "-"
   const abs = Math.abs(offsetMin)
-  const hh = String(Math.floor(abs / 60)).padStart(2, "0")
-  const mm = String(abs % 60).padStart(2, "0")
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00${sign}${hh}:${mm}`
+  const hh = pad2(Math.floor(abs / 60))
+  const mm = pad2(abs % 60)
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:00${sign}${hh}:${mm}`
 }
 
 export function TodosPage() {
@@ -235,9 +258,9 @@ export function TodosPage() {
 
   return (
     <section aria-labelledby="todos-title" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-      {/* 固定顶栏：标题、筛选、搜索与行内快捷创建常驻，无生硬分割线 */}
+      {/* 固定顶栏：标题、筛选、搜索与行内快捷创建卡片常驻 */}
       <div className="shrink-0 bg-background">
-        <div className="mx-auto w-full max-w-4xl space-y-3 px-5 pb-2 pt-5 sm:px-8 sm:pt-6">
+        <div className="mx-auto w-full max-w-4xl space-y-3 px-5 pb-3 pt-5 sm:px-8 sm:pt-6">
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-4">
               <h1 id="todos-title" className={pageTitle}>待办</h1>
@@ -302,13 +325,15 @@ export function TodosPage() {
             </div>
           </header>
 
-          {/* 行内快捷创建栏：输入回车即建，可选展开截止时间与优先级 */}
+          {/* 行内快捷创建卡片 */}
           <form
             onSubmit={handleQuickCreate}
-            className="rounded-xl bg-surface-muted/55 px-3 py-2 ring-1 ring-border/50 transition-colors focus-within:bg-surface focus-within:ring-primary/40"
+            className="rounded-xl border border-border/70 bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors focus-within:border-primary/50"
           >
-            <div className="flex items-center gap-2">
-              <Plus className="size-4 shrink-0 text-primary" aria-hidden />
+            <div className="flex items-center gap-2.5">
+              <span className="grid size-5 shrink-0 place-items-center rounded-[6px] bg-primary-soft text-primary">
+                <Plus className="size-3.5" aria-hidden />
+              </span>
               <input
                 type="text"
                 value={quickTitle}
@@ -319,13 +344,13 @@ export function TodosPage() {
                 className="min-w-0 flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-muted focus:outline-none"
               />
               {quickTitle.trim() && (
-                <Button type="submit" size="sm" disabled={createTodo.isPending} className="h-7 shrink-0 px-2.5 text-xs">
+                <Button type="submit" size="sm" disabled={createTodo.isPending} className="h-7 shrink-0 px-3 text-xs">
                   {createTodo.isPending ? "创建中..." : "添加"}
                 </Button>
               )}
             </div>
             {(showQuickOptions || quickTitle.trim() || quickDueLocal || quickPriority !== 20) && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs">
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-7 text-xs">
                 <DueDatePicker value={quickDueLocal} onChange={setQuickDueLocal} ariaLabel="截止时间" />
                 <div className="relative inline-flex items-center">
                   <select
@@ -346,26 +371,26 @@ export function TodosPage() {
         </div>
       </div>
 
-      {/* 仅列表区域滚动，行间去掉生硬分割线，改用轻量悬停高亮与留白 */}
+      {/* 仅卡片列表区域滚动：独立圆角卡片 + 呼吸间距 + 丰富元信息（参照钉钉待办卡片层级） */}
       <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto w-full max-w-4xl space-y-3 px-5 pb-24 pt-2 sm:px-8">
+        <div className="mx-auto w-full max-w-4xl space-y-3 px-5 pb-24 pt-1 sm:px-8">
           {todosQuery.error && (
             <CopyableError
               copyText={todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
-              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
+              className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
             >
               读取钉钉待办失败：{todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
             </CopyableError>
           )}
 
           {todosQuery.isLoading ? (
-            <div className="space-y-1.5 py-2">
-              {[1, 2, 3, 4, 5].map((i) => (
-                <div key={i} className="h-10 animate-pulse rounded-lg bg-surface-muted/60" />
+            <div className="space-y-2.5 py-1">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-[74px] animate-pulse rounded-xl border border-border/40 bg-surface-muted/50" />
               ))}
             </div>
           ) : tasks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl py-16 text-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/60 bg-surface/40 py-16 text-center">
               <ListTodo className="mb-2 size-7 text-text-muted/50" aria-hidden />
               {isSearching ? (
                 <>
@@ -391,22 +416,23 @@ export function TodosPage() {
             </div>
           ) : (
             <>
-              <ul className="space-y-0.5">
+              <ul className="space-y-2.5">
                 {tasks.map((task) => {
-                  const due = formatDueAt(task.due_at)
-                  const prio = task.priority ? priorityLabels[task.priority] : undefined
+                  const due = formatDueInfo(task.due_at)
+                  const createdLabel = task.created_at ? formatFriendlyDateTime(task.created_at) : ""
+                  const prio = task.priority ? priorityMeta[task.priority] : undefined
                   const busy = togglingId === task.id
                   const isEditing = editingId === task.id
 
                   if (isEditing) {
                     return (
-                      <li key={task.id} className="rounded-xl bg-surface p-3 ring-1 ring-primary/35">
+                      <li key={task.id} className="rounded-xl border border-primary/45 bg-surface p-4 shadow-sm">
                         <form
                           onSubmit={(e) => handleSaveEdit(e, task)}
                           onKeyDown={(e) => {
                             if (e.key === "Escape") cancelEdit()
                           }}
-                          className="space-y-2.5"
+                          className="space-y-3"
                         >
                           <Input
                             autoFocus
@@ -414,7 +440,7 @@ export function TodosPage() {
                             aria-label="编辑待办标题"
                             value={editTitle}
                             onChange={(e) => setEditTitle(e.target.value)}
-                            className="h-8 text-sm"
+                            className="h-9 text-sm"
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-2">
@@ -437,7 +463,7 @@ export function TodosPage() {
                               <Button type="button" variant="ghost" size="sm" onClick={cancelEdit} className="h-7 px-2.5 text-xs">
                                 取消
                               </Button>
-                              <Button type="submit" size="sm" disabled={updateTodo.isPending || !editTitle.trim()} className="h-7 px-2.5 text-xs">
+                              <Button type="submit" size="sm" disabled={updateTodo.isPending || !editTitle.trim()} className="h-7 px-3 text-xs">
                                 {updateTodo.isPending ? "保存中..." : "保存"}
                               </Button>
                             </div>
@@ -447,32 +473,38 @@ export function TodosPage() {
                     )
                   }
 
+                  const isUrgentPrio = task.priority === 40 || task.priority === 30
+
                   return (
                     <li
                       key={task.id}
                       className={cn(
-                        "group flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-surface-muted/55",
+                        "group flex items-start gap-3.5 rounded-xl border border-border/65 bg-surface px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-border hover:shadow-[0_2px_8px_rgba(15,23,42,0.05)]",
                         busy && "opacity-60",
                       )}
                     >
+                      {/* 左侧勾选框：已完成采用清晰圆角实心绿勾，未完成采用圆角方框 */}
                       <button
                         type="button"
                         aria-label={task.done ? `标记「${task.title}」为未完成` : `标记「${task.title}」为已完成`}
                         disabled={Boolean(togglingId)}
                         onClick={() => handleToggle(task)}
                         className={cn(
-                          "mt-0.5 shrink-0 rounded-full p-0.5 text-text-muted transition-colors hover:bg-primary-soft hover:text-primary",
+                          "mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-[5px] transition-colors",
                           togglingId ? "cursor-wait" : "cursor-pointer",
+                          task.done
+                            ? "bg-primary text-primary-foreground hover:opacity-85"
+                            : "border border-text-muted/45 bg-background text-transparent hover:border-primary hover:bg-primary-soft/50",
                         )}
                       >
                         {busy ? (
-                          <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
-                        ) : task.done ? (
-                          <CheckCircle2 className="size-4 text-primary" aria-hidden />
+                          <Loader2 className={cn("size-3 animate-spin", task.done ? "text-primary-foreground" : "text-primary")} aria-hidden />
                         ) : (
-                          <Circle className="size-4" aria-hidden />
+                          <Check className="size-3 stroke-[2.75]" aria-hidden />
                         )}
                       </button>
+
+                      {/* 中部主体：标题 + 结构化元信息（截止时间 / 创建时间 / 优先级 / 来源） */}
                       <button
                         type="button"
                         onClick={() => startEdit(task)}
@@ -480,32 +512,68 @@ export function TodosPage() {
                       >
                         <p
                           className={cn(
-                            "text-sm leading-snug break-words",
-                            task.done ? "text-text-muted line-through" : "text-text-primary",
+                            "text-[14px] font-medium leading-snug break-words",
+                            task.done ? "text-text-primary/75" : "text-text-primary",
                           )}
                         >
                           {task.title}
                         </p>
-                        {due && (
-                          <div className="mt-1 flex items-center gap-2 text-xs text-text-muted">
+
+                        <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-text-muted">
+                          {due && (
                             <span
                               className={cn(
                                 "inline-flex items-center gap-1 tabular-nums",
-                                !task.done && due.overdue && "text-danger",
+                                !task.done && due.overdue
+                                  ? "font-medium text-danger"
+                                  : !task.done && due.soon
+                                    ? "font-medium text-warning"
+                                    : "text-text-secondary",
                               )}
                             >
-                              <CalendarClock className="size-3.5" aria-hidden />
-                              截止 {due.text}{!task.done && due.overdue ? "（已逾期）" : ""}
+                              <CalendarClock className="size-3.5 shrink-0" aria-hidden />
+                              {!task.done && due.overdue ? "已逾期：" : !task.done && due.soon ? "即将截止：" : "截止："}
+                              {due.text}
                             </span>
-                          </div>
-                        )}
+                          )}
+                          {due && createdLabel && <span className="text-border" aria-hidden>|</span>}
+                          {createdLabel && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Clock className="size-3 shrink-0 opacity-75" aria-hidden />
+                              创建时间：{createdLabel}
+                            </span>
+                          )}
+                          {(due || createdLabel) && prio && <span className="text-border" aria-hidden>|</span>}
+                          {prio && (
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded px-1.5 py-0.5 text-[11px]",
+                                isUrgentPrio ? cn("font-medium", prio.tone) : "bg-surface-muted/70 text-text-muted",
+                              )}
+                            >
+                              优先级：{prio.text}
+                            </span>
+                          )}
+                        </div>
                       </button>
-                      <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
-                        {busy && <span className="text-xs text-primary">同步中...</span>}
-                        {prio && (
-                          <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium", prio.tone)}>
-                            {prio.text}
-                          </span>
+
+                      {/* 右侧状态胶囊与悬停编辑动作 */}
+                      <div className="flex shrink-0 items-center gap-2 self-center pl-2">
+                        <button
+                          type="button"
+                          aria-label={`编辑「${task.title}」`}
+                          title="编辑"
+                          onClick={() => startEdit(task)}
+                          className="grid size-7 cursor-pointer place-items-center rounded-md text-text-muted opacity-0 transition-opacity hover:bg-surface-muted hover:text-text-primary group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Pencil className="size-3.5" aria-hidden />
+                        </button>
+                        {busy ? (
+                          <span className="rounded-full bg-primary-soft px-2.5 py-1 text-xs text-primary">同步中...</span>
+                        ) : task.done ? (
+                          <span className="rounded-full bg-surface-muted/85 px-3 py-1 text-xs text-text-muted">已完成</span>
+                        ) : (
+                          <span className="rounded-full bg-primary-soft/75 px-3 py-1 text-xs font-medium text-primary">待处理</span>
                         )}
                       </div>
                     </li>

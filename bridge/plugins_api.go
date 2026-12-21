@@ -765,6 +765,9 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 		if strings.TrimSpace(task.DueAt) == "" && cleanDue != "" {
 			task.DueAt = cleanDue
 		}
+		if strings.TrimSpace(task.CreatedAt) == "" {
+			task.CreatedAt = time.Now().Format(time.RFC3339)
+		}
 		if task.Priority == 0 && body.Priority != 0 {
 			task.Priority = body.Priority
 		}
