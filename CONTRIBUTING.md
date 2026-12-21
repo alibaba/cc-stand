@@ -23,7 +23,7 @@ Everyone can report bugs, suggest improvements, and share workflows. **Only repo
 
 - **仓库协作者**当前拥有本仓库的 Write、Maintain 或 Admin 权限时，可直接提交 PR。
 - **维护者**必须同时列在 [`.github/MAINTAINERS`](.github/MAINTAINERS) 中，并且当前拥有本仓库的 Write、Maintain 或 Admin 权限；除提交 PR 外，还拥有将未列名外部 PR 重开作为单次例外的权限。
-- **其他贡献者**必须已列在 [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS) 中。维护者根据可信的既往工作主动维护名单，不接受申请。请勿为加入名单提交 Issue、讨论或 PR。
+- **其他贡献者**必须已列在 [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS) 或动态受邀名单（`pr-gate-allowlist` 分支）中。维护者根据可信的既往工作主动维护名单，不接受申请；经核验的维护者也可在 Discussion 或 Issue 评论中回复 `/approve`（默认授权楼主）或 `/approve @username` 自动加入动态名单，回复 `/revoke @username` 撤回。请勿为加入名单提交 Issue、讨论或 PR。
 - **未列名的外部 PR 会自动关闭**，包括文档、小修复和草稿。报告缺陷、讨论获得支持、收到评论或完成实现，都不会取得提交资格。仅经核验的维护者可以重开某个 PR 作为单次例外。请勿抱着等待重开的想法先提交 PR。
 
 Collaborators who currently have write, maintain, or admin access on this repository may open PRs directly. A verified maintainer must be listed in [`.github/MAINTAINERS`](.github/MAINTAINERS) and currently have write access or higher; only a verified maintainer can reopen an unapproved external PR as a one-time exception. Other contributors must be on [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS). Maintainers invite contributors based on trusted prior work and do not accept applications. Issues, discussions and comments cannot authorize PRs. Unlisted contributors’ PRs close automatically.
