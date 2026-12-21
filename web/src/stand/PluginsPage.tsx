@@ -2,19 +2,29 @@ import { useMemo, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import {
   AlertTriangle,
+  Bell,
   BookOpen,
   CalendarDays,
   Check,
   ChevronDown,
   Copy,
+  Database,
   ExternalLink,
+  FileCheck2,
+  FileText,
+  Globe,
   ListTodo,
+  Play,
   Puzzle,
   Search,
   Share2,
   ShieldAlert,
+  Sparkles,
   Star,
+  Terminal,
   Trash2,
+  Users,
+  Workflow,
   Zap,
   type LucideIcon,
 } from "lucide-react"
@@ -45,6 +55,29 @@ import {
 const pluginIcons: Record<string, LucideIcon> = {
   todos: ListTodo,
   calendar: CalendarDays,
+  approvals: FileCheck2,
+  contacts: Users,
+  crm: Users,
+  database: Database,
+  file: FileText,
+  globe: Globe,
+  terminal: Terminal,
+  workflow: Workflow,
+  bell: Bell,
+  sparkles: Sparkles,
+}
+
+function resolvePluginIcon(plugin: Pick<PluginEntry, "id" | "nav_icon" | "runtime_kind">): LucideIcon {
+  const key = (plugin.nav_icon || plugin.id || "").toLowerCase()
+  if (pluginIcons[key]) return pluginIcons[key]
+  if (key.includes("approv") || key.includes("oa")) return FileCheck2
+  if (key.includes("crm") || key.includes("contact") || key.includes("people") || key.includes("graph")) return Users
+  if (key.includes("doc") || key.includes("note") || key.includes("wiki") || key.includes("kbase")) return FileText
+  if (key.includes("db") || key.includes("sql") || key.includes("data")) return Database
+  if (key.includes("flow") || key.includes("ci") || key.includes("aone")) return Workflow
+  if (key.includes("bell") || key.includes("alert") || key.includes("remind")) return Bell
+  if (plugin.runtime_kind === "cli") return Terminal
+  return Puzzle
 }
 
 // 对齐北极星原型（roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx）与 #35 设计文档：
@@ -459,7 +492,7 @@ function PluginCard({
   const sendChat = useSendStandChat(globalStandId)
   const openLauncher = useStandLauncherControl((state) => state.openForStand)
   const stands = useStands().filter((stand) => stand.global || isNamedStand(stand))
-  const Icon = pluginIcons[plugin.nav_icon ?? plugin.id] ?? Puzzle
+  const Icon = resolvePluginIcon(plugin)
 
   const allAllowed = plugin.stand_ids == null
   const allowed = (standId: string) => allAllowed || (plugin.stand_ids ?? []).includes(standId)
@@ -856,7 +889,7 @@ function GalleryCard({
   plugin: PluginEntry
   onSelect: (plugin: PluginEntry) => void
 }) {
-  const Icon = pluginIcons[plugin.nav_icon ?? plugin.id] ?? Puzzle
+  const Icon = resolvePluginIcon(plugin)
 
   return (
     <button
@@ -878,17 +911,17 @@ function GalleryCard({
         )}
         <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-1">
           {plugin.installed && (
-            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/25 backdrop-blur-xs">
+            <span className="rounded-full bg-surface/95 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/25 backdrop-blur-xs">
               已安装
             </span>
           )}
           {!plugin.installed && !plugin.official && plugin.manifest_path && (
-            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/30 backdrop-blur-xs">
+            <span className="rounded-full bg-surface/95 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/30 backdrop-blur-xs">
               待安装
             </span>
           )}
           {plugin.official && !plugin.installed && (
-            <span className="rounded-full bg-surface/90 px-2 py-0.5 text-[10px] font-medium text-text-secondary ring-1 ring-border/70 backdrop-blur-xs">
+            <span className="rounded-full bg-surface/95 px-2 py-0.5 text-[10px] font-medium text-text-secondary ring-1 ring-border/70 backdrop-blur-xs">
               官方
             </span>
           )}
@@ -903,7 +936,12 @@ function GalleryCard({
             className="size-7 shrink-0 rounded-full object-cover ring-1 ring-border/60"
           />
         ) : (
-          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-surface-muted text-text-secondary">
+          <span
+            className={cn(
+              "grid size-7 shrink-0 place-items-center rounded-lg",
+              plugin.installed ? "bg-primary-soft/80 text-primary" : "bg-surface-muted text-text-secondary",
+            )}
+          >
             <Icon className="size-4" aria-hidden />
           </span>
         )}
@@ -976,18 +1014,55 @@ function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
     )
   }
 
+  const Icon = resolvePluginIcon(plugin)
+  const runtimeBadge =
+    plugin.page_kind === "html"
+      ? "沙箱页面 · CLI"
+      : plugin.runtime_kind === "cli"
+        ? "本地 CLI 插件"
+        : "社区插件"
+  const capabilityRows: { kind: "trigger" | "action"; label: string }[] = [
+    ...(plugin.triggers ?? []).slice(0, 1).map((t) => ({ kind: "trigger" as const, label: t.name })),
+    ...(plugin.actions ?? []).slice(0, 2).map((a) => ({ kind: "action" as const, label: a.name })),
+  ].slice(0, 2)
+
   return (
-    <div className="flex size-full flex-col justify-between p-4">
-      <p className="line-clamp-4 text-xs leading-relaxed text-text-secondary">{plugin.summary || "社区贡献的 cc-stand 插件"}</p>
-      {Boolean(plugin.tags?.length) && (
+    <div className="flex size-full flex-col justify-between gap-2 p-3.5 text-left">
+      <div className="space-y-1">
+        <div className="flex items-center gap-1.5 pr-16 text-[11px] font-medium text-text-secondary">
+          <Icon className="size-3.5 shrink-0 text-primary" aria-hidden />
+          <span className="truncate">{runtimeBadge}</span>
+        </div>
+        <p className="line-clamp-2 text-[11px] leading-relaxed text-text-muted">
+          {plugin.summary || "社区贡献的 cc-stand 插件"}
+        </p>
+      </div>
+
+      {capabilityRows.length > 0 ? (
+        <div className="space-y-1">
+          {capabilityRows.map((row) => (
+            <div
+              key={`${row.kind}-${row.label}`}
+              className="flex items-center gap-1.5 rounded-md bg-surface/85 px-2.5 py-1 text-[11px] text-text-secondary ring-1 ring-border/40"
+            >
+              {row.kind === "trigger" ? (
+                <Zap className="size-3 shrink-0 text-primary" aria-hidden />
+              ) : (
+                <Play className="size-3 shrink-0 text-text-muted" aria-hidden />
+              )}
+              <span className="truncate">{row.label}</span>
+            </div>
+          ))}
+        </div>
+      ) : Boolean(plugin.tags?.length) ? (
         <div className="flex flex-wrap gap-1">
           {plugin.tags?.slice(0, 3).map((tag) => (
-            <span key={tag} className="rounded bg-surface/80 px-1.5 py-0.5 text-[10px] text-text-muted">
+            <span key={tag} className="rounded bg-surface/85 px-1.5 py-0.5 text-[10px] text-text-muted ring-1 ring-border/40">
               {tag}
             </span>
           ))}
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

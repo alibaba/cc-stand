@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
+import { Bell, BookOpen, CalendarDays, Database, FileCheck2, FileText, Globe, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sparkles, Sun, Terminal, Users, Workflow } from "lucide-react"
 import { useNavLayout, useStandView } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
@@ -18,6 +18,28 @@ type NavItem = typeof NAV[number]
 const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
   todos: ListTodo,
   calendar: CalendarDays,
+  approvals: FileCheck2,
+  contacts: Users,
+  crm: Users,
+  database: Database,
+  file: FileText,
+  globe: Globe,
+  terminal: Terminal,
+  workflow: Workflow,
+  bell: Bell,
+  sparkles: Sparkles,
+}
+
+function resolveNavPluginIcon(id: string, navIcon?: string) {
+  const key = (navIcon || id || "").toLowerCase()
+  if (PLUGIN_ICONS[key]) return PLUGIN_ICONS[key]
+  if (key.includes("approv") || key.includes("oa")) return FileCheck2
+  if (key.includes("crm") || key.includes("contact") || key.includes("people") || key.includes("graph")) return Users
+  if (key.includes("doc") || key.includes("note") || key.includes("wiki") || key.includes("kbase")) return FileText
+  if (key.includes("db") || key.includes("sql") || key.includes("data")) return Database
+  if (key.includes("flow") || key.includes("ci") || key.includes("aone")) return Workflow
+  if (key.includes("bell") || key.includes("alert") || key.includes("remind")) return Bell
+  return Puzzle
 }
 
 /** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
@@ -27,7 +49,7 @@ function useNavGroups() {
     .map(({ id, name, page, nav_icon }) => ({
       to: page as string,
       label: name,
-      icon: PLUGIN_ICONS[nav_icon ?? id] ?? Puzzle,
+      icon: resolveNavPluginIcon(id, nav_icon),
       match: (p: string) => p === page || p.startsWith(`${page}/`),
     }))
   return { core: NAV, plugins }

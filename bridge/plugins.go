@@ -553,7 +553,7 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
 - 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束
 - CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db
-- 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
+- 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），可选 page.nav_icon（approvals | contacts | database | file | globe | terminal | workflow | bell | sparkles），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init，含 plugin 元数据、theme 与 palette 配色），收到 host-init 后应自动拉取首屏数据并以结构化列表/卡片呈现（避免裸露原始 JSON），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
 `
 
 func (m *PluginManager) List(sortBy string) ([]PluginEntry, error) {

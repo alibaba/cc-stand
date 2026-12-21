@@ -115,6 +115,8 @@ export function PluginSandboxPage() {
     const sendHostInit = () => {
       const target = iframeRef.current?.contentWindow
       if (!target) return
+      const css = typeof window !== "undefined" ? getComputedStyle(document.documentElement) : null
+      const pick = (name: string) => css?.getPropertyValue(name).trim() || ""
       target.postMessage(
         {
           type: "cc-stand:host-init",
@@ -131,6 +133,16 @@ export function PluginSandboxPage() {
             })),
           },
           theme,
+          palette: {
+            background: pick("--color-background"),
+            surface: pick("--color-surface"),
+            surfaceMuted: pick("--color-surface-muted"),
+            border: pick("--color-border"),
+            textPrimary: pick("--color-text-primary"),
+            textSecondary: pick("--color-text-secondary"),
+            primary: pick("--color-primary"),
+            primaryForeground: pick("--color-primary-foreground"),
+          },
         },
         "*",
       )
