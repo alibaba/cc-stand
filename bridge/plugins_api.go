@@ -610,39 +610,17 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 			return nil, err
 		}
 		doneParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("done")))
-		size := 50
+		page := 1
+		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
+				page = n
+			}
+		}
+		size := 20
 		if raw := strings.TrimSpace(r.URL.Query().Get("size")); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 100 {
 				size = n
 			}
-		}
-		if doneParam == "all" || doneParam == "" {
-			openFlag, doneFlag := false, true
-			openTasks, errOpen := s.engine.ListTodos(ctx, "", &openFlag, 1, size)
-			if errOpen != nil {
-				return nil, httpError{status: http.StatusBadGateway, msg: errOpen.Error()}
-			}
-			doneTasks, errDone := s.engine.ListTodos(ctx, "", &doneFlag, 1, size)
-			if errDone != nil {
-				return nil, httpError{status: http.StatusBadGateway, msg: errDone.Error()}
-			}
-			seen := make(map[string]bool, len(openTasks)+len(doneTasks))
-			merged := make([]platformapi.TodoTask, 0, len(openTasks)+len(doneTasks))
-			for _, t := range openTasks {
-				t.Done = false
-				if !seen[t.ID] {
-					seen[t.ID] = true
-					merged = append(merged, t)
-				}
-			}
-			for _, t := range doneTasks {
-				t.Done = true
-				if !seen[t.ID] {
-					seen[t.ID] = true
-					merged = append(merged, t)
-				}
-			}
-			return map[string]any{"tasks": merged}, nil
 		}
 		var doneFilter *bool
 		if doneParam == "true" {
@@ -652,14 +630,24 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 			v := false
 			doneFilter = &v
 		}
-		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
+		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, page, size)
 		if err != nil {
 			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		if tasks == nil {
 			tasks = []platformapi.TodoTask{}
 		}
-		return map[string]any{"tasks": tasks}, nil
+		if doneFilter != nil {
+			for i := range tasks {
+				tasks[i].Done = *doneFilter
+			}
+		}
+		return map[string]any{
+			"tasks":    tasks,
+			"page":     page,
+			"size":     size,
+			"has_more": len(tasks) >= size,
+		}, nil
 
 	case http.MethodPost:
 		if err := s.requirePluginPermission("todos", "todo.write"); err != nil {

@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query"
 import { api } from "@/api/client"
 import { missionRecordsQuery } from "@/api/missions"
 import { useInbox, useSubscriptions, useUpdateSubscription } from "@/api/queries"
@@ -438,11 +438,23 @@ export function usePluginCcRules() {
 }
 
 const noTodos: TodoTask[] = []
+export const TODO_PAGE_SIZE = 20
+
+export type TodoPageResponse = {
+  tasks: TodoTask[]
+  page: number
+  size: number
+  has_more: boolean
+}
 
 // 钉钉待办创建后列表接口存在短暂最终一致性延迟（1~3 秒），在窗口内保留刚创建的待办条目，
 // 避免紧接着的列表重拉把新建项短暂冲掉，待远端索引落盘后自动去重合流。
 const recentCreatedTodos = new Map<string, { task: TodoTask; expiresAt: number }>()
 const RECENT_TODO_TTL_MS = 15_000
+
+export function clearRecentCreatedTodosForTest() {
+  recentCreatedTodos.clear()
+}
 
 function mergeRecentCreatedTodos(filter: "all" | "open" | "done", tasks: TodoTask[]): TodoTask[] {
   if (filter === "done" || recentCreatedTodos.size === 0) return tasks
@@ -461,16 +473,57 @@ function mergeRecentCreatedTodos(filter: "all" | "open" | "done", tasks: TodoTas
 
 export function useTodos(filter: "all" | "open" | "done" = "all", enabled = true) {
   const doneParam = filter === "open" ? "false" : filter === "done" ? "true" : "all"
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["stand-workspace", "plugin-todos", doneParam] as const,
-    queryFn: async () => {
-      const res = await api.get<{ tasks: TodoTask[] }>(`/api/plugins/todos?done=${doneParam}&size=100`)
-      return { tasks: mergeRecentCreatedTodos(filter, res.tasks ?? []) }
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const res = await api.get<Partial<TodoPageResponse>>(
+        `/api/plugins/todos?done=${doneParam}&page=${pageParam}&size=${TODO_PAGE_SIZE}`,
+      )
+      const rawTasks = res.tasks ?? []
+      const pageTasks = pageParam === 1 ? mergeRecentCreatedTodos(filter, rawTasks) : rawTasks
+      const size = res.size ?? TODO_PAGE_SIZE
+      const hasMore = typeof res.has_more === "boolean" ? res.has_more : rawTasks.length >= size
+      return {
+        tasks: pageTasks,
+        page: res.page ?? pageParam,
+        size,
+        has_more: hasMore,
+      } satisfies TodoPageResponse
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.has_more || lastPage.tasks.length === 0) return undefined
+      // 防御性护栏：如果新页没有带来任何未见过的新 ID（例如服务端/平台重复返回上一页），立即停止翻页，杜绝无限循环请求。
+      if (allPages.length > 1) {
+        const prevIds = new Set<string>()
+        for (let i = 0; i < allPages.length - 1; i++) {
+          for (const t of allPages[i].tasks) prevIds.add(t.id)
+        }
+        const hasNewItem = lastPage.tasks.some((t) => !prevIds.has(t.id))
+        if (!hasNewItem) return undefined
+      }
+      return lastPage.page + 1
     },
     enabled,
+    staleTime: 30_000,
     retry: false,
   })
-  return { ...query, tasks: query.data?.tasks ?? noTodos }
+  const tasks = useMemo(() => {
+    const pages = query.data?.pages
+    if (!pages || pages.length === 0) return noTodos
+    const seen = new Set<string>()
+    const merged: TodoTask[] = []
+    for (const page of pages) {
+      for (const task of page.tasks) {
+        if (!seen.has(task.id)) {
+          seen.add(task.id)
+          merged.push(task)
+        }
+      }
+    }
+    return merged
+  }, [query.data])
+  return { ...query, tasks }
 }
 
 export function useCreateTodo() {
@@ -489,10 +542,19 @@ export function useCreateTodo() {
       }
       recentCreatedTodos.set(task.id, { task, expiresAt: Date.now() + RECENT_TODO_TTL_MS })
       for (const doneParam of ["false", "all"] as const) {
-        client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", doneParam], (prev) => {
-          const list = prev?.tasks ?? []
-          if (list.some((t) => t.id === task.id)) return { tasks: list }
-          return { tasks: [task, ...list] }
+        client.setQueryData<InfiniteData<TodoPageResponse>>(["stand-workspace", "plugin-todos", doneParam], (prev) => {
+          if (!prev || prev.pages.length === 0) {
+            return {
+              pages: [{ tasks: [task], page: 1, size: TODO_PAGE_SIZE, has_more: false }],
+              pageParams: [1],
+            }
+          }
+          if (prev.pages.some((p) => p.tasks.some((t) => t.id === task.id))) return prev
+          const [first, ...rest] = prev.pages
+          return {
+            ...prev,
+            pages: [{ ...first, tasks: [task, ...first.tasks] }, ...rest],
+          }
         })
       }
       // 延迟轻刷以等待钉钉列表索引收敛，并在 3.5s 后补一次同步确认
@@ -514,15 +576,24 @@ export function useToggleTodoDone() {
       api.post<{ ok: boolean; id: string; done: boolean }>(`/api/plugins/todos/${encodeURIComponent(id)}/done`, { done }),
     onSuccess: (_res, { id, done }) => {
       if (done) recentCreatedTodos.delete(id)
-      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "false"], (prev) =>
-        prev ? { tasks: done ? prev.tasks.filter((t) => t.id !== id) : prev.tasks } : prev,
-      )
-      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "true"], (prev) =>
-        prev ? { tasks: !done ? prev.tasks.filter((t) => t.id !== id) : prev.tasks } : prev,
-      )
-      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "all"], (prev) =>
-        prev ? { tasks: prev.tasks.map((t) => (t.id === id ? { ...t, done } : t)) } : prev,
-      )
+      const updatePages = (
+        key: "false" | "true" | "all",
+        mapPage: (tasks: TodoTask[]) => TodoTask[],
+      ) => {
+        client.setQueryData<InfiniteData<TodoPageResponse>>(["stand-workspace", "plugin-todos", key], (prev) => {
+          if (!prev) return prev
+          return {
+            ...prev,
+            pages: prev.pages.map((p) => ({ ...p, tasks: mapPage(p.tasks) })),
+          }
+        })
+      }
+      if (done) {
+        updatePages("false", (list) => list.filter((t) => t.id !== id))
+      } else {
+        updatePages("true", (list) => list.filter((t) => t.id !== id))
+      }
+      updatePages("all", (list) => list.map((t) => (t.id === id ? { ...t, done } : t)))
       return client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
     },
     onError: (error) => errorToast(error instanceof Error ? error.message : "更新待办状态失败"),

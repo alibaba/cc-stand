@@ -3,6 +3,7 @@ import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, crea
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
+import { clearRecentCreatedTodosForTest } from "./api"
 import { TodosPage } from "./TodosPage"
 
 function renderTodosPage() {
@@ -39,9 +40,21 @@ describe("TodosPage", () => {
         })
       }
       if (path.startsWith("/api/plugins/todos")) {
-        // 模拟钉钉列表接口短暂最终一致性：初始和紧接着的重拉都暂未包含刚创建的待办
+        const url = new URL(path, "http://localhost")
+        const page = Number(url.searchParams.get("page") || "1")
+        if (page === 1) {
+          return Promise.resolve({
+            tasks: [{ id: "old-1", title: "第一页已有待办", done: false, priority: 20 }],
+            page: 1,
+            size: 20,
+            has_more: true,
+          })
+        }
         return Promise.resolve({
-          tasks: [{ id: "old-1", title: "已有待办", done: false }],
+          tasks: [{ id: "old-2", title: "第二页待办", done: false, priority: 30 }],
+          page: 2,
+          size: 20,
+          has_more: false,
         })
       }
       return Promise.resolve({})
@@ -62,12 +75,13 @@ describe("TodosPage", () => {
 
   afterEach(() => {
     cleanup()
+    clearRecentCreatedTodosForTest()
     vi.restoreAllMocks()
   })
 
   it("创建待办后立即在列表回显，即使钉钉列表接口尚未索引到新条目", async () => {
     renderTodosPage()
-    await waitFor(() => expect(screen.getByText("已有待办")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
 
     fireEvent.click(screen.getByRole("button", { name: "新建待办" }))
     const input = await screen.findByLabelText("待办内容")
@@ -75,5 +89,16 @@ describe("TodosPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "创建待办" }))
 
     await waitFor(() => expect(screen.getByText("核对 4.0 插件发布清单")).toBeTruthy())
+  })
+
+  it("支持按页下拉/点击加载更多，加载第二页后追加展示", async () => {
+    renderTodosPage()
+    await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
+
+    const loadMoreBtn = await screen.findByRole("button", { name: "加载更多" })
+    fireEvent.click(loadMoreBtn)
+
+    await waitFor(() => expect(screen.getByText("第二页待办")).toBeTruthy())
+    expect(screen.getByText("已显示全部 2 项")).toBeTruthy()
   })
 })

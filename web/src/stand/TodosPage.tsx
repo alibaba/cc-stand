@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
 import { CalendarClock, CheckCircle2, Circle, ListTodo, Loader2, Plus, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
@@ -16,7 +16,6 @@ type FilterKind = "open" | "done" | "all"
 const priorityLabels: Record<number, { text: string; tone: string }> = {
   40: { text: "紧急", tone: "bg-danger-soft text-danger" },
   30: { text: "高", tone: "bg-warning-soft text-warning" },
-  20: { text: "普通", tone: "bg-surface-muted text-text-secondary" },
   10: { text: "低", tone: "bg-surface-muted text-text-muted" },
 }
 
@@ -58,9 +57,36 @@ export function TodosPage() {
   const [dueLocal, setDueLocal] = useState("")
   const [priority, setPriority] = useState<number>(20)
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null)
+
   const todosQuery = useTodos(filter, pluginActive)
   const createTodo = useCreateTodo()
   const toggleDone = useToggleTodoDone()
+
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = todosQuery
+  const pageCount = todosQuery.data?.pages.length ?? 0
+
+  // 下拉滚动到底部附近自动分页加载下一批（每页 20 条）；出错时不自动重触发
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current
+    const root = scrollContainerRef.current
+    if (!sentinel || !root || !hasNextPage || isFetchingNextPage || isError || typeof IntersectionObserver === "undefined") {
+      return
+    }
+    let triggered = false
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!triggered && entries.some((entry) => entry.isIntersecting)) {
+          triggered = true
+          void fetchNextPage()
+        }
+      },
+      { root, rootMargin: "120px 0px" },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage, filter, pageCount])
 
   if (!pluginActive) {
     return (
@@ -102,6 +128,7 @@ export function TodosPage() {
           if (filter === "done") {
             setFilter("open")
           }
+          scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: "smooth" })
         },
       },
     )
@@ -124,6 +151,11 @@ export function TodosPage() {
     )
   }
 
+  const handleFilterChange = (next: FilterKind) => {
+    setFilter(next)
+    scrollContainerRef.current?.scrollTo?.({ top: 0 })
+  }
+
   const tabs: { key: FilterKind; label: string }[] = [
     { key: "open", label: "待完成" },
     { key: "done", label: "已完成" },
@@ -131,143 +163,189 @@ export function TodosPage() {
   ]
 
   return (
-    <section aria-labelledby="todos-title" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-      <div className={cn("space-y-6", pageBody)}>
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 id="todos-title" className={pageTitle}>待办</h1>
-            <p className="mt-0.5 text-xs text-text-muted">实时读取你的钉钉待办，状态变更直接同步到钉钉。</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={todosQuery.isFetching}
-              onClick={() => void todosQuery.refetch()}
-            >
-              <RefreshCw className={cn("mr-1.5 size-3.5", todosQuery.isFetching && "animate-spin")} aria-hidden />
-              刷新
-            </Button>
-            <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="mr-1 size-4" aria-hidden />
-              新建待办
-            </Button>
-          </div>
-        </header>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
-          <div role="tablist" aria-label="待办筛选" className="flex items-center gap-1">
-            {tabs.map((tab) => (
-              <button
-                key={tab.key}
+    <section aria-labelledby="todos-title" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      {/* 固定顶栏：标题、操作按钮与筛选标签常驻，不随列表滚动 */}
+      <div className="shrink-0 border-b border-border/60 bg-background">
+        <div className="mx-auto w-full max-w-4xl space-y-4 px-5 pb-3 pt-5 sm:px-8 sm:pt-6">
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 id="todos-title" className={pageTitle}>待办</h1>
+              <p className="mt-0.5 text-xs text-text-muted">按页读取你的钉钉待办，状态变更直接同步到钉钉。</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
                 type="button"
-                role="tab"
-                aria-selected={filter === tab.key}
-                onClick={() => setFilter(tab.key)}
-                className={cn(
-                  "cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                  filter === tab.key
-                    ? "bg-primary-soft text-primary"
-                    : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
-                )}
+                variant="ghost"
+                size="sm"
+                disabled={todosQuery.isFetching}
+                onClick={() => void todosQuery.refetch()}
               >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-4 text-xs text-text-muted tabular-nums">
-            <span>当前列表：{tasks.length} 项</span>
-            {filter === "all" && (
-              <>
-                <span>待完成 {openCount}</span>
-                <span>已完成 {doneCount}</span>
-              </>
+                <RefreshCw className={cn("mr-1.5 size-3.5", todosQuery.isFetching && !isFetchingNextPage && "animate-spin")} aria-hidden />
+                刷新
+              </Button>
+              <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="mr-1 size-4" aria-hidden />
+                新建待办
+              </Button>
+            </div>
+          </header>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="tablist" aria-label="待办筛选" className="flex items-center gap-1">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === tab.key}
+                  onClick={() => handleFilterChange(tab.key)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                    filter === tab.key
+                      ? "bg-primary-soft text-primary"
+                      : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {!hasNextPage && tasks.length > 0 && (
+              <div className="flex items-center gap-3 text-xs text-text-muted tabular-nums">
+                <span>共 {tasks.length} 项</span>
+                {filter === "all" && (
+                  <>
+                    <span>待完成 {openCount}</span>
+                    <span>已完成 {doneCount}</span>
+                  </>
+                )}
+              </div>
             )}
           </div>
         </div>
+      </div>
 
-        {todosQuery.error && (
-          <CopyableError
-            copyText={todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
-            className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
-          >
-            读取钉钉待办失败：{todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
-          </CopyableError>
-        )}
+      {/* 仅列表区域滚动，支持滚动到底部分页加载 */}
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto w-full max-w-4xl space-y-4 px-5 pb-24 pt-4 sm:px-8">
+          {todosQuery.error && (
+            <CopyableError
+              copyText={todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
+              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
+            >
+              读取钉钉待办失败：{todosQuery.error instanceof Error ? todosQuery.error.message : String(todosQuery.error)}
+            </CopyableError>
+          )}
 
-        {todosQuery.isLoading ? (
-          <div className="space-y-2 py-4">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-12 animate-pulse rounded-lg bg-surface-muted/60" />
-            ))}
-          </div>
-        ) : tasks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 py-14 text-center">
-            <ListTodo className="mb-2 size-7 text-text-muted/60" aria-hidden />
-            <p className="text-sm text-text-secondary">
-              {filter === "open" ? "没有未完成的钉钉待办" : filter === "done" ? "暂无已完成待办" : "暂无待办"}
-            </p>
-            <Button type="button" variant="secondary" size="sm" className="mt-3" onClick={() => setCreateOpen(true)}>
-              创建第一条待办
-            </Button>
-          </div>
-        ) : (
-          <ul className="divide-y divide-border/50 rounded-xl border border-border/60 bg-surface">
-            {tasks.map((task) => {
-              const due = formatDueAt(task.due_at)
-              const prio = task.priority ? priorityLabels[task.priority] : undefined
-              const busy = togglingId === task.id
-              return (
-                <li
-                  key={task.id}
-                  className={cn(
-                    "flex items-start gap-3 px-4 py-3 transition-colors hover:bg-surface-muted/40",
-                    busy && "opacity-60",
-                  )}
-                >
-                  <button
+          {todosQuery.isLoading ? (
+            <div className="space-y-2 py-2">
+              {[1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-11 animate-pulse rounded-lg bg-surface-muted/60" />
+              ))}
+            </div>
+          ) : tasks.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 py-14 text-center">
+              <ListTodo className="mb-2 size-7 text-text-muted/60" aria-hidden />
+              <p className="text-sm text-text-secondary">
+                {filter === "open" ? "没有未完成的钉钉待办" : filter === "done" ? "暂无已完成待办" : "暂无待办"}
+              </p>
+              <Button type="button" variant="secondary" size="sm" className="mt-3" onClick={() => setCreateOpen(true)}>
+                创建第一条待办
+              </Button>
+            </div>
+          ) : (
+            <>
+              <ul className="divide-y divide-border/50 rounded-xl border border-border/60 bg-surface">
+                {tasks.map((task) => {
+                  const due = formatDueAt(task.due_at)
+                  const prio = task.priority ? priorityLabels[task.priority] : undefined
+                  const busy = togglingId === task.id
+                  return (
+                    <li
+                      key={task.id}
+                      className={cn(
+                        "flex items-start gap-3 px-4 py-2.5 transition-colors hover:bg-surface-muted/40",
+                        busy && "opacity-60",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-label={task.done ? `标记「${task.title}」为未完成` : `标记「${task.title}」为已完成`}
+                        disabled={Boolean(togglingId)}
+                        onClick={() => handleToggle(task)}
+                        className={cn(
+                          "mt-0.5 shrink-0 rounded-full p-0.5 text-text-muted transition-colors hover:bg-primary-soft hover:text-primary",
+                          togglingId ? "cursor-wait" : "cursor-pointer",
+                        )}
+                      >
+                        {busy ? (
+                          <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
+                        ) : task.done ? (
+                          <CheckCircle2 className="size-4 text-primary" aria-hidden />
+                        ) : (
+                          <Circle className="size-4" aria-hidden />
+                        )}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={cn(
+                            "text-sm leading-snug break-words",
+                            task.done ? "text-text-muted line-through" : "text-text-primary",
+                          )}
+                        >
+                          {task.title}
+                        </p>
+                        {due && (
+                          <div className="mt-1 flex items-center gap-2 text-xs text-text-muted">
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1 tabular-nums",
+                                !task.done && due.overdue && "text-danger",
+                              )}
+                            >
+                              <CalendarClock className="size-3.5" aria-hidden />
+                              截止 {due.text}{!task.done && due.overdue ? "（已逾期）" : ""}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                        {busy && <span className="text-xs text-primary">同步中...</span>}
+                        {prio && (
+                          <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium", prio.tone)}>
+                            {prio.text}
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+
+              {/* 底部自动分页哨兵与兜底加载按钮 */}
+              <div ref={loadMoreSentinelRef} className="flex items-center justify-center py-3 text-xs text-text-muted">
+                {isFetchingNextPage ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
+                    正在加载更多...
+                  </span>
+                ) : hasNextPage ? (
+                  <Button
                     type="button"
-                    aria-label={task.done ? `标记「${task.title}」为未完成` : `标记「${task.title}」为已完成`}
-                    disabled={Boolean(togglingId)}
-                    onClick={() => handleToggle(task)}
-                    className={cn(
-                      "mt-0.5 shrink-0 rounded-full p-0.5 text-text-muted transition-colors hover:bg-primary-soft hover:text-primary",
-                      togglingId ? "cursor-wait" : "cursor-pointer",
-                    )}
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void fetchNextPage()}
+                    className="h-7 px-3 text-xs text-text-secondary"
                   >
-                    {busy ? (
-                      <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
-                    ) : task.done ? (
-                      <CheckCircle2 className="size-4 text-primary" aria-hidden />
-                    ) : (
-                      <Circle className="size-4" aria-hidden />
-                    )}
-                  </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <p className={cn("text-sm break-words", task.done ? "text-text-muted line-through" : "text-text-primary")}>
-                        {task.title}
-                      </p>
-                      {busy && <span className="shrink-0 text-xs text-primary">同步中...</span>}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                      {due && (
-                        <span className={cn("inline-flex items-center gap-1 tabular-nums", !task.done && due.overdue && "text-danger")}>
-                          <CalendarClock className="size-3.5" aria-hidden />
-                          截止 {due.text}{!task.done && due.overdue ? "（已逾期）" : ""}
-                        </span>
-                      )}
-                      {prio && (
-                        <span className={cn("rounded px-1.5 py-0.5 text-[11px]", prio.tone)}>{prio.text}</span>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        )}
+                    加载更多
+                  </Button>
+                ) : (
+                  <span>已显示全部 {tasks.length} 项</span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
