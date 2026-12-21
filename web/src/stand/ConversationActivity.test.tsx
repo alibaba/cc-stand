@@ -8,6 +8,7 @@ import type { CCRule, StandInfo } from "@/api/stands"
 import type { InboxItem, Subscription } from "@/types/api"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
+import { usePluginOverlayStore, usePluginPinStore } from "./plugin-ui"
 import type { ActivityEntry } from "./activity"
 import { ActivityList, ConversationActivity } from "./ConversationActivity"
 
@@ -127,6 +128,28 @@ describe("ActivityList", () => {
 
     await user.click(within(card).getByRole("button", { name: "拒绝" }))
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/approvals/pact_1/reject"))
+  })
+
+  it("opens the shared permission modal from a pending plugin_install card in 待你处理", async () => {
+    usePluginOverlayStore.setState({ modalPluginId: null, confirmPluginId: null })
+    usePluginPinStore.setState({ overrides: {} })
+    const user = userEvent.setup()
+    const installEntry: ActivityEntry = {
+      id: "plugin-install-ding-approvals",
+      kind: "plugin_install",
+      status: "pending",
+      title: "插件待确认安装 · 钉钉审批同步",
+      detail: "读取个人钉钉审批列表",
+      at,
+      subscriptionId: "",
+      standIds: ["root"],
+      target: { pluginInstallId: "ding-approvals", mode: "install" },
+    }
+    mount({ pendingCards: true, entries: [installEntry] })
+
+    const card = within(screen.getByRole("region", { name: "待你处理" })).getByRole("listitem")
+    await user.click(within(card).getByRole("button", { name: "查看权限并安装" }))
+    expect(usePluginOverlayStore.getState().confirmPluginId).toBe("ding-approvals")
   })
 
   it("expands params and result when clicking a completed plugin_action row", async () => {

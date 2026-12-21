@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useParams } from "@tanstack/react-router"
-import { ArrowLeft, RefreshCw, ShieldAlert } from "lucide-react"
+import { ArrowLeft, Pin, PinOff, RefreshCw, ShieldAlert } from "lucide-react"
+import { toast } from "sonner"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { useAppStore } from "@/stores/app-store"
 import { usePlugins } from "./api"
 import { pageBody } from "./layout"
-import { resolvePluginIcon } from "./PluginsPage"
+import type { PluginEntry } from "./plugins"
+import { resolvePluginIcon, usePluginPinStore } from "./plugin-ui"
 
 type OriginLike = {
   readonly opaque: boolean
@@ -80,39 +82,42 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-export function PluginSandboxPage() {
-  const { pluginId } = useParams({ strict: false }) as { pluginId?: string }
-  const plugins = usePlugins()
-  const theme = useAppStore((s) => s.theme)
-  const iframeRef = useRef<HTMLIFrameElement | null>(null)
-  const originStateRef = useRef<SandboxOriginState>(createSandboxOriginState())
-  const [reloadNonce, setReloadNonce] = useState(0)
-  const [bridgeError, setBridgeError] = useState<string | null>(null)
-
-  const plugin = useMemo(
-    () => plugins.find((entry) => entry.id === pluginId),
-    [plugins, pluginId],
-  )
-  const allowedActionIds = useMemo(
-    () => new Set((plugin?.actions ?? []).map((act) => act.id)),
-    [plugin?.actions],
-  )
-  const isActiveHtml = Boolean(
+export function isActiveHtmlPlugin(plugin: PluginEntry | undefined): boolean {
+  return Boolean(
     plugin &&
       plugin.installed &&
       plugin.enabled &&
       (!plugin.status || plugin.status === "active") &&
       plugin.page_kind === "html",
   )
+}
+
+/** 可复用的第三方 HTML 插件沙箱宿主：独立整页与居中弹窗共用同一套安全桥接 */
+export function PluginSandboxFrame({
+  plugin,
+  reloadNonce,
+  onBridgeError,
+  className = "min-h-0 w-full flex-1 border-0 bg-background",
+}: {
+  plugin: PluginEntry
+  reloadNonce: number
+  onBridgeError?: (err: string | null) => void
+  className?: string
+}) {
+  const theme = useAppStore((s) => s.theme)
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const originStateRef = useRef<SandboxOriginState>(createSandboxOriginState())
+  const allowedActionIds = useMemo(
+    () => new Set((plugin.actions ?? []).map((act) => act.id)),
+    [plugin.actions],
+  )
 
   useEffect(() => {
     originStateRef.current = createSandboxOriginState()
-    setBridgeError(null)
-  }, [plugin?.id, reloadNonce])
+    onBridgeError?.(null)
+  }, [plugin.id, reloadNonce, onBridgeError])
 
   useEffect(() => {
-    if (!isActiveHtml || !plugin) return
-
     const sendHostInit = () => {
       const target = iframeRef.current?.contentWindow
       if (!target) return
@@ -188,11 +193,11 @@ export function PluginSandboxPage() {
             `/api/plugins/${encodeURIComponent(plugin.id)}/actions/${encodeURIComponent(actionId)}`,
             { params },
           )
-          setBridgeError(null)
+          onBridgeError?.(null)
           reply(true, { data: result })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
-          setBridgeError(message)
+          onBridgeError?.(message)
           reply(false, { error: message })
         }
       }
@@ -200,7 +205,37 @@ export function PluginSandboxPage() {
 
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
-  }, [isActiveHtml, plugin, allowedActionIds, theme])
+  }, [plugin, allowedActionIds, theme, onBridgeError])
+
+  const iframeSrc = `/api/plugin-pages/${encodeURIComponent(plugin.id)}?v=${reloadNonce}`
+
+  return (
+    <iframe
+      key={`${plugin.id}-${reloadNonce}`}
+      ref={iframeRef}
+      title={plugin.name}
+      src={iframeSrc}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      allow="camera 'none'; geolocation 'none'; microphone 'none'"
+      className={className}
+    />
+  )
+}
+
+export function PluginSandboxPage() {
+  const { pluginId } = useParams({ strict: false }) as { pluginId?: string }
+  const plugins = usePlugins()
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [bridgeError, setBridgeError] = useState<string | null>(null)
+  const pinOverrides = usePluginPinStore((s) => s.overrides)
+  const togglePin = usePluginPinStore((s) => s.togglePin)
+
+  const plugin = useMemo(
+    () => plugins.find((entry) => entry.id === pluginId),
+    [plugins, pluginId],
+  )
+  const isActiveHtml = isActiveHtmlPlugin(plugin)
 
   if (!plugin || !isActiveHtml) {
     return (
@@ -231,8 +266,8 @@ export function PluginSandboxPage() {
     )
   }
 
-  const iframeSrc = `/api/plugin-pages/${encodeURIComponent(plugin.id)}?v=${reloadNonce}`
   const Icon = resolvePluginIcon(plugin)
+  const pinned = plugin.id in pinOverrides ? pinOverrides[plugin.id] : usePluginPinStore.getState().isPinned(plugin)
 
   return (
     <section aria-label={plugin.name} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
@@ -241,14 +276,8 @@ export function PluginSandboxPage() {
           <Icon className="size-4 shrink-0 text-primary" aria-hidden />
           <h1 className="truncate text-sm font-semibold text-text-primary">{plugin.name}</h1>
           {plugin.version && <span className="text-xs text-text-muted">v{plugin.version}</span>}
-          <span
-            className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-text-secondary"
-            title="在独立环境中运行，所有动作调用均受插件授权约束"
-          >
-            扩展页面
-          </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {bridgeError && (
             <span role="status" className="max-w-xs truncate text-xs text-destructive" title={bridgeError}>
               {bridgeError}
@@ -258,7 +287,21 @@ export function PluginSandboxPage() {
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 px-2 text-xs"
+            className="h-7 px-2 text-xs text-text-secondary"
+            title={pinned ? "取消固定到导航栏" : "固定到导航栏"}
+            onClick={() => {
+              const next = togglePin(plugin)
+              toast.success(next ? `已将「${plugin.name}」固定到导航栏` : `已从导航栏移出「${plugin.name}」，可从插件菜单打开`)
+            }}
+          >
+            {pinned ? <PinOff className="mr-1 size-3.5" aria-hidden /> : <Pin className="mr-1 size-3.5" aria-hidden />}
+            {pinned ? "取消固定" : "固定导航"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-text-secondary"
             onClick={() => setReloadNonce((n) => n + 1)}
           >
             <RefreshCw className="mr-1 size-3.5" aria-hidden />
@@ -272,16 +315,7 @@ export function PluginSandboxPage() {
           </Link>
         </div>
       </header>
-      <iframe
-        key={`${plugin.id}-${reloadNonce}`}
-        ref={iframeRef}
-        title={plugin.name}
-        src={iframeSrc}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        allow="camera 'none'; geolocation 'none'; microphone 'none'"
-        className="min-h-0 w-full flex-1 border-0 bg-background"
-      />
+      <PluginSandboxFrame plugin={plugin} reloadNonce={reloadNonce} onBridgeError={setBridgeError} />
     </section>
   )
 }

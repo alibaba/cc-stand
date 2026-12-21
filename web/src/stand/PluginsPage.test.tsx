@@ -239,4 +239,18 @@ describe("PluginsPage Gallery", () => {
       ),
     )
   })
+
+  it("lets users switch to 已安装 tab and filter 发现 gallery by capability", async () => {
+    mountPlugins([...officialPlugins, communityPlugin])
+
+    // 发现页默认展示社区插件，可按能力过滤
+    const pageFilter = await screen.findByRole("button", { name: "带页面" })
+    fireEvent.click(pageFilter)
+    expect(screen.queryByRole("button", { name: "查看插件 人际图谱" })).not.toBeInTheDocument()
+
+    // 切到已安装标签页可以看到官方已装插件紧凑行
+    fireEvent.click(screen.getByRole("tab", { name: /已安装/ }))
+    expect(await screen.findByRole("heading", { name: "已安装" })).toBeInTheDocument()
+    expect(screen.getByRole("article", { name: "待办" })).toBeInTheDocument()
+  })
 })

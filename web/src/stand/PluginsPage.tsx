@@ -1,32 +1,21 @@
 import { useMemo, useState, type FormEvent } from "react"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import {
   AlertTriangle,
-  Bell,
   BookOpen,
-  CalendarDays,
   Check,
   ChevronDown,
   Copy,
-  Database,
   ExternalLink,
-  FileCheck2,
-  FileText,
-  Globe,
-  ListTodo,
+  Pin,
+  PinOff,
   Play,
-  Puzzle,
   Search,
   Share2,
   ShieldAlert,
-  Sparkles,
   Star,
-  Terminal,
   Trash2,
-  Users,
-  Workflow,
   Zap,
-  type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -39,6 +28,14 @@ import { newCCId, useDeleteCC, usePutCC, type CCRule } from "@/api/stands"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
 import { permissionRiskLabel, type PluginEntry } from "./plugins"
+import {
+  isPluginAwaitingAttention,
+  isPluginPendingInstall,
+  isPluginPendingReapproval,
+  resolvePluginIcon,
+  usePluginOverlayStore,
+  usePluginPinStore,
+} from "./plugin-ui"
 import { globalStandId, isNamedStand } from "./stands"
 import { useSendStandChat } from "./chat"
 import { useStandLauncherControl } from "./StandLauncher"
@@ -52,74 +49,68 @@ import {
   useUpdatePlugin,
 } from "./api"
 
-const pluginIcons: Record<string, LucideIcon> = {
-  todos: ListTodo,
-  calendar: CalendarDays,
-  approvals: FileCheck2,
-  contacts: Users,
-  crm: Users,
-  database: Database,
-  file: FileText,
-  globe: Globe,
-  terminal: Terminal,
-  workflow: Workflow,
-  bell: Bell,
-  sparkles: Sparkles,
-}
+export { resolvePluginIcon }
 
-export function resolvePluginIcon(plugin: Pick<PluginEntry, "id" | "nav_icon" | "runtime_kind">): LucideIcon {
-  const key = (plugin.nav_icon || plugin.id || "").toLowerCase()
-  if (pluginIcons[key]) return pluginIcons[key]
-  if (key.includes("approv") || key.includes("oa")) return FileCheck2
-  if (key.includes("crm") || key.includes("contact") || key.includes("people") || key.includes("graph")) return Users
-  if (key.includes("doc") || key.includes("note") || key.includes("wiki") || key.includes("kbase")) return FileText
-  if (key.includes("db") || key.includes("sql") || key.includes("data")) return Database
-  if (key.includes("flow") || key.includes("ci") || key.includes("aone")) return Workflow
-  if (key.includes("bell") || key.includes("alert") || key.includes("remind")) return Bell
-  if (plugin.runtime_kind === "cli") return Terminal
-  return Puzzle
-}
+type PageTab = "discover" | "installed"
+type CapabilityFilter = "all" | "page" | "trigger" | "action"
 
-// 对齐北极星原型（roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx）与 #35 设计文档：
-// 顶上是「让 Stand 帮你装」，下面分「已安装」和「插件库（官方 + 社区，支持按 Star / 最近更新排序）」。
+/**
+ * 插件管理与发现页：
+ * - 顶部分为「发现」与「已安装」两栏（有待确认安装或扩权待重审时自动切到「已安装」并置顶提醒）；
+ * - 「已安装」采用紧凑行列表（含固定到导航开关、弹窗/整页打开、触发器 CC、启停与卸载），点击整行弹居中详情；
+ * - 「发现」采用画廊卡片 + 能力筛选（全部/带页面/触发器/动作）+ 来源（社区/官方）+ Star/更新排序；
+ * - 底部常驻单行「交给全局 Stand 安装或编写插件」输入栏，不抢主视图重心。
+ */
 export function PluginsPage() {
+  const [pageTab, setPageTab] = useState<PageTab | null>(null)
   const [sortBy, setSortBy] = useState<"stars" | "updated">("stars")
   const [search, setSearch] = useState("")
   const [galleryTab, setGalleryTab] = useState<"community" | "official" | null>(null)
-  const [inspecting, setInspecting] = useState<PluginEntry | null>(null)
+  const [capability, setCapability] = useState<CapabilityFilter>("all")
+  const [inspectingId, setInspectingId] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
-  const plugins = usePlugins(sortBy)
-  const { rules: pluginCCRules } = usePluginCcRules()
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
   const [uninstalling, setUninstalling] = useState<PluginEntry | null>(null)
   const [purgeData, setPurgeData] = useState(false)
   const [triggerPlugin, setTriggerPlugin] = useState<PluginEntry | null>(null)
 
+  const plugins = usePlugins(sortBy)
+  const { rules: pluginCCRules } = usePluginCcRules()
   const installPlugin = useInstallPlugin()
   const uninstallPlugin = useUninstallPlugin()
+  const openPluginModal = usePluginOverlayStore((s) => s.openPluginModal)
+  const navigate = useNavigate()
 
-  const installed = plugins.filter((p) => p.installed)
-  const pendingLocal = useMemo(
-    () => plugins.filter((p) => !p.installed && !p.official && Boolean(p.manifest_path)),
-    [plugins],
-  )
+  const installed = useMemo(() => plugins.filter((p) => p.installed), [plugins])
+  const pendingLocal = useMemo(() => plugins.filter(isPluginPendingInstall), [plugins])
+  const pendingReapproval = useMemo(() => plugins.filter(isPluginPendingReapproval), [plugins])
+  const pendingTotal = pendingLocal.length + pendingReapproval.length
   const officialAll = useMemo(() => plugins.filter((p) => p.official), [plugins])
   const communityAll = useMemo(() => plugins.filter((p) => !p.official), [plugins])
 
-  // 默认优先展示社区画廊；当线上社区索引尚为空时切到官方示例，避免插件库首屏空白
+  // 有待确认安装/重审项时默认切到「已安装」第一时间呈现；平时点击顶栏「+」进入默认落在「发现」
+  const activePageTab: PageTab = pageTab ?? (pendingTotal > 0 ? "installed" : "discover")
+
+  // 发现页默认优先社区画廊；线上社区索引为空时切到官方示例，避免首屏空白
   const activeGalleryTab: "community" | "official" =
     galleryTab ?? (communityAll.length > 0 ? "community" : "official")
 
   const galleryItems = useMemo(() => {
     const base = activeGalleryTab === "community" ? communityAll : officialAll
+    const byCap = base.filter((p) => {
+      if (capability === "page") return Boolean(p.page)
+      if (capability === "trigger") return Boolean(p.triggers?.length)
+      if (capability === "action") return Boolean(p.actions?.length)
+      return true
+    })
     const q = search.trim().toLowerCase()
-    if (!q) return base
-    return base.filter((p) =>
+    if (!q) return byCap
+    return byCap.filter((p) =>
       [p.id, p.name, p.summary, p.author, p.source, ...(p.tags ?? [])]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q)),
     )
-  }, [activeGalleryTab, communityAll, officialAll, search])
+  }, [activeGalleryTab, communityAll, officialAll, capability, search])
 
   const ccCountByPlugin = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -131,6 +122,19 @@ export function PluginsPage() {
     return counts
   }, [pluginCCRules])
 
+  const inspecting = inspectingId ? plugins.find((p) => p.id === inspectingId) ?? null : null
+
+  const handleOpenPlugin = (plugin: PluginEntry) => {
+    const pinned = usePluginPinStore.getState().isPinned(plugin)
+    if (plugin.page_kind === "html" && !pinned) {
+      openPluginModal(plugin.id)
+      return
+    }
+    if (plugin.page) {
+      void navigate({ to: plugin.page })
+    }
+  }
+
   const handleConfirmInstall = () => {
     if (!confirming) return
     const target = confirming
@@ -138,9 +142,27 @@ export function PluginsPage() {
     installPlugin.mutate(
       { id: target.id, grantedPermissions: perms, sourceUrl: target.repo_url ?? target.homepage },
       {
-        onSuccess: () => {
-          toast.success(`已安装「${target.name}」`)
+        onSuccess: (installedEntry) => {
           setConfirming(null)
+          const pageKind = installedEntry?.page_kind ?? target.page_kind
+          const page = installedEntry?.page ?? target.page
+          if (pageKind === "html") {
+            toast.success(`已安装「${target.name}」`, {
+              action: {
+                label: "立即打开",
+                onClick: () => openPluginModal(target.id),
+              },
+            })
+          } else if (page) {
+            toast.success(`已安装「${target.name}」`, {
+              action: {
+                label: "立即打开",
+                onClick: () => void navigate({ to: page }),
+              },
+            })
+          } else {
+            toast.success(`已安装「${target.name}」`)
+          }
         },
       },
     )
@@ -162,187 +184,297 @@ export function PluginsPage() {
   }
 
   return (
-    <section aria-labelledby="plugins-title" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-      <div className={cn("space-y-8", pageBody)}>
-        <header className="space-y-4">
-          <div>
-            <h1 id="plugins-title" className={pageTitle}>插件</h1>
-            <p className="mt-1 text-sm text-text-muted">
-              插件给 Stand 带来新的触发器、动作和产出；有页面的插件出现在导航里，改完目录即生效。
-            </p>
-          </div>
-          <AskStand />
-        </header>
-
-        {pendingLocal.length > 0 && (
-          <section aria-labelledby="plugins-pending-install" className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 id="plugins-pending-install" className="text-sm font-semibold">
-                待确认安装 · {pendingLocal.length}
-              </h2>
-              <span className="text-xs text-text-muted">已由全局 Stand 或本地就绪，需你核对权限后安装生效</span>
-            </div>
-            {pendingLocal.map((plugin) => (
-              <div
-                key={plugin.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-primary-soft/25 px-4 py-3"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-text-primary">{plugin.name}</span>
-                    <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-muted">{plugin.id}</span>
-                    {plugin.status === "error" ? (
-                      <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">清单异常</span>
-                    ) : (
-                      <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-primary">本地已校验</span>
-                    )}
-                  </div>
-                  {plugin.summary && <p className="text-xs text-text-secondary">{plugin.summary}</p>}
-                  {plugin.error && <p className="text-xs text-destructive">{plugin.error}</p>}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setInspecting(plugin)}>
-                    查看详情
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={plugin.status === "error"}
-                    onClick={() => setConfirming(plugin)}
-                  >
-                    同意并安装
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </section>
-        )}
-
-        <section aria-labelledby="plugins-installed" className="space-y-3">
-          <h2 id="plugins-installed" className="text-sm font-semibold">已安装</h2>
-          {installed.length ? (
-            installed.map((plugin) => (
-              <PluginCard
-                key={plugin.id}
-                plugin={plugin}
-                ccCount={ccCountByPlugin[plugin.id] ?? 0}
-                onInstall={setConfirming}
-                onUninstall={(p) => { setPurgeData(false); setUninstalling(p) }}
-                onManageTriggers={setTriggerPlugin}
-              />
-            ))
-          ) : (
-            <p className="text-sm text-text-muted">还没有安装插件，可以从下方插件库直接装。</p>
-          )}
-        </section>
-
-        <section aria-labelledby="plugins-gallery" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+    <section aria-labelledby="plugins-title" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className={cn("space-y-6 pb-8", pageBody)}>
+          <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              <h2 id="plugins-gallery" className="text-sm font-semibold">插件库</h2>
-              <div role="tablist" aria-label="插件来源" className="inline-flex rounded-lg bg-surface-muted/60 p-0.5 text-xs">
+              <h1 id="plugins-title" className={pageTitle}>插件</h1>
+              <div role="tablist" aria-label="插件视图" className="inline-flex rounded-lg bg-surface-muted/70 p-0.5 text-xs">
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeGalleryTab === "community"}
-                  onClick={() => setGalleryTab("community")}
+                  aria-selected={activePageTab === "discover"}
+                  onClick={() => setPageTab("discover")}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
-                    activeGalleryTab === "community"
+                    "cursor-pointer rounded-md px-3 py-1.5 transition-colors",
+                    activePageTab === "discover"
                       ? "bg-surface font-medium text-text-primary shadow-xs"
                       : "text-text-muted hover:text-text-primary",
                   )}
                 >
-                  社区 <span className="ml-0.5 tabular-nums opacity-70">{communityAll.length}</span>
+                  发现
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeGalleryTab === "official"}
-                  onClick={() => setGalleryTab("official")}
+                  aria-selected={activePageTab === "installed"}
+                  onClick={() => setPageTab("installed")}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
-                    activeGalleryTab === "official"
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors",
+                    activePageTab === "installed"
                       ? "bg-surface font-medium text-text-primary shadow-xs"
                       : "text-text-muted hover:text-text-primary",
                   )}
                 >
-                  官方示例 <span className="ml-0.5 tabular-nums opacity-70">{officialAll.length}</span>
+                  <span>已安装</span>
+                  <span className="tabular-nums opacity-70">{installed.length}</span>
+                  {pendingTotal > 0 && (
+                    <span className="rounded-full bg-warning px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                      {pendingTotal} 待确认
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
-
-            <div className="flex items-center gap-2">
-              <div className="relative w-44 sm:w-52">
-                <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-text-muted" aria-hidden />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={activeGalleryTab === "community" ? "搜索社区插件" : "搜索官方示例"}
-                  aria-label="搜索插件"
-                  className="h-8 pl-7 text-xs"
-                />
-              </div>
-              <div className="relative">
-                <select
-                  aria-label="排序方式"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as "stars" | "updated")}
-                  className={cn(formControlClass, "h-8 cursor-pointer appearance-none pl-2.5 pr-8 text-xs text-text-secondary")}
-                >
-                  <option value="stars">按 Star 排序</option>
-                  <option value="updated">按最近更新</option>
-                </select>
-                <ChevronDown
-                  className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-muted"
-                  aria-hidden
-                />
-              </div>
-            </div>
-          </div>
-
-          {galleryItems.length > 0 ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {galleryItems.map((plugin) => (
-                <GalleryCard key={plugin.id} plugin={plugin} onSelect={setInspecting} />
-              ))}
-            </div>
-          ) : search.trim() ? (
-            <p className="rounded-xl border border-dashed border-border/60 py-8 text-center text-sm text-text-muted">
-              没有匹配「{search.trim()}」的插件。
+            <p className="text-xs text-text-muted">
+              常用插件可固定到导航栏，其余随时从插件菜单弹窗打开
             </p>
-          ) : (
-            <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-6 text-sm text-text-secondary">
-              <p className="font-medium text-text-primary">社区画廊正在等待收录插件</p>
-              <p className="mt-1 text-xs leading-relaxed text-text-muted">
-                公开 GitHub 仓库打上 <code className="rounded bg-surface px-1 py-0.5">cc-stand-plugin</code> Topic，附带{" "}
-                <code className="rounded bg-surface px-1 py-0.5">plugin.yaml</code>、<code className="rounded bg-surface px-1 py-0.5">RECIPE.md</code>{" "}
-                与可选 <code className="rounded bg-surface px-1 py-0.5">preview.png</code> 后会自动收录，按仓库 Star 排序展示作者头像与主页链接。
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="secondary" onClick={() => setGalleryTab("official")}>
-                  查看官方示例
-                </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setShareOpen(true)}>
-                  <Share2 className="mr-1.5 size-3.5" aria-hidden />
-                  如何发布你的插件
-                </Button>
-              </div>
-            </div>
-          )}
+          </header>
 
-          <SharePluginStrip open={shareOpen} onToggle={() => setShareOpen((v) => !v)} />
-        </section>
+          {activePageTab === "installed" ? (
+            <div className="space-y-6">
+              {pendingLocal.length > 0 && (
+                <section aria-labelledby="plugins-pending-install" className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 id="plugins-pending-install" className="text-sm font-semibold text-text-primary">
+                      待确认安装 · {pendingLocal.length}
+                    </h2>
+                    <span className="text-xs text-text-muted">已由全局 Stand 或本地就绪，核对权限后生效</span>
+                  </div>
+                  <div className="divide-y divide-warning/20 overflow-hidden rounded-xl border border-warning/35 bg-warning-soft/35">
+                    {pendingLocal.map((plugin) => {
+                      const Icon = resolvePluginIcon(plugin)
+                      return (
+                        <div key={plugin.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingId(plugin.id)}
+                            className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                          >
+                            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface text-warning">
+                              <Icon className="size-4" aria-hidden />
+                            </span>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-medium text-text-primary">{plugin.name}</span>
+                                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
+                                  {plugin.id}
+                                </span>
+                                {plugin.status === "error" ? (
+                                  <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">
+                                    清单异常
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-primary">
+                                    本地已校验
+                                  </span>
+                                )}
+                              </div>
+                              {plugin.summary && <p className="truncate text-xs text-text-secondary">{plugin.summary}</p>}
+                              {plugin.error && <p className="text-xs text-destructive">{plugin.error}</p>}
+                            </div>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Button type="button" size="sm" variant="ghost" onClick={() => setInspectingId(plugin.id)}>
+                              查看详情
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={plugin.status === "error"}
+                              onClick={() => setConfirming(plugin)}
+                            >
+                              同意并安装
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+
+              <section aria-labelledby="plugins-installed" className="space-y-2.5">
+                <h2 id="plugins-installed" className="text-sm font-semibold text-text-primary">已安装</h2>
+                {installed.length > 0 ? (
+                  <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-surface">
+                    {installed.map((plugin) => (
+                      <InstalledPluginRow
+                        key={plugin.id}
+                        plugin={plugin}
+                        ccCount={ccCountByPlugin[plugin.id] ?? 0}
+                        onInspect={() => setInspectingId(plugin.id)}
+                        onOpen={() => handleOpenPlugin(plugin)}
+                        onUninstall={() => { setPurgeData(false); setUninstalling(plugin) }}
+                        onManageTriggers={() => setTriggerPlugin(plugin)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-8 text-center">
+                    <p className="text-sm text-text-secondary">还没有安装插件</p>
+                    <p className="mt-1 text-xs text-text-muted">可以从「发现」浏览安装，或在下方直接让全局 Stand 帮你写一个。</p>
+                    <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={() => setPageTab("discover")}>
+                      前往发现
+                    </Button>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : (
+            <section aria-labelledby="plugins-gallery" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id="plugins-gallery" className="sr-only">插件库</h2>
+                  <div role="tablist" aria-label="插件来源" className="inline-flex rounded-lg bg-surface-muted/60 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeGalleryTab === "community"}
+                      onClick={() => setGalleryTab("community")}
+                      className={cn(
+                        "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
+                        activeGalleryTab === "community"
+                          ? "bg-surface font-medium text-text-primary shadow-xs"
+                          : "text-text-muted hover:text-text-primary",
+                      )}
+                    >
+                      社区 <span className="ml-0.5 tabular-nums opacity-70">{communityAll.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeGalleryTab === "official"}
+                      onClick={() => setGalleryTab("official")}
+                      className={cn(
+                        "cursor-pointer rounded-md px-2.5 py-1 transition-colors",
+                        activeGalleryTab === "official"
+                          ? "bg-surface font-medium text-text-primary shadow-xs"
+                          : "text-text-muted hover:text-text-primary",
+                      )}
+                    >
+                      官方示例 <span className="ml-0.5 tabular-nums opacity-70">{officialAll.length}</span>
+                    </button>
+                  </div>
+
+                  <div role="group" aria-label="按能力筛选" className="flex flex-wrap items-center gap-1 text-xs">
+                    {(
+                      [
+                        { id: "all", label: "全部" },
+                        { id: "page", label: "带页面" },
+                        { id: "trigger", label: "触发器" },
+                        { id: "action", label: "动作" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={capability === opt.id}
+                        onClick={() => setCapability(opt.id)}
+                        className={cn(
+                          "cursor-pointer rounded-full px-2.5 py-1 transition-colors",
+                          capability === opt.id
+                            ? "bg-primary-soft font-medium text-primary"
+                            : "text-text-muted hover:bg-surface-muted hover:text-text-primary",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative w-44 sm:w-52">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-text-muted" aria-hidden />
+                    <Input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder={activeGalleryTab === "community" ? "搜索社区插件" : "搜索官方示例"}
+                      aria-label="搜索插件"
+                      className="h-8 pl-7 text-xs"
+                    />
+                  </div>
+                  <div className="relative">
+                    <select
+                      aria-label="排序方式"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as "stars" | "updated")}
+                      className={cn(formControlClass, "h-8 cursor-pointer appearance-none pl-2.5 pr-8 text-xs text-text-secondary")}
+                    >
+                      <option value="stars">按 Star 排序</option>
+                      <option value="updated">按最近更新</option>
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-muted"
+                      aria-hidden
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {galleryItems.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {galleryItems.map((plugin) => (
+                    <GalleryCard key={plugin.id} plugin={plugin} onSelect={(p) => setInspectingId(p.id)} />
+                  ))}
+                </div>
+              ) : search.trim() || capability !== "all" ? (
+                <p className="rounded-xl border border-dashed border-border/60 py-8 text-center text-sm text-text-muted">
+                  当前筛选条件下没有匹配的插件。
+                </p>
+              ) : (
+                <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-6 text-sm text-text-secondary">
+                  <p className="font-medium text-text-primary">社区画廊正在等待收录插件</p>
+                  <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                    公开 GitHub 仓库打上 <code className="rounded bg-surface px-1 py-0.5">cc-stand-plugin</code> Topic，附带{" "}
+                    <code className="rounded bg-surface px-1 py-0.5">plugin.yaml</code>、<code className="rounded bg-surface px-1 py-0.5">RECIPE.md</code>{" "}
+                    与可选 <code className="rounded bg-surface px-1 py-0.5">preview.png</code> 后会自动收录，按仓库 Star 排序展示作者头像与主页链接。
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="secondary" onClick={() => setGalleryTab("official")}>
+                      查看官方示例
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setShareOpen(true)}>
+                      <Share2 className="mr-1.5 size-3.5" aria-hidden />
+                      如何发布你的插件
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <SharePluginStrip open={shareOpen} onToggle={() => setShareOpen((v) => !v)} />
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* 底部常驻单行入口（对标 Magpie 底部安装条）：不打断主视图，随时让全局 Stand 装或写插件 */}
+      <div className="shrink-0 border-t border-border/70 bg-surface/95 px-4 py-2.5 backdrop-blur-xs">
+        <div className="mx-auto max-w-5xl">
+          <AskStand />
+        </div>
       </div>
 
       {/* 安装前权限确认（三档风险：只读 / 本地写入 / 对外写入） */}
       <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open) setConfirming(null) }}>
         {confirming && (
-          <DialogContent>
+          <DialogContent className="max-w-lg">
             <DialogTitle>安装「{confirming.name}」</DialogTitle>
             <DialogDescription>
               {[confirming.author, confirming.source, confirming.version ? `v${confirming.version}` : ""].filter(Boolean).join(" · ")}
             </DialogDescription>
+            {!confirming.official && (
+              <div className="mt-2 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2 text-xs leading-relaxed text-warning">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <div>
+                  <span className="font-medium">非官方插件：</span>
+                  来自社区或本机目录，未经官方审阅。确认授权后将按以下权限运行，数据隔离在{" "}
+                  <code className="font-mono">plugin-data/{confirming.id}/</code>。
+                </div>
+              </div>
+            )}
             <div className="mt-3 space-y-3 text-sm">
               <div className="rounded-lg bg-surface-muted/55 p-3">
                 <div className="mb-1.5 text-xs font-medium text-text-secondary">需要授权</div>
@@ -381,7 +513,9 @@ export function PluginsPage() {
                 {confirming.page && (
                   <>
                     <dt className="text-text-muted">页面</dt>
-                    <dd>安装后出现在导航（<code>{confirming.page}</code>）</dd>
+                    <dd>
+                      {confirming.official ? "安装后默认固定在导航栏" : "安装后可从顶栏插件菜单弹窗打开，也可固定到导航栏"}
+                    </dd>
                   </>
                 )}
                 <dt className="text-text-muted">放在</dt>
@@ -427,9 +561,13 @@ export function PluginsPage() {
 
       <GalleryDetailDialog
         plugin={inspecting}
-        onClose={() => setInspecting(null)}
+        onClose={() => setInspectingId(null)}
+        onOpenPage={(p) => {
+          setInspectingId(null)
+          handleOpenPlugin(p)
+        }}
         onRequestInstall={(p) => {
-          setInspecting(null)
+          setInspectingId(null)
           setConfirming(p)
         }}
       />
@@ -439,7 +577,7 @@ export function PluginsPage() {
   )
 }
 
-/** 北极星原型核心入口：让全局 Stand 读 plugins/AGENTS.md 和目标仓库 RECIPE.md 协助审计安装 */
+/** 底部常驻单行入口：让全局 Stand 读 plugins/AGENTS.md 和目标仓库 RECIPE.md 协助审计或编写 */
 function AskStand() {
   const sendChat = useSendStandChat(globalStandId)
   const openLauncher = useStandLauncherControl((state) => state.openForStand)
@@ -453,6 +591,7 @@ function AskStand() {
     sendChat.mutate(prompt, {
       onSuccess: () => {
         setText("")
+        toast.info("已交给全局 Stand，准备好后会提示你确认权限并安装")
         openLauncher(globalStandId)
       },
       onError: () => openLauncher(globalStandId),
@@ -460,51 +599,46 @@ function AskStand() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex gap-2 rounded-xl bg-surface-muted/45 p-2 transition-shadow focus-within:ring-2 focus-within:ring-primary/35">
+    <form onSubmit={handleSubmit} className="flex items-center gap-2">
+      <span className="hidden shrink-0 text-xs text-text-muted sm:inline">想装或自建插件？</span>
       <Input
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="安装或创建插件，交给全局 Stand 处理"
-        placeholder="安装或创建插件：贴 GitHub 仓库链接，或直接描述需求让 Stand 帮你写（如「把钉钉审批同步进来」）"
-        className="border-0 bg-transparent shadow-none focus-visible:ring-0"
+        placeholder="贴 GitHub 仓库链接，或描述需求让 Stand 帮你写（如「把钉钉审批同步进来」）"
+        className="h-9 flex-1 text-xs"
       />
-      <Button type="submit" className="shrink-0" disabled={sendChat.isPending || !text.trim()}>
+      <Button type="submit" size="sm" className="h-9 shrink-0" disabled={sendChat.isPending || !text.trim()}>
         {sendChat.isPending ? "发送中..." : "交给 Stand"}
       </Button>
     </form>
   )
 }
 
-function PluginCard({
+/** 紧凑行项（对标 Magpie「已安装 / 内置」列表行）：点击左侧查看详情与 Stand 权限范围，右侧快捷操作 */
+function InstalledPluginRow({
   plugin,
   ccCount,
-  onInstall,
+  onInspect,
+  onOpen,
   onUninstall,
   onManageTriggers,
 }: {
   plugin: PluginEntry
   ccCount: number
-  onInstall: (plugin: PluginEntry) => void
-  onUninstall: (plugin: PluginEntry) => void
-  onManageTriggers: (plugin: PluginEntry) => void
+  onInspect: () => void
+  onOpen: () => void
+  onUninstall: () => void
+  onManageTriggers: () => void
 }) {
   const update = useUpdatePlugin()
-  const sendChat = useSendStandChat(globalStandId)
-  const openLauncher = useStandLauncherControl((state) => state.openForStand)
-  const stands = useStands().filter((stand) => stand.global || isNamedStand(stand))
+  const pinOverrides = usePluginPinStore((s) => s.overrides)
+  const isPinned = usePluginPinStore((s) => s.isPinned)
+  const togglePin = usePluginPinStore((s) => s.togglePin)
   const Icon = resolvePluginIcon(plugin)
-
-  const allAllowed = plugin.stand_ids == null
-  const allowed = (standId: string) => allAllowed || (plugin.stand_ids ?? []).includes(standId)
-  const toggleStand = (standId: string) => {
-    const current = plugin.stand_ids == null ? stands.map(({ id }) => id) : plugin.stand_ids
-    const next = current.includes(standId) ? current.filter((id) => id !== standId) : [...current, standId]
-    if (next.length === stands.length) {
-      update.mutate({ id: plugin.id, resetStandIds: true })
-    } else {
-      update.mutate({ id: plugin.id, standIds: next })
-    }
-  }
+  const pinned = plugin.id in pinOverrides ? pinOverrides[plugin.id] : isPinned(plugin)
+  const isActive = plugin.enabled && (!plugin.status || plugin.status === "active")
+  const needsReapproval = plugin.status === "pending_reapproval"
 
   const handleReapprove = () => {
     const perms = (plugin.permissions ?? []).map(({ id }) => id)
@@ -514,180 +648,112 @@ function PluginCard({
     )
   }
 
-  const handleInstallCommunityViaStand = () => {
-    const prompt = plugin.install_prompt || `请先阅读 plugins/AGENTS.md，审计并协助准备安装社区插件：${plugin.repo_url ?? plugin.homepage ?? plugin.name}`
-    sendChat.mutate(prompt, {
-      onSuccess: () => openLauncher(globalStandId),
-      onError: () => openLauncher(globalStandId),
-    })
-  }
-
-  const facts = [
-    plugin.triggers?.length ? { label: "触发器", value: plugin.triggers.map((t) => t.name).join("、") } : null,
-    plugin.actions?.length ? { label: "动作", value: plugin.actions.map((a) => a.name).join("、") } : null,
-    plugin.artifacts?.length ? { label: "产出", value: plugin.artifacts.map((a) => a.name).join("、") } : null,
-    { label: "页面", value: plugin.page ? "有，出现在导航" : "没有，只在 CC 里用" },
-    plugin.permissions?.length ? { label: "授权", value: plugin.permissions.map((p) => p.label).join("；") } : null,
-    plugin.installed ? { label: "位置", value: `plugins/${plugin.id}/ · 改完即生效` } : null,
-  ].filter(Boolean) as { label: string; value: string }[]
-
-  const isCommunityRemote = !plugin.official && !plugin.installed && Boolean(plugin.repo_url)
-
   return (
     <article
       aria-label={plugin.name}
       className={cn(
-        "rounded-xl bg-surface-muted/45 px-4 py-3.5 transition-opacity",
-        plugin.installed && !plugin.enabled && "opacity-60",
+        "flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-opacity",
+        !plugin.enabled && "opacity-65",
       )}
     >
-      <header className="flex items-start gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-surface text-text-secondary">
-          <Icon className="size-5" aria-hidden />
+      <button
+        type="button"
+        onClick={onInspect}
+        className="flex min-w-0 flex-1 items-start gap-3 text-left hover:opacity-95"
+      >
+        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-muted text-text-secondary">
+          <Icon className="size-4" aria-hidden />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-text-primary">{plugin.name}</h3>
-            {plugin.source && <span className="text-xs font-normal text-text-muted">{plugin.source}</span>}
-            {typeof plugin.stars === "number" && plugin.stars > 0 && (
-              <a
-                href={plugin.repo_url ?? plugin.homepage ?? "#"}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="前往贡献者 GitHub 仓库点 Star"
-                className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-warning hover:underline"
-              >
-                <Star className="size-3 fill-current" aria-hidden />
-                {plugin.stars}
-              </a>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-medium text-text-primary">{plugin.name}</span>
+            {plugin.version && <span className="text-[11px] text-text-muted">v{plugin.version}</span>}
+            {plugin.official ? (
+              <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] text-text-muted">官方</span>
+            ) : (
+              <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-text-muted">{plugin.id}</span>
+            )}
+            {isActive && plugin.page && pinned && (
+              <span className="rounded bg-primary-soft/75 px-1.5 py-0.5 text-[10px] text-primary">已固定导航</span>
+            )}
+            {needsReapproval && (
+              <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                新增权限待确认
+              </span>
+            )}
+            {plugin.status === "error" && (
+              <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">异常</span>
             )}
           </div>
-          {plugin.summary && <p className="mt-0.5 text-sm text-text-secondary">{plugin.summary}</p>}
-          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
-            {plugin.author_avatar && (
-              <img src={plugin.author_avatar} alt="" className="size-4 rounded-full" loading="lazy" />
-            )}
-            <span>{plugin.author}</span>
-            {(plugin.repo_url || plugin.homepage) && (
-              <>
-                <span>·</span>
-                <a
-                  href={plugin.repo_url ?? plugin.homepage}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-primary hover:underline"
-                >
-                  {(plugin.repo_url ?? plugin.homepage ?? "").replace(/^https?:\/\//, "")}
-                </a>
-              </>
-            )}
-          </p>
+          {plugin.summary && (
+            <p className="mt-0.5 truncate text-xs text-text-secondary">{plugin.summary}</p>
+          )}
+          {plugin.error && (
+            <p className="mt-0.5 text-xs text-destructive">{plugin.error}</p>
+          )}
         </div>
+      </button>
 
-        {plugin.installed ? (
-          <div className="flex shrink-0 items-center gap-2">
-            {plugin.enabled && plugin.status === "active" && plugin.page && (
-              <Link
-                to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
-                className="inline-flex h-8 items-center gap-1 rounded-md bg-surface px-2.5 text-xs text-text-secondary hover:text-primary"
-              >
-                打开
-                <ExternalLink className="size-3" aria-hidden />
-              </Link>
-            )}
-            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-text-muted">
-              {plugin.enabled ? "已启用" : "已停用"}
-              <Switch
-                checked={plugin.enabled}
-                disabled={update.isPending}
-                onCheckedChange={(enabled) =>
-                  update.mutate(
-                    { id: plugin.id, enabled },
-                    { onSuccess: () => toast.success(enabled ? `已启用「${plugin.name}」` : `已停用「${plugin.name}」`) },
-                  )
-                }
-                aria-label={`启用${plugin.name}`}
-              />
-            </label>
-            <Button type="button" variant="ghost" size="sm" onClick={() => onUninstall(plugin)}>
-              卸载
-            </Button>
-          </div>
-        ) : isCommunityRemote ? (
-          <Button type="button" size="sm" className="shrink-0" onClick={handleInstallCommunityViaStand}>
-            交给 Stand 装
-          </Button>
-        ) : (
-          <Button type="button" size="sm" className="shrink-0" onClick={() => onInstall(plugin)}>
-            安装
-          </Button>
-        )}
-      </header>
-
-      {plugin.status === "pending_reapproval" && (
-        <div className="mt-3 ml-12 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
-          <span className="flex items-center gap-1.5">
-            <ShieldAlert className="size-4 shrink-0" aria-hidden />
-            {plugin.error || "插件清单新增了权限，需要重新确认授权后生效"}
-          </span>
-          <Button type="button" size="sm" variant="secondary" onClick={handleReapprove}>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {needsReapproval && (
+          <Button type="button" size="sm" disabled={update.isPending} onClick={handleReapprove}>
+            <ShieldAlert className="mr-1 size-3.5" aria-hidden />
             重新确认授权
           </Button>
-        </div>
-      )}
-
-      {plugin.status === "error" && (
-        <div className="mt-3 ml-12 flex items-center gap-1.5 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
-          <AlertTriangle className="size-4 shrink-0" aria-hidden />
-          <span>清单校验失败：{plugin.error}</span>
-        </div>
-      )}
-
-      <dl className="mt-3 grid grid-cols-[3rem_minmax(0,1fr)] gap-x-3 gap-y-1 pl-12 text-xs">
-        {facts.map(({ label, value }) => (
-          <div key={label} className="contents">
-            <dt className="text-text-muted">{label}</dt>
-            <dd className="text-text-secondary break-words">{value}</dd>
-          </div>
-        ))}
-      </dl>
-
-      {/* 全局安装，再按 Stand 授权 */}
-      {plugin.installed && stands.length > 0 && (
-        <fieldset className="mt-3 pl-12">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <legend className="text-xs text-text-muted">哪些 Stand 能用</legend>
-            {Boolean(plugin.triggers?.length) && (
-              <button
-                type="button"
-                onClick={() => onManageTriggers(plugin)}
-                className="inline-flex cursor-pointer items-center gap-1 text-xs text-text-secondary hover:text-primary"
-              >
-                <Zap className="size-3" aria-hidden />
-                配置触发器 CC{ccCount > 0 ? `（${ccCount}）` : ""} ›
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {stands.map((stand) => (
-              <button
-                key={stand.id}
-                type="button"
-                aria-pressed={allowed(stand.id)}
-                onClick={() => toggleStand(stand.id)}
-                className="cursor-pointer rounded-full px-2.5 py-1 text-xs text-text-secondary ring-1 ring-border transition-colors hover:text-text-primary aria-pressed:bg-primary-soft aria-pressed:text-primary aria-pressed:ring-primary/40"
-              >
-                {stand.name}
-              </button>
-            ))}
-          </div>
-        </fieldset>
-      )}
+        )}
+        {isActive && plugin.page && (
+          <>
+            <Button type="button" variant="secondary" size="sm" className="h-7 px-2.5 text-xs" onClick={onOpen}>
+              打开
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 text-text-muted hover:text-primary"
+              aria-label={pinned ? `取消固定${plugin.name}` : `固定${plugin.name}到导航栏`}
+              title={pinned ? "从导航栏移出（仍可从插件菜单弹窗打开）" : "固定到导航栏"}
+              onClick={() => {
+                const next = togglePin(plugin)
+                toast.success(next ? `已将「${plugin.name}」固定到导航栏` : `已从导航栏移出「${plugin.name}」`)
+              }}
+            >
+              {pinned ? <PinOff className="size-3.5 text-primary" aria-hidden /> : <Pin className="size-3.5" aria-hidden />}
+            </Button>
+          </>
+        )}
+        {Boolean(plugin.triggers?.length) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-text-secondary"
+            onClick={onManageTriggers}
+          >
+            <Zap className="mr-1 size-3.5 text-primary" aria-hidden />
+            触发器{ccCount > 0 ? ` (${ccCount})` : ""}
+          </Button>
+        )}
+        <Switch
+          checked={plugin.enabled}
+          disabled={update.isPending}
+          onCheckedChange={(checked) =>
+            update.mutate(
+              { id: plugin.id, enabled: checked },
+              { onSuccess: () => toast.success(checked ? `已启用「${plugin.name}」` : `已停用「${plugin.name}」`) },
+            )
+          }
+          aria-label={`启用${plugin.name}`}
+        />
+        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-text-muted hover:text-destructive" onClick={onUninstall}>
+          卸载
+        </Button>
+      </div>
     </article>
   )
 }
 
-/** 绑定插件触发器到 CC（支持 lead_minutes / title_keywords 等 when_schema 参数） */
+/** 绑定插件触发器到 CC（支持 lead_minutes / delay_minutes / grace_minutes / title_keywords 等 when_schema 参数） */
 function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null; onClose: () => void }) {
   const stands = useStands().filter((s) => s.global || isNamedStand(s))
   const { rules } = usePluginCcRules()
@@ -890,6 +956,7 @@ function GalleryCard({
   onSelect: (plugin: PluginEntry) => void
 }) {
   const Icon = resolvePluginIcon(plugin)
+  const awaiting = isPluginAwaitingAttention(plugin)
 
   return (
     <button
@@ -910,14 +977,14 @@ function GalleryCard({
           <GalleryFallbackPreview plugin={plugin} />
         )}
         <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-1">
-          {plugin.installed && (
+          {plugin.installed && !awaiting && (
             <span className="rounded-full bg-surface/95 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/25 backdrop-blur-xs">
               已安装
             </span>
           )}
-          {!plugin.installed && !plugin.official && plugin.manifest_path && (
-            <span className="rounded-full bg-surface/95 px-2 py-0.5 text-[10px] font-medium text-primary ring-1 ring-primary/30 backdrop-blur-xs">
-              待安装
+          {awaiting && (
+            <span className="rounded-full bg-warning px-2 py-0.5 text-[10px] font-medium text-white shadow-xs">
+              {isPluginPendingReapproval(plugin) ? "待重审" : "待安装"}
             </span>
           )}
           {plugin.official && !plugin.installed && (
@@ -1068,20 +1135,24 @@ function GalleryFallbackPreview({ plugin }: { plugin: PluginEntry }) {
   )
 }
 
-/** 点击插件库卡片弹出的详情窗：能力/权限、一键交给 Stand / 复制提示词、查看 RECIPE.md 与 GitHub 署名 */
+/** 居中详情弹窗（已安装行项与发现卡片共用）：能力/权限、Stand 范围、非官方风险提示、RECIPE 与安装/打开 */
 function GalleryDetailDialog({
   plugin,
   onClose,
+  onOpenPage,
   onRequestInstall,
 }: {
   plugin: PluginEntry | null
   onClose: () => void
+  onOpenPage: (plugin: PluginEntry) => void
   onRequestInstall: (plugin: PluginEntry) => void
 }) {
   const [showRecipe, setShowRecipe] = useState(false)
   const [copied, setCopied] = useState(false)
   const sendChat = useSendStandChat(globalStandId)
   const openLauncher = useStandLauncherControl((state) => state.openForStand)
+  const update = useUpdatePlugin()
+  const stands = useStands().filter((stand) => stand.global || isNamedStand(stand))
 
   const isLocalReady = Boolean(plugin && (plugin.official || plugin.installed || plugin.manifest_path))
   const canFetchLocalRecipe = isLocalReady
@@ -1107,6 +1178,7 @@ function GalleryDetailDialog({
   const handleSendToStand = () => {
     sendChat.mutate(promptText, {
       onSuccess: () => {
+        toast.info("已交给全局 Stand，准备好后会提示你确认权限并安装")
         onClose()
         openLauncher(globalStandId)
       },
@@ -1115,6 +1187,17 @@ function GalleryDetailDialog({
         openLauncher(globalStandId)
       },
     })
+  }
+
+  const toggleStand = (standId: string) => {
+    if (!plugin) return
+    const current = plugin.stand_ids == null ? stands.map(({ id }) => id) : plugin.stand_ids
+    const next = current.includes(standId) ? current.filter((id) => id !== standId) : [...current, standId]
+    if (next.length === stands.length) {
+      update.mutate({ id: plugin.id, resetStandIds: true })
+    } else {
+      update.mutate({ id: plugin.id, standIds: next })
+    }
   }
 
   const repoHref = plugin?.repo_url || plugin?.homepage
@@ -1156,6 +1239,16 @@ function GalleryDetailDialog({
             )}
           </div>
 
+          {!plugin.official && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/70 px-3 py-2 text-xs leading-relaxed text-warning">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <div>
+                <span className="font-medium">非官方插件：</span>
+                由社区作者或本机创建，未经官方审阅。安装前建议由全局 Stand 通读源码与权限，再由你确认授权。
+              </div>
+            </div>
+          )}
+
           <div className="mt-3 shrink-0 overflow-hidden rounded-lg border border-border/50 bg-surface-muted/40">
             <div className="aspect-[16/9] min-h-40 w-full">
               {plugin.preview_url ? (
@@ -1174,7 +1267,15 @@ function GalleryDetailDialog({
             <dt className="text-text-muted">动作</dt>
             <dd className="text-text-secondary">{plugin.actions?.map((a) => a.name).join("、") || "无"}</dd>
             <dt className="text-text-muted">页面</dt>
-            <dd className="text-text-secondary">{plugin.page ? `独立页面（${plugin.page}）` : "无独立页面，在 CC 中使用"}</dd>
+            <dd className="text-text-secondary">
+              {plugin.page ? "支持弹窗与独立页打开，可按需固定到导航栏" : "无独立页面，在 CC 中使用"}
+            </dd>
+            {plugin.installed && (
+              <>
+                <dt className="text-text-muted">目录</dt>
+                <dd className="font-mono text-text-secondary">plugins/{plugin.id}/ · plugin-data/{plugin.id}/</dd>
+              </>
+            )}
             <dt className="text-text-muted">权限</dt>
             <dd className="space-y-1 text-text-secondary">
               {(plugin.permissions ?? []).length > 0 ? (
@@ -1200,8 +1301,31 @@ function GalleryDetailDialog({
             </dd>
           </dl>
 
+          {plugin.installed && stands.length > 0 && (
+            <div className="mt-3 space-y-1.5 rounded-lg border border-border/60 bg-surface p-3 text-xs">
+              <div className="font-medium text-text-primary">哪些 Stand 可以使用</div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+                {stands.map((stand) => {
+                  const checked = plugin.stand_ids == null || plugin.stand_ids.includes(stand.id)
+                  return (
+                    <label key={stand.id} className="inline-flex cursor-pointer items-center gap-1.5 text-text-secondary">
+                      <input
+                        type="checkbox"
+                        className="size-3.5 accent-primary"
+                        checked={checked}
+                        disabled={update.isPending}
+                        onChange={() => toggleStand(stand.id)}
+                      />
+                      <span>{stand.name}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 社区插件：对标 Herdr 的「告诉你的 Agent」一键复制 + 直接交给全局 Stand */}
-          {!plugin.official && (
+          {!plugin.official && !plugin.installed && (
             <div className="mt-3 space-y-2 rounded-lg border border-border/60 bg-surface p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-text-primary">交给全局 Stand 审计并准备安装</span>
@@ -1216,9 +1340,6 @@ function GalleryDetailDialog({
               </div>
               <p className="rounded bg-surface-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-text-secondary break-all">
                 {promptText}
-              </p>
-              <p className="text-[11px] text-text-muted">
-                社区插件不由官方审核；全局 Stand 会先通读仓库全部文件并向你汇报权限，再由你在本页点「同意并安装」生效。
               </p>
             </div>
           )}
@@ -1289,13 +1410,19 @@ function GalleryDetailDialog({
               <Button type="button" size="sm" variant="ghost" onClick={onClose}>关闭</Button>
               {plugin.installed ? (
                 plugin.page ? (
-                  <Link
-                    to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
-                    onClick={onClose}
-                    className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-                  >
-                    打开{plugin.name}
-                  </Link>
+                  plugin.page_kind === "html" ? (
+                    <Button type="button" size="sm" onClick={() => onOpenPage(plugin)}>
+                      打开{plugin.name}
+                    </Button>
+                  ) : (
+                    <Link
+                      to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                      onClick={onClose}
+                      className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      打开{plugin.name}
+                    </Link>
+                  )
                 ) : null
               ) : isLocalReady ? (
                 <Button

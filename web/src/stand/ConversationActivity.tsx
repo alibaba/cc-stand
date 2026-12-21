@@ -9,11 +9,17 @@ import { useAppStore } from "@/stores/app-store"
 import { activityKinds, activityStatusLabel, useConversationActivity, type ActivityEntry, type ActivityKind } from "./activity"
 import { ConversationMark } from "./CcStand"
 import { useApprovePluginAction, useRejectPluginAction, useStands } from "./api"
+import { usePluginOverlayStore } from "./plugin-ui"
 import type { Stand } from "./stands"
 
 // 动态：Stand 做的一切。待你处理的置顶，其余按时间倒序；对话侧栏是单列，全局页的待你处理用卡片、可以直接处理。
 
-const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSquare, mission: Target, plugin_action: Puzzle }
+const kindIcon: Record<ActivityKind, typeof MessageSquare> = {
+  reply: MessageSquare,
+  mission: Target,
+  plugin_action: Puzzle,
+  plugin_install: Puzzle,
+}
 
 type OpenReply = (entry: { inboxId: string; subscriptionId: string }) => void
 type OpenMission = (entry: { missionId: string; subscriptionId: string }) => void
@@ -102,7 +108,13 @@ function EntryAvatar({ entry, stands }: { entry: ActivityEntry; stands: Stand[] 
 
 /** 说明：哪个对话（全局页）· 谁 · 时间；不带触发条件 */
 function entryMeta(entry: ActivityEntry, stands: Stand[], conversationName?: (subscriptionId: string) => string) {
-  const who = stands.length ? stands.map(stand => stand.name).join("、") : entry.kind === "mission" ? "事项" : entry.kind === "plugin_action" ? "插件" : undefined
+  const who = stands.length
+    ? stands.map(stand => stand.name).join("、")
+    : entry.kind === "mission"
+      ? "事项"
+      : entry.kind === "plugin_action" || entry.kind === "plugin_install"
+        ? "插件"
+        : undefined
   const conv = entry.subscriptionId && !entry.subscriptionId.startsWith("standchat_") ? conversationName?.(entry.subscriptionId) : undefined
   return [conv, who, formatTime(entry.at)].filter(Boolean).join(" · ")
 }
@@ -117,6 +129,17 @@ function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
   const target = entry.target
   if ("inboxId" in target) return <button type="button" className={className} onClick={() => onOpenReply({ inboxId: target.inboxId, subscriptionId: entry.subscriptionId })}>{children}</button>
   if ("missionId" in target) return <button type="button" className={className} onClick={() => onOpenMission({ missionId: target.missionId, subscriptionId: entry.subscriptionId })}>{children}</button>
+  if ("pluginInstallId" in target) {
+    return (
+      <button
+        type="button"
+        className={className}
+        onClick={() => usePluginOverlayStore.getState().openPermissionModal(target.pluginInstallId)}
+      >
+        {children}
+      </button>
+    )
+  }
   return <div className={className}>{children}</div>
 }
 
@@ -224,6 +247,8 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
   const target = entry.target
   const inboxId = "inboxId" in target ? target.inboxId : undefined
   const pluginApprovalId = "pluginApprovalId" in target ? target.pluginApprovalId : undefined
+  const pluginInstallTarget = "pluginInstallId" in target ? target : undefined
+  const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
   return (
     <li className="flex flex-col gap-3 rounded-xl bg-surface-muted/50 p-3.5">
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
@@ -249,6 +274,13 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
             onClick={() => rejectPlugin.mutate(pluginApprovalId)}>拒绝</Button>
           <Button size="sm" disabled={approvePlugin.isPending || rejectPlugin.isPending}
             onClick={() => approvePlugin.mutate(pluginApprovalId)}>批准执行</Button>
+        </div>
+      )}
+      {pluginInstallTarget && entry.kind === "plugin_install" && entry.status === "pending" && (
+        <div className="flex justify-end gap-1">
+          <Button size="sm" onClick={() => openPermissionModal(pluginInstallTarget.pluginInstallId)}>
+            {pluginInstallTarget.mode === "reapproval" ? "重新确认权限" : "查看权限并安装"}
+          </Button>
         </div>
       )}
     </li>

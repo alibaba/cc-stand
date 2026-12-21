@@ -15,6 +15,7 @@ import type { ActivityEntry, ActivityStatus } from "./activity"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
 import type { CalendarEvent, PluginActionApproval, PluginEntry, TodoTask } from "./plugins"
+import { isPluginAwaitingAttention, isPluginPendingReapproval } from "./plugin-ui"
 
 // 页面读写 Stand、CC、动态的唯一入口。数据全部来自后端：Stand 与知识库是 /api/stands、/api/tree，
 // CC 是 /api/cc，动态由收件箱轮次（带着处理它的 Stand 和 CC）和事项现场拼成。
@@ -193,6 +194,7 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
   const isGlobal = subscriptionIds === undefined
+  const plugins = usePlugins("stars", isGlobal)
   const missionPages = useQueries({ queries: scope.map(id => ({ ...missionRecordsQuery(id), staleTime: 60_000 })) })
   const missionsKey = missionPages.map(page => page.dataUpdatedAt).join(",")
   return useMemo(() => {
@@ -237,10 +239,26 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
           target: { pluginApprovalId: rec.id },
         }
       })
+    const pluginInstalls: ActivityEntry[] = isGlobal
+      ? plugins.filter(isPluginAwaitingAttention).map((plugin): ActivityEntry => {
+          const isReapproval = isPluginPendingReapproval(plugin)
+          return {
+            id: `plugin-install-${plugin.id}`,
+            kind: "plugin_install",
+            status: "pending",
+            title: isReapproval ? `插件权限待重审 · ${plugin.name}` : `插件待确认安装 · ${plugin.name}`,
+            detail: plugin.summary || (isReapproval ? "插件清单新增了权限，确认后恢复运行" : "已准备好本地插件，确认权限后即可使用"),
+            at: plugin.updated_at || new Date().toISOString(),
+            subscriptionId: "",
+            standIds: ["root"],
+            target: { pluginInstallId: plugin.id, mode: isReapproval ? "reapproval" : "install" },
+          }
+        })
+      : []
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
-    return { entries: [...replies, ...missions, ...approvals].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
+    return { entries: [...replies, ...missions, ...approvals, ...pluginInstalls].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
     // scope、missionPages 每次渲染都是新数组，用内容做依赖
-  }, [inbox, rounds, scopeKey, missionsKey, pluginApprovals, isGlobal])
+  }, [inbox, rounds, scopeKey, missionsKey, pluginApprovals, plugins, isGlobal])
 }
 
 /** 新建 Stand：在 parent（不传为根目录）下建一个带 .stand/ 的目录，工作指南写进名字、职责和模板，再存形象 */
@@ -274,12 +292,14 @@ export function usePatchStand() {
 
 const noPlugins: PluginEntry[] = []
 /** 插件列表（官方内置 + 本地已装 + 社区 Gallery），支持按 stars 或 updated 排序 */
-export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+export function usePlugins(sortBy: "stars" | "updated" = "stars", enabled = true): PluginEntry[] {
   const path = sortBy === "updated" ? "/api/plugins?sort=updated" : "/api/plugins"
   return useQuery({
     queryKey: [...standKeys.plugins, sortBy] as const,
     queryFn: () => api.get<{ plugins: PluginEntry[] }>(path),
+    enabled,
     staleTime: 10_000,
+    retry: false,
   }).data?.plugins ?? noPlugins
 }
 
