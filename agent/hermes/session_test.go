@@ -116,3 +116,21 @@ func TestHermesACPSessionListIsScoped(t *testing.T) {
 		t.Fatalf("sessions = %#v", sessions)
 	}
 }
+
+func TestHermesPromotesInlineUpstreamFailure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := newHermesSession(t.Context(), hermesSessionConfig{binPath: writeFakeHermes(t, dir), workDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Send("Sorry, test-model didn't answer after 3 tries.\nProvider said: HTTP 404 synthetic-private-error", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	events := acptest.Turn(t, s)
+	last := events[len(events)-1]
+	if last.Type != agentruntime.EventError || last.Error == nil ||
+		!strings.Contains(last.Error.Error(), "HTTP 404") || strings.Contains(last.Error.Error(), "synthetic-private-error") {
+		t.Fatalf("unexpected terminal event: %+v", last)
+	}
+}
