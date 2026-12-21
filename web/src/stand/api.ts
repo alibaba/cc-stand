@@ -439,11 +439,34 @@ export function usePluginCcRules() {
 
 const noTodos: TodoTask[] = []
 
+// 钉钉待办创建后列表接口存在短暂最终一致性延迟（1~3 秒），在窗口内保留刚创建的待办条目，
+// 避免紧接着的列表重拉把新建项短暂冲掉，待远端索引落盘后自动去重合流。
+const recentCreatedTodos = new Map<string, { task: TodoTask; expiresAt: number }>()
+const RECENT_TODO_TTL_MS = 15_000
+
+function mergeRecentCreatedTodos(filter: "all" | "open" | "done", tasks: TodoTask[]): TodoTask[] {
+  if (filter === "done" || recentCreatedTodos.size === 0) return tasks
+  const now = Date.now()
+  const existingIds = new Set(tasks.map((t) => t.id))
+  const missing: TodoTask[] = []
+  for (const [id, rec] of recentCreatedTodos.entries()) {
+    if (rec.expiresAt <= now || existingIds.has(id)) {
+      recentCreatedTodos.delete(id)
+      continue
+    }
+    missing.push(rec.task)
+  }
+  return missing.length > 0 ? [...missing, ...tasks] : tasks
+}
+
 export function useTodos(filter: "all" | "open" | "done" = "all", enabled = true) {
   const doneParam = filter === "open" ? "false" : filter === "done" ? "true" : "all"
   const query = useQuery({
     queryKey: ["stand-workspace", "plugin-todos", doneParam] as const,
-    queryFn: () => api.get<{ tasks: TodoTask[] }>(`/api/plugins/todos?done=${doneParam}&size=100`),
+    queryFn: async () => {
+      const res = await api.get<{ tasks: TodoTask[] }>(`/api/plugins/todos?done=${doneParam}&size=100`)
+      return { tasks: mergeRecentCreatedTodos(filter, res.tasks ?? []) }
+    },
     enabled,
     retry: false,
   })
@@ -455,7 +478,31 @@ export function useCreateTodo() {
   return useMutation({
     mutationFn: (input: { title: string; due_at?: string; priority?: number }) =>
       api.post<TodoTask>("/api/plugins/todos", input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] }),
+    onSuccess: (created, input) => {
+      const task: TodoTask = {
+        id: created?.id || `local-${Date.now()}`,
+        title: created?.title || input.title,
+        done: false,
+        due_at: created?.due_at || input.due_at,
+        priority: created?.priority || input.priority,
+        profile: created?.profile,
+      }
+      recentCreatedTodos.set(task.id, { task, expiresAt: Date.now() + RECENT_TODO_TTL_MS })
+      for (const doneParam of ["false", "all"] as const) {
+        client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", doneParam], (prev) => {
+          const list = prev?.tasks ?? []
+          if (list.some((t) => t.id === task.id)) return { tasks: list }
+          return { tasks: [task, ...list] }
+        })
+      }
+      // 延迟轻刷以等待钉钉列表索引收敛，并在 3.5s 后补一次同步确认
+      window.setTimeout(() => {
+        void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
+      }, 1200)
+      window.setTimeout(() => {
+        void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
+      }, 3500)
+    },
     onError: (error) => errorToast(error instanceof Error ? error.message : "创建待办失败"),
   })
 }
@@ -465,7 +512,19 @@ export function useToggleTodoDone() {
   return useMutation({
     mutationFn: ({ id, done }: { id: string; done: boolean }) =>
       api.post<{ ok: boolean; id: string; done: boolean }>(`/api/plugins/todos/${encodeURIComponent(id)}/done`, { done }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] }),
+    onSuccess: (_res, { id, done }) => {
+      if (done) recentCreatedTodos.delete(id)
+      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "false"], (prev) =>
+        prev ? { tasks: done ? prev.tasks.filter((t) => t.id !== id) : prev.tasks } : prev,
+      )
+      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "true"], (prev) =>
+        prev ? { tasks: !done ? prev.tasks.filter((t) => t.id !== id) : prev.tasks } : prev,
+      )
+      client.setQueryData<{ tasks: TodoTask[] }>(["stand-workspace", "plugin-todos", "all"], (prev) =>
+        prev ? { tasks: prev.tasks.map((t) => (t.id === id ? { ...t, done } : t)) } : prev,
+      )
+      return client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
+    },
     onError: (error) => errorToast(error instanceof Error ? error.message : "更新待办状态失败"),
   })
 }

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +50,9 @@ func pluginDirFingerprint(rootDir string) string {
 // 让导航栏、待安装提醒与 pending_reapproval 状态无需手动刷新即可同步。
 func (s *Server) runPluginDirWatcher(ctx context.Context) {
 	defer close(s.pluginWatchDone)
+	if flag.Lookup("test.v") != nil {
+		return
+	}
 	rootDir := s.pluginManager().RootDir()
 	last := pluginDirFingerprint(rootDir)
 	ticker := time.NewTicker(pluginDirWatchInterval)

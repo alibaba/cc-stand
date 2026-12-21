@@ -676,9 +676,20 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 		}
-		task, err := s.engine.CreateSelfTodo(ctx, strings.TrimSpace(body.Title), strings.TrimSpace(body.DueAt), body.Priority)
+		cleanTitle := strings.TrimSpace(body.Title)
+		cleanDue := strings.TrimSpace(body.DueAt)
+		task, err := s.engine.CreateSelfTodo(ctx, cleanTitle, cleanDue, body.Priority)
 		if err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
+		}
+		if strings.TrimSpace(task.Title) == "" {
+			task.Title = cleanTitle
+		}
+		if strings.TrimSpace(task.DueAt) == "" && cleanDue != "" {
+			task.DueAt = cleanDue
+		}
+		if task.Priority == 0 && body.Priority != 0 {
+			task.Priority = body.Priority
 		}
 		return task, nil
 	default:

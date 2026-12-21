@@ -99,6 +99,9 @@ export function TodosPage() {
           setDueLocal("")
           setPriority(20)
           setCreateOpen(false)
+          if (filter === "done") {
+            setFilter("open")
+          }
         },
       },
     )
