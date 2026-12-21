@@ -389,11 +389,11 @@ export function PluginsPage() {
                 </p>
               ) : (
                 <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-6 text-sm text-text-secondary">
-                  <p className="font-medium text-text-primary">社区画廊正在等待收录插件</p>
+                  <p className="font-medium text-text-primary">暂无已收录的社区插件</p>
                   <p className="mt-1 text-xs leading-relaxed text-text-muted">
-                    公开 GitHub 仓库打上 <code className="rounded bg-surface px-1 py-0.5">cc-stand-plugin</code> Topic，附带{" "}
+                    公开 GitHub 仓库添加 <code className="rounded bg-surface px-1 py-0.5">cc-stand-plugin</code> Topic，附带{" "}
                     <code className="rounded bg-surface px-1 py-0.5">plugin.yaml</code>、<code className="rounded bg-surface px-1 py-0.5">RECIPE.md</code>{" "}
-                    与可选 <code className="rounded bg-surface px-1 py-0.5">preview.png</code> 后会自动收录，按仓库 Star 排序展示作者头像与主页链接。
+                    与可选 <code className="rounded bg-surface px-1 py-0.5">preview.png</code> 后会自动收录，按仓库 Star 排序并保留作者署名与仓库链接。
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="secondary" onClick={() => setGalleryTab("official")}>
@@ -1481,7 +1481,7 @@ function SharePluginStrip({ open, onToggle }: { open: boolean; onToggle: () => v
           <li className="space-y-1.5 rounded-lg bg-surface p-3 ring-1 ring-border/40">
             <div className="font-medium text-text-primary">3. 自动收录与 Star 排序</div>
             <p className="leading-relaxed text-text-muted">
-              定时索引会自动发现并上架到社区画廊与官网 Gallery，按仓库 <code>★ Star</code> 与最近更新排序，点击直达你的仓库。
+              定时索引会自动发现并收录到「发现 → 社区」列表，按仓库 Star 数与最近更新排序，保留作者署名并直达你的 GitHub 仓库。
             </p>
           </li>
         </ol>
