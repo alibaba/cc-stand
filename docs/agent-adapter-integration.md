@@ -68,7 +68,7 @@ L1 至少使用 fake ACP server 固定 handshake、分页、事件映射、取�
 
 | Agent | 当前生产 transport | cc-stand 驱动的 session 语义 | External Execution catalog | ACP 结论 |
 | --- | --- | --- | --- | --- |
-| Antigravity (`antigravity`) | `agy -p` 非交互单轮子进程（自动探测 `--output-format stream-json`，旧版 `1.0.x` 回退纯文本 + `--log-file` 解析 `conversation=<uuid>`），共享 `internal/oneshotcli` | 每轮一个 child，后续轮次以 `--conversation <uuid>` 恢复同一对话 | 否 | 原生 CLI 例外：`agy` 无 ACP endpoint；未来若提供稳定 ACP 再评估。 |
+| Antigravity (`antigravity`) | 官方 `agy acp`，ACP v1 stdio，使用共享 `acpsession.Descriptor` | 同一进程多轮使用同一 ID，重建连接后按能力调用 `session/resume` 或 `session/load` | 否 | CLI 1.5.27 已通过会话、Proxy、权限与中断、Execution 四项[真实模型回放](agent-interaction-verification.md#antigravity-acp)。模型选择与旧会话迁移见[共享 ACP 设计](shared-acp-design.md#antigravity)。 |
 | Claude Code (`claudecode`) | Claude CLI 双向 `stream-json` stdio，配合 stdio permission tool | 一个 CLI 子进程承载多轮；已知 ID 用 `--resume`，原生 `--fork-session` 产生独立会话 | 是；只读 JSONL 且 transcript cwd 精确匹配 | 当前不是 ACP。未来新增主传输时先评估稳定 ACP endpoint，并保留现有 prompt/permission/interrupt 语义。 |
 | Codex (`codex`) | Codex App Server JSON-RPC stdio；Desktop-owned thread 使用本机 IPC 续接 | App Server 保持连接并复用 thread ID；Desktop IPC 把输入交给原 owner，避免第二 writer | 是；App Server `thread/list` + transcript fallback，并用 Desktop IPC/OS writer lock 补强状态与 owner transport | 当前不是 ACP，属于已有原生接入；现有 provider-specific thread/status/owner 能力继续保留，重大改造时重新评估 ACP。 |
 | Cursor (`cursor`) | `cursor-agent acp`，共享 ACP v1 stdio | 持久 child；跨轮复用 native session，关闭后 load；yolo 只批准 allow_once。`session/set_model` 只有在 initialize 声明 `clientCapabilities._meta.parameterizedModelPicker` 后才可用，adapter 经 acpsession `ClientMeta` 固定携带 | 否；实现 ACP ListSessions，未新增 external opt-in | ACP 主路径。CLI v2026.09.28 探针验证 initialize/prompt/list/load/set_model 与 permission 流；`acp` 子命令无参数，模型选择只能走 `session/set_model`，且只接受 `session/new` configOptions 公布的基础 ID（`--list-models` 的参数化别名会被拒绝，模型目录经 acpsession `ListModelOptions` 从 ACP 读取）；无 session delete 命令，未实现 SessionDeleter；未接入 `cursor/list_available_models` 扩展方法。 |
@@ -93,7 +93,7 @@ Proxy provider session 仍通过当前和历史 provenance 排除，不能仅靠
 ## 共享实现边界
 
 `agent/acpsession` 从 Qoder 抽取连接生命周期、初始化、内容块与事件映射、分页、cancel 和错误
-归一化，供 Cursor、DeepSeek、Hermes、OpenCode、OpenClaw、Qoder 使用；不增加通用 gateway。
+归一化。Antigravity、Cursor、DeepSeek、Hermes、Kimi、OpenCode、OpenClaw、Qoder（含 CN）和 Trae CLI 复用这层实现。
 provider 启动参数、cwd 修正、标题补全、模型/权限模式和能力缺口留在各自 adapter。
 依赖继续使用 `github.com/coder/acp-go-sdk` v0.13.5。协议边界、迁移、环境传递与逐项验证结果见
 [共用 ACP 会话与订阅上下文](shared-acp-design.md)。

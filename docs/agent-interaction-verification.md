@@ -1,5 +1,35 @@
 # 智能体核心交互变更验证规范
 
+## Antigravity ACP
+
+2026-12-10，Antigravity 切换至官方 `agy acp`。CLI 1.5.11 已实测 ACP v1 握手、
+跨进程召回及模型选择。CLI 1.5.27 使用 `gemini-4-neon-low` 通过以下四项真实模型回放。
+工作目录、模型和旧会话处理见[共享 ACP 设计](shared-acp-design.md#antigravity)。
+
+| L2 场景 | 观察到的结果 |
+| --- | --- |
+| 会话和工作目录 | 同一连接及重建进程后均无工具精确召回随机码。第二个会话的 `pwd` 匹配独立工作目录，关闭第一个会话后第二个仍可用。 |
+| Proxy | 模型通过生产 CLI 解析当前轮次并执行 `ignore`，合成消息持久化为已忽略。 |
+| 权限和中断 | 拒绝写文件后文件不存在。另一轮允许测试命令执行，按 PID 确认 `sleep` 已运行。中断后进程停止，调用方收到 `context.Canceled`，原会话可继续回复。 |
+| Execution | 执行代理用实际的 `pwd` 结果提交了一次 milestone，执行会话回到 `idle`。 |
+
+L1 用假 ACP 服务检查握手、模型设置、每个连接首轮的提示词和环境、工具事件及授权应答。
+模型设置被拒时，服务收到零次 prompt。`TestL2AdapterContinuityProbe` 还通过编译入口注册表
+独立验证重启后的会话 ID 和随机码。所有回放只用合成消息，真实 DWS 写入为零。
+发送与审批策略没有变动，本次未运行 L3。
+
+复测四项 L2 时，使用已登录的原生 CLI 和临时工作目录。`CC_STAND_ACP_REPLAY_OPTIONS`
+指向包含 `agy_bin` 和可选 `model` 的私有 JSON。若日常 CLI 已预授权工具，权限用例收不到
+ACP 请求。此次通过 `agy acp --cli_dir_name <测试配置名>` 使用独立的 CLI 设置目录，在其中
+将 `toolPermission` 设为 `request-review`，并将 `command(*)` 与 `write_file(*)` 加入
+`permissions.ask`。日常权限配置保持原样。
+
+```sh
+CC_STAND_MODEL_REPLAY=1 CC_STAND_ACP_REPLAY_PROVIDER=antigravity \
+  CC_STAND_ACP_REPLAY_OPTIONS=/path/to/private-options.json \
+  go test ./bridge -run '^TestACPModelReplay$' -count=1
+```
+
 ## 2026-12-01：多 CLI 声明式底座与新增 Kimi / Trae CLI / Qoder CN / Qwen Code / Antigravity（L1/L2）
 
 新增声明式 ACP 描述符（`acpsession.Descriptor`）、非交互单轮流式 CLI 底座（`internal/oneshotcli`）、登录态 PATH / 用户目录 CLI 解析（`internal/cliresolve`）与进程组回收工具（`internal/procgroup`），并在产品面接入 `kimi`、`traecli`、`qoderclicn`、`qwen`、`antigravity` 五个 CLI adapter 及 `cc-stand agent list` 探测命令；同时将 Hermes ACP 上游 HTTP 错误内联文本提升为 `EventError`。不改变 `bridge` 发送策略、Action Plan 或 Proxy/Execution 权限边界。
