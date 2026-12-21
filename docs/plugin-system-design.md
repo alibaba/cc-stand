@@ -16,10 +16,10 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 - 产物：登记插件产出的数据类型，供动态与知识库关联。
 - 页面：在主导航分隔线后挂载独立页面，停用或卸载时立即移出。
 
-分期边界：
+能力演进与当前边界：
 
-- 一期落地聚焦插件底座（`#34`）、官方待办插件（`#44`）、官方日历插件（`#45`），以及基于 GitHub Topic 的插件发现与 Gallery 索引规范。
-- 后续阶段预留三类扩展口，本文明确其边界与约束，一期不提前实现重型基础设施：外部隔离运行时（CLI / HTTP / MCP Server）、有状态插件的独立持久化（例如人际图谱的独立 SQLite）、第三方沙箱页面与纯声明式主题风格包。
+- 当前已落地：插件底座（`#34`）、官方待办（`#44`）与日历（`#45`）、`runtime.kind: cli` 本地子进程执行器与脚本探测触发器、独立持久化目录 `plugin-data/<id>/`、第三方 HTML 隔离沙箱页面（`page.kind: html`）与居中弹窗/顶栏固定交互、外发写动作审批流（`plugin_action_approvals`）、待安装/扩权多点提醒，以及基于 GitHub Topic 的静态索引发布（GitHub Pages `plugin-gallery/index.json`）。
+- 后续按需扩展：`runtime.kind: http | mcp` 执行器、开发者脚手架 CLI、与模块 12（资源 URI）打通的产物跳转，以及纯声明式主题风格包。
 
 ## 架构总览与基本原则
 
@@ -80,7 +80,7 @@ category: 办公协同
 tags: [日历, 日程, 官方]
 
 runtime:
-  kind: builtin              # 一期：builtin；后续扩展：cli | http | mcp
+  kind: builtin              # 已支持：builtin | cli；后续扩展：http | mcp
   capability: calendar       # kind=builtin 时绑定的 platform 接口能力
   timeout_sec: 15            # 外部运行时单次调用超时上限（默认 15s，最大 30s）
 
@@ -216,11 +216,14 @@ stateDiagram-v2
 
 ## 扩展点设计
 
-### 1. 页面扩展与主界面保护
+### 1. 页面扩展、导航收口与主界面保护
 
-- 导航挂载规则：声明了 `page` 且处于 `active` 的插件，按 `GET /api/plugins` 返回的顺序挂载在主导航分隔线之后（顶栏与左侧导航栏共用）；停用、报错、待重审或卸载时通过 SSE 事件 `plugins_changed` 实时移出。无 `page` 字段的插件不占导航位。
+- 导航固定制与插件快捷菜单（防 N 个插件撑爆顶栏）：声明了 `page` 且处于 `active` 的插件不再无条件全部平铺到顶栏。官方插件（待办、日历）安装后默认固定在主导航分隔线之后，第三方插件默认收进顶栏/侧栏的「插件快捷菜单」按钮中；用户可在菜单或插件页随时通过图钉切换任意页面插件是否固定到导航栏（偏好保存在本地，不改控制面 schema）。无 `page` 字段的插件不占导航位；停用、报错、待重审或卸载时通过 SSE `plugins_changed` 实时移出。
+- 轻弹窗展开与整页切换：从插件快捷菜单或对话中点开未固定的第三方 HTML 插件时，默认以居中宽弹窗（`PluginOverlayHost`）在当前页面上方打开，按 `Esc` 关闭无缝回到当前对话上下文，右上角支持「固定导航 / 重载 / 整页打开 / 插件设置」；已固定插件或点击「整页打开」走完整路由 `/plugins/app/<id>`。
+- 待安装与扩权多点提醒：为了兼顾「Agent 禁止自授权」的安全边界与开箱体验，凡本地就绪待安装或 `pending_reapproval` 待重审的插件，在三处同步提示并支持原地弹窗确认——全局 Stand 浮标对话窗底部操作条（收起态浮标亮角标）、顶栏/侧栏插件快捷菜单（数字角标）以及首页「动态 → 待你处理」卡片区；非官方插件在详情与授权弹窗中均展示琥珀色未审核风险提示框。
+- `/plugins` 管理页分栏：页面拆为「发现」与「已安装」两个主视图（有待确认项时自动切入「已安装」并置顶），紧接顶栏提供单行「交给全局 Stand 安装或编写插件」输入条；「已安装」采用紧凑行列表（点击整行弹居中详情窗含 Stand 白名单与 RECIPE），「发现」展示社区/官方预览卡片与搜索、Star/更新排序。
 - 内置页面载体（`kind: builtin`）：待办（`/plugins/todos`）与日历（`/plugins/calendar`）由主控制台提供原生页面以保证交互质量（同时兼容 `/todos`、`/calendar` 重定向）；后端业务接口在每次请求入口先校验对应插件处于 `active`，未启用时返回 403。
-- 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。
+- 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:host-init` 透传主题色 / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。
 - 禁止修改主页面 DOM：功能型插件不允许修改主控制台的既有页面结构、审批弹窗或权限确认界面，避免伪造授权交互或随前端升级崩溃。
 - 后续评估项：页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
 
@@ -275,17 +278,16 @@ sequenceDiagram
 - 发布约定
   - 社区作者在公开 GitHub 仓库中按目录放置插件（单个仓库可包含多个插件子目录），至少提供 `plugin.yaml` 与 `RECIPE.md`（可选 `preview.png`）。
   - 为仓库添加约定 GitHub Topic **`cc-stand-plugin`**（未来若支持纯声明式主题包，另用 `cc-stand-theme`）。
-- 定时扫描与质量过滤
-  - 仓库提供 `.github/workflows/plugin-gallery.yml`（每小时定时执行 `scripts/build-plugin-gallery.mjs`），检索 `topic:cc-stand-plugin` 的公开仓库。
-  - 扫描脚本对每个候选目录执行与 `cc-stand plugin check` 同源的静态清单校验，过滤掉没有合法 `plugin.yaml` 的空壳或误标仓库。
-  - 同步采集原仓库的权威元数据：`stargazers_count`（Star 数）、`pushed_at` / `updated_at`（最近更新时间）、`owner.login` 与头像、`html_url`（精确到插件目录）、`recipe_url` 及可选 `preview_url`（`preview.png` / `preview.webp` / `preview.jpg`，社区预览图在公网展示前可加审核白名单），生成静态 `index.json`。
-- 双端复用、画廊交互与贡献者 Credit
-  - **官网公网 `/gallery`（后续接入 Pages）与本地控制台 `/plugins`「插件库」消费同一份 `index.json`**：外部贡献者发布后可在公网页面看到自己的卡片、头像与 Star 排名，本地控制台则带缓存读取同一份索引（断网可降级）。
-  - 页面分为 **社区（Community）** 与 **官方示例（Official）** 两个页签（带计数），支持搜索以及 **按 Star 排序（热门）** / **按最近更新** 两项排序，以三列预览卡片网格展示（预览图或简介摘要 + 作者头像 + 插件名 + 作者名 + `★ Star`）。
-  - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或作者链接直接跳转贡献者的 GitHub 原仓库点 Star，不维护第二套封闭点赞库，把社区声誉直接归还给贡献者本人。
-- 详情弹窗、本地安装与 3 步免注册分享
-  - 点击任意画廊卡片弹出详情窗：展示预览、能力与三档权限清单、实时 `RECIPE.md`（本地通过 `GET /api/plugins/{id}/recipe` 读取，社区直链仓库），官方插件可直接进授权确认安装，社区插件提供一键复制提示词与一键「交给全局 Stand」审计准备安装（附明确风险提示：社区插件不由官方背书，全局 Stand 先通读全部源码再由本人点击「同意并安装」）。
-  - 控制台插件库底部提供对标 Herdr 的「发布你的插件（3 步，免注册）」引导：第 1 步一键复制或直接交给全局 Stand 生成 `plugin.yaml` 与 `RECIPE.md` 并跑 `cc-stand plugin check`；第 2 步推送到公开 GitHub 仓库并加 Topic `cc-stand-plugin`；第 3 步等待定时索引自动收录并同步 Star 排名。
+- 定时扫描、Pages 托管与客户端缓存
+  - `.github/workflows/pages.yml`（随站点构建及每 6 小时定时执行）与 `.github/workflows/plugin-gallery.yml` 调用 `scripts/build-plugin-gallery.mjs` 扫描 `topic:cc-stand-plugin` 公开仓库，输出静态索引到 GitHub Pages `plugin-gallery/index.json`（若单次扫描限流则回退为空索引，不阻塞主站发布）。
+  - 扫描脚本对每个候选目录执行静态清单校验，过滤掉没有合法 `plugin.yaml` 的空壳或误标仓库，并采集原仓库的 `stargazers_count`、`pushed_at`、`owner` 头像、`repo_url`、`recipe_url` 与可选 `preview_url`。
+  - 服务端 `PluginManager` 默认从 `https://alibaba.github.io/cc-stand/plugin-gallery/index.json` 拉取索引（可通过环境变量 `CC_STAND_PLUGIN_GALLERY_URL` 覆盖，设为 `off`/`none` 关闭；单测下默认关闭以避免外部网络依赖）。成功拉取后缓存 10 分钟并落盘到 `<data_dir>/plugins/.gallery-index.json`；拉取失败时先回退磁盘缓存并短退避 2 分钟，避免阻塞 `/api/plugins`。
+- 社区发现与贡献者 Credit
+  - 本地控制台 `/plugins`「发现」页提供 **社区** 与 **官方示例** 两个来源切换，支持关键词搜索及 **按 Star 排序** / **按最近更新** 两项排序，以三列预览卡片展示。
+  - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或作者链接直达原 GitHub 仓库，不维护封闭点赞库。
+- 详情弹窗、本地安装与 3 步免注册发布
+  - 点击卡片或已安装行项弹出居中详情窗：展示预览、能力、三档权限清单、Stand 白名单、实时 `RECIPE.md`（本地经 `GET /api/plugins/{id}/recipe` 读取，社区直链仓库）；非官方插件顶部固定展示琥珀色风险提示框，支持一键复制提示词或「交给全局 Stand」审计准备，完成后由用户确认安装。
+  - 「发现」页底部提供「发布你的插件（3 步，免注册）」折叠引导：生成 `plugin.yaml` 与 `RECIPE.md` 并过静态校验 → 推送公开 GitHub 仓库并添加 `cc-stand-plugin` Topic → 等待定时索引自动收录到「发现 → 社区」列表。
 
 ## 后端接口契约与原型对齐
 

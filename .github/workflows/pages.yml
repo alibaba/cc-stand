@@ -8,9 +8,13 @@ on:
       - 'site/**'
       - 'web/**'
       - 'scripts/build-public-pages.sh'
+      - 'scripts/build-plugin-gallery.mjs'
       - 'scripts/prepare-pages.mjs'
       - 'scripts/pages-search.py'
       - '.github/workflows/pages.yml'
+  schedule:
+    # 每 6 小时同步刷新 GitHub topic:cc-stand-plugin 静态索引到 Pages
+    - cron: '15 */6 * * *'
   # Releases created with GITHUB_TOKEN do not emit a second release workflow.
   workflow_run:
     workflows: [Release]
@@ -141,6 +145,16 @@ jobs:
           GRAPHQL
           )
           gh api graphql --paginate --slurp -f query="$query" | node web/scripts/contributors.mjs > build/release-pages/contributors.json
+
+      - name: Build community plugin gallery index
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! node scripts/build-plugin-gallery.mjs --out build/release-pages/plugin-gallery/index.json; then
+            echo "warn: plugin gallery scan failed; writing empty index so Pages deploy continues" >&2
+            mkdir -p build/release-pages/plugin-gallery
+            printf '{"generated_at":"%s","topic":"cc-stand-plugin","plugins":[]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > build/release-pages/plugin-gallery/index.json
+          fi
 
       - name: Generate sitemap and identify changed pages
         if: github.repository == 'alibaba/cc-stand'

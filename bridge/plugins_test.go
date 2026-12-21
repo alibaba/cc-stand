@@ -777,3 +777,123 @@ permissions:
 		t.Fatalf("disabled html plugin page expected 403, got %d", rec.Code)
 	}
 }
+
+func TestResolvePluginGalleryURLAndBackoff(t *testing.T) {
+	if got := resolvePluginGalleryURL("", false); got != DefaultPluginGalleryURL {
+		t.Fatalf("prod default gallery URL = %q, want %q", got, DefaultPluginGalleryURL)
+	}
+	if got := resolvePluginGalleryURL("", true); got != "" {
+		t.Fatalf("test default gallery URL = %q, want empty", got)
+	}
+	for _, off := range []string{"off", "NONE", "disabled", "false", "0"} {
+		if got := resolvePluginGalleryURL(off, false); got != "" {
+			t.Fatalf("resolvePluginGalleryURL(%q) = %q, want empty", off, got)
+		}
+	}
+	if got := resolvePluginGalleryURL(" https://example.com/index.json ", true); got != "https://example.com/index.json" {
+		t.Fatalf("explicit override = %q", got)
+	}
+
+	// 1. 远端失败时进入短退避，不反复同步阻塞 List()
+	var failHits int
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failHits++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+
+	dir := t.TempDir()
+	pm := NewPluginManager(dir, nil)
+	pm.galleryURL = failSrv.URL
+	if _, err := pm.List("stars"); err != nil {
+		t.Fatalf("first List with failing gallery: %v", err)
+	}
+	if _, err := pm.List("stars"); err != nil {
+		t.Fatalf("second List with backoff: %v", err)
+	}
+	if failHits != 1 {
+		t.Fatalf("expected 1 remote attempt under failure backoff, got %d", failHits)
+	}
+
+	// 2. 远端成功时写磁盘缓存；后续远端失败时自动回退磁盘缓存
+	var serveErr bool
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveErr {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(GalleryIndexPayload{
+			GeneratedAt: "2026-12-21T00:00:00Z",
+			Topic:       "cc-stand-plugin",
+			Plugins: []GalleryEntry{
+				{ID: "alpha-plug", Name: "Alpha", Stars: 12, UpdatedAt: "2026-12-18T00:00:00Z"},
+				{ID: "beta-plug", Name: "Beta", Stars: 99, UpdatedAt: "2026-12-19T00:00:00Z"},
+			},
+		})
+	}))
+	defer okSrv.Close()
+
+	pm2 := NewPluginManager(t.TempDir(), nil)
+	pm2.galleryURL = okSrv.URL
+	list, err := pm2.List("stars")
+	if err != nil {
+		t.Fatalf("List with live gallery: %v", err)
+	}
+	var communityOrder []string
+	for _, item := range list {
+		if !item.Official {
+			communityOrder = append(communityOrder, item.ID)
+		}
+	}
+	if strings.Join(communityOrder, ",") != "beta-plug,alpha-plug" {
+		t.Fatalf("expected star-sorted community order [beta-plug,alpha-plug], got %v", communityOrder)
+	}
+
+	// 模拟缓存过期且远端宕机，应回退到刚落盘的 .gallery-index.json
+	serveErr = true
+	pm2.galleryAt = time.Now().Add(-20 * time.Minute)
+	fallbackList, err := pm2.List("stars")
+	if err != nil {
+		t.Fatalf("List with disk cache fallback: %v", err)
+	}
+	foundBeta := false
+	for _, item := range fallbackList {
+		if item.ID == "beta-plug" {
+			foundBeta = true
+		}
+	}
+	if !foundBeta {
+		t.Fatalf("expected beta-plug from disk cache fallback, got %+v", fallbackList)
+	}
+}
+
+func TestBuildCLIPluginEnvCrossPlatformAndSecretStripping(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-secret-do-not-leak")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+	t.Setenv("DINGTALK_APP_SECRET", "dt-secret")
+	t.Setenv("APPDATA", "/fake/win/appdata")
+	t.Setenv("USERPROFILE", "/fake/win/profile")
+
+	env := buildCLIPluginEnv("demo-cli", "/tmp/plugins/demo-cli", "/tmp/plugin-data/demo-cli", "root", "cc_1", "sub_1")
+	joined := strings.Join(env, "\n")
+
+	for _, forbidden := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DINGTALK_APP_SECRET", "sk-secret"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("plugin env leaked secret %q:\n%s", forbidden, joined)
+		}
+	}
+	for _, expected := range []string{
+		"CC_STAND_PLUGIN_ID=demo-cli",
+		"CC_STAND_PLUGIN_DIR=/tmp/plugins/demo-cli",
+		"CC_STAND_PLUGIN_DATA_DIR=/tmp/plugin-data/demo-cli",
+		"CC_STAND_STAND_ID=root",
+		"CC_STAND_CC_ID=cc_1",
+		"CC_STAND_PLUGIN_SUB_ID=sub_1",
+		"APPDATA=/fake/win/appdata",
+		"USERPROFILE=/fake/win/profile",
+	} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("plugin env missing %q:\n%s", expected, joined)
+		}
+	}
+}

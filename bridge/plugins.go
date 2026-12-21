@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,6 +194,7 @@ type PluginManager struct {
 	galleryURL   string
 	galleryCache []GalleryEntry
 	galleryAt    time.Time
+	galleryTTL   time.Duration
 	memStates    map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
@@ -212,7 +214,7 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 		store:      store,
 		catalog:    catalog,
 		order:      order,
-		galleryURL: strings.TrimSpace(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL")),
+		galleryURL: resolvePluginGalleryURL(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL"), flag.Lookup("test.v") != nil),
 		memStates:  map[string]PluginStateRecord{},
 	}
 	_ = pm.migrateLegacyStateFileIfNeeded()

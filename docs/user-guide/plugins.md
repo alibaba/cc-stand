@@ -85,3 +85,14 @@ cc-stand rich read --doc-node target-node --platform work-dingtalk --account tar
 
 设计不变量与验证范围见 [平台插件设计](../platform-plugin-design.md)。合成第二平台测试通过，
 不代表真实飞书已接入；新平台上线需要单独完成真实账号与投递验收。
+
+## 4.0 用户级插件（工作台扩展）
+
+4.0 在编译期 Agent/平台接入之外，新增了位于 `<data_dir>/plugins/` 的用户级插件，用于扩展待办、日历、自定义触发器、CLI 动作与独立页面：
+
+- **目录与数据隔离**：插件代码与清单 `plugin.yaml` 放在 `<data_dir>/plugins/<id>/`，持久化数据（如独立 SQLite）单独放在 `<data_dir>/plugin-data/<id>/`（通过 `CC_STAND_PLUGIN_DATA_DIR` 注入），禁止直接读写主库 `state.db` 或平台凭据。
+- **安装与授权边界**：可以在控制台 `/plugins` 页直接安装内置官方插件（待办、日历），或贴入 GitHub 仓库链接/直接描述需求交给全局 Stand 编写并运行 `cc-stand plugin check <dir>` 校验。Stand 不能替用户直接安装或授权；就绪后会在全局 Stand 浮标底部、顶栏插件菜单角标和首页「动态 → 待你处理」三处提醒，由本人核对权限后点「同意并安装」。若插件后续新增未授权限，会自动暂停并要求重新确认。
+- **导航固定与弹窗打开**：官方待办、日历安装后默认固定在主导航；第三方带页面插件（`page.kind: html`）默认收在顶栏/侧栏的「插件快捷菜单」里，点开以居中弹窗在隔离 iframe 中运行（按 `Esc` 返回当前对话），也可以随时用图钉固定到导航栏或切整页查看。
+- **动作审批与社区发现**：插件声明的 `external_write` 动作遵守 CC 的 `send_policy`，默认进入「动态 → 待你处理」等待本人批准执行；社区索引默认读取 GitHub Pages 托管的 `plugin-gallery/index.json`（可用 `CC_STAND_PLUGIN_GALLERY_URL` 覆盖或设为 `off` 关闭，离线自动回退本地缓存）。
+
+完整清单格式、沙箱通信契约与安全边界见 [插件体系设计](../plugin-system-design.md)。

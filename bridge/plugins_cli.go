@@ -70,10 +70,15 @@ func resolveCLIPluginCommand(pluginDir string, command []string) (string, []stri
 	return bin, args, nil
 }
 
-// buildCLIPluginEnv 只向插件子进程暴露最小环境与显式数据目录，不继承宿主凭据或无关密钥。
+// buildCLIPluginEnv 只向插件子进程暴露跨平台最小基础环境与显式数据目录，不继承宿主凭据或无关密钥。
 func buildCLIPluginEnv(pluginID, pluginDir, pluginDataDir, standID, ccID, subID string) []string {
 	var env []string
-	for _, key := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"} {
+	baseKeys := []string{
+		"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
+		// Windows 子进程（node/python/dws）正常运行所需的基础系统目录，不含凭据
+		"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+	}
+	for _, key := range baseKeys {
 		if v := os.Getenv(key); v != "" {
 			env = append(env, key+"="+v)
 		}
