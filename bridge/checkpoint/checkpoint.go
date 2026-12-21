@@ -41,6 +41,8 @@ const (
 	OpExecutionSessionSend      Operation = "execution_session.command"    // 向执行会话下指令
 	OpMissionRecordsManage      Operation = "mission.records.manage"       // 管理事项记录
 	OpPluginInstall             Operation = "plugin.install"               // 安装插件并授权
+	OpPluginImport              Operation = "plugin.import"                // 从 GitHub 仓库或本机目录导入待确认插件
+	OpPluginSourceWrite         Operation = "plugin.source.write"          // 修改社区插件索引源地址
 	OpPluginWrite               Operation = "plugin.write"                 // 改插件的启停、权限与白名单
 	OpPluginDelete              Operation = "plugin.delete"                // 卸载插件
 	OpPluginTodoWrite           Operation = "plugin.todo.write"            // 建待办、改待办完成状态
@@ -83,6 +85,8 @@ var policies = map[Operation]Policy{
 	OpExecutionSessionSend:      OwnerOnly,
 	OpMissionRecordsManage:      OwnerOnly,
 	OpPluginInstall:             OwnerOnly,
+	OpPluginImport:              OwnerOnly,
+	OpPluginSourceWrite:         OwnerOnly,
 	OpPluginWrite:               OwnerOnly,
 	OpPluginDelete:              OwnerOnly,
 	OpPluginTodoWrite:           OwnerOnly,

@@ -294,7 +294,9 @@ sequenceDiagram
 对齐北极星原型（`roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx`）并补齐授权与校验字段，正式实现 `#34` 时同步更新原型 mock 契约与 `specs/backend-api-contract.md`：
 
 - `GET /api/plugins`：返回已安装插件与目录列表，每项包含 `id`、`name`、`version`、`summary`、`author`、`author_avatar`、`source`、`homepage`、`repo_url`、`recipe_url`、`preview_url`、`install_prompt`、`official`、`stars`、`updated_at`、`installed`、`enabled`、`status`（`available | active | disabled | pending_reapproval | error`）、`error`、`permissions`、`granted_permissions`、`triggers`、`actions`、`artifacts`、`page`、`stand_ids`、`manifest_path`。
-- `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录）。
+- `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` / `README.md` 正文（支持本地目录、官方内置与远程社区 GitHub 代理缓存），供详情弹窗骨架屏加载后直出 Markdown。
+- `POST /api/plugins/import`（仅本人，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
+- `GET / PUT /api/plugins/source`（写操作仅本人，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
 - `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions` ∩ `external_write` 的 `send_policy` 门禁，支持 `builtin` 与 `cli` 子进程执行；绑定 `send_policy=approval` CC 的对外写动作会写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`。
 - `GET /api/plugins/approvals`：列出插件对外写入审批单（支持 `?status=pending|all`），供「待你处理」卡片展示。
 - `POST /api/plugins/approvals/{id}/approve`、`POST /api/plugins/approvals/{id}/reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作，广播 `plugin_approvals_changed`。

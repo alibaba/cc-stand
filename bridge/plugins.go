@@ -184,18 +184,20 @@ type PluginSkillRef struct {
 }
 
 type PluginManager struct {
-	mu           sync.Mutex
-	dataDir      string
-	rootDir      string
-	pluginData   string
-	store        *Store
-	catalog      map[string]PluginManifest
-	order        []string
-	galleryURL   string
-	galleryCache []GalleryEntry
-	galleryAt    time.Time
-	galleryTTL   time.Duration
-	memStates    map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
+	mu                   sync.Mutex
+	dataDir              string
+	rootDir              string
+	pluginData           string
+	store                *Store
+	catalog              map[string]PluginManifest
+	order                []string
+	galleryURL           string
+	galleryCache         []GalleryEntry
+	galleryAt            time.Time
+	galleryTTL           time.Duration
+	githubArchiveBaseURL string
+	recipeCache          map[string]string
+	memStates            map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
 func NewPluginManager(dataDir string, store *Store) *PluginManager {
@@ -208,14 +210,22 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 	}
 	cleanData := strings.TrimSpace(dataDir)
 	pm := &PluginManager{
-		dataDir:    cleanData,
-		rootDir:    filepath.Join(cleanData, "plugins"),
-		pluginData: filepath.Join(cleanData, "plugin-data"),
-		store:      store,
-		catalog:    catalog,
-		order:      order,
-		galleryURL: resolvePluginGalleryURL(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL"), flag.Lookup("test.v") != nil),
-		memStates:  map[string]PluginStateRecord{},
+		dataDir:     cleanData,
+		rootDir:     filepath.Join(cleanData, "plugins"),
+		pluginData:  filepath.Join(cleanData, "plugin-data"),
+		store:       store,
+		catalog:     catalog,
+		order:       order,
+		galleryURL:  resolvePluginGalleryURL(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL"), flag.Lookup("test.v") != nil),
+		recipeCache: map[string]string{},
+		memStates:   map[string]PluginStateRecord{},
+	}
+	if custom, ok := pm.readGallerySourceFileLocked(); ok {
+		if custom.Disabled {
+			pm.galleryURL = ""
+		} else if strings.TrimSpace(custom.URL) != "" {
+			pm.galleryURL = strings.TrimSpace(custom.URL)
+		}
 	}
 	_ = pm.migrateLegacyStateFileIfNeeded()
 	return pm
@@ -417,13 +427,40 @@ func (m *PluginManager) ReadRecipe(id string) (string, error) {
 	if !pluginIDPattern.MatchString(id) {
 		return "", fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
 	}
-	if p, err := m.resolvePluginFile(id, "RECIPE.md"); err == nil {
-		if raw, readErr := os.ReadFile(p); readErr == nil && strings.TrimSpace(string(raw)) != "" {
-			return string(raw), nil
+	for _, name := range []string{"RECIPE.md", "README.md"} {
+		if p, err := m.resolvePluginFile(id, name); err == nil {
+			if raw, readErr := os.ReadFile(p); readErr == nil && strings.TrimSpace(string(raw)) != "" {
+				return string(raw), nil
+			}
 		}
 	}
 	if recipe := officialPluginRecipe(id); recipe != "" {
 		return recipe, nil
+	}
+	// 社区插件：优先查内存缓存，再按 recipe_url 代理拉取 raw GitHub Markdown，供详情弹窗骨架屏后直出渲染
+	m.mu.Lock()
+	if cached, ok := m.recipeCache[id]; ok {
+		m.mu.Unlock()
+		return cached, nil
+	}
+	var remoteURL string
+	for _, item := range m.loadGalleryLocked() {
+		if item.ID == id {
+			remoteURL = item.RecipeURL
+			break
+		}
+	}
+	m.mu.Unlock()
+	if remoteURL != "" {
+		if text, ok := fetchRemoteRecipeDoc(remoteURL); ok {
+			m.mu.Lock()
+			if m.recipeCache == nil {
+				m.recipeCache = map[string]string{}
+			}
+			m.recipeCache[id] = text
+			m.mu.Unlock()
+			return text, nil
+		}
 	}
 	return "", fmt.Errorf("%w: recipe for %q", ErrPluginNotFound, id)
 }

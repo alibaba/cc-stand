@@ -636,7 +636,15 @@ Response:
 
 ### GET `/api/plugins/{id}/recipe`
 
-读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录），供插件库详情弹窗与全局 Stand 查看。
+读取插件的 `RECIPE.md`（或 `README.md`）正文：优先本地目录与官方内置，社区插件经白名单（`raw.githubusercontent.com`）代理拉取并短缓存，供详情弹窗骨架屏加载后直接渲染 Markdown。
+
+### POST `/api/plugins/import`
+
+仅本人可调用（`checkpoint.OpPluginImport`）。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
+
+### GET / PUT `/api/plugins/source`
+
+读取或修改（仅本人，`checkpoint.OpPluginSourceWrite`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
 
 Response: `{"id": "todos", "recipe": "# 待办..."}`
 

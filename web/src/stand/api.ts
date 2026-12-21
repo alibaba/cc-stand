@@ -303,6 +303,43 @@ export function usePlugins(sortBy: "stars" | "updated" = "stars", enabled = true
   }).data?.plugins ?? noPlugins
 }
 
+export type PluginGallerySourceInfo = {
+  url: string
+  default_url: string
+  source: "custom" | "env" | "default" | "disabled"
+}
+
+export function usePluginGallerySource() {
+  return useQuery({
+    queryKey: [...standKeys.plugins, "source"] as const,
+    queryFn: () => api.get<PluginGallerySourceInfo>("/api/plugins/source"),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+export function useUpdatePluginGallerySource() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (url: string) => api.put<PluginGallerySourceInfo>("/api/plugins/source", { url }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: standKeys.plugins })
+    },
+    onError: (error) => errorToast(error instanceof Error ? error.message : "更新索引源失败"),
+  })
+}
+
+export function useImportPlugin() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (source: string) => api.post<{ plugin: PluginEntry }>("/api/plugins/import", { source }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: standKeys.plugins })
+    },
+    onError: (error) => errorToast(error instanceof Error ? error.message : "导入插件失败"),
+  })
+}
+
 export function usePluginRecipe(pluginId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: [...standKeys.plugins, "recipe", pluginId ?? ""] as const,

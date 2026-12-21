@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -895,5 +897,188 @@ func TestBuildCLIPluginEnvCrossPlatformAndSecretStripping(t *testing.T) {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("plugin env missing %q:\n%s", expected, joined)
 		}
+	}
+}
+
+func makeTestTarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar header %s: %v", name, err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("tar write %s: %v", name, err)
+		}
+	}
+	// 夹带一个符号链接，验证解压时自动跳过而非逃逸
+	_ = tw.WriteHeader(&tar.Header{
+		Name:     "repo-main/my-plug/evil-link",
+		Typeflag: tar.TypeSymlink,
+		Linkname: "/etc/passwd",
+	})
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPluginImportFromLocalDirAndGitHubArchiveAndGallerySource(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	cfg := dingconfig.DefaultConfig()
+	cfg.Runtime.DataDir = dataDir
+	cfg.ApplyDefaults()
+	engine := NewEngine(cfg, store)
+	srv := mustNewServer(t, "", cfg, engine)
+	defer srv.Close()
+
+	// 1. 准备本机插件目录并经 HTTP POST /api/plugins/import 导入（未安装待确认态）
+	localSrc := filepath.Join(t.TempDir(), "local-notes")
+	if err := os.MkdirAll(localSrc, 0o755); err != nil {
+		t.Fatalf("mkdir localSrc: %v", err)
+	}
+	localManifest := `api_version: cc-stand.plugin/v1
+id: local-notes
+name: 本地便签
+version: 0.1.0
+summary: 本地文件夹导入测试
+runtime:
+  kind: cli
+permissions:
+  - id: notes.read
+    label: 读取便签
+    risk: read
+actions:
+  - id: list
+    name: 读取列表
+    requires_permission: notes.read
+    side_effect: read
+    command: [echo, "{}"]
+`
+	if err := os.WriteFile(filepath.Join(localSrc, "plugin.yaml"), []byte(localManifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(localSrc, "README.md"), []byte("# 本地便签\n来自本地文件夹。"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+
+	// Agent 轮次尝试调用 /api/plugins/import 必须被 OwnerOnly 检查点拒绝（403）
+	agentReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"`+filepath.ToSlash(localSrc)+`"}`))
+	agentReq.Header.Set(ProxyTurnCapabilityHeader, "agent-cap")
+	agentReq.Header.Set(ProxySubscriptionHeader, "sub_agent")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, agentReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent import expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 本人调用导入成功，且处于未安装状态（必须再由本人确认安装）
+	ownerReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"`+filepath.ToSlash(localSrc)+`"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, ownerReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner local import expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var importResp struct {
+		Plugin PluginEntry `json:"plugin"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &importResp); err != nil {
+		t.Fatalf("decode import resp: %v", err)
+	}
+	if importResp.Plugin.ID != "local-notes" || importResp.Plugin.Installed {
+		t.Fatalf("expected staged uninstalled local-notes, got %+v", importResp.Plugin)
+	}
+	if doc, err := srv.pluginManager().ReadRecipe("local-notes"); err != nil || !strings.Contains(doc, "来自本地文件夹") {
+		t.Fatalf("expected README.md fallback recipe, got %q err=%v", doc, err)
+	}
+
+	// 2. 通过模拟 GitHub tarball 导入 github:alice/demo-plugins/my-plug
+	archiveBytes := makeTestTarGz(t, map[string]string{
+		"repo-main/my-plug/plugin.yaml": `api_version: cc-stand.plugin/v1
+id: my-plug
+name: 社区示例插件
+version: 0.2.0
+summary: 从 GitHub tarball 导入
+runtime:
+  kind: cli
+permissions:
+  - id: demo.read
+    label: 读取示例
+    risk: read
+actions:
+  - id: ping
+    name: Ping
+    requires_permission: demo.read
+    side_effect: read
+    command: [echo, "{}"]
+`,
+		"repo-main/my-plug/RECIPE.md": "# 社区示例插件\n验证 GitHub 归档导入。",
+	})
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/alice/demo-plugins/tarball" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(archiveBytes)
+	}))
+	defer ghSrv.Close()
+	srv.pluginManager().githubArchiveBaseURL = ghSrv.URL
+
+	ghReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"github:alice/demo-plugins/my-plug"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, ghReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("github import expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Lstat(filepath.Join(dataDir, "plugins", "my-plug", "evil-link")); err == nil {
+		t.Fatalf("symlink inside tarball should have been skipped")
+	}
+
+	// 3. GET/PUT /api/plugins/source：支持自定义索引源、关闭、恢复默认，并拦截 Agent 写入
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/plugins/source", strings.NewReader(`{"url":"https://internal.example/plugins/index.json"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/plugins/source expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var srcInfo GallerySourceInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &srcInfo); err != nil {
+		t.Fatalf("decode source info: %v", err)
+	}
+	if srcInfo.Source != "custom" || srcInfo.URL != "https://internal.example/plugins/index.json" {
+		t.Fatalf("unexpected custom source info: %+v", srcInfo)
+	}
+
+	// 非法 URL 拒绝 400
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/plugins/source", strings.NewReader(`{"url":"not-a-url"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid source URL expected 400, got %d", rec.Code)
+	}
+
+	// Agent 尝试修改索引源拒绝 403
+	agentSrcReq := httptest.NewRequest(http.MethodPut, "/api/plugins/source", strings.NewReader(`{"url":"off"}`))
+	agentSrcReq.Header.Set(ProxyTurnCapabilityHeader, "agent-cap")
+	agentSrcReq.Header.Set(ProxySubscriptionHeader, "sub_agent")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, agentSrcReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent PUT /api/plugins/source expected 403, got %d", rec.Code)
 	}
 }

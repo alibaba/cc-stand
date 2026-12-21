@@ -79,6 +79,54 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, httpError{status: http.StatusNotFound, msg: "plugin approval route not found"}
 	}
 
+	// 从 GitHub 仓库或本机文件夹导入插件到 plugins/<id>/（静态校验通过后进入待确认安装态，不自动授权）
+	if len(parts) == 1 && parts[0] == "import" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		if err := s.checkManagement(r, checkpoint.OpPluginImport); err != nil {
+			return nil, err
+		}
+		var body struct {
+			Source string `json:"source"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+		}
+		entry, err := s.pluginManager().ImportPluginFromSource(r.Context(), body.Source)
+		if err != nil {
+			return nil, pluginAPIError(err)
+		}
+		s.Broadcast("plugins_changed", map[string]any{"id": entry.ID})
+		return map[string]any{"plugin": entry}, nil
+	}
+
+	// 读取或修改社区插件索引源（默认 GitHub Pages，可改内网索引 URL 或填 off 关闭）
+	if len(parts) == 1 && parts[0] == "source" {
+		switch r.Method {
+		case http.MethodGet:
+			return s.pluginManager().GetGallerySource(), nil
+		case http.MethodPut:
+			if err := s.checkManagement(r, checkpoint.OpPluginSourceWrite); err != nil {
+				return nil, err
+			}
+			var body struct {
+				URL string `json:"url"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
+			}
+			info, err := s.pluginManager().SetGallerySource(body.URL)
+			if err != nil {
+				return nil, pluginAPIError(err)
+			}
+			s.Broadcast("plugins_changed", map[string]any{"source": info.Source})
+			return info, nil
+		default:
+			return nil, methodNotAllowed()
+		}
+	}
+
 	// 当前生效的插件 Watch 登记清单（只读自省）
 	if len(parts) == 1 && parts[0] == "watches" {
 		if r.Method != http.MethodGet {

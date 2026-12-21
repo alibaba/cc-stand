@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { PluginEntry } from "./plugins"
-import { PluginsPage } from "./PluginsPage"
+import { PluginsPage, isDirectPluginSource } from "./PluginsPage"
 import { StandFollowing } from "./StandFollowing"
 
 const officialPlugins: PluginEntry[] = [
@@ -12,9 +12,11 @@ const officialPlugins: PluginEntry[] = [
     id: "todos",
     name: "待办",
     version: "1.0.0",
+    category: "办公协同",
     summary: "让 Stand 替你建待办、跟进到期的事。",
     author: "cc-stand 官方",
     source: "钉钉 / 飞书",
+    homepage: "https://github.com/alibaba/cc-stand",
     official: true,
     builtin: true,
     page: "/plugins/todos",
@@ -31,9 +33,11 @@ const officialPlugins: PluginEntry[] = [
     id: "calendar",
     name: "日历",
     version: "1.0.0",
+    category: "办公协同",
     summary: "按日程触发 Stand，也让它替你约会议。",
     author: "cc-stand 官方",
     source: "钉钉 / 飞书",
+    homepage: "https://github.com/alibaba/cc-stand",
     official: true,
     builtin: true,
     page: "/plugins/calendar",
@@ -52,6 +56,7 @@ const communityPlugin: PluginEntry = {
   id: "people-graph",
   name: "人际图谱",
   version: "0.2.0",
+  category: "人脉与客户",
   summary: "从对话中沉淀联系人关系网络到独立 SQLite。",
   author: "alice",
   author_avatar: "https://github.com/alice.png?size=64",
@@ -73,6 +78,13 @@ function mountPlugins(plugins: PluginEntry[]) {
     if (path === "/api/plugins" || path.startsWith("/api/plugins?sort=")) {
       return { plugins }
     }
+    if (path === "/api/plugins/source") {
+      return {
+        url: "https://alibaba.github.io/cc-stand/plugin-gallery/index.json",
+        default_url: "https://alibaba.github.io/cc-stand/plugin-gallery/index.json",
+        source: "default",
+      }
+    }
     if (path === "/api/stands") {
       return { stands: [{ id: "root", name: "全局 Stand", path: "", parent_id: "", cc_count: 0 }] }
     }
@@ -80,7 +92,10 @@ function mountPlugins(plugins: PluginEntry[]) {
       return { rules: [] }
     }
     if (path === "/api/plugins/todos/recipe") {
-      return { id: "todos", recipe: "# 待办（cc-stand 官方插件）\n测试 RECIPE 内容" }
+      return { id: "todos", recipe: "# 待办（cc-stand 官方插件）\n\n测试 RECIPE 内容" }
+    }
+    if (path === "/api/plugins/people-graph/recipe") {
+      return { id: "people-graph", recipe: "# 人际图谱\n\n远程拉取的社区说明文档。" }
     }
     throw new Error(`Unexpected GET ${path}`)
   })
@@ -112,43 +127,84 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe("PluginsPage Gallery", () => {
-  it("defaults to 官方示例 cards when community index is empty and loads RECIPE.md in detail dialog", async () => {
+describe("PluginsPage unified discover & import", () => {
+  it("detects direct GitHub and local folder sources vs natural language requests", () => {
+    expect(isDirectPluginSource("github:alice/my-plugin")).toBe(true)
+    expect(isDirectPluginSource("https://github.com/alice/my-plugin/tree/main/plugins/foo")).toBe(true)
+    expect(isDirectPluginSource("/Users/demo/plugins/my-plugin")).toBe(true)
+    expect(isDirectPluginSource("~/dev/my-plugin")).toBe(true)
+    expect(isDirectPluginSource("把钉钉审批同步进来")).toBe(false)
+  })
+
+  it("shows unified 发现 cards with official badge and renders inline Markdown RECIPE in detail modal", async () => {
     mountPlugins(officialPlugins)
 
-    const officialTab = await screen.findByRole("tab", { name: /官方示例/ })
-    expect(officialTab).toHaveAttribute("aria-selected", "true")
-
     const todosCard = await screen.findByRole("button", { name: "查看插件 待办" })
+    expect(within(todosCard).getByText("cc-stand 官方")).toBeInTheDocument()
     fireEvent.click(todosCard)
 
     const dialog = await screen.findByRole("dialog")
-    expect(within(dialog).getByText("打开待办")).toHaveAttribute("href", "/plugins/todos")
-
-    fireEvent.click(within(dialog).getByRole("button", { name: /查看 RECIPE/ }))
+    expect(within(dialog).getByRole("button", { name: "打开待办" })).toBeInTheDocument()
+    expect(within(dialog).getByRole("link", { name: /源码/ })).toHaveAttribute("href", "https://github.com/alibaba/cc-stand")
     expect(await within(dialog).findByText(/测试 RECIPE 内容/)).toBeInTheDocument()
   })
 
-  it("shows 社区 cards with star credit and share-yours 3-step guide", async () => {
+  it("groups multi-category plugins, shows unreviewed badge + Star credit, and updates gallery source", async () => {
+    const putSpy = vi.spyOn(api, "put").mockResolvedValue({
+      url: "https://internal.example/index.json",
+      default_url: "https://alibaba.github.io/cc-stand/plugin-gallery/index.json",
+      source: "custom",
+    })
     mountPlugins([...officialPlugins, communityPlugin])
 
-    const graphCard = await screen.findByRole("button", { name: "查看插件 人际图谱" })
-    const communityTab = screen.getByRole("tab", { name: /社区/ })
-    expect(communityTab).toHaveAttribute("aria-selected", "true")
+    // 多分类时自动出现业务分类 tab（办公协同 / 人脉与客户）
+    expect(await screen.findByRole("tab", { name: /办公协同/ })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /人脉与客户/ })).toBeInTheDocument()
+
+    const graphCard = screen.getByRole("button", { name: "查看插件 人际图谱" })
     expect(within(graphCard).getByText("342")).toBeInTheDocument()
     expect(within(graphCard).getByText("alice")).toBeInTheDocument()
+    expect(within(graphCard).getByText("未审核")).toBeInTheDocument()
 
     fireEvent.click(graphCard)
     const dialog = await screen.findByRole("dialog")
-    expect(within(dialog).getByRole("button", { name: "交给全局 Stand" })).toBeInTheDocument()
-    expect(within(dialog).getByRole("link", { name: /查看 GitHub/ })).toHaveAttribute(
+    expect(within(dialog).getByRole("link", { name: /源码/ })).toHaveAttribute(
       "href",
       "https://github.com/alice/cc-stand-people-graph",
     )
-    fireEvent.click(within(dialog).getAllByRole("button", { name: "关闭" })[0])
+    expect(await within(dialog).findByText(/远程拉取的社区说明文档/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }))
 
-    fireEvent.click(screen.getByRole("button", { name: "展开步骤" }))
-    expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
+    // 修改底部索引源
+    fireEvent.click(screen.getByRole("button", { name: "修改" }))
+    const srcInput = await screen.findByLabelText("插件索引源 URL")
+    fireEvent.change(srcInput, { target: { value: "https://internal.example/index.json" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+
+    await waitFor(() =>
+      expect(putSpy).toHaveBeenCalledWith("/api/plugins/source", { url: "https://internal.example/index.json" }),
+    )
+  })
+
+  it("imports github:owner/repo directly via POST /api/plugins/import and opens permission confirmation", async () => {
+    const staged: PluginEntry = {
+      ...communityPlugin,
+      manifest_path: "plugins/people-graph/plugin.yaml",
+    }
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({ plugin: staged })
+    mountPlugins(officialPlugins)
+
+    const input = await screen.findByLabelText(/安装或创建插件/)
+    fireEvent.change(input, { target: { value: "github:alice/cc-stand-people-graph" } })
+    const importBtn = screen.getByRole("button", { name: "导入校验" })
+    fireEvent.click(importBtn)
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith("/api/plugins/import", {
+        source: "github:alice/cc-stand-people-graph",
+      }),
+    )
+    expect(await screen.findByText("安装「人际图谱」")).toBeInTheDocument()
   })
 
   it("renders plugin-triggered CCs (calendar:after_event and todos:overdue) inside StandFollowing", async () => {
@@ -228,7 +284,6 @@ describe("PluginsPage Gallery", () => {
     expect(screen.getAllByText("钉钉审批同步").length).toBeGreaterThan(0)
 
     fireEvent.click(screen.getByRole("button", { name: "同意并安装" }))
-    // 弹出权限确认对话框，再点击确认按钮触发 POST /api/plugins/ding-approvals/install
     const confirmButtons = await screen.findAllByRole("button", { name: "同意并安装" })
     fireEvent.click(confirmButtons[confirmButtons.length - 1])
 
@@ -238,20 +293,5 @@ describe("PluginsPage Gallery", () => {
         expect.objectContaining({ granted_permissions: ["approvals.read"] }),
       ),
     )
-  })
-
-  it("lets users switch to 已安装 tab and search within 发现 gallery", async () => {
-    mountPlugins([...officialPlugins, communityPlugin])
-
-    // 发现页默认展示社区插件，不暴露技术向的触发器/动作筛选胶囊
-    expect(screen.queryByRole("button", { name: "带页面" })).not.toBeInTheDocument()
-    const searchInput = await screen.findByLabelText("搜索插件")
-    fireEvent.change(searchInput, { target: { value: "不存在的关键词" } })
-    expect(screen.queryByRole("button", { name: "查看插件 人际图谱" })).not.toBeInTheDocument()
-
-    // 切到已安装标签页可以看到官方已装插件紧凑行
-    fireEvent.click(screen.getByRole("tab", { name: /已安装/ }))
-    expect(await screen.findByRole("heading", { name: "已安装" })).toBeInTheDocument()
-    expect(screen.getByRole("article", { name: "待办" })).toBeInTheDocument()
   })
 })
