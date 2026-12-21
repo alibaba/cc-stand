@@ -1,8 +1,8 @@
 # 参与 cc-stand 开发
 
-欢迎用中文或英文参与。**每个人都可以报告问题、提出想法、分享实践。PR 仅向经核验的维护者和已列入名单的贡献者开放。**
+欢迎用中文或英文参与。**每个人都可以报告问题、提出想法、分享实践。PR 仅向拥有写权限的仓库协作者（含维护者）和已列入名单的贡献者开放。**
 
-Everyone can report bugs, suggest improvements, and share workflows. **Only verified maintainers and approved contributors may open PRs.** See [who can submit a PR](#pr-policy).
+Everyone can report bugs, suggest improvements, and share workflows. **Only repository collaborators with write access (including verified maintainers) and approved contributors may open PRs.** See [who can submit a PR](#pr-policy).
 
 ## 选择合适的入口
 
@@ -21,11 +21,12 @@ Everyone can report bugs, suggest improvements, and share workflows. **Only veri
 
 ## 谁可以提交 PR · Pull request policy
 
-- **维护者**必须同时列在 [`.github/MAINTAINERS`](.github/MAINTAINERS) 中，并且当前拥有本仓库的 Write、Maintain 或 Admin 权限。
-- **其他贡献者**必须已列在 [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS) 中。维护者根据可信的既往工作主动维护名单，不接受申请。请勿为加入名单提交 Issue、讨论或 PR。
+- **仓库协作者**当前拥有本仓库的 Write、Maintain 或 Admin 权限时，可直接提交 PR。
+- **维护者**必须同时列在 [`.github/MAINTAINERS`](.github/MAINTAINERS) 中，并且当前拥有本仓库的 Write、Maintain 或 Admin 权限；除提交 PR 外，还拥有将未列名外部 PR 重开作为单次例外的权限。
+- **其他贡献者**必须已列在 [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS) 或动态受邀名单（`pr-gate-allowlist` 分支）中。维护者根据可信的既往工作主动维护名单，不接受申请；经核验的维护者也可在 Discussion 或 Issue 评论中回复 `/approve`（默认授权楼主）或 `/approve @username` 自动加入动态名单，回复 `/revoke @username` 撤回。请勿为加入名单提交 Issue、讨论或 PR。
 - **未列名的外部 PR 会自动关闭**，包括文档、小修复和草稿。报告缺陷、讨论获得支持、收到评论或完成实现，都不会取得提交资格。仅经核验的维护者可以重开某个 PR 作为单次例外。请勿抱着等待重开的想法先提交 PR。
 
-A maintainer must be listed in [`.github/MAINTAINERS`](.github/MAINTAINERS) and currently have write access or higher. Other contributors must be on [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS). Maintainers invite contributors based on trusted prior work and do not accept applications. Issues, discussions and comments cannot authorize PRs. Unlisted contributors’ PRs close automatically. Only a verified maintainer can reopen one as a one-time exception.
+Collaborators who currently have write, maintain, or admin access on this repository may open PRs directly. A verified maintainer must be listed in [`.github/MAINTAINERS`](.github/MAINTAINERS) and currently have write access or higher; only a verified maintainer can reopen an unapproved external PR as a one-time exception. Other contributors must be on [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS). Maintainers invite contributors based on trusted prior work and do not accept applications. Issues, discussions and comments cannot authorize PRs. Unlisted contributors’ PRs close automatically.
 
 本仓库的 Dependabot 和 GitHub Actions 自动化 PR 不受上述人员名单限制。
 
@@ -169,7 +170,7 @@ Desktop 是 Tauri shell。生产桌面模式管理自己的 sidecar 生命周期
 
 提交前逐项确认：
 
-- 我是经核验的维护者或已列入贡献者名单。
+- 我拥有本仓库写权限（含经核验的维护者）或已列入贡献者名单。
 - 改动范围属于 cc-stand，并通过 package boundary 与 public boundary 门禁。
 - 没有绕过 `bridge` 审批/发送策略直接发送钉钉消息。
 - 没有记录或提交 token、cookie、private message payload 或 credentials。
