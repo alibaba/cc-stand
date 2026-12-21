@@ -1,10 +1,10 @@
 package hermes
 
 import (
+	"context"
 	"github.com/alibaba/cc-stand/agent/acpsession"
 	"github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/internal/acptest"
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -123,7 +123,7 @@ func TestHermesPromotesInlineUpstreamFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	if err := s.Send("Sorry, test-model didn't answer after 3 tries.\nProvider said: HTTP 404 synthetic-private-error", nil, nil); err != nil {
 		t.Fatal(err)
 	}
