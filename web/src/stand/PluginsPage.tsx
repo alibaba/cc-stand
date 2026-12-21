@@ -52,21 +52,19 @@ import {
 export { resolvePluginIcon }
 
 type PageTab = "discover" | "installed"
-type CapabilityFilter = "all" | "page" | "trigger" | "action"
 
 /**
  * 插件管理与发现页：
  * - 顶部分为「发现」与「已安装」两栏（有待确认安装或扩权待重审时自动切到「已安装」并置顶提醒）；
+ * - 紧接顶栏放置单行「交给全局 Stand 安装或编写插件」输入条，视觉聚焦且不与底部浮标/设置按钮冲突；
  * - 「已安装」采用紧凑行列表（含固定到导航开关、弹窗/整页打开、触发器 CC、启停与卸载），点击整行弹居中详情；
- * - 「发现」采用画廊卡片 + 能力筛选（全部/带页面/触发器/动作）+ 来源（社区/官方）+ Star/更新排序；
- * - 底部常驻单行「交给全局 Stand 安装或编写插件」输入栏，不抢主视图重心。
+ * - 「发现」采用画廊卡片 + 来源（社区/官方）+ 搜索与 Star/更新排序。
  */
 export function PluginsPage() {
   const [pageTab, setPageTab] = useState<PageTab | null>(null)
   const [sortBy, setSortBy] = useState<"stars" | "updated">("stars")
   const [search, setSearch] = useState("")
   const [galleryTab, setGalleryTab] = useState<"community" | "official" | null>(null)
-  const [capability, setCapability] = useState<CapabilityFilter>("all")
   const [inspectingId, setInspectingId] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
@@ -97,20 +95,14 @@ export function PluginsPage() {
 
   const galleryItems = useMemo(() => {
     const base = activeGalleryTab === "community" ? communityAll : officialAll
-    const byCap = base.filter((p) => {
-      if (capability === "page") return Boolean(p.page)
-      if (capability === "trigger") return Boolean(p.triggers?.length)
-      if (capability === "action") return Boolean(p.actions?.length)
-      return true
-    })
     const q = search.trim().toLowerCase()
-    if (!q) return byCap
-    return byCap.filter((p) =>
+    if (!q) return base
+    return base.filter((p) =>
       [p.id, p.name, p.summary, p.author, p.source, ...(p.tags ?? [])]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q)),
     )
-  }, [activeGalleryTab, communityAll, officialAll, capability, search])
+  }, [activeGalleryTab, communityAll, officialAll, search])
 
   const ccCountByPlugin = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -184,53 +176,50 @@ export function PluginsPage() {
   }
 
   return (
-    <section aria-labelledby="plugins-title" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className={cn("space-y-6 pb-8", pageBody)}>
-          <header className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 id="plugins-title" className={pageTitle}>插件</h1>
-              <div role="tablist" aria-label="插件视图" className="inline-flex rounded-lg bg-surface-muted/70 p-0.5 text-xs">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activePageTab === "discover"}
-                  onClick={() => setPageTab("discover")}
-                  className={cn(
-                    "cursor-pointer rounded-md px-3 py-1.5 transition-colors",
-                    activePageTab === "discover"
-                      ? "bg-surface font-medium text-text-primary shadow-xs"
-                      : "text-text-muted hover:text-text-primary",
-                  )}
-                >
-                  发现
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activePageTab === "installed"}
-                  onClick={() => setPageTab("installed")}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors",
-                    activePageTab === "installed"
-                      ? "bg-surface font-medium text-text-primary shadow-xs"
-                      : "text-text-muted hover:text-text-primary",
-                  )}
-                >
-                  <span>已安装</span>
-                  <span className="tabular-nums opacity-70">{installed.length}</span>
-                  {pendingTotal > 0 && (
-                    <span className="rounded-full bg-warning px-1.5 py-0.2 text-[10px] font-semibold text-white">
-                      {pendingTotal} 待确认
-                    </span>
-                  )}
-                </button>
-              </div>
+    <section aria-labelledby="plugins-title" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+      <div className={cn("space-y-5 pb-12", pageBody)}>
+        <header className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 id="plugins-title" className={pageTitle}>插件</h1>
+            <div role="tablist" aria-label="插件视图" className="inline-flex rounded-lg bg-surface-muted/70 p-0.5 text-xs">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activePageTab === "discover"}
+                onClick={() => setPageTab("discover")}
+                className={cn(
+                  "cursor-pointer rounded-md px-3 py-1.5 transition-colors",
+                  activePageTab === "discover"
+                    ? "bg-surface font-medium text-text-primary shadow-xs"
+                    : "text-text-muted hover:text-text-primary",
+                )}
+              >
+                发现
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activePageTab === "installed"}
+                onClick={() => setPageTab("installed")}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors",
+                  activePageTab === "installed"
+                    ? "bg-surface font-medium text-text-primary shadow-xs"
+                    : "text-text-muted hover:text-text-primary",
+                )}
+              >
+                <span>已安装</span>
+                <span className="tabular-nums opacity-70">{installed.length}</span>
+                {pendingTotal > 0 && (
+                  <span className="rounded-full bg-warning px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                    {pendingTotal} 待确认
+                  </span>
+                )}
+              </button>
             </div>
-            <p className="text-xs text-text-muted">
-              常用插件可固定到导航栏，其余随时从插件菜单弹窗打开
-            </p>
-          </header>
+          </div>
+          <AskStand />
+        </header>
 
           {activePageTab === "installed" ? (
             <div className="space-y-6">
@@ -357,32 +346,6 @@ export function PluginsPage() {
                       官方示例 <span className="ml-0.5 tabular-nums opacity-70">{officialAll.length}</span>
                     </button>
                   </div>
-
-                  <div role="group" aria-label="按能力筛选" className="flex flex-wrap items-center gap-1 text-xs">
-                    {(
-                      [
-                        { id: "all", label: "全部" },
-                        { id: "page", label: "带页面" },
-                        { id: "trigger", label: "触发器" },
-                        { id: "action", label: "动作" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={capability === opt.id}
-                        onClick={() => setCapability(opt.id)}
-                        className={cn(
-                          "cursor-pointer rounded-full px-2.5 py-1 transition-colors",
-                          capability === opt.id
-                            ? "bg-primary-soft font-medium text-primary"
-                            : "text-text-muted hover:bg-surface-muted hover:text-text-primary",
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -420,9 +383,9 @@ export function PluginsPage() {
                     <GalleryCard key={plugin.id} plugin={plugin} onSelect={(p) => setInspectingId(p.id)} />
                   ))}
                 </div>
-              ) : search.trim() || capability !== "all" ? (
+              ) : search.trim() ? (
                 <p className="rounded-xl border border-dashed border-border/60 py-8 text-center text-sm text-text-muted">
-                  当前筛选条件下没有匹配的插件。
+                  没有匹配「{search.trim()}」的插件。
                 </p>
               ) : (
                 <div className="rounded-xl border border-dashed border-border/70 bg-surface-muted/25 px-5 py-6 text-sm text-text-secondary">
@@ -447,14 +410,6 @@ export function PluginsPage() {
               <SharePluginStrip open={shareOpen} onToggle={() => setShareOpen((v) => !v)} />
             </section>
           )}
-        </div>
-      </div>
-
-      {/* 底部常驻单行入口（对标 Magpie 底部安装条）：不打断主视图，随时让全局 Stand 装或写插件 */}
-      <div className="shrink-0 border-t border-border/70 bg-surface/95 px-4 py-2.5 backdrop-blur-xs">
-        <div className="mx-auto max-w-5xl">
-          <AskStand />
-        </div>
       </div>
 
       {/* 安装前权限确认（三档风险：只读 / 本地写入 / 对外写入） */}
@@ -599,16 +554,18 @@ function AskStand() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex items-center gap-2">
-      <span className="hidden shrink-0 text-xs text-text-muted sm:inline">想装或自建插件？</span>
+    <form
+      onSubmit={handleSubmit}
+      className="flex items-center gap-2 rounded-xl border border-border/70 bg-surface p-1.5 shadow-xs transition-shadow focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20"
+    >
       <Input
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="安装或创建插件，交给全局 Stand 处理"
-        placeholder="贴 GitHub 仓库链接，或描述需求让 Stand 帮你写（如「把钉钉审批同步进来」）"
-        className="h-9 flex-1 text-xs"
+        placeholder="贴 GitHub 仓库链接，或直接描述需求让 Stand 帮你写（如「把钉钉审批同步进来」）"
+        className="h-8 flex-1 border-0 bg-transparent px-2 text-xs shadow-none focus-visible:ring-0"
       />
-      <Button type="submit" size="sm" className="h-9 shrink-0" disabled={sendChat.isPending || !text.trim()}>
+      <Button type="submit" size="sm" className="h-8 shrink-0 px-3 text-xs" disabled={sendChat.isPending || !text.trim()}>
         {sendChat.isPending ? "发送中..." : "交给 Stand"}
       </Button>
     </form>

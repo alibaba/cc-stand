@@ -240,12 +240,13 @@ describe("PluginsPage Gallery", () => {
     )
   })
 
-  it("lets users switch to 已安装 tab and filter 发现 gallery by capability", async () => {
+  it("lets users switch to 已安装 tab and search within 发现 gallery", async () => {
     mountPlugins([...officialPlugins, communityPlugin])
 
-    // 发现页默认展示社区插件，可按能力过滤
-    const pageFilter = await screen.findByRole("button", { name: "带页面" })
-    fireEvent.click(pageFilter)
+    // 发现页默认展示社区插件，不暴露技术向的触发器/动作筛选胶囊
+    expect(screen.queryByRole("button", { name: "带页面" })).not.toBeInTheDocument()
+    const searchInput = await screen.findByLabelText("搜索插件")
+    fireEvent.change(searchInput, { target: { value: "不存在的关键词" } })
     expect(screen.queryByRole("button", { name: "查看插件 人际图谱" })).not.toBeInTheDocument()
 
     // 切到已安装标签页可以看到官方已装插件紧凑行
