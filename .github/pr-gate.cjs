@@ -16,19 +16,24 @@ function loadPolicy() {
   return { maintainers, approved: users('APPROVED_CONTRIBUTORS') }
 }
 
-async function isMaintainer(github, user, policy) {
-  if (!user?.login || !policy.maintainers.has(user.login.toLowerCase())) return false
+async function hasWriteAccess(github, user) {
+  if (!user?.login) return false
   const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
     ...repo, username: user.login,
   })
   return data.user?.id === user.id && ['write', 'maintain', 'admin'].includes(data.permission)
 }
 
+async function isMaintainer(github, user, policy) {
+  if (!user?.login || !policy.maintainers.has(user.login.toLowerCase())) return false
+  return hasWriteAccess(github, user)
+}
+
 // A denial returns a message. An API error must be visible and must not close a PR.
 async function decision(github, pr, policy = loadPolicy()) {
   if (automation.has(pr.user.id)) return null
-  if (await isMaintainer(github, pr.user, policy)) return null
   if (policy.approved.has(pr.user.login.toLowerCase())) return null
+  if (await hasWriteAccess(github, pr.user)) return null
 
   // Only the most recent close/reopen cycle can authorize this specific PR.
   const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
@@ -36,7 +41,7 @@ async function decision(github, pr, policy = loadPolicy()) {
   })
   const last = events.findLast(e => e.event === 'closed' || e.event === 'reopened')
   if (last?.event === 'reopened' && await isMaintainer(github, last.actor, policy)) return null
-  return 'This PR needs a verified maintainer or an approved contributor.'
+  return 'This PR needs repository write access or an approved contributor.'
 }
 
 async function run(github, payload, policy = loadPolicy()) {
@@ -55,8 +60,8 @@ async function run(github, payload, policy = loadPolicy()) {
   const marker = '<!-- cc-stand:pr-gate -->'
   const body = [
     marker,
-    '谢谢参与！目前仅接受维护者和受邀贡献者的 PR。请在 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose) 报告可复现的问题，在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 讨论功能建议。',
-    'PRs are limited to maintainers and approved contributors. Reporting a bug or discussing a proposal does not grant permission to submit a PR. A verified maintainer can reopen this PR as a one-time exception.',
+    '谢谢参与！目前仅接受仓库协作者（含维护者）和受邀贡献者的 PR。请在 [Issues](https://github.com/alibaba/cc-stand/issues/new/choose) 报告可复现的问题，在 [Ideas](https://github.com/alibaba/cc-stand/discussions/categories/ideas) 讨论功能建议。',
+    'PRs are limited to repository collaborators with write access and approved contributors. Reporting a bug or discussing a proposal does not grant permission to submit a PR. A verified maintainer can reopen this PR as a one-time exception.',
     '[贡献指南 · Contributing guide](https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md)',
   ].join('\n\n')
   const issue = { ...repo, issue_number: number }

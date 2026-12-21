@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const { run, decision, parseUserList } = require('./pr-gate.cjs')
 
 const maintainer = { login: 'XinhhD', id: 33118163 }
+const writer = { login: 'Writer', id: 200 }
 const visitor = { login: 'Visitor', id: 100 }
 const pr = { number: 42, user: visitor, state: 'open', head: { sha: 'abc' } }
 const payload = { pull_request: { number: pr.number } }
@@ -11,7 +12,15 @@ const marker = '<!-- cc-stand:pr-gate -->'
 const reopen = actor => ({ event: 'reopened', actor })
 const closed = { event: 'closed', actor: visitor }
 
-function api({ permission = 'write', id = maintainer.id, events = [], comments = [], current = pr } = {}) {
+function api({ permissions = {}, events = [], comments = [], current = pr } = {}) {
+  const table = new Map([
+    [maintainer.login.toLowerCase(), { permission: 'write', user: { id: maintainer.id } }],
+    [writer.login.toLowerCase(), { permission: 'write', user: { id: writer.id } }],
+    [visitor.login.toLowerCase(), { permission: 'none', user: { id: visitor.id } }],
+  ])
+  for (const [login, entry] of Object.entries(permissions)) {
+    table.set(login.toLowerCase(), entry)
+  }
   const calls = []
   let reads = 0
   const pulls = {
@@ -25,7 +34,10 @@ function api({ permission = 'write', id = maintainer.id, events = [], comments =
     },
   }
   const repos = {
-    async getCollaboratorPermissionLevel() { return { data: { permission, user: { id } } } },
+    async getCollaboratorPermissionLevel({ username }) {
+      const entry = table.get(username.toLowerCase()) ?? { permission: 'none', user: { id: 999 } }
+      return { data: entry }
+    },
   }
   const issues = {
     listEventsForTimeline() {},
@@ -60,20 +72,34 @@ test('lists ignore blank lines and comments and normalize login case', () => {
   assert.deepEqual(parseUserList('# team\r\nXinhhD\r\n\r\nxinhhd\ndark2momo\n'), policy.maintainers)
 })
 
+test('collaborators with write access can submit without being listed', async () => {
+  const request = { ...pr, user: writer }
+  for (const permission of ['write', 'maintain', 'admin']) {
+    const github = api({ permissions: { [writer.login]: { permission, user: { id: writer.id } } } })
+    assert.equal(await decision(github, request, policy), null)
+  }
+  for (const permission of ['read', 'triage', 'none']) {
+    const github = api({ permissions: { [writer.login]: { permission, user: { id: writer.id } } } })
+    await refused(github, request)
+  }
+  await refused(api({ permissions: { [writer.login]: { permission: 'write', user: { id: visitor.id } } } }), request)
+  await refused(api(), { ...pr, body: 'Discussion: https://github.com/alibaba/cc-stand/discussions/1' })
+})
+
 test('maintainers need a matching identity and current write access', async () => {
   const request = { ...pr, user: maintainer }
   for (const permission of ['write', 'maintain', 'admin']) {
-    assert.equal(await decision(api({ permission }), request, policy), null)
+    const github = api({ permissions: { [maintainer.login]: { permission, user: { id: maintainer.id } } } })
+    assert.equal(await decision(github, request, policy), null)
   }
-  await refused(api({ permission: 'read' }), request)
-  await refused(api({ id: visitor.id }), request)
-  await refused(api({ id: visitor.id }), { ...pr, body: 'Discussion: https://github.com/alibaba/cc-stand/discussions/1' })
+  await refused(api({ permissions: { [maintainer.login]: { permission: 'read', user: { id: maintainer.id } } } }), request)
+  await refused(api({ permissions: { [maintainer.login]: { permission: 'write', user: { id: visitor.id } } } }), request)
 })
 
 test('approved contributors and known bot IDs can submit without write access', async () => {
   for (const user of [{ login: 'Trusted', id: 101 }, { login: 'dependabot[bot]', id: 49699333 },
     { login: 'github-actions[bot]', id: 41898282 }]) {
-    assert.equal(await decision(api({ permission: 'none' }), { ...pr, user }, policy), null)
+    assert.equal(await decision(api(), { ...pr, user }, policy), null)
   }
   await refused(api(), { ...pr, user: { ...visitor, login: 'github-actions[bot]' } })
 })
@@ -81,8 +107,9 @@ test('approved contributors and known bot IDs can submit without write access', 
 test('only the latest reopen by a verified maintainer exempts this PR', async () => {
   const events = [closed, reopen(visitor), closed, reopen(maintainer), { event: 'commented', actor: visitor }]
   assert.equal(await decision(api({ events }), pr, policy), null)
-  await refused(api({ events, permission: 'read' }))
-  await refused(api({ events, id: visitor.id }))
+  await refused(api({ events: [closed, reopen(writer)] }))
+  await refused(api({ events, permissions: { [maintainer.login]: { permission: 'read', user: { id: maintainer.id } } } }))
+  await refused(api({ events, permissions: { [maintainer.login]: { permission: 'write', user: { id: visitor.id } } } }))
   await refused(api({ events: [...events, closed, reopen(visitor)] }))
   await refused(api({ events: [...events, closed] }))
 })
@@ -118,4 +145,5 @@ test('API failures surface without closing or posting a rejection', async () => 
   const permissions = api()
   permissions.rest.repos.getCollaboratorPermissionLevel = failed
   await assert.rejects(decision(permissions, { ...pr, user: maintainer }, policy), /unavailable/)
+  await assert.rejects(decision(permissions, { ...pr, user: writer }, policy), /unavailable/)
 })
