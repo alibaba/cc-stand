@@ -47,13 +47,11 @@ import {
   useImportPlugin,
   useInstallPlugin,
   usePluginCcRules,
-  usePluginGallerySource,
   usePluginRecipe,
   usePlugins,
   useStands,
   useUninstallPlugin,
   useUpdatePlugin,
-  useUpdatePluginGallerySource,
 } from "./api"
 
 export { resolvePluginIcon }
@@ -100,7 +98,6 @@ export function PluginsPage() {
   const [search, setSearch] = useState("")
   const [inspectingId, setInspectingId] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
-  const [sourceModalOpen, setSourceModalOpen] = useState(false)
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
   const [uninstalling, setUninstalling] = useState<PluginEntry | null>(null)
   const [purgeData, setPurgeData] = useState(false)
@@ -108,7 +105,6 @@ export function PluginsPage() {
 
   const plugins = usePlugins(sortBy)
   const { rules: pluginCCRules } = usePluginCcRules()
-  const gallerySource = usePluginGallerySource()
   const installPlugin = useInstallPlugin()
   const uninstallPlugin = useUninstallPlugin()
   const importPlugin = useImportPlugin()
@@ -262,16 +258,6 @@ export function PluginsPage() {
       },
     )
   }
-
-  const sourceInfo = gallerySource.data
-  const sourceLabel =
-    sourceInfo?.source === "custom"
-      ? "自定义"
-      : sourceInfo?.source === "env"
-        ? "环境变量"
-        : sourceInfo?.source === "disabled"
-          ? "已关闭"
-          : "默认"
 
   return (
     <section aria-labelledby="plugins-title" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
@@ -563,7 +549,7 @@ export function PluginsPage() {
               </div>
             )}
 
-            {/* 页底安全说明、索引源配置与发布引导（对标 Magpie 页底信息条） */}
+            {/* 页底安全说明与发布引导 */}
             <footer className="space-y-3 border-t border-border/60 pt-4 text-xs text-text-muted">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
@@ -581,23 +567,6 @@ export function PluginsPage() {
               </div>
 
               {shareOpen && <SharePluginGuide />}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="shrink-0">索引源</span>
-                  <code className="truncate rounded bg-surface-muted/70 px-1.5 py-0.5 font-mono text-text-secondary">
-                    {sourceInfo?.url || "已关闭远程索引"}
-                  </code>
-                  <span className="shrink-0 text-text-muted">（{sourceLabel}）</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSourceModalOpen(true)}
-                  className="shrink-0 cursor-pointer text-text-secondary hover:text-primary hover:underline"
-                >
-                  修改
-                </button>
-              </div>
             </footer>
           </section>
         )}
@@ -727,12 +696,6 @@ export function PluginsPage() {
             handleQuickImportAndConfirm(p)
           }
         }}
-      />
-
-      <PluginSourceDialog
-        open={sourceModalOpen}
-        current={sourceInfo}
-        onClose={() => setSourceModalOpen(false)}
       />
 
       <PluginTriggerCCDialog plugin={triggerPlugin} onClose={() => setTriggerPlugin(null)} />
@@ -1421,81 +1384,6 @@ function PluginDetailDialog({
           </div>
         </DialogContent>
       )}
-    </Dialog>
-  )
-}
-
-/** 修改社区插件索引源弹窗（对标 Magpie 底部修改源交互，适配 GitHub Pages / 内网自建索引） */
-function PluginSourceDialog({
-  open,
-  current,
-  onClose,
-}: {
-  open: boolean
-  current?: { url: string; default_url: string; source: string }
-  onClose: () => void
-}) {
-  const [draft, setDraft] = useState("")
-  const updateSource = useUpdatePluginGallerySource()
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) onClose()
-  }
-
-  const handleSave = (event: FormEvent) => {
-    event.preventDefault()
-    updateSource.mutate(draft.trim(), {
-      onSuccess: () => {
-        toast.success("已更新插件索引源")
-        onClose()
-      },
-    })
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
-        className="max-w-lg"
-        onOpenAutoFocus={() => setDraft(current?.url ?? "")}
-      >
-        <DialogTitle>修改插件索引源</DialogTitle>
-        <DialogDescription>
-          填入静态 <code className="font-mono">index.json</code> 地址（如团队内网自建索引）；留空恢复默认 GitHub Pages 索引，填入 <code className="font-mono">off</code> 可关闭远程拉取。
-        </DialogDescription>
-        <form onSubmit={handleSave} className="mt-3 space-y-3">
-          <Input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            aria-label="插件索引源 URL"
-            placeholder={current?.default_url || "https://alibaba.github.io/cc-stand/plugin-gallery/index.json"}
-            className="font-mono text-xs"
-          />
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={updateSource.isPending}
-              onClick={() => {
-                updateSource.mutate("", {
-                  onSuccess: () => {
-                    toast.success("已恢复默认索引源")
-                    onClose()
-                  },
-                })
-              }}
-            >
-              恢复默认
-            </Button>
-            <div className="flex gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={onClose}>取消</Button>
-              <Button type="submit" size="sm" disabled={updateSource.isPending}>
-                {updateSource.isPending ? "保存中..." : "保存"}
-              </Button>
-            </div>
-          </div>
-        </form>
-      </DialogContent>
     </Dialog>
   )
 }

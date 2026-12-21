@@ -149,12 +149,7 @@ describe("PluginsPage unified discover & import", () => {
     expect(await within(dialog).findByText(/测试 RECIPE 内容/)).toBeInTheDocument()
   })
 
-  it("groups multi-category plugins, shows unreviewed badge + Star credit, and updates gallery source", async () => {
-    const putSpy = vi.spyOn(api, "put").mockResolvedValue({
-      url: "https://internal.example/index.json",
-      default_url: "https://alibaba.github.io/cc-stand/plugin-gallery/index.json",
-      source: "custom",
-    })
+  it("groups multi-category plugins, shows unreviewed badge + Star credit, and expands 编写与发布插件 guide", async () => {
     mountPlugins([...officialPlugins, communityPlugin])
 
     // 多分类时自动出现业务分类 tab（办公协同 / 人脉与客户）
@@ -175,15 +170,11 @@ describe("PluginsPage unified discover & import", () => {
     expect(await within(dialog).findByText(/远程拉取的社区说明文档/)).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }))
 
-    // 修改底部索引源
-    fireEvent.click(screen.getByRole("button", { name: "修改" }))
-    const srcInput = await screen.findByLabelText("插件索引源 URL")
-    fireEvent.change(srcInput, { target: { value: "https://internal.example/index.json" } })
-    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    // 不再向用户暴露底层索引源 URL 行
+    expect(screen.queryByText("索引源")).not.toBeInTheDocument()
 
-    await waitFor(() =>
-      expect(putSpy).toHaveBeenCalledWith("/api/plugins/source", { url: "https://internal.example/index.json" }),
-    )
+    fireEvent.click(screen.getByRole("button", { name: "编写与发布插件" }))
+    expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
   })
 
   it("imports github:owner/repo directly via POST /api/plugins/import and opens permission confirmation", async () => {
