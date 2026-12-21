@@ -59,6 +59,9 @@ func appendPendingEpisodeInputs(item *InboxItem, msgs []platformapi.Message, rea
 func (w *subWorker) clearPendingEpisodeLocked() {
 	w.pendingMsgs = nil
 	w.pendingReactions = nil
+	for _, id := range w.pendingTriggerIDs {
+		delete(w.pendingBindings, id)
+	}
 	w.pendingTriggerIDs = nil
 	w.pendingInstr = nil
 	w.hasTrigger = false
@@ -75,14 +78,24 @@ func (w *subWorker) clearPendingEpisodeLocked() {
 // w.mu. Keeping the lock through the subsequent plan CAS orders message ingest
 // and plan submission without depending on goroutine completion timing.
 func (w *subWorker) adoptPendingForPlanLocked(itemID string) (*InboxItem, bool, error) {
-	if item := w.engine.store.Item(itemID); item != nil && item.CCStacked {
-		return item, false, nil // 叠加 CC 的轮次不接收对话的新输入
+	if item := w.engine.store.Item(itemID); item != nil && blocksAutomaticInput(item) {
+		return item, false, nil
 	}
+	w.dropInvalidRoutesLocked()
 	if w.pendingReactionAdds > 0 {
 		return w.engine.store.Item(itemID), false, nil
 	}
 	if len(w.pendingMsgs) == 0 && len(w.pendingReactions) == 0 && len(w.pendingInstr) == 0 {
 		return w.engine.store.Item(itemID), false, nil
+	}
+	for _, id := range w.pendingTriggerIDs {
+		if target, ok := w.pendingBindings[id]; ok {
+			current := w.engine.store.ItemSnapshot(itemID)
+			_, found := w.engine.liveCandidate(semanticRule{target.CCID, target.Version}, w.subID)
+			if current == nil || current.CCID != target.CCID || !found || current.CCVersion != "" && current.CCVersion != target.Version {
+				return current, false, nil
+			}
+		}
 	}
 	msgs := append([]platformapi.Message(nil), w.pendingMsgs...)
 	reactions := append([]TriggerReaction(nil), w.pendingReactions...)
@@ -93,6 +106,7 @@ func (w *subWorker) adoptPendingForPlanLocked(itemID string) (*InboxItem, bool, 
 		if !canAdoptPendingInputs(i) {
 			return
 		}
+		w.bindPendingLocked(i, triggerIDs)
 		appendPendingEpisodeInputs(i, msgs, reactions, triggerIDs, instr)
 		adopted = true
 	})
@@ -102,7 +116,7 @@ func (w *subWorker) adoptPendingForPlanLocked(itemID string) (*InboxItem, bool, 
 	if adopted {
 		w.clearPendingEpisodeLocked()
 		// 领养的消息已经落到这个轮次上：结束它们在事件收件箱里的事件。
-		w.engine.settleMessageEvents(w.subID, msgs, itemID)
+		w.settleRoundInputs(msgs, item)
 	}
 	return item, adopted, nil
 }

@@ -74,6 +74,17 @@ export function startEventStream(queryClient: QueryClient): () => void {
     invalidate({ queryKey: standKeys.tree })
     invalidate({ queryKey: standKeys.stands })
   })
+  source.addEventListener("cc_trigger_pending", (event) => {
+    try {
+      const { subscription_id } = JSON.parse((event as MessageEvent).data)
+      if (subscription_id) invalidate({ queryKey: standKeys.ccList({ source_ref: subscription_id }) })
+    } catch {
+      // 下次快照刷新时恢复。
+    }
+  })
+  source.addEventListener("cc_routing", () => {
+    invalidate({ queryKey: standKeys.cc }, true)
+  })
   source.addEventListener("cc_changed", () => {
     invalidate({ queryKey: standKeys.cc })
     invalidate({ queryKey: standKeys.stands })
@@ -154,6 +165,9 @@ export function startEventStream(queryClient: QueryClient): () => void {
       }
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
       if (item.subscription_id) {
+        if (name === "inbox_created" || name === "inbox_updated") {
+          invalidate({ queryKey: standKeys.ccList({ source_ref: item.subscription_id }) }, true)
+        }
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
         if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)
       }

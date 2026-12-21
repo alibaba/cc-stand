@@ -305,8 +305,12 @@ func (e *Engine) dropStandChats(standIDs []string) {
 }
 
 // continueStandChat 让从一条 Stand 对话轮次上另开的轮次留在这个对话里：同一条对话 CC，
-// 记到这个 Stand 当前的会话上（它就是在当前会话的上下文里跑的）。origin 不是 Stand 对话时不动。
+// 记到这个 Stand 当前的会话上。对话内点名或由额外 CC 产生的引导也须留在该 CC 的通道。
 func (e *Engine) continueStandChat(next, origin *InboxItem) {
+	if origin != nil && origin.ChatSession == "" && (origin.CCStacked || origin.CCVersion != "") {
+		next.CCID, next.StandID, next.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
+		next.CCVersion, next.SendPolicy = origin.CCVersion, origin.SendPolicy
+	}
 	if origin == nil || origin.ChatSession == "" {
 		return
 	}

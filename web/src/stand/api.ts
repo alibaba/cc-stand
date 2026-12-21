@@ -12,6 +12,7 @@ import { errorToast } from "@/lib/error-toast"
 import { toMillis } from "@/lib/time"
 import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import type { ActivityEntry, ActivityStatus } from "./activity"
+import { routeEntry } from "./routing"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
 import type { CalendarEvent, PluginEntry, TodoTask } from "./plugins"
@@ -75,19 +76,25 @@ export type ConversationCc = {
 }
 
 /** 全部对话的 CC（接管的和叠加的），按对话 id */
-export function useAllCcRules(): Record<string, ConversationTrigger[]> {
-  const { rules } = useCCList({})
+function useCcSnapshot() {
+  const { rules, data, dataUpdatedAt } = useCCList({})
+  const routing = data?.routing
   const subscriptions = useSubscriptionList()
-  return useMemo(() => {
+  const grouped = useMemo(() => {
     if (rules.length === 0) return noRecord as Record<string, ConversationTrigger[]>
     const grouped: Record<string, ConversationTrigger[]> = {}
     for (const rule of rules) {
       if (rule.source.kind !== "conversation") continue
       const conversation = subscriptions.find(({ id }) => id === rule.source.ref)
-      ;(grouped[rule.source.ref] ??= []).push(ruleToTrigger(rule, conversation))
+      ;(grouped[rule.source.ref] ??= []).push({ ...ruleToTrigger(rule, conversation), routes: routing?.[rule.id] })
     }
     return grouped
-  }, [rules, subscriptions])
+  }, [rules, subscriptions, routing])
+  return { grouped, dataUpdatedAt }
+}
+
+export function useAllCcRules() {
+  return useCcSnapshot().grouped
 }
 
 const noRules: ConversationTrigger[] = []
@@ -141,6 +148,7 @@ function replyTitle(item: InboxItem) {
 export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntry[] } {
   const inbox = useInbox().data ?? noInbox
   const rounds = useStandRounds()
+  const { grouped: rules, dataUpdatedAt } = useCcSnapshot()
   const subscriptions = useSubscriptionList()
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
@@ -148,8 +156,33 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
   const missionsKey = missionPages.map(page => page.dataUpdatedAt).join(",")
   return useMemo(() => {
     const inScope = new Set(scope)
+    const routes: ActivityEntry[] = []
+    const byMessage = new Map<string, string>()
+    const byId = new Map(inbox.map(item => [item.id, item]))
+    for (const item of inbox) {
+      if (!item.cc_id || !inScope.has(item.subscription_id)) continue
+      for (const id of item.triggered_message_ids ?? [item.message.id]) {
+        if (id) byMessage.set(`${item.cc_id}:${id}`, item.id)
+      }
+    }
+    for (const subId of inScope) {
+      for (const rule of rules[subId] ?? []) {
+        for (const route of rule.routes ?? []) {
+          if (route.status === "routing") continue
+          // 匹配和后续回复各有一条动态。只有关联到同一会话的同一条 CC 时才允许跳转。
+          const entry = routeEntry(rule, route, subId, dataUpdatedAt)
+          const roundId = route.round_id || byMessage.get(`${rule.id}:${route.message_id}`)
+          const round = roundId ? byId.get(roundId) : undefined
+          if (route.status === "matched" && route.stage !== "failed" && round?.cc_id === rule.id && round.subscription_id === subId) {
+            entry.target = { inboxId: round.id }
+          }
+          routes.push(entry)
+        }
+      }
+    }
     const replies: ActivityEntry[] = inbox.filter(item => inScope.has(item.subscription_id)).map(item => ({
       id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item),
+      outcome: item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
       at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.action_plan?.plan_id,
       standIds: rounds[item.id]?.standIds ?? [], trigger: rounds[item.id]?.trigger || undefined, target: { inboxId: item.id },
     }))
@@ -161,9 +194,9 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
         detail: record.progress, at: record.updated_at, subscriptionId: scope[index], standIds: [], target: { missionId: record.id },
       })))
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
-    return { entries: [...replies, ...missions].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
+    return { entries: [...replies, ...missions, ...routes].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
     // scope、missionPages 每次渲染都是新数组，用内容做依赖
-  }, [inbox, rounds, scopeKey, missionsKey])
+  }, [inbox, rounds, rules, scopeKey, missionsKey, dataUpdatedAt])
 }
 
 /** 新建 Stand：在 parent（不传为根目录）下建一个带 .stand/ 的目录，工作指南写进名字、职责和模板，再存形象 */

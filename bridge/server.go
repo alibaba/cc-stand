@@ -1176,6 +1176,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		next.ApplyDefaults()
 		baseline := s.configSnapshot()
+		if err := s.prepareRouterProfiles(baseline, &next); err != nil {
+			return nil, err
+		}
 		// 纯结构校验先行：已有订阅 ID 的路由身份（含 profile）不可变，
 		// 确定性换绑直接 409，零 DWS 调用。
 		if err := next.Validate(); err != nil {
@@ -4351,7 +4354,23 @@ func (s *Server) handleInternalHistory(w http.ResponseWriter, r *http.Request) (
 	if body.Limit <= 0 || body.Limit > 100 {
 		body.Limit = 20
 	}
+	// Local CLI and Execution have no Proxy binding. Never strip a lane
+	// from caller-controlled input until the full binding has been verified.
+	binding := strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader))
+	capability := strings.TrimSpace(r.Header.Get(ProxyTurnCapabilityHeader))
+	bound := r.Header.Values(ProxySubscriptionHeader) != nil || r.Header.Values(ProxyTurnCapabilityHeader) != nil
+	if bound {
+		if len(r.Header.Values(ProxySubscriptionHeader)) != 1 || len(r.Header.Values(ProxyTurnCapabilityHeader)) != 1 ||
+			!s.engine.proxyHistoryAllowed(binding, capability, body.SubscriptionID) {
+			return nil, httpError{status: http.StatusForbidden, msg: "当前轮次无权查询此对话的历史"}
+		}
+		body.SubscriptionID = proxyBindingScope(binding)
+	}
 	result, err := s.engine.QueryHistory(r.Context(), body.SubscriptionID, body.AfterMilli, body.BeforeMilli, body.Limit)
+	// History backfill may span a turn change or revocation.
+	if bound && err == nil && !s.engine.proxyHistoryAllowed(binding, capability, body.SubscriptionID) {
+		return nil, httpError{status: http.StatusForbidden, msg: "当前轮次已失效，无法返回历史"}
+	}
 	if errors.Is(err, errHistoryInvalidRange) {
 		return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
 	}
@@ -5030,6 +5049,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer s.engine.recoverSemantic(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
 	lastPluginTriggerReconcile := time.Time{}

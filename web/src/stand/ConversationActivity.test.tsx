@@ -200,6 +200,89 @@ describe("ActivityList", () => {
 })
 
 describe("ConversationActivity", () => {
+  it("语义匹配单列命中、未命中和异常，命中可定位回复，仅可恢复的异常提供重试", async () => {
+    const fields = { at: Date.now(), message_at: Date.now(), elapsed_ms: 30000 }
+    const routing = { cc_one: [
+      { ...fields, status: "timeout", id: "t1", message_id: "a", retryable: true },
+      { ...fields, status: "unmatched", id: "t2", message_id: "b" },
+      { ...fields, status: "error", stage: "failed", error_kind: "stale", id: "stale", message_id: "x" },
+      { ...fields, status: "error", stage: "failed", error_kind: "input_changed", id: "changed", message_id: "y" },
+      { ...fields, status: "matched", id: "t3", message_id: "c", elapsed_ms: 250 },
+      { ...fields, status: "routing", id: "t4", message_id: "d" },
+    ] }
+    vi.spyOn(api, "get").mockImplementation(async path => {
+      if (path === "/api/stands") return { stands }
+      if (path === "/api/cc") return { cc: [{ id: "cc_one", stand_id: "review", source: { kind: "conversation", ref: "sub-a" }, state: "active" }], routing }
+      if (path === "/api/subscriptions") return [{ id: "sub-a" }]
+      if (path === "/api/inbox") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", triggered_message_ids: ["c"], message: { content: "询问" }, updated_at: at, status: "ignored" }]
+      return { records: [] }
+    })
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "queued" })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><ConversationActivity subscriptionId="sub-a" onOpenMission={vi.fn()} /></QueryClientProvider>)
+    expect(await screen.findByText("匹配超时")).toBeInTheDocument()
+    expect(screen.getByText("失败")).toBeInTheDocument()
+    expect(screen.getByText("语义匹配 · 未命中")).toBeInTheDocument()
+    expect(screen.getByText("匹配已失效")).toBeVisible()
+    expect(screen.getByText("匹配消息或来源已变更")).toBeVisible()
+    const user = userEvent.setup()
+    expect(await screen.findByText("询问")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "语义匹配" }))
+    expect(screen.queryByText("询问")).not.toBeInTheDocument()
+    expect(screen.getByText("语义匹配 · 未命中")).toBeVisible()
+    expect(screen.getByText("匹配超时")).toBeVisible()
+    expect(screen.getAllByText("失败")).toHaveLength(1)
+    const hit = screen.getByRole("button", { name: /语义匹配 · 命中/ })
+    expect(hit).toHaveTextContent("250 毫秒")
+    useAppStore.setState({ focusedInboxId: null })
+    await user.click(hit)
+    expect(useAppStore.getState().focusedInboxId).toBe("r")
+    expect(screen.queryByText("语义匹配中")).not.toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole("button", { name: "重试" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_one/retry-route", { route_id: "t1" })
+    await user.click(screen.getByRole("button", { name: "回复" }))
+    expect(screen.getByText("询问")).toBeVisible()
+    expect(screen.queryByText("语义匹配 · 命中")).not.toBeInTheDocument()
+  })
+
+  it("显示聚合、续接、分类失败和服务端允许重试的目标", async () => {
+    const fields = { at: Date.now(), message_at: Date.now(), elapsed_ms: 50 }
+    const routing = { cc_one: [
+      { ...fields, status: "matched", id: "a", message_id: "a", stage: "aggregating" },
+      { ...fields, status: "matched", id: "b", message_id: "b", stage: "resumed", round_id: "r", retry_count: 1 },
+      { ...fields, status: "timeout", id: "c", message_id: "c", retryable: false },
+      { ...fields, status: "error", id: "d", message_id: "d", error_kind: "rate_limit", retryable: true, retry_after_ms: 60000 },
+      { ...fields, status: "error", id: "e", message_id: "e", error_kind: "network", retryable: true },
+      { ...fields, status: "unavailable", id: "f", message_id: "f" },
+      { ...fields, status: "error", id: "g", message_id: "g", error_kind: "platform_missing", stage: "failed", retryable: true },
+    ] }
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === "/api/stands") return { stands }
+      if (path === "/api/cc") return { cc: [{ id: "cc_one", stand_id: "review", source: { kind: "conversation", ref: "sub-a" }, state: "active" }], routing }
+      if (path === "/api/subscriptions") return [{ id: "sub-a" }]
+      if (path === "/api/inbox") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", message: { content: "询问" }, updated_at: at, status: "ignored", decision: { action: "ignore" } }]
+      return { records: [] }
+    })
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "queued" })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><ConversationActivity subscriptionId="sub-a" onOpenMission={vi.fn()} /></QueryClientProvider>)
+    expect(await screen.findByText("模型服务限流")).toBeVisible()
+    expect(screen.getByRole("button", { name: /秒后重试/ })).toBeDisabled()
+    expect(screen.getByText("网络连接失败")).toBeVisible()
+    expect(screen.getByText("匹配模型未配置")).toBeVisible()
+    const restored = screen.getByText("消息平台信息缺失，已补齐").closest("li")!
+    expect(screen.getByRole("button", { name: "语义匹配" })).toBeVisible()
+    expect(screen.getByText(/聚合中/)).toBeVisible()
+    expect(screen.getByText(/已续接当前轮次.*已重试 1 次/)).toBeVisible()
+    expect(screen.getAllByText("语义匹配 · 命中")).toHaveLength(2)
+    expect(screen.getByRole("button", { name: /语义匹配 · 命中/ })).toHaveTextContent("已续接当前轮次")
+    expect(screen.getByText("无需回复")).toBeVisible()
+    await userEvent.setup().click(within(restored).getByRole("button", { name: "重试" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_one/retry-route", { route_id: "g" })
+    await userEvent.setup().click(within(screen.getByText("网络连接失败").closest("li")!).getByRole("button", { name: "重试" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_one/retry-route", { route_id: "e" })
+  })
+
   it("lists that conversation's rounds and focuses the round when one is opened", async () => {
     const item = {
       id: "round-1", subscription_id: "sub-a", status: "draft", stand_id: "review", cc_id: "cc_review", reply_draft: "周五前给结论",

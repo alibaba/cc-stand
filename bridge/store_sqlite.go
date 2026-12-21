@@ -37,7 +37,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "11"
+	sqliteSchemaVersion         = "12"
+	sqliteV11SchemaVersion      = "11"
 	sqliteV10SchemaVersion      = "10"
 	sqliteV9SchemaVersion       = "9"
 	sqliteV8SchemaVersion       = "8"
@@ -295,6 +296,11 @@ func (b *sqliteBackend) persistInboxItem(tx *sql.Tx, id string, item *InboxItem)
 	}
 	if _, err := tx.Exec("INSERT INTO inbox (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data", id, string(data)); err != nil {
 		return 0, err
+	}
+	if len(item.RouteIDs) > 0 {
+		if err := confirmRoutesTx(tx, item); err != nil {
+			return 0, err
+		}
 	}
 	if err := upsertRoundMessageIDsTx(tx, item); err != nil {
 		return 0, err
@@ -580,6 +586,9 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	}
 	if err := createPluginsSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db plugins schema: %w", err)
+	}
+	if err := createRoutesTx(tx); err != nil {
+		return err
 	}
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db event inbox schema: %w", err)
@@ -1058,6 +1067,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 		return err
 	}
 	if err := createPluginsSchemaTx(tx); err != nil {
+		return err
+	}
+	if err := createRoutesTx(tx); err != nil {
 		return err
 	}
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {

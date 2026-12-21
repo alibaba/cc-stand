@@ -560,6 +560,12 @@ func checkConfiguredAgents(cfg *dingconfig.Config) []agentCheck {
 	}
 	entries := make([]entry, 0, len(cfg.Agents))
 	for name, ac := range cfg.Agents {
+		// Stand routing is optional. Its built-in type/model snapshot may lack
+		// a worker's explicit CLI path, so probing it here could falsely flag
+		// a missing dependency for entirely rule-based configurations.
+		if cfg.RouterOnly(name) {
+			continue
+		}
 		entries = append(entries, entry{name: name, agent: ac})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })

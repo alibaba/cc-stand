@@ -124,6 +124,9 @@ func normalizeCC(c *CCRule) error {
 	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin {
 		return ccInvalid("source.kind %q is not supported yet", c.Source.Kind)
 	}
+	if c.Source.Kind != CCSourceConversation && c.When.Semantic != nil {
+		return ccInvalid("语义匹配仅适用于对话 CC")
+	}
 	if c.Source.Kind == CCSourcePlugin && c.Takeover {
 		return ccInvalid("plugin cc cannot be takeover")
 	}
@@ -147,6 +150,9 @@ func normalizeCC(c *CCRule) error {
 
 // validateCCWhen / validateCCBoundary 校验触发条件和边界；CC 和新对话的默认规则用同一套。
 func validateCCWhen(when CCWhen) error {
+	if err := when.ValidateSemantic(); err != nil {
+		return ccInvalid("%v", err)
+	}
 	switch when.TriggerScope {
 	case "", dingconfig.TriggerScopeAll, dingconfig.TriggerScopeOthers, dingconfig.TriggerScopeMe, dingconfig.TriggerScopeNone:
 	default:

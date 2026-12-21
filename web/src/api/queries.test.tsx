@@ -1,3 +1,4 @@
+import { consoleMessageBody } from "./queries"
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook } from "@testing-library/react"
@@ -388,4 +389,13 @@ describe("useSyncSubscriptionMessages", () => {
     expect(apiPost).toHaveBeenCalledTimes(2)
     expect(invalidate).toHaveBeenCalledTimes(1)
   })
+})
+
+it("普通交办保持原请求格式，点名信息随文本和图片发送", () => {
+  const target = { cc_id: "side", stand_id: "review", binding_version: "v" }
+  expect(consoleMessageBody("普通")).toEqual({ content: "普通" })
+  expect(consoleMessageBody({ content: "看看", target })).toEqual({ content: "看看", target })
+  const form = consoleMessageBody({ content: "", images: [new File(["test"], "a.png")], target }) as FormData
+  expect(form.get("target")).toBe(JSON.stringify(target))
+  expect(form.getAll("images")).toHaveLength(1)
 })

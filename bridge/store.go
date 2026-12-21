@@ -245,7 +245,7 @@ func (s *Store) loadLocked(retention time.Duration) error {
 		switch version {
 		case sqliteSchemaVersion:
 			// Current schema.
-		case sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+		case sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -304,7 +304,12 @@ func (s *Store) loadLocked(retention time.Duration) error {
 				"bridge: state.db schema_version=%q 不被当前构建支持（需要 %q），拒绝启动；"+
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
-		if version != sqliteSchemaVersion {
+		if version == sqliteV9SchemaVersion || version == sqliteV10SchemaVersion || version == sqliteV11SchemaVersion {
+			if err := s.db.checkPrototypeRoutes(); err != nil {
+				return err
+			}
+		}
+		if version != sqliteSchemaVersion && version != sqliteV11SchemaVersion {
 			if version != sqliteV10SchemaVersion {
 				if version != sqliteV9SchemaVersion {
 					if version != sqliteV8SchemaVersion {
@@ -326,6 +331,11 @@ func (s *Store) loadLocked(retention time.Duration) error {
 				}
 			}
 			if err := s.db.migrateSQLiteV10ToV11(); err != nil {
+				return err
+			}
+		}
+		if version != sqliteSchemaVersion {
+			if err := s.db.migrateSQLiteV11ToV12(); err != nil {
 				return err
 			}
 		}
@@ -1519,6 +1529,9 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		return nil
 	}
 	cp := *item
+	cp.ConsoleContext = append([]string(nil), item.ConsoleContext...)
+	cp.RoutedContext = append([]routeBackground(nil), item.RoutedContext...)
+	cp.RouteIDs = append([]string(nil), item.RouteIDs...)
 	if item.OwnerCommand != nil {
 		command := *item.OwnerCommand
 		cp.OwnerCommand = &command
@@ -1550,6 +1563,7 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {
+		cp.Instructions[index].ConsoleContext = append([]string(nil), item.Instructions[index].ConsoleContext...)
 		cp.Instructions[index].Attachments = append([]platformapi.Attachment(nil), item.Instructions[index].Attachments...)
 	}
 	cp.Events = append([]EventRecord(nil), item.Events...)

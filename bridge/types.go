@@ -293,9 +293,14 @@ type InboxItem struct {
 	ExecutionProgressStates []ExecutionProgressState `json:"execution_progress_states,omitempty"`
 
 	// 由 CC 路径处理的轮次记下交给的 Stand 和命中的 CC；旧订阅体系处理的轮次为空。
-	StandID   string `json:"stand_id,omitempty"`
-	CCID      string `json:"cc_id,omitempty"`
-	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
+	StandID             string            `json:"stand_id,omitempty"`
+	CCID                string            `json:"cc_id,omitempty"`
+	CCStacked           bool              `json:"cc_stacked,omitempty"` // 额外通道，不占对话的消息去重索引
+	CCVersion           string            `json:"cc_binding_version,omitempty"`
+	ConsoleContext      []string          `json:"console_context,omitempty"`
+	ConsoleTargetTaskID string            `json:"console_target_task_id,omitempty"`
+	RoutedContext       []routeBackground `json:"routed_context,omitempty"`
+	RouteIDs            []string          `json:"route_ids,omitempty"`
 	// ChatSession：Stand 对话的轮次属于哪个会话（见 stand_chat.go）；其余轮次为空。
 	ChatSession string `json:"chat_session,omitempty"`
 	// EventID：这个轮次由事件收件箱里的哪一行事件开出（见 events.go）。同一事件重新交付时
@@ -379,8 +384,9 @@ type ExecutionProgressState struct {
 }
 
 type UserInstruction struct {
-	At      time.Time `json:"at"`
-	Content string    `json:"content"`
+	ConsoleContext []string  `json:"console_context,omitempty"`
+	At             time.Time `json:"at"`
+	Content        string    `json:"content"`
 	// Attachments are owner-uploaded console images, never IM message anchors.
 	Attachments []platformapi.Attachment `json:"attachments,omitempty"`
 	// OwnerAuthored distinguishes an authenticated Web/CLI instruction from a

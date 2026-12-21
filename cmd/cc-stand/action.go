@@ -701,31 +701,16 @@ func runHistory(args []string) {
 		body["before_milli"] = beforeMilli
 	}
 
-	payload, err := json.Marshal(body)
-	if err != nil {
-		log.Fatalf("marshal body: %v", err)
+	// Keep the full Proxy lane and its active turn capability together. An
+	// incomplete binding must never turn into an ordinary local CLI query.
+	if hasImplicitProxyContext() != (currentTurnCapability() != "") {
+		log.Fatal("Proxy 轮次绑定不完整，无法查询历史")
 	}
-	// Resolve through the shared helper instead of hand-rolling the URL. The old
-	// `"http://" + host` concatenation ignored CC_STAND_ADDR (which every other
-	// CLI verb honours ahead of config) and turned a full-URL server_addr into
-	// "http://http//…". The local variable is not named `url` so it cannot shadow
-	// the net/url package.
-	endpoint := internalURL(serverBaseAddr(*configPath), "/api/internal/history")
-	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(payload)) //nolint:gosec
-	if err != nil {
-		log.Fatalf("request failed: %v", err)
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		log.Fatalf("server error (%d): %s", resp.StatusCode, strings.TrimSpace(string(data)))
-	}
-
 	var result struct {
 		Content string `json:"content"`
 	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		log.Fatalf("parse response: %v", err)
+	if err := apiRequest(*configPath, http.MethodPost, "/api/internal/history", body, &result); err != nil {
+		log.Fatalf("query history: %v", err)
 	}
 	fmt.Print(result.Content)
 }

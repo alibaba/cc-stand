@@ -1346,6 +1346,141 @@ describe("Agent Profile global defaults", () => {
     )
   })
 
+  it("语义匹配可以从单独配置切回内置模板", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: { main: { ...emptyAgent }, custom: { ...emptyAgent, type: "codex" } }, default_proxy_agent: "main", default_router_agent: "custom" })
+    renderAgentsCard(config)
+    await user.click(screen.getByRole("combobox", { name: "语义匹配" }))
+    await user.click(screen.getByRole("option", { name: "semantic_matcher" }))
+    expect(useUpdateConfig().mutate).toHaveBeenCalledWith(
+      { ...config, default_router_agent: "semantic_matcher" }, expect.any(Object),
+    )
+  })
+
+  it("semantic_matcher 独立选择 Agent 和轻量模型", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: {
+      subscription_proxy: { ...emptyAgent, type: "codex" },
+      execution: { ...emptyAgent },
+      semantic_matcher: { ...emptyAgent, type: "codex", permission_mode: "" },
+    } })
+    renderAgentsCard(config, ["codex", "pi", "qoder"])
+    expect(screen.getByText("根据自然语言描述，判断哪些消息需要 Stand 处理。")).toBeVisible()
+    for (const name of ["消息处理", "任务执行"]) {
+      await user.click(screen.getByRole("combobox", { name }))
+      expect(screen.queryByRole("option", { name: "semantic_matcher" })).toBeNull()
+      await user.keyboard("{Escape}")
+    }
+    await user.click(screen.getByRole("button", { name: "semantic_matcher" }))
+    expect(screen.getByRole("button", { name: /删除/ })).toBeDisabled()
+    expect(screen.queryByPlaceholderText("留空使用 agent 默认权限")).toBeNull()
+    const agent = screen.getByRole("combobox", { name: "Agent 类型" })
+    expect(agent).toHaveTextContent("Codex")
+    await user.click(agent)
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["Codex", "Pi", "仅 API"])
+    await user.keyboard("{Escape}")
+    await user.click(screen.getByPlaceholderText("输入或选择模型"))
+    await user.click(screen.getByRole("option", { name: "gpt-5.4-mini" }))
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    expect(useUpdateConfig().mutate).toHaveBeenCalledWith({
+      ...config, agents: { ...config.agents, semantic_matcher: { ...config.agents.semantic_matcher, model: "gpt-5.4-mini" } },
+    }, expect.any(Object))
+  })
+
+  it("自定义仅 API 配置只提交模型、地址和密钥，不保留 Agent 权限或工具设置", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: { custom: { ...emptyAgent, options: { cli_path: "/fake" } } } })
+    renderAgentsCard(config, ["codex"])
+    await user.click(screen.getByRole("combobox", { name: "Agent 类型" }))
+    await user.click(screen.getByRole("option", { name: "仅 API" }))
+    expect(screen.queryByLabelText("权限模式")).toBeNull()
+    expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password")
+    expect(screen.getByRole("combobox", { name: "接口协议" })).toHaveTextContent("OpenAI 兼容")
+    await user.type(screen.getByLabelText("模型名称"), "classifier")
+    await user.type(screen.getByLabelText("Base URL"), "https://example.invalid/v1")
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled()
+    await user.type(screen.getByLabelText("API Key"), "synthetic")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    expect(useUpdateConfig().mutate).toHaveBeenCalledWith({
+      ...config, agents: { custom: { ...emptyAgent, permission_mode: "", type: "api_only", api_protocol: "openai", model: "classifier", base_url: "https://example.invalid/v1", api_key: "synthetic" } },
+    }, expect.any(Object))
+  })
+
+  it("只修改 API Key 时保存成功即清空输入", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: {
+      semantic_matcher: { ...emptyAgent, type: "api_only", api_protocol: "openai", model: "demo", base_url: "https://example.invalid/v1" },
+    } })
+    renderAgentsCard(config)
+    const key = screen.getByLabelText("API Key")
+    await user.type(key, "synthetic")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    act(() => { useUpdateConfig().mutate.mock.calls[0][1].onSuccess(config) })
+    expect(key).toHaveValue("")
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled()
+  })
+
+  it("按已保存的协议回显，切换协议保留同一网关和模型", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: {
+      semantic_matcher: { ...emptyAgent, type: "api_only", api_protocol: "jev", permission_mode: "", model: "fast", base_url: "https://gateway.test/v1" },
+    } })
+    renderAgentsCard(config)
+    const protocol = screen.getByRole("combobox", { name: "接口协议" })
+    expect(protocol).toHaveTextContent("TypeSafe Jev")
+    await user.click(protocol)
+    expect(screen.getAllByRole("option").map(o => o.textContent)).toEqual(["OpenAI 兼容", "Anthropic 兼容", "TypeSafe Jev"])
+    await user.click(screen.getByRole("option", { name: "Anthropic 兼容" }))
+    expect(screen.getByLabelText("Base URL")).toHaveValue("https://gateway.test/v1")
+    expect(screen.getByLabelText("模型名称")).toHaveValue("fast")
+    expect(screen.getByLabelText("API Key")).toHaveValue("")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    expect(useUpdateConfig().mutate).toHaveBeenCalledWith({
+      ...config, agents: { semantic_matcher: { ...config.agents.semantic_matcher, api_protocol: "anthropic" } },
+    }, expect.any(Object))
+  })
+
+  it("仅 API 只出现在语义匹配选择器，修改地址需重新输入密钥", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: {
+      subscription_proxy: { ...emptyAgent }, execution: { ...emptyAgent },
+      fast: { ...emptyAgent, type: "api_only", permission_mode: "", model: "demo", base_url: "https://example.invalid" },
+    } })
+    renderAgentsCard(config, ["codex"])
+    for (const name of ["消息处理", "任务执行"]) {
+      await user.click(screen.getByRole("combobox", { name }))
+      expect(screen.queryByRole("option", { name: "fast" })).toBeNull()
+      await user.keyboard("{Escape}")
+    }
+    await user.click(screen.getByRole("combobox", { name: "语义匹配" }))
+    expect(screen.getByRole("option", { name: "fast" })).toBeVisible()
+    await user.keyboard("{Escape}")
+    for (const name of ["subscription_proxy", "execution"]) {
+      await user.click(screen.getByRole("button", { name }))
+      await user.click(screen.getByRole("combobox", { name: "Agent 类型" }))
+      expect(screen.queryByRole("option", { name: "仅 API" })).toBeNull()
+      await user.keyboard("{Escape}")
+    }
+    await user.click(screen.getByRole("button", { name: "fast" }))
+    expect(screen.getByLabelText("API Key")).toHaveValue("")
+    await user.type(screen.getByLabelText("模型名称"), "2")
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled()
+    await user.type(screen.getByLabelText("Base URL"), "/new")
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled()
+  })
+
+  it("语义匹配单独选模型，不修改默认对话处理配置", async () => {
+    const user = userEvent.setup()
+    const config = baseConfig({ agents: { custom: { ...emptyAgent, type: "codex" } } })
+    renderAgentsCard(config)
+    expect(screen.getByRole("combobox", { name: "语义匹配" })).toHaveTextContent("semantic_matcher")
+    await user.click(screen.getByRole("combobox", { name: "语义匹配" }))
+    await user.click(screen.getByRole("option", { name: "custom" }))
+    expect(useUpdateConfig().mutate).toHaveBeenCalledWith(
+      { ...config, default_router_agent: "custom" }, expect.any(Object),
+    )
+  })
+
   it("protects a custom default from deletion and rename", async () => {
     const user = userEvent.setup()
     renderAgentsCard(baseConfig({ agents: { custom: { ...emptyAgent } }, default_proxy_agent: "custom" }))

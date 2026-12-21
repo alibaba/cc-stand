@@ -352,3 +352,107 @@ func TestHistoryCoverageMergedGapsRemainUnproven(t *testing.T) {
 		t.Fatalf("gaps=%v want=%v", missing, want)
 	}
 }
+
+// Test a real active Proxy lane, including lookup through the server's API.
+// No live model or platform account is involved.
+func TestHistoryFollowsOnlyAuthenticatedProxyLane(t *testing.T) {
+	release := make(chan struct{})
+	agent := &stubAgent{behaviors: []stubBehavior{{respond: func(string) string { <-release; return "已处理" }}}}
+	e, sub, rule, w := routeWorkerFixture(t, agent)
+	defer close(release)
+	server := &Server{engine: e}
+	transport := completeHistoryTransport([]platformapi.Message{historyContext(time.Now())})
+	e.platforms[sub.Platform] = transport
+	m := testMessage("m1", "改期到周五")
+	m.CreateTimeUnixMilli = time.Now().UnixMilli() + 1
+	if err := e.submitMessage(context.Background(), sub, m, false); err != nil {
+		t.Fatal(err)
+	}
+	e.semantic.wg.Wait()
+	routeWorkerTick(t, w, "m1")
+	waitFor(t, roundTestTimeout, func() bool { return agent.promptCount() == 1 }, "active CC lane")
+	binding := sub.ID + "~cc:" + rule.ID
+	turn, err := e.ResolveProxyTurnContext(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(requested, scope, capability string, want int) {
+		t.Helper()
+		rec := standAPIRequest(server.json(server.handleInternalHistory), "POST", "/api/internal/history", fmt.Sprintf(`{"subscription_id":%q}`, requested), map[string]string{ProxySubscriptionHeader: scope, ProxyTurnCapabilityHeader: capability})
+		requireStandAPIStatus(t, rec, want)
+		if (want == 200) != strings.Contains(rec.Body.String(), "材料来自公开档案") {
+			t.Fatal("unexpected platform history visibility")
+		}
+	}
+	query("other", binding, turn.Capability, 403)
+	query(sub.ID+"~cc:other", binding, turn.Capability, 403)
+	query(sub.ID, sub.ID, turn.Capability, 403)
+	query(sub.ID, binding, "stale", 403)
+	query(sub.ID, binding, "", 403)
+	query(sub.ID, "", turn.Capability, 403)
+	if transport.calls.Load() != 0 {
+		t.Fatal("rejected request reached platform")
+	}
+	query(binding, binding, turn.Capability, 200)
+	query(sub.ID, binding, turn.Capability, 200)
+	if agent.promptCount() != 1 || len(e.store.ListInbox()) != 1 {
+		t.Fatal("history restarted the conversation")
+	}
+	rule.State = CCStatePaused
+	mustPutCCRule(t, e.store, rule)
+	query(sub.ID, binding, turn.Capability, 403)
+}
+
+func TestHistoryStandaloneChatCannotReadPlatform(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	release := make(chan struct{})
+	defer close(release)
+	f.agent.behaviors = []stubBehavior{{respond: func(string) string { <-release; return "已处理" }}}
+	response := standAPIRequest(f.server.Handler(), "POST", f.chatPath(""), `{"content":"查历史"}`, ownerOrigin)
+	requireStandAPIStatus(t, response, 200)
+	item := decodeStandAPIResponse[InboxItem](t, response)
+	waitFor(t, roundTestTimeout, func() bool { return f.agent.promptCount() == 1 }, "standalone chat")
+	turn, err := f.engine.ResolveProxyTurnContext(item.SubscriptionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{item.SubscriptionID, "sub-self"} {
+		rec := standAPIRequest(f.server.Handler(), "POST", "/api/internal/history", fmt.Sprintf(`{"subscription_id":%q}`, target), map[string]string{ProxySubscriptionHeader: item.SubscriptionID, ProxyTurnCapabilityHeader: turn.Capability})
+		requireStandAPIStatus(t, rec, 403)
+	}
+	system, _ := f.captured.last()["system_prompt"].(string)
+	if strings.Contains(system, " history <subscription_id>") || strings.Contains(system, " history "+item.SubscriptionID) || !strings.Contains(system, "独立 Stand 对话没有平台聊天历史") {
+		t.Fatal("standalone system prompt offered platform history")
+	}
+}
+
+func TestHistoryHintsAndExecutionEvidence(t *testing.T) {
+	sub := ccTestSubscription("g1", "Group", "group")
+	sub.CCID = "cc_side"
+	sub.Lane = "cc:cc_side"
+	system := buildSystemMessage(sub, t.TempDir(), "")
+	if !strings.Contains(strings.ReplaceAll(system, "'", ""), " history g1 --limit 20") || strings.Contains(system, "g1~cc:cc_side") {
+		t.Fatal("missing original conversation history hint")
+	}
+	recent := []platformapi.Message{testMessage("other", "不相关的消息")}
+	trigger := testMessage("trigger", "请核实")
+	for _, tc := range []struct {
+		name           string
+		item           InboxItem
+		selected       string
+		ordinary, chat bool
+	}{
+		{"semantic", InboxItem{CCStacked: true, RouteIDs: []string{"r1"}, Message: trigger, RoutedContext: []routeBackground{{MessageID: "h1", TriggerID: trigger.ID, Text: "上周约定"}}}, "上周约定", false, false},
+		{"manual", InboxItem{ConsoleOrigin: true, CCVersion: "v1", ConsoleContext: []string{"选中的材料"}}, "选中的材料", false, false},
+		{"chat", InboxItem{ChatSession: "s1"}, "", false, true},
+		{"rule only", InboxItem{CCStacked: true, Message: trigger}, "", true, false},
+		{"default", InboxItem{Message: trigger}, "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := executionTaskPrompt(sub, &tc.item, "完成任务", recent)
+			if strings.Contains(prompt, "不相关的消息") != tc.ordinary || !strings.Contains(prompt, tc.selected) || strings.Contains(prompt, " history ") == tc.chat {
+				t.Fatal("unexpected recent messages, selected context or history hint")
+			}
+		})
+	}
+}

@@ -11,21 +11,26 @@ import (
 // CCWhen 是 CC 的「什么时候」；对话来源沿用订阅的消息触发字段。
 // 定义放在这里，是因为新对话的默认规则（存在 config.yaml）和 CC（存在 state.db）共用这一个形状。
 type CCWhen struct {
-	TriggerScope    string         `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
-	TriggerKeywords []string       `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
-	TriggerMatch    *TriggerMatch  `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
-	ReactionEmoji   string         `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
-	PluginParams    map[string]any `yaml:"plugin_params,omitempty" json:"plugin_params,omitempty"`
+	Semantic        *SemanticTrigger `yaml:"semantic_trigger,omitempty" json:"semantic_trigger,omitempty"`
+	TriggerScope    string           `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
+	TriggerKeywords []string         `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
+	TriggerMatch    *TriggerMatch    `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
+	ReactionEmoji   string           `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
+	PluginParams    map[string]any   `yaml:"plugin_params,omitempty" json:"plugin_params,omitempty"`
 }
 
 // IsZero：一项都没写。
 func (w CCWhen) IsZero() bool {
-	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == "" && len(w.PluginParams) == 0
+	return w.Semantic == nil && w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == "" && len(w.PluginParams) == 0
 }
 
 // Clone 返回不共享切片和指针的副本。
 func (w CCWhen) Clone() CCWhen {
 	out := w
+	if w.Semantic != nil {
+		v := *w.Semantic
+		out.Semantic = &v
+	}
 	if w.TriggerKeywords != nil {
 		out.TriggerKeywords = append([]string{}, w.TriggerKeywords...)
 	}
@@ -221,6 +226,9 @@ func (r *DefaultSubscriptionRule) applyDefaults(kind string) {
 }
 
 func validateDefaultSubscriptionRule(name string, rule DefaultSubscriptionRule) error {
+	if err := rule.When.ValidateSemantic(); err != nil {
+		return fmt.Errorf("%s.when: %w", name, err)
+	}
 	if !ValidTriggerScope(rule.When.TriggerScope) {
 		return fmt.Errorf("%s.when.trigger_scope must be all, others, me, or none", name)
 	}

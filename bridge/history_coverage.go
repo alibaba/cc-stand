@@ -95,6 +95,39 @@ func historyRoute(cfg *dingconfig.Config, sub dingconfig.SubscriptionConfig) str
 	return hex.EncodeToString(sum[:])
 }
 
+// Authenticate the exact lane, then limit history to its platform conversation.
+// A Stand chat can share a platform account without owning any of its history.
+func (e *Engine) proxyHistoryAllowed(binding, capability, requested string) bool {
+	if capability == "" || binding == "" {
+		return false
+	}
+	turn, err := e.ResolveProxyTurnContext(binding)
+	if err != nil || turn.Capability != capability {
+		return false
+	}
+	scope := proxyBindingScope(binding)
+	if _, chat := standChatScopeStand(scope); chat || (requested != scope && requested != binding) {
+		return false
+	}
+	item := e.store.ItemSnapshot(turn.ItemID)
+	if item == nil || item.ChatSession != "" || item.Status != StatusProcessing || item.UserInterrupted {
+		return false
+	}
+	sub, ok := e.rawSubscription(scope)
+	if !ok || !sub.IsEnabled() || e.cleanupPending.Load() || e.talkOwnsSource(sub) {
+		return false
+	}
+	if item.CCID == "" {
+		return binding == scope
+	}
+	rule, found, err := e.store.GetCC(item.CCID)
+	if err != nil || !found || !compatibleTarget(item, rule) || rule.StandID != item.StandID || rule.Takeover == item.CCStacked {
+		return false
+	}
+	_, live := e.liveCandidate(semanticRule{ID: rule.ID, Version: ccVersion(rule)}, scope)
+	return live
+}
+
 // historySnapshot is deliberately strict: unreadable archives are errors, not empty history.
 func (s *Store) historySnapshot(ctx context.Context, subID, route string, request HistoryRange, limit int) ([]platformapi.Message, []HistoryRange, bool, error) {
 	if err := s.mu.LockContext(ctx); err != nil {

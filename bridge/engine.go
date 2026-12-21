@@ -260,7 +260,8 @@ type Engine struct {
 	agentRegistry    *agentruntime.Registry
 
 	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
-	ccs ccCache
+	ccs      ccCache
+	semantic semanticState
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
@@ -4844,6 +4845,20 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 	for _, item := range pending {
 		msg := item.message
 		alreadySeen := e.store.Seen(sub.ID, msg.ID)
+		var command string
+		var ownerCommand bool
+		if msg.IsSelf {
+			command, ownerCommand = parseCCStandDingTalkCommand(msg.Content)
+		}
+		consumed := alreadySeen && inInbox[msg.ID]
+		// Late verification can still satisfy another CC's {me} rule or
+		// change the mention fact supplied to its semantic condition.
+		upgrade := consumed && item.verifiedMention && e.hasSemanticCC(sub.ID)
+		if dispatchOK && item.echoLeg == outboundEchoLegNone && (!consumed || upgrade) && !ownerCommand {
+			if err := e.submitMessage(ctx, sub, msg, item.verifiedMention); err != nil {
+				return count, err
+			}
+		}
 		if !alreadySeen {
 			if err := e.store.MarkSeen(sub.ID, msg.ID); err != nil {
 				return count, err
@@ -4854,7 +4869,7 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 				return count, err
 			}
 		}
-		if alreadySeen && inInbox[msg.ID] {
+		if consumed {
 			lastHandled = pollCursorForMessage(msg)
 			continue
 		}
@@ -4869,20 +4884,14 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 			lastHandled = pollCursorForMessage(msg)
 			continue
 		}
-		if msg.IsSelf {
-			if command, ok := parseCCStandDingTalkCommand(msg.Content); ok {
-				// 本人在对话里发的命令：同一条消息只开一轮。
-				if _, err := e.submitProactive(ctx, eventSourceIM, "owner-command\x00"+sub.ID+"\x00"+msg.ID, sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
-					ownerCommand: &OwnerCommand{MessageID: msg.ID, Content: command},
-				}); err != nil {
-					return count, err
-				}
-				e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
-				lastHandled = pollCursorForMessage(msg)
-				continue
+		if ownerCommand {
+			// 本人在对话里发的命令：同一条消息只开一轮。
+			if _, err := e.submitProactive(ctx, eventSourceIM, "owner-command\x00"+sub.ID+"\x00"+msg.ID, sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
+				ownerCommand: &OwnerCommand{MessageID: msg.ID, Content: command},
+			}); err != nil {
+				return count, err
 			}
 		}
-		e.enqueueMessage(sub, msg, item.verifiedMention)
 		e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
 		lastHandled = pollCursorForMessage(msg)
 	}
@@ -5451,6 +5460,11 @@ func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, cand
 		if err != nil {
 			return fmt.Errorf("persist default message for subscription %q: %w", liveSub.ID, err)
 		}
+		if !talkOwned {
+			if err := e.submitMessage(ctx, liveSub, msg, false); err != nil {
+				return err
+			}
+		}
 		if cursor := pollCursorForMessage(msg); cursor.TimestampUnixMilli > 0 {
 			if err := e.store.SetPollCursor(liveSub.ID, cursor); err != nil {
 				return err
@@ -5460,11 +5474,6 @@ func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, cand
 			return err
 		}
 		e.emit("message_received", map[string]any{"subscription_id": liveSub.ID, "message": msg})
-		// 处不处理由对话的触发条件决定：默认规则写「建立但先不处理」（trigger_scope: none）时，
-		// 这里进队也不会开轮次。
-		if !talkOwned {
-			e.EnqueueMessage(liveSub, msg)
-		}
 	}
 	return nil
 }
@@ -7124,9 +7133,13 @@ func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 }
 
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
+	return e.waitingContinuedTurn(subscriptionID, "")
+}
+
+func (e *Engine) waitingContinuedTurn(subscriptionID, lane string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted || item.CCStacked {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || itemLane(item) != lane || blocksAutomaticInput(item) {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -8934,8 +8947,8 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
-	if item := e.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
-		recent = nil // 叠加 CC 只看命中它的那条消息，不带对话里的其他消息
+	if item := e.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || onlySelectedHistory(item)) {
+		recent = nil // 叠加 CC 和点名交办只注入本轮获准的上下文
 	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }
@@ -9935,6 +9948,9 @@ func agentConfigFrom(config *dingconfig.Config, sub dingconfig.SubscriptionConfi
 		name = config.DefaultAgentName(role)
 	}
 	cfg, ok := config.Agents[name]
+	if cfg.Type == dingconfig.APIOnly || subscriptionAgentOverride(sub, role).Type == dingconfig.APIOnly {
+		return dingconfig.AgentConfig{}, fmt.Errorf("仅 API 配置只能用于语义匹配")
+	}
 	if !ok {
 		if _, registered := selectAgentRegistry(registries).Lookup(name); registered {
 			baseName := "subscription_proxy"

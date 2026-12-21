@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from "react"
-import { ChevronRight, MessageSquare, Target } from "lucide-react"
+import { useEffect, useState, type ReactNode } from "react"
+import { ChevronRight, MessageSquare, Route, Target } from "lucide-react"
+import { useRetryRoute } from "@/api/stands"
+import { errorToast } from "@/lib/error-toast"
 import { useApproveItem, useIgnoreItem } from "@/api/queries"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
@@ -13,7 +15,7 @@ import type { Stand } from "./stands"
 
 // 动态：Stand 做的一切。待你处理的置顶，其余按时间倒序；对话侧栏是单列，全局页的待你处理用卡片、可以直接处理。
 
-const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSquare, mission: Target }
+const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSquare, mission: Target, routing: Route }
 
 type OpenReply = (entry: { inboxId: string; subscriptionId: string }) => void
 type OpenMission = (entry: { missionId: string; subscriptionId: string }) => void
@@ -114,8 +116,25 @@ function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
   children: ReactNode
 }) {
   const target = entry.target
+  if ("routeId" in target) return null
   if ("inboxId" in target) return <button type="button" className={className} onClick={() => onOpenReply({ inboxId: target.inboxId, subscriptionId: entry.subscriptionId })}>{children}</button>
   return <button type="button" className={className} onClick={() => onOpenMission({ missionId: target.missionId, subscriptionId: entry.subscriptionId })}>{children}</button>
+}
+
+function RetryRoute({ target }: { target: Extract<ActivityEntry["target"], { routeId: string }> }) {
+  const retry = useRetryRoute()
+  const [now, setNow] = useState(Date.now)
+  const waitSeconds = Math.max(0, Math.ceil(((target.retryAt ?? 0) - now) / 1000))
+  const waiting = waitSeconds > 0
+  useEffect(() => {
+    if (!waiting) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [waiting])
+  return <Button size="sm" variant="ghost" disabled={retry.isPending || waiting}
+    onClick={() => retry.mutate(target, { onError: error => errorToast(error.message || "重试失败") })}>
+    {waiting ? `${waitSeconds} 秒后重试` : retry.isPending ? "重试中" : "重试"}
+  </Button>
 }
 
 function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
@@ -125,6 +144,20 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
   conversationName?: (subscriptionId: string) => string
 }) {
   const stands = useEntryStands(entry)
+  if ("routeId" in entry.target) {
+    return (
+      <li className="flex items-center gap-2.5 px-1 py-2">
+        <EntryAvatar entry={entry} stands={stands} />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">{entry.title}</p>
+          <p className="text-xs text-text-secondary">{entry.detail}</p>
+          <p className="truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</p>
+        </div>
+        {entry.status === "failed" && <span className="text-xs text-destructive">失败</span>}
+        {entry.target.retryable && <RetryRoute target={entry.target} />}
+      </li>
+    )
+  }
   return (
     <li>
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
@@ -137,7 +170,7 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
         </span>
         {/* 待你处理已由分组表达，不再重复写状态 */}
         {entry.status !== "pending" && (
-          <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{activityStatusLabel[entry.status]}</span>
+          <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{entry.outcome ?? activityStatusLabel[entry.status]}</span>
         )}
         <ChevronRight className="size-3.5 shrink-0 text-text-muted/70 group-hover:text-text-primary" aria-hidden />
       </EntryLink>

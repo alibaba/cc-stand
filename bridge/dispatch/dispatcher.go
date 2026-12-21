@@ -34,7 +34,11 @@ type Outcome struct {
 	Duplicate bool
 }
 
-// Handler 处理一类事件。返回错误时事件记为 failed，错误原样返回给提交方。
+// ErrDeferred 仅供可重放的处理方在尚未持久接收时使用。保留原事件，
+// 让事件源重投或启动恢复时继续交付。普通业务失败仍然进入终态。
+var ErrDeferred = errors.New("dispatch: durable handoff deferred")
+
+// Handler 处理一类事件。除 ErrDeferred 外，返回错误时事件记为 failed。
 type Handler func(ctx context.Context, ev eventinbox.Event) (Outcome, error)
 
 // ErrNoHandler：这类事件没有登记处理方。
@@ -115,6 +119,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev eventinbox.Event) (Outcome
 	}
 	defer d.release(ev.ID)
 	outcome, err := d.deliver(ctx, ev)
+	if errors.Is(err, ErrDeferred) {
+		return outcome, err
+	}
 	if err != nil {
 		if _, markErr := d.inbox.Mark(ev.ID, eventinbox.StatusFailed, "", err.Error()); markErr != nil {
 			slog.Warn("dispatch: record failed event", "event", ev.ID, "source", ev.Source, "kind", ev.Kind, "error", markErr)

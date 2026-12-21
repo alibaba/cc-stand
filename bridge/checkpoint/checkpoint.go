@@ -32,19 +32,20 @@ const (
 	OpConversationProactive  Operation = "conversation.proactive"     // 让某个对话的 Agent 主动处理一件事
 	OpConversationDirectSend Operation = "conversation.direct_send"   // 以本人名义直接发一条消息
 	OpConversationSync       Operation = "conversation.messages.sync" // 手动同步对话消息
-	OpRoundSteer             Operation = "round.steer"                // 把排队的输入转成对当前轮次的引导
-	OpRoundInstruction       Operation = "round.instruction"          // 对轮次追加引导
-	OpRoundReply             Operation = "round.reply"                // 本人直接回复
-	OpStandChatSay           Operation = "stand.chat.say"             // 对 Stand 说一句话
-	OpStandChatNewSession    Operation = "stand.chat.new_session"     // 给 Stand 的对话新开会话
-	OpExecutionSessionCreate Operation = "execution_session.create"   // 新建执行会话
-	OpExecutionSessionSend   Operation = "execution_session.command"  // 向执行会话下指令
-	OpMissionRecordsManage   Operation = "mission.records.manage"     // 管理事项记录
-	OpPluginInstall          Operation = "plugin.install"             // 安装插件并授权
-	OpPluginWrite            Operation = "plugin.write"               // 改插件的启停、权限与白名单
-	OpPluginDelete           Operation = "plugin.delete"              // 卸载插件
-	OpPluginTodoWrite        Operation = "plugin.todo.write"          // 建待办、改待办完成状态
-	OpPluginCalendarWrite    Operation = "plugin.calendar.write"      // 建、改、删日程
+	OpCCRetryRoute           Operation = "cc.retry_route"
+	OpRoundSteer             Operation = "round.steer"               // 把排队的输入转成对当前轮次的引导
+	OpRoundInstruction       Operation = "round.instruction"         // 对轮次追加引导
+	OpRoundReply             Operation = "round.reply"               // 本人直接回复
+	OpStandChatSay           Operation = "stand.chat.say"            // 对 Stand 说一句话
+	OpStandChatNewSession    Operation = "stand.chat.new_session"    // 给 Stand 的对话新开会话
+	OpExecutionSessionCreate Operation = "execution_session.create"  // 新建执行会话
+	OpExecutionSessionSend   Operation = "execution_session.command" // 向执行会话下指令
+	OpMissionRecordsManage   Operation = "mission.records.manage"    // 管理事项记录
+	OpPluginInstall          Operation = "plugin.install"            // 安装插件并授权
+	OpPluginWrite            Operation = "plugin.write"              // 改插件的启停、权限与白名单
+	OpPluginDelete           Operation = "plugin.delete"             // 卸载插件
+	OpPluginTodoWrite        Operation = "plugin.todo.write"         // 建待办、改待办完成状态
+	OpPluginCalendarWrite    Operation = "plugin.calendar.write"     // 建、改、删日程
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -73,6 +74,7 @@ var policies = map[Operation]Policy{
 	OpConversationDirectSend: OwnerOnly,
 	OpConversationSync:       OwnerOnly,
 	OpRoundSteer:             OwnerOnly,
+	OpCCRetryRoute:           OwnerOnly,
 	OpRoundInstruction:       OwnerOnly,
 	OpRoundReply:             OwnerOnly,
 	OpStandChatSay:           OwnerOnly,

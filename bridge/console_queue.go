@@ -30,6 +30,23 @@ func queuedOwnerInstructions(item *InboxItem) []UserInstruction {
 	return []UserInstruction{{At: item.CreatedAt, Content: messages[0].Content, OwnerAuthored: true}}
 }
 
+// 调整方向复核提交时选中的在办任务。普通规则轮次可以没有绑定版本，
+// 但目标仍必须属于同一条 CC。同一把 Store 锁内读取当前 CC，避免改绑后插入旧指令。
+func (s *Store) canSteerConsoleLocked(queued, target *InboxItem) bool {
+	if !sameStandChat(queued, target) || itemLane(queued) != itemLane(target) {
+		return false
+	}
+	if !queued.ConsoleOrigin || queued.CCVersion == "" {
+		return true
+	}
+	if s.db == nil || queued.ConsoleTargetTaskID != target.ID ||
+		queued.CCID != target.CCID || queued.StandID != target.StandID {
+		return false
+	}
+	rule, found, err := getCCTx(s.db.db, queued.CCID)
+	return err == nil && found && compatibleTarget(queued, rule) && compatibleTarget(target, rule)
+}
+
 // SteerQueuedConsoleInstruction transfers a queued owner input to the exact
 // active Proxy round selected in the console. The source's retirement and the
 // destination's revision change commit together, before interrupting the turn.
@@ -50,7 +67,7 @@ func (e *Engine) SteerQueuedConsoleInstruction(itemID, targetID string) error {
 		w.mu.Unlock()
 		return nil
 	}
-	if w.running[itemID] || w.activeProxy != targetID || !w.running[targetID] {
+	if source == nil || w.running[itemID] || w.activeProxy != targetID || !w.running[targetID] {
 		w.mu.Unlock()
 		return errQueuedInstructionChanged
 	}
@@ -61,12 +78,16 @@ func (e *Engine) SteerQueuedConsoleInstruction(itemID, targetID string) error {
 		if queued.Status != StatusQueued || len(instructions) == 0 || queued.Direct || queued.UserInterrupted ||
 			queued.SteeredTo != "" ||
 			queued.DeliveredInstrCount != 0 || len(queued.Events) != 0 || queued.ActionPlan != nil ||
-			target == nil || target.SubscriptionID != queued.SubscriptionID || !sameStandChat(queued, target) || target.Status != StatusProcessing ||
-			target.UserInterrupted || !canAdoptPendingInputs(target) {
+			target == nil || target.SubscriptionID != queued.SubscriptionID || target.Status != StatusProcessing ||
+			target.UserInterrupted || !canAdoptPendingInputs(target) || !e.store.canSteerConsoleLocked(queued, target) {
 			return false
 		}
 		now := time.Now()
+		start := len(target.Instructions)
 		target.Instructions = append(target.Instructions, instructions...)
+		if len(queued.ConsoleContext) > 0 {
+			target.Instructions[start].ConsoleContext = append([]string(nil), queued.ConsoleContext...)
+		}
 		for _, instruction := range instructions {
 			appendEventRecord(target, EventRecord{At: now, Role: "user", Type: "text", Content: "[引导] " + instruction.Content})
 		}
@@ -89,6 +110,7 @@ func (e *Engine) SteerQueuedConsoleInstruction(itemID, targetID string) error {
 	// endRound skips the retired source in its existing FIFO waiting queue.
 	e.emit("inbox_updated", updated)
 	e.emit("inbox_updated", e.store.ItemSnapshot(targetID))
-	e.interruptTurnForItem(sub.ID, "proxy", targetID)
+	// 等待已登记的工具回执时沿用现有的延后中断约束。
+	_, _ = e.interruptProxyTurnForReentry(sub.ID, targetID)
 	return nil
 }

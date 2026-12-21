@@ -118,3 +118,62 @@ it("leaves ordinary text paste to the browser and freezes editing while sending"
   expect(screen.getByRole("button", { name: "添加图片" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "交给 Stand" })).toBeDisabled()
 })
+
+const tasks: { id: string; summary: string }[] = []
+afterEach(() => { tasks.length = 0 })
+
+vi.mock("@/api/stands", () => ({
+  useStands: () => ({ stands: [{ id: "qa", name: "日程" }] }),
+  useConversationCC: () => ({ stacked: ["会议安排", "活动邀请"].map((folder, index) => ({
+    source: { ref: "test" }, id: "cc" + index, stand_id: "qa", folder, state: index && !tasks[index] ? "paused" : "active", binding_version: "v1", active_task: tasks[index],
+  })) }),
+}))
+
+it("点名仅绑定这一次交办，按 CC 选择且禁用直发", () => {
+  render(view())
+  fireEvent.input(input(), { target: { value: "@" }, inputType: "insertText", data: "@" })
+  fireEvent.keyDown(input(), { key: "ArrowDown" })
+  expect(screen.getByRole("button", { name: /日程.*2 条 CC/ })).toHaveFocus()
+  fireEvent.click(screen.getByRole("button", { name: /日程.*2 条 CC/ }))
+  expect(screen.getByRole("button", { name: /已暂停/ })).toBeDisabled()
+  fireEvent.click(screen.getByRole("button", { name: /会议安排/ }))
+  expect(input()).toHaveValue("")
+  fireEvent.change(input(), { target: { value: "看一下" } })
+  expect(screen.getByRole("button", { name: "直发对方" })).toBeDisabled()
+  fireEvent.keyDown(input(), { key: "Enter", metaKey: true })
+  expect(screen.queryByText(/即将直发/)).not.toBeInTheDocument()
+  fireEvent.keyDown(input(), { key: "Enter" })
+  expect(turn.mutate).toHaveBeenCalledWith({ content: "看一下", target: { cc_id: "cc0", stand_id: "qa", binding_version: "v1" } }, expect.any(Object))
+  act(() => turn.mutate.mock.calls[0][1].onSuccess())
+  expect(screen.queryByText(/@日程/)).not.toBeInTheDocument()
+  fireEvent.change(input(), { target: { value: "@日程 这是普通文本" } })
+  fireEvent.keyDown(input(), { key: "Enter" })
+  expect(turn.mutate).toHaveBeenLastCalledWith("@日程 这是普通文本", expect.any(Object))
+})
+
+it("同一个 Stand 正在处理两项任务时，按用户选择的任务绑定队列", () => {
+  tasks.push({ id: "first", summary: "确认时间" }, { id: "second", summary: "确认名单" })
+  render(view())
+  fireEvent.click(screen.getByRole("button", { name: "@Stand" }))
+  fireEvent.click(screen.getByRole("button", { name: /日程.*2 条 CC/ }))
+  expect(screen.getByText("处理中 · 确认时间")).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: /确认名单/ }))
+  expect(screen.getByRole("button", { name: "移除指定 Stand" })).toHaveTextContent("确认名单")
+  fireEvent.change(input(), { target: { value: "加一位" } })
+  fireEvent.keyDown(input(), { key: "Enter" })
+  expect(turn.mutate).toHaveBeenCalledWith({
+    content: "加一位", target: { cc_id: "cc1", stand_id: "qa", binding_version: "v1", task_id: "second" },
+  }, expect.any(Object))
+})
+
+it("切走对话清空点名，独立 Stand 不提供选人", () => {
+  const { rerender } = render(view())
+  fireEvent.click(screen.getByRole("button", { name: "@Stand" }))
+  fireEvent.click(screen.getByRole("button", { name: /日程.*2 条 CC/ }))
+  fireEvent.click(screen.getByRole("button", { name: /会议安排/ }))
+  expect(screen.getByText(/@日程/)).toBeVisible()
+  rerender(view({ ...sub, id: "different" }))
+  expect(screen.queryByText(/@日程/)).not.toBeInTheDocument()
+  rerender(<UnifiedComposer subscription={sub} activeItem={null} agentOnly />)
+  expect(screen.queryByRole("button", { name: "@Stand" })).not.toBeInTheDocument()
+})

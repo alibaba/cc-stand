@@ -39,6 +39,7 @@ const (
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
+	eventKindCCResume    = "cc_resume"
 	eventKindMessage     = "message"     // 对话里的一条消息
 	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
 	eventKindStandChat   = "stand_chat"  // 本人对某个 Stand 说的一句话
@@ -66,6 +67,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		}
 		d := dispatch.New(inbox)
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
+		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
 		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceSystem} {
@@ -96,6 +98,11 @@ func (e *Engine) RecoverEvents(ctx context.Context) int {
 // PruneEvents 删掉保留期之外的已结束事件，并把早于重放窗口、一直没结束的事件记为过期。
 // 由 daemon 的周期任务调用。
 func (e *Engine) PruneEvents(now time.Time) {
+	if e.store != nil {
+		if err := e.store.pruneRoutes(now); err != nil {
+			slog.Warn("cc: prune stale route records")
+		}
+	}
 	inbox := e.eventDispatcher().Inbox()
 	if inbox == nil {
 		return
@@ -203,12 +210,27 @@ func (e *Engine) handleMessageEvent(ctx context.Context, ev eventinbox.Event) (d
 	if !ok {
 		return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: conversation is gone or disabled"}, nil
 	}
-	held := e.acceptMessage(sub, payload.Message, payload.VerifiedMention)
+	var held bool
+	err := retryRouteStorage(ctx, func() error {
+		var err error
+		held, err = e.acceptMessage(sub, payload.Message, payload.VerifiedMention)
+		return err
+	})
+	if err != nil {
+		return dispatch.Outcome{}, fmt.Errorf("%w: persist route handoff: %w", dispatch.ErrDeferred, err)
+	}
 	if held && messageHandoffStateKey(payload.Message) != "" {
 		// 还在对话的聚合窗或待领养上下文里，没有落到轮次上；落上去之后由 settleMessageEvents 结束。
 		return dispatch.Outcome{Status: eventinbox.StatusHeld}, nil
 	}
 	return dispatch.Outcome{Status: eventinbox.StatusDone}, nil
+}
+
+func (e *Engine) handleRouteResumeEvent(_ context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	if ev.Actor != "bridge" || ev.Scope == "" {
+		return dispatch.Outcome{}, fmt.Errorf("cc: invalid internal delivery")
+	}
+	return dispatch.Outcome{}, e.drainRoutes(ev.Scope)
 }
 
 // settleMessageEvents 在一批消息落到某个轮次上之后，结束它们在收件箱里的事件。
@@ -235,6 +257,9 @@ func (e *Engine) settleMessageEvents(subID string, msgs []platformapi.Message, i
 // ───────────────────────────── 控制台指令 ─────────────────────────────
 
 type instructionEventPayload struct {
+	Target         *consoleTarget           `json:"target,omitempty"`
+	ContextIDs     []string                 `json:"context_message_ids,omitempty"`
+	ContextHash    string                   `json:"context_hash,omitempty"`
 	SubscriptionID string                   `json:"subscription_id"`
 	Content        string                   `json:"content"`
 	Attachments    []platformapi.Attachment `json:"attachments,omitempty"`
@@ -251,7 +276,12 @@ func (e *Engine) StartConsoleInstruction(ctx context.Context, subscriptionID, co
 	if _, ok := e.subscription(subscriptionID); !ok {
 		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
 	}
-	payload, err := encodeEventPayload(instructionEventPayload{SubscriptionID: subscriptionID, Content: content, Attachments: attachments})
+	return e.submitConsoleInstruction(ctx, instructionEventPayload{SubscriptionID: subscriptionID, Content: content, Attachments: attachments})
+}
+
+func (e *Engine) submitConsoleInstruction(ctx context.Context, instruction instructionEventPayload) (*InboxItem, error) {
+	subscriptionID := instruction.SubscriptionID
+	payload, err := encodeEventPayload(instruction)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +306,23 @@ func (e *Engine) handleInstructionEvent(_ context.Context, ev eventinbox.Event) 
 	if !ok {
 		return dispatch.Outcome{}, fmt.Errorf("subscription %q not found", payload.SubscriptionID)
 	}
-	item, err := e.openConsoleRound(sub, payload.Content, payload.Attachments, func(item *InboxItem) { item.EventID = ev.ID })
+	var mark func(*InboxItem)
+	if payload.Target != nil {
+		if ev.Scope != payload.SubscriptionID || ev.Actor != "owner" {
+			return dispatch.Outcome{}, fmt.Errorf("console target scope mismatch")
+		}
+		var err error
+		sub, mark, err = e.prepareTargetedInstruction(payload)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+	}
+	item, err := e.openConsoleRound(sub, payload.Content, payload.Attachments, func(item *InboxItem) {
+		item.EventID = ev.ID
+		if mark != nil {
+			mark(item)
+		}
+	})
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}

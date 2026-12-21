@@ -108,7 +108,7 @@ func (s *Store) ListCC(f CCFilter) ([]CCRule, error) {
 			return nil, err
 		}
 		var rule CCRule
-		if err := json.Unmarshal([]byte(data), &rule); err != nil {
+		if err := decodeStoredCC([]byte(data), &rule); err != nil {
 			return nil, fmt.Errorf("bridge: decode cc: %w", err)
 		}
 		out = append(out, rule)
@@ -140,7 +140,7 @@ func getCCTx(q queryRower, id string) (CCRule, bool, error) {
 		return CCRule{}, false, err
 	}
 	var rule CCRule
-	if err := json.Unmarshal([]byte(data), &rule); err != nil {
+	if err := decodeStoredCC([]byte(data), &rule); err != nil {
 		return CCRule{}, false, fmt.Errorf("bridge: decode cc: %w", err)
 	}
 	return rule, true, nil
@@ -185,7 +185,7 @@ func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
 			return CCRule{}, err
 		}
 	}
-	data, err := json.Marshal(rule)
+	data, err := encodeStoredCC(rule)
 	if err != nil {
 		return CCRule{}, err
 	}
@@ -281,7 +281,7 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 			return 0, err
 		}
 		var rule CCRule
-		if err := json.Unmarshal([]byte(data), &rule); err != nil {
+		if err := decodeStoredCC([]byte(data), &rule); err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("bridge: decode cc: %w", err)
 		}
@@ -293,7 +293,7 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 	}
 	for _, rule := range rules {
 		rule.Source.Ref = newRef
-		data, err := json.Marshal(rule)
+		data, err := encodeStoredCC(rule)
 		if err != nil {
 			return 0, err
 		}
@@ -357,4 +357,38 @@ func (s *Store) DeleteCCSession(ccID string) error {
 	defer unlock()
 	_, err = db.db.Exec("DELETE FROM cc_sessions WHERE cc_id=?", ccID)
 	return err
+}
+
+func encodeStoredCC(rule CCRule) ([]byte, error) {
+	if err := rule.When.ValidateSemantic(); err != nil {
+		return nil, err
+	}
+	var scope *string
+	if rule.When.Semantic != nil && len(rule.When.TriggerKeywords) == 0 {
+		original := rule.When.TriggerScope
+		scope = &original
+		rule.When.TriggerScope = "none"
+	}
+	return json.Marshal(struct {
+		CCRule
+		Scope *string `json:"semantic_scope_v1,omitempty"`
+	}{rule, scope})
+}
+
+func decodeStoredCC(data []byte, rule *CCRule) error {
+	var stored struct {
+		CCRule
+		Scope *string `json:"semantic_scope_v1,omitempty"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	*rule = stored.CCRule
+	if stored.Scope != nil {
+		if rule.When.TriggerScope != "none" || rule.When.Semantic == nil || len(rule.When.TriggerKeywords) > 0 {
+			return errors.New("invalid stored semantic scope")
+		}
+		rule.When.TriggerScope = *stored.Scope
+	}
+	return validateCCWhen(rule.When)
 }

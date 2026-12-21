@@ -110,8 +110,8 @@ func (e *Engine) talkMessenger(origin TalkOrigin) (agentruntime.Agent, agentrunt
 	// options; a missing override alongside an explicit one is ambiguous too.
 	opts := map[string]any{"work_dir": origin.WorkDir}
 	var inherited map[string]any
-	for _, candidate := range cfg.Agents {
-		if candidate.Type != origin.AgentType {
+	for name, candidate := range cfg.Agents {
+		if candidate.Type != origin.AgentType || cfg.RouterOnly(name) {
 			continue
 		}
 		selected := map[string]any{}

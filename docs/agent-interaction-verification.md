@@ -1,5 +1,13 @@
 # 智能体核心交互变更验证规范
 
+## 对话点名与语义匹配（L1 / L2 / L3）
+
+本次交付恢复和提及补判的 L1 回归位于 `bridge/semantic_dispatch_test.go`。用隔离 SQLite 故障注入验证结果补写、超时释放、纯规则查询与建轮失败后的幂等恢复。模拟模型覆盖提及确认晚于首次判断、仍在判断、接管已消费以及重复确认。未更改提示词、并发配额、发送或审批策略。真实平台的提及到达时序仍需 L3 验证。
+
+- **L1** 以合成消息、模拟模型和真实事件链验证。覆盖目标任务归属、转交只执行一次、规则优先、背景隔离、同通道顺序、响应校验、超时和重试。用可追加输入与中断重入两类模拟 Agent 验证同轮续接。前端验证排队目标、匹配方式与失败操作。
+- **L2 待验证** 用实际匹配模型和脱敏合成数据回放否定、补充、纠正、同群并行话题和恶意指令。核对命中集合、选中的背景引用、调用次数与时延。模拟 HTTP 不证明真实模型遵守协议。
+- **L3 待验证** 在已授权的隔离会话中，核对点名和自动任务归属、多 CC 同时命中、外发审批、真实收件人和副作用次数。语义匹配命中本身没有外发权限。
+
 ## 2026-12-01：多 CLI 声明式底座与新增 Kimi / Trae CLI / Qoder CN / Qwen Code / Antigravity（L1/L2）
 
 新增声明式 ACP 描述符（`acpsession.Descriptor`）、非交互单轮流式 CLI 底座（`internal/oneshotcli`）、登录态 PATH / 用户目录 CLI 解析（`internal/cliresolve`）与进程组回收工具（`internal/procgroup`），并在产品面接入 `kimi`、`traecli`、`qoderclicn`、`qwen`、`antigravity` 五个 CLI adapter 及 `cc-stand agent list` 探测命令；同时将 Hermes ACP 上游 HTTP 错误内联文本提升为 `EventError`。不改变 `bridge` 发送策略、Action Plan 或 Proxy/Execution 权限边界。
