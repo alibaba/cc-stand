@@ -101,4 +101,17 @@ describe("TodosPage", () => {
     await waitFor(() => expect(screen.getByText("第二页待办")).toBeTruthy())
     expect(screen.getByText("已显示全部 2 项")).toBeTruthy()
   })
+
+  it("支持按关键词搜索待办，未命中时提供继续加载下一页查找入口", async () => {
+    renderTodosPage()
+    await waitFor(() => expect(screen.getByText("第一页已有待办")).toBeTruthy())
+
+    const search = screen.getByLabelText("搜索待办")
+    fireEvent.change(search, { target: { value: "第二页" } })
+    expect(screen.queryByText("第一页已有待办")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "继续加载下一页查找" }))
+    await waitFor(() => expect(screen.getByText("第二页待办")).toBeTruthy())
+    expect(screen.getByText("匹配 1 项")).toBeTruthy()
+  })
 })

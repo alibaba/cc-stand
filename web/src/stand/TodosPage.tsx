@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "@tanstack/react-router"
-import { CalendarClock, CheckCircle2, Circle, ListTodo, Loader2, Plus, RefreshCw } from "lucide-react"
+import { CalendarClock, CheckCircle2, Circle, ListTodo, Loader2, Plus, RefreshCw, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -51,6 +51,7 @@ export function TodosPage() {
   const pluginActive = Boolean(todoPlugin?.installed && todoPlugin?.enabled && (!todoPlugin.status || todoPlugin.status === "active"))
 
   const [filter, setFilter] = useState<FilterKind>("open")
+  const [searchQuery, setSearchQuery] = useState("")
   const [createOpen, setCreateOpen] = useState(false)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [title, setTitle] = useState("")
@@ -66,12 +67,13 @@ export function TodosPage() {
 
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = todosQuery
   const pageCount = todosQuery.data?.pages.length ?? 0
+  const cleanSearch = searchQuery.trim().toLowerCase()
 
-  // 下拉滚动到底部附近自动分页加载下一批（每页 20 条）；出错时不自动重触发
+  // 下拉滚动到底部附近自动分页加载下一批（每页 20 条）；搜索中或出错时不自动连刷远端页
   useEffect(() => {
     const sentinel = loadMoreSentinelRef.current
     const root = scrollContainerRef.current
-    if (!sentinel || !root || !hasNextPage || isFetchingNextPage || isError || typeof IntersectionObserver === "undefined") {
+    if (!sentinel || !root || !hasNextPage || isFetchingNextPage || isError || cleanSearch || typeof IntersectionObserver === "undefined") {
       return
     }
     let triggered = false
@@ -86,7 +88,7 @@ export function TodosPage() {
     )
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage, filter, pageCount])
+  }, [hasNextPage, isFetchingNextPage, isError, cleanSearch, fetchNextPage, filter, pageCount])
 
   if (!pluginActive) {
     return (
@@ -108,6 +110,9 @@ export function TodosPage() {
   }
 
   const tasks = todosQuery.tasks
+  const visibleTasks = cleanSearch
+    ? tasks.filter((t) => t.title.toLowerCase().includes(cleanSearch))
+    : tasks
   const openCount = tasks.filter((t) => !t.done).length
   const doneCount = tasks.filter((t) => t.done).length
 
@@ -210,17 +215,46 @@ export function TodosPage() {
                 </button>
               ))}
             </div>
-            {!hasNextPage && tasks.length > 0 && (
-              <div className="flex items-center gap-3 text-xs text-text-muted tabular-nums">
-                <span>共 {tasks.length} 项</span>
-                {filter === "all" && (
-                  <>
-                    <span>待完成 {openCount}</span>
-                    <span>已完成 {doneCount}</span>
-                  </>
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-initial">
+              <div className="relative w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-muted" aria-hidden />
+                <Input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索待办标题..."
+                  aria-label="搜索待办"
+                  className="h-7 pl-8 pr-7 text-xs"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-text-muted hover:text-text-primary"
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </button>
                 )}
               </div>
-            )}
+              {cleanSearch ? (
+                <span className="shrink-0 text-xs text-text-muted tabular-nums">
+                  匹配 {visibleTasks.length} 项
+                </span>
+              ) : (
+                !hasNextPage && tasks.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-3 text-xs text-text-muted tabular-nums">
+                    <span>共 {tasks.length} 项</span>
+                    {filter === "all" && (
+                      <>
+                        <span>待完成 {openCount}</span>
+                        <span>已完成 {doneCount}</span>
+                      </>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -243,20 +277,46 @@ export function TodosPage() {
                 <div key={i} className="h-11 animate-pulse rounded-lg bg-surface-muted/60" />
               ))}
             </div>
-          ) : tasks.length === 0 ? (
+          ) : visibleTasks.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 py-14 text-center">
               <ListTodo className="mb-2 size-7 text-text-muted/60" aria-hidden />
-              <p className="text-sm text-text-secondary">
-                {filter === "open" ? "没有未完成的钉钉待办" : filter === "done" ? "暂无已完成待办" : "暂无待办"}
-              </p>
-              <Button type="button" variant="secondary" size="sm" className="mt-3" onClick={() => setCreateOpen(true)}>
-                创建第一条待办
-              </Button>
+              {cleanSearch ? (
+                <>
+                  <p className="text-sm text-text-secondary">
+                    当前已加载的 {tasks.length} 项中没有匹配「{searchQuery.trim()}」的待办
+                  </p>
+                  <div className="mt-3 flex items-center gap-2">
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setSearchQuery("")}>
+                      清空搜索
+                    </Button>
+                    {hasNextPage && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={isFetchingNextPage}
+                        onClick={() => void fetchNextPage()}
+                      >
+                        {isFetchingNextPage ? "加载中..." : "继续加载下一页查找"}
+                      </Button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-text-secondary">
+                    {filter === "open" ? "没有未完成的钉钉待办" : filter === "done" ? "暂无已完成待办" : "暂无待办"}
+                  </p>
+                  <Button type="button" variant="secondary" size="sm" className="mt-3" onClick={() => setCreateOpen(true)}>
+                    创建第一条待办
+                  </Button>
+                </>
+              )}
             </div>
           ) : (
             <>
               <ul className="divide-y divide-border/50 rounded-xl border border-border/60 bg-surface">
-                {tasks.map((task) => {
+                {visibleTasks.map((task) => {
                   const due = formatDueAt(task.due_at)
                   const prio = task.priority ? priorityLabels[task.priority] : undefined
                   const busy = togglingId === task.id
@@ -337,10 +397,10 @@ export function TodosPage() {
                     onClick={() => void fetchNextPage()}
                     className="h-7 px-3 text-xs text-text-secondary"
                   >
-                    加载更多
+                    {cleanSearch ? "加载更多以扩大搜索范围" : "加载更多"}
                   </Button>
                 ) : (
-                  <span>已显示全部 {tasks.length} 项</span>
+                  <span>{cleanSearch ? `已在全部 ${tasks.length} 项中筛选` : `已显示全部 ${tasks.length} 项`}</span>
                 )}
               </div>
             </>
