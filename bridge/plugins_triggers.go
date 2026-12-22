@@ -528,15 +528,11 @@ func (s *Server) checkPluginWatches(ctx context.Context, watches []PluginWatch, 
 }
 
 // dispatchPluginTriggerMatches 把命中的触发逐条提交事件收件箱（plugin/proactive，见 events.go），
-// 由派发器在对应 Stand 的对话范围上开主动发起轮次；先落库再交付，同一个去重键只开一轮。
+// 由派发器为触发它的那条 CC 开轮次；先落库再交付，同一个去重键只开一轮。
 // 收件箱接收之后才记「已触发」；没收下的（例如状态库暂时写不进）留到下次检查重试。
 func (s *Server) dispatchPluginTriggerMatches(ctx context.Context, matches []PluginTriggerMatch) {
 	for _, m := range matches {
-		prompt := m.PromptContext
-		if instr := strings.TrimSpace(m.CC.Prompt); instr != "" {
-			prompt = fmt.Sprintf("%s\n\n触发要求：%s", prompt, instr)
-		}
-		_, err := s.engine.submitPluginTrigger(ctx, m, prompt)
+		_, err := s.engine.submitPluginTrigger(ctx, m)
 		alreadySubmitted := errors.Is(err, errProactiveAlreadySubmitted)
 		if err != nil && !alreadySubmitted {
 			slog.Warn("dispatch plugin trigger to stand failed",

@@ -2,17 +2,19 @@ package bridge
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/eventinbox"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-// 插件触发器走事件收件箱：命中 → plugin/proactive 事件落库 → 派发器在 Stand 对话的范围上
-// 开主动发起轮次，带插件触发的来源记录；不记在「我自己」名下，同一个去重键只开一轮。
+// 插件触发器走事件收件箱：命中 → plugin/proactive 事件落库 → 派发器为触发它的那条 CC 开轮次，
+// 带插件触发的来源记录；不记在「我自己」名下，同一个去重键只开一轮。
 
 func pluginTriggerFixture(t *testing.T) (*standChatFixture, []PluginTriggerMatch) {
 	t.Helper()
@@ -98,8 +100,12 @@ func TestPluginTriggerGoesThroughEventInbox(t *testing.T) {
 	if item.EventID == 0 || item.ChatSession != "" {
 		t.Fatalf("plugin trigger round = event %d, chat session %q; want an event-backed proactive round outside any chat session", item.EventID, item.ChatSession)
 	}
-	if !strings.Contains(item.Message.Content, "产品评审会") || !strings.Contains(item.Message.Content, "准备评审材料") {
-		t.Fatalf("plugin trigger round lost its prompt: %q", item.Message.Content)
+	if item.CCID != "cc-cal-prep" || item.StandID != f.stand.ID || itemLane(item) == "" {
+		t.Fatalf("plugin trigger round belongs to cc %q stand %q lane %q, want the triggering cc on its own lane", item.CCID, item.StandID, itemLane(item))
+	}
+	// 正文只有插件给的内容；本人写的要求在 CC 的交办说明里，不和它拼在一起。
+	if !isPluginEventMessage(item.Message) || !strings.Contains(item.Message.Content, "产品评审会") || strings.Contains(item.Message.Content, "准备评审材料") {
+		t.Fatalf("plugin trigger message = %q %q", item.Message.ID, item.Message.Content)
 	}
 	if len(item.Events) == 0 || item.Events[0].Metadata["plugin_id"] != "calendar" ||
 		item.Events[0].Metadata["trigger_id"] != "before_event" || item.Events[0].Metadata["entity_id"] != "ev-1" ||
@@ -125,6 +131,68 @@ func TestPluginTriggerGoesThroughEventInbox(t *testing.T) {
 	}
 	if again := eventItem(outcome); again == nil || again.ID != item.ID || len(f.store.ListInbox()) != 1 {
 		t.Fatalf("redelivering the event opened another round: %+v", again)
+	}
+}
+
+// 跑完整一轮：由触发 CC 选的 Stand 处理，带它的规则、工作子目录和边界；外部正文不是本人指令；
+// 不另建 Stand 或接管 CC。
+func TestPluginTriggerRoundRunsUnderTheTriggeringCC(t *testing.T) {
+	f, matches := pluginTriggerFixture(t)
+	f.engine.skipProactiveProcessingForTest = false
+	rule := matches[0].CC
+	rule.Boundary = &CCBoundary{AllowedActions: []string{}, SendPolicy: dingconfig.SendPolicyAuto}
+	if _, err := f.store.PutCC(rule, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	scope := standChatScopeID(f.stand.ID)
+	binding := dispatch.ProcessingKey(scope, dispatch.CCLane(rule.ID))
+	var replyErr error
+	f.agent.behaviors = []stubBehavior{{respond: func(string) string {
+		turn, err := f.engine.ResolveProxyTurnContext(binding)
+		if err != nil {
+			t.Errorf("resolve the plugin round on its own lane: %v", err)
+			return "失败"
+		}
+		_, replyErr = f.engine.InternalReply(context.Background(), turn.ItemID, "直接发出去", false, nil)
+		return "评审要点"
+	}}}
+	f.server.dispatchPluginTriggerMatches(context.Background(), matches)
+	rounds := f.store.ListInbox()
+	if len(rounds) != 1 {
+		t.Fatalf("plugin trigger opened %d rounds, want 1", len(rounds))
+	}
+	item := f.waitItem(t, rounds[0].ID, StatusPendingReply)
+	if item.CCID != rule.ID || item.StandID != f.stand.ID || item.ReplyDraft != "评审要点" {
+		t.Fatalf("round = cc %q stand %q draft %q", item.CCID, item.StandID, item.ReplyDraft)
+	}
+	if replyErr == nil || !strings.Contains(replyErr.Error(), "does not allow action") {
+		t.Fatalf("reply outside the cc boundary = %v, want it denied", replyErr)
+	}
+	if f.agent.promptCount() != 1 || f.self.promptCount() != 0 {
+		t.Fatalf("prompts: stand %d self %d", f.agent.promptCount(), f.self.promptCount())
+	}
+
+	realDir, _ := filepath.EvalSymlinks(f.dir)
+	opts := f.captured.last()
+	if want := filepath.Join(realDir, "workspace", "评审", rule.Folder); opts["work_dir"] != want {
+		t.Fatalf("work_dir = %v, want %s", opts["work_dir"], want)
+	}
+	system, _ := opts["system_prompt"].(string)
+	for _, want := range []string{"Stand：评审", "只看评审相关的事", "插件触发器交给", "准备评审材料", "只整理信息"} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt missing %q", want)
+		}
+	}
+	if prompt := f.agent.prompts[0]; !strings.Contains(prompt, "产品评审会") || !strings.Contains(prompt, "plugin_event") || strings.Contains(prompt, "owner_instruction") {
+		t.Fatalf("external text must reach the agent as plugin_event, not owner_instruction:\n%s", prompt)
+	}
+
+	if _, found, err := f.store.TakeoverCC(scope); err != nil || found {
+		t.Fatalf("the plugin round created a takeover cc: found=%v err=%v", found, err)
+	}
+	f.engine.reloadCCs()
+	if b, ok := f.engine.ccBinding(rule.ID); !ok || b.broken != "" {
+		t.Fatalf("plugin cc after a reload = %+v ok=%v", b, ok)
 	}
 }
 

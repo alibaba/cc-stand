@@ -420,8 +420,12 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 	if err != nil {
 		return nil, err
 	}
+	actor := "owner"
+	if opts.PluginTrigger != nil {
+		actor = "plugin"
+	}
 	outcome, err := e.eventDispatcher().Submit(withEventHints(ctx, eventHints{sub: &sub}), eventinbox.Event{
-		Source: source, Kind: eventKindProactive, SourceKey: sourceKey, Scope: sub.ID, Actor: "owner", Payload: payload,
+		Source: source, Kind: eventKindProactive, SourceKey: sourceKey, Scope: sub.ID, Actor: actor, Payload: payload,
 	}, eventinbox.PutOnce)
 	if err != nil {
 		return nil, err
@@ -445,35 +449,37 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 		return dispatch.Outcome{}, fmt.Errorf("decode proactive event: %w", err)
 	}
 	sub, ok := dingconfig.SubscriptionConfig{}, false
+	opts := ProactiveOptions{
+		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
+		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
+		PluginTrigger: payload.PluginTrigger,
+	}
 	if pt := payload.PluginTrigger; pt != nil {
 		// 重放时若插件 CC 已被暂停或删除，或插件本身已被停用/待重审，直接结束事件不再补开轮次。
-		if pt.CCID != "" && e.store != nil {
-			rule, found, err := e.store.GetCC(pt.CCID)
-			if err != nil {
-				return dispatch.Outcome{}, fmt.Errorf("load plugin cc %q: %w", pt.CCID, err)
-			}
-			if !found || rule.State != CCStateActive {
-				return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin cc is gone or paused"}, nil
-			}
+		rule, found, err := e.store.GetCC(pt.CCID)
+		if err != nil {
+			return dispatch.Outcome{}, fmt.Errorf("load plugin cc %q: %w", pt.CCID, err)
 		}
-		if pm := e.plugins.Load(); pm != nil && pt.PluginID != "" && pt.TriggerID != "" {
-			if _, _, _, err := pm.AuthorizeTrigger(pt.PluginID, pt.TriggerID, pt.StandID); err != nil {
+		if !found || rule.State != CCStateActive {
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin cc is gone or paused"}, nil
+		}
+		if pm := e.plugins.Load(); pm != nil {
+			if _, _, _, err := pm.AuthorizeTrigger(pt.PluginID, pt.TriggerID, rule.StandID); err != nil {
 				return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin trigger unauthorized"}, nil
 			}
 		}
-		// 插件触发在 Stand 对话的范围上开轮次：先确认 Stand 还在，并备好它的对话 CC
-		// （还没人和这个 Stand 说过话时它可能还没建）；配置在 CC 备好之后现取，不用提交时的快照。
-		ws, err := e.standChatWorkspace(pt.StandID)
+		ws, err := e.standChatWorkspace(rule.StandID)
 		if err != nil {
-			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand chat workspace unavailable"}, nil
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand is unavailable"}, nil
 		}
-		e.ccs.chatMu.Lock()
-		_, err = e.ensureStandChatCC(ws, pt.StandID)
-		e.ccs.chatMu.Unlock()
-		if err != nil {
-			return dispatch.Outcome{}, err
+		// 轮次归触发它的这条 CC：按它选的 Stand、工作子目录、允许动作和发送策略处理，排在它自己的通道上，
+		// 和本人与这个 Stand 的对话互不等待。Stand 对话的范围只用来借账号和平台设置。
+		opts.cc = &rule
+		if sub, ok = e.rawSubscription(standChatScopeID(rule.StandID)); ok {
+			if stand, err := ws.Stand(rule.StandID); err == nil && stand.Name != "" {
+				sub.Name = "插件触发 · " + stand.Name
+			}
 		}
-		sub, ok = e.subscription(payload.SubscriptionID)
 	} else if hinted := eventHintsFrom(ctx).sub; hinted != nil {
 		sub, ok = *hinted, true
 	} else {
@@ -491,28 +497,25 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
 		}
 	}
-	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
-		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
-		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
-		PluginTrigger: payload.PluginTrigger,
-	}, ev.ID)
+	item, err := e.openProactiveRound(sub, payload.Content, opts, ev.ID)
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}
 	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
 }
 
-// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器在
-// 这个 Stand 的对话范围上开主动发起轮次，轮次带插件触发的来源记录。同一个去重键只开一轮。
-func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch, prompt string) (*InboxItem, error) {
+// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器开出轮次，
+// 归触发它的那条 CC，并带插件触发的来源记录。同一个去重键只开一轮。
+// 事件正文只有插件给的内容；本人写的要求在 CC 的交办说明里，不和它拼在一起。
+func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch) (*InboxItem, error) {
 	if _, err := e.standChatWorkspace(m.CC.StandID); err != nil {
 		return nil, err
 	}
-	sub, ok := e.subscription(standChatScopeID(m.CC.StandID))
+	sub, ok := e.rawSubscription(standChatScopeID(m.CC.StandID))
 	if !ok {
 		return nil, fmt.Errorf("stand chat scope for %q is unavailable", m.CC.StandID)
 	}
-	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, prompt, ProactiveOptions{
+	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, m.PromptContext, ProactiveOptions{
 		Source: "plugin",
 		PluginTrigger: &PluginTriggerSource{
 			StandID: m.CC.StandID, CCID: m.CC.ID, PluginID: m.PluginID, TriggerID: m.TriggerID,

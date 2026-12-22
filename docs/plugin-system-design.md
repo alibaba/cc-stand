@@ -242,6 +242,7 @@ stateDiagram-v2
 - `CCSource.Kind` 新增常量 `CCSourcePlugin = "plugin"`，`CCSource.Ref` 格式为 `<plugin_id>:<trigger_id>`（例如 `calendar:before_event`、`todos:due_soon`）。
 - 插件来源的 CC 不允许设 `takeover = true`（接管 CC 只属于对话）。
 - `CCWhen` 扩展 `plugin_params map[string]any`，按 `plugin.yaml` 里对应触发器的 `when_schema` 做类型和边界校验（如 `lead_minutes` 限制在 5～1440 分钟）。
+- 触发后的轮次归这条 CC：由它选的 Stand 在它的工作子目录里处理，受它的允许动作和发送策略约束，不和本人与这个 Stand 的对话排队。触发带来的正文以 `plugin_event` 角色给 Agent，只当资料，不形成授权（见 [事件收件箱](event-pipeline-design.md)「Stand 对话的范围」）。
 - 动态触发对账（针对日历改时间等场景）：插件触发器不简单等价于固定 cron。由插件对应的触发源周期对账平台实时状态，按去重键 `(cc_id, external_entity_id, occurrence_time)` 计算是否命中触发窗口；当日程改期时，`occurrence_time` 变化，旧未触发计划自动失效、新时间窗口重新生效。
 - 触发器检查的调度（`bridge/plugins_trigger_runner.go`）：由 Engine 每分钟心跳一次，独立于收消息的循环。
   - 每个检查在自己的协程里执行，各有时限（40 秒），同时最多 4 个；上一次没结束，这一次就跳过。一个检查卡住或出错，不影响心跳、其他插件和收消息。

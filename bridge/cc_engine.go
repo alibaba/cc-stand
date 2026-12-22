@@ -148,6 +148,10 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	stacked := map[string][]string{}
 	if ws != nil && e.store != nil {
 		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
+		var pluginRules []CCRule
+		if err == nil {
+			pluginRules, err = e.store.ListCC(CCFilter{SourceKind: CCSourcePlugin})
+		}
 		if err != nil {
 			// 读不到就让已知的 CC 全部停下，不能当成「没有 CC」放回旧体系。
 			slog.Warn("cc: load rules", "error", err)
@@ -162,6 +166,10 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		// 整批 CC 对着同一份 Stand 快照解析，树只扫一遍。
 		view := ccTreeView(ws)
 		chatGone = e.loadStandChatCCs(view, byCC)
+		// 插件触发的 CC 不挂在对话上，解析出来只为让它的轮次（含重启后待批准的草稿）找到配置。
+		for _, rule := range pluginRules {
+			byCC[rule.ID] = resolveCC(view, rule)
+		}
 		for _, rule := range rules {
 			b := resolveCC(view, rule)
 			byCC[rule.ID] = b
@@ -408,9 +416,10 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 		return ""
 	}
 	var base string
-	if b.rule.Source.Kind == CCSourceChat && !hasSendTarget(sub) {
-		// 没有连接任何消息平台账号的 Stand 对话：明说不能对外发送，免得 Agent 反复提交被拒绝的动作。
-		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：这个对话里不能对外发送消息、表情或待办，提交这类动作会被拒绝。本人要求对外发送时，直接告诉本人需要先在控制台连接消息平台（例如登录钉钉）。")
+	if b.rule.Source.Kind != CCSourceConversation && !hasSendTarget(sub) {
+		// Stand 对话和插件触发不挂在任何平台对话上，没有连接消息平台账号时明说不能对外发送，
+		// 免得 Agent 反复提交被拒绝的动作。
+		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：这里不能对外发送消息、表情或待办，提交这类动作会被拒绝。需要对外发送时，直接告诉本人需要先在控制台连接消息平台（例如登录钉钉）。")
 	} else {
 		base = buildCCStandPrompt(b)
 	}
@@ -476,6 +485,8 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 	writePromptHeading(&sb, 2, "Stand："+b.stand.Name)
 	if b.rule.Source.Kind == CCSourceChat {
 		fmt.Fprintf(&sb, "这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
+	} else if b.rule.Source.Kind == CCSourcePlugin {
+		fmt.Fprintf(&sb, "这是插件触发器交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.Takeover {
 		fmt.Fprintf(&sb, "这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else {

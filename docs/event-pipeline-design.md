@@ -44,7 +44,7 @@
 | `console` | `stand_chat` | `POST /api/stands/{id}/chat` | 在这个 Stand 的对话范围上建一个轮次 |
 | `console` | `proactive` | 手动主动发起 | 建一个主动发起的轮次 |
 | `cron` | `proactive` | 定时任务到期 | 同上，轮次上带定时任务的来源记录 |
-| `plugin` | `proactive` | 插件触发器（日历、待办）对账命中 | 同上，轮次上带插件触发的来源记录；在触发 CC 所属 Stand 的对话范围上开轮次，同一个去重键只开一轮 |
+| `plugin` | `proactive` | 插件触发器对账命中 | 为触发它的那条 CC 建一个轮次：按这条 CC 选的 Stand、工作子目录、允许动作和发送策略处理；轮次上带插件触发的来源记录，同一个去重键只开一轮 |
 | `system` | `proactive` | 新对话建好后的开场指令 | 同上 |
 
 平台的事件来源名是 `im`，不带具体平台的名字；消息来自哪个平台、哪个账号由消息自己携带。
@@ -119,6 +119,7 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 | 对话的消息轮次、控制台指令、主动发起 | `<对话 id>` | 相同 |
 | 叠加 CC 的轮次 | `<对话 id>~cc:<CC id>` | 在对话的队列里排队 |
 | 和 Stand 的对话 | `standchat_<stand id>` | 在「我自己」对话的队列里排队 |
+| 插件触发 | `standchat_<stand id>~cc:<CC id>` | — |
 
 Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 文件里的 `proxy_subscription_id` 是处理键。叠加 CC 通道的绑定文件名为 `tool-context.<CC id>.json`，和范围自己那条通道的 `tool-context.json` 分开。服务端凡是把绑定值当对话 id 用的地方（读配置、交接标识记账、跨对话消息的发起方）先取出范围键。
 
@@ -129,7 +130,8 @@ Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 
 - 配置不在 `config.yaml` 里，按需现算：Agent 取全局默认（Stand 自己配了就用 Stand 的），发送策略固定为请求批准，不带全局管理身份。
 - 有自己的 worker、自己的 Agent 会话、自己的资料目录（`subscriptions/standchat_<stand id>/`，里面没有任何平台对话的画像和风格）。
 - 不依赖任何平台连接：没有「我自己」对话时照样能对话。对话里需要对外发送时，沿用「我自己」对话所在的平台、账号和发送目标（和改造前一致）；没有时提交的对外动作因缺少发送目标而被拒绝，Agent 的直接答复不受影响。
-- 插件触发器（日历、待办）的命中也在这个范围上开主动发起轮次（`plugin`/`proactive`，见事件种类表）：和这个 Stand 的对话轮次同队串行，带插件触发的来源记录，不挂当前聊天会话。
+- 插件触发的轮次借用这个范围的账号和平台设置，但归触发它的那条 CC，和叠加 CC 一样走自己的通道：不和本人的对话互相等待，不挂当前聊天会话，也不用对话 CC 的边界。
+- 插件触发带来的正文来自日程、待办或外部系统，可能是别人写的。给 Agent 时它的角色是 `plugin_event`，不是 `owner_instruction`：后者按系统提示词可以形成授权。本人写的要求只在 CC 的交办说明里，不和正文拼在一起。
 - 升级前建的 Stand 对话轮次仍记在「我自己」对话名下，不迁移：对话页按 `chat_session` 列出，照常可见；各处继续用 `chat_session` 把它们从「我自己」的视图里排除。
 
 ## 管理操作的检查点
