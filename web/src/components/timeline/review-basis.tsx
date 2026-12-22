@@ -1,5 +1,6 @@
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { MarkdownCodeBlock } from "@/components/ui/code-block"
 
 /** Operator notes: no images, HTML, local resources or implicit source reads. */
 export function ReviewBasis({ basis }: { basis?: string }) {
@@ -16,6 +17,7 @@ export function ReviewBasis({ basis }: { basis?: string }) {
           skipHtml
           urlTransform={(url) => /^(https?:\/\/|file:|\/(?!\/)|\.{1,2}\/)/i.test(url) ? url : ""}
           components={{
+            pre: MarkdownCodeBlock,
             img: ({ alt }) => <span>{alt ? `[图片：${alt}]` : "[图片]"}</span>,
             a: ({ href, children }) => href && /^https?:\/\//i.test(href)
               ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>

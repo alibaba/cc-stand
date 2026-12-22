@@ -12,6 +12,7 @@ import type {
   TodoReminder,
 } from "@/types/api"
 import { cn } from "@/lib/utils"
+import { CopyButton } from "@/components/ui/copy-button"
 import { Textarea } from "@/components/ui/input"
 
 interface ActionPlanPreviewProps {
@@ -175,6 +176,7 @@ function ActionCard({
       <div className="flex items-center gap-2 text-[11px]">
         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary-soft font-mono text-[9px] font-semibold text-primary">{index + 1}</span>
         <span className="font-medium text-text-secondary">{actionTypeLabel(action.type)}</span>
+        {action.type === "reply" && !editing && action.content && <CopyButton text={action.content} />}
         {onStartEdit && (
           <button
             type="button"

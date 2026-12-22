@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { InboxItem } from "@/types/api"
 import { api } from "@/api/client"
@@ -279,6 +280,26 @@ describe("AgentBubble no-output completion", () => {
     expect(view.queryByText("已完成")).not.toBeInTheDocument()
     expect(view.queryByRole("button", { name: "编辑这条 Agent 消息" })).not.toBeInTheDocument()
     expect(view.queryByRole("button", { name: "发送这条 Agent 消息" })).not.toBeInTheDocument()
+    expect(view.queryByRole("button", { name: "复制消息" })).not.toBeInTheDocument()
+  })
+
+  it("copies the visible Agent reply without its trace or a send request", async () => {
+    const user = userEvent.setup()
+    const post = vi.spyOn(api, "post")
+    const item = pendingReply("旧草稿")
+    const content = "**执行结果**\n\n```sh\necho ok\n```"
+    item.events = [
+      { at: item.created_at, role: "proxy", type: "thinking", content: "过程信息", done: false },
+      { at: item.updated_at, role: "proxy", type: "result", content, done: true },
+    ]
+    renderBubble(item)
+
+    await user.click(screen.getByRole("button", { name: "复制消息" }))
+    expect(await navigator.clipboard.readText()).toBe(content)
+    await user.click(screen.getByRole("button", { name: "复制代码块" }))
+    expect(await navigator.clipboard.readText()).toBe("echo ok")
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
+    expect(post).not.toHaveBeenCalled()
   })
 
   it("keeps non-empty pending replies editable and sendable", () => {
