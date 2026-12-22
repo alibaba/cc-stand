@@ -55,8 +55,8 @@ POST /api/dws/stock-migration/confirm   （兜底/脚本化入口）
 
 按订阅逐条判定，优先级从高到低：
 
-1. **摄取证据唯一**：该订阅已摄取消息（持久化消息文件，摄取时打上的
-   `msg.Profile`）中显式供数 profile 只有一个 → 钉该组织，`basis=evidence`，
+1. **摄取证据唯一**：按当前对话流的 `messages.profile` 索引统计所有已摄取消息，
+   显式供数 profile 只有一个 → 钉该组织，`basis=evidence`，
    摘要形如「N 条已摄取消息由该组织供数」。
 2. **摄取证据冲突**：多个显式供数组织 → 按既有语义归入当前主组织
    （`basis=default`），`evidence` 摘要标注「证据冲突（哪些组织都曾
@@ -77,8 +77,8 @@ POST /api/dws/stock-migration/confirm   （兜底/脚本化入口）
   预览过期即弃（下一轮修复会重新生成）。`one_click` 路径在同一轮内
   生成即落盘，主人已拍板，不设二次确认。
 - **保 ID、记忆/游标零损失**：确认落盘走 D1 同款 `applyProfileRepairs`
-  窄增量——只改 `source.profile`，订阅 ID 不变，消息文件、记忆、游标
-  全部按原 ID 保留。
+  窄增量，只补全 `source.profile`。订阅 ID 保持不变，归档流、记忆和游标原地保留。
+  已确认的来源变更先写入迁移记录，启动时依据最终配置完成或放弃改绑。
   - 副作用（下游必须考虑的代价）：改绑后「存储 ID」与「当前 source 的派生
     ID」从此不再相等（legacy ID 没有组织段）。任何按 `deriveSubscriptionID
     (sub.Source)` 重新比对来认身份的代码都会漏认这类条目，`EnsureSelfSubscription`

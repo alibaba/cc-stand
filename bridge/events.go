@@ -151,6 +151,8 @@ func (e *Engine) roundForEvent(ev eventinbox.Event) *InboxItem {
 // ───────────────────────────── 对话里的消息 ─────────────────────────────
 
 type messageEventPayload struct {
+	StreamID        int64               `json:"stream_id,omitempty"`
+	BindingID       int64               `json:"binding_id,omitempty"`
 	SubscriptionID  string              `json:"subscription_id"`
 	Message         platformapi.Message `json:"message"`
 	VerifiedMention bool                `json:"verified_mention,omitempty"`
@@ -204,6 +206,15 @@ func (e *Engine) handleMessageEvent(ctx context.Context, ev eventinbox.Event) (d
 	if !ok {
 		return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: conversation is gone or disabled"}, nil
 	}
+	if payload.StreamID != 0 {
+		p, err := e.store.archiveProgress(payload.SubscriptionID)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		if p.id != payload.StreamID || p.binding != payload.BindingID {
+			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
+		}
+	}
 	held := e.acceptMessage(sub, payload.Message, payload.VerifiedMention)
 	if held && messageHandoffStateKey(payload.Message) != "" {
 		// 还在对话的聚合窗或待领养上下文里，没有落到轮次上；落上去之后由 settleMessageEvents 结束。
@@ -222,8 +233,17 @@ func (e *Engine) settleMessageEvents(subID string, msgs []platformapi.Message, i
 	if inbox == nil {
 		return
 	}
-	keys := make([]string, 0, len(msgs)*2)
+	p, err := e.store.archiveProgress(subID)
+	if err != nil {
+		slog.Warn("lookup message stream before event settlement failed", "subscription", subID)
+		return
+	}
+	keys := make([]string, 0, len(msgs)*4)
 	for _, msg := range msgs {
+		if p.binding != 0 && messageHandoffStateKey(msg) != "" {
+			scope := archiveEventScope(p.binding)
+			keys = append(keys, messageEventKey(scope, msg, false), messageEventKey(scope, msg, true))
+		}
 		if key := messageEventKey(subID, msg, false); key != "" {
 			keys = append(keys, key, messageEventKey(subID, msg, true))
 		}
@@ -334,6 +354,8 @@ func (e *Engine) handleStandChatEvent(_ context.Context, ev eventinbox.Event) (d
 // ───────────────────────────── 主动发起 ─────────────────────────────
 
 type proactiveEventPayload struct {
+	StreamID            int64     `json:"stream_id,omitempty"`
+	BindingID           int64     `json:"binding_id,omitempty"`
 	SubscriptionID      string    `json:"subscription_id"`
 	Content             string    `json:"content"`
 	Source              string    `json:"source,omitempty"`
@@ -459,6 +481,15 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	}
 	if !ok {
 		return dispatch.Outcome{}, fmt.Errorf("subscription %q not found", payload.SubscriptionID)
+	}
+	if payload.StreamID != 0 {
+		p, err := e.store.archiveProgress(payload.SubscriptionID)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		if !sub.IsEnabled() || p.id != payload.StreamID || p.binding != payload.BindingID {
+			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
+		}
 	}
 	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
 		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,

@@ -129,7 +129,7 @@ func (e *Engine) processGroupSubscriptionCommands(
 				continue
 			}
 			created = append(created, bootstrap)
-			if err := e.persistGroupSubscriptionCommand(bootstrap.subscription, msg); err != nil {
+			if err := e.persistGroupSubscriptionCommand(ctx, bootstrap.subscription, msg); err != nil {
 				return created, err
 			}
 			break
@@ -306,16 +306,10 @@ func (e *Engine) bootstrapSubscriptionCommand(ctx context.Context, bootstrap sub
 	return nil
 }
 
-func (e *Engine) persistGroupSubscriptionCommand(sub dingconfig.SubscriptionConfig, msg platformapi.Message) error {
+func (e *Engine) persistGroupSubscriptionCommand(ctx context.Context, sub dingconfig.SubscriptionConfig, msg platformapi.Message) error {
 	msg.IsSelf = true
-	if _, err := e.store.PersistMessages(sub.ID, []platformapi.Message{msg}, msg.CreateTimeUnixMilli); err != nil {
+	if _, err := e.store.commitLivePage(ctx, sub.ID, liveMessagePage{archive: []platformapi.Message{msg}, inputs: []profileIngestMessage{{message: msg}}, sync: msg.CreateTimeUnixMilli}, nil, false); err != nil {
 		return fmt.Errorf("persist group subscription command: %w", err)
-	}
-	if err := e.store.MarkSeen(sub.ID, msg.ID); err != nil {
-		return fmt.Errorf("mark group subscription command seen: %w", err)
-	}
-	if err := e.store.SetPollCursor(sub.ID, pollCursorForMessage(msg)); err != nil {
-		return fmt.Errorf("advance created subscription cursor: %w", err)
 	}
 	e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
 	return nil

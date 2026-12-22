@@ -91,7 +91,7 @@ func TestInjectAgentSessionEnvOverridesSessionEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{OwnerControlTokenEnv, `CC_STAND_CONFIG=C:\cc-stand\config.yaml`, ProxySubscriptionEnv + "=sub-proxy", ProxyTurnCapabilityEnv}
+	want := []string{OwnerControlTokenEnv, ExecHistoryCapabilityEnv, `CC_STAND_CONFIG=C:\cc-stand\config.yaml`, ProxySubscriptionEnv + "=sub-proxy", ProxyTurnCapabilityEnv}
 	if !reflect.DeepEqual(agent.env, want) {
 		t.Fatalf("session env = %v, want %v", agent.env, want)
 	}
@@ -104,7 +104,7 @@ func TestInjectAgentSessionEnvClearsProxyBindingForExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{OwnerControlTokenEnv, `CC_STAND_CONFIG=C:\cc-stand\config.yaml`, ProxySubscriptionEnv, ProxyTurnCapabilityEnv}
+	want := []string{OwnerControlTokenEnv, ExecHistoryCapabilityEnv, `CC_STAND_CONFIG=C:\cc-stand\config.yaml`, ProxySubscriptionEnv, ProxyTurnCapabilityEnv}
 	if !reflect.DeepEqual(agent.env, want) {
 		t.Fatalf("execution session env = %v, want %v", agent.env, want)
 	}

@@ -1249,7 +1249,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v12）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
+| 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v13）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
 | 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |

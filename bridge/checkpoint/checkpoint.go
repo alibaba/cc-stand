@@ -29,26 +29,27 @@ const (
 // 管理操作。名字是「对象.动作」。
 const (
 	// 对话输入与轮次控制：只给本人。
-	OpConversationProactive     Operation = "conversation.proactive"       // 让某个对话的 Agent 主动处理一件事
-	OpConversationDirectSend    Operation = "conversation.direct_send"     // 以本人名义直接发一条消息
-	OpConversationSync          Operation = "conversation.messages.sync"   // 手动同步对话消息
-	OpRoundSteer                Operation = "round.steer"                  // 把排队的输入转成对当前轮次的引导
-	OpRoundInstruction          Operation = "round.instruction"            // 对轮次追加引导
-	OpRoundReply                Operation = "round.reply"                  // 本人直接回复
-	OpStandChatSay              Operation = "stand.chat.say"               // 对 Stand 说一句话
-	OpStandChatNewSession       Operation = "stand.chat.new_session"       // 给 Stand 的对话新开会话
-	OpExecutionSessionCreate    Operation = "execution_session.create"     // 新建执行会话
-	OpExecutionSessionSend      Operation = "execution_session.command"    // 向执行会话下指令
-	OpMissionRecordsManage      Operation = "mission.records.manage"       // 管理事项记录
-	OpPluginInstall             Operation = "plugin.install"               // 安装插件并授权
-	OpPluginImport              Operation = "plugin.import"                // 从 GitHub 仓库或本机目录导入待确认插件
-	OpPluginSourceWrite         Operation = "plugin.source.write"          // 修改社区插件索引源地址
-	OpPluginWrite               Operation = "plugin.write"                 // 改插件的启停、权限与白名单
-	OpPluginDelete              Operation = "plugin.delete"                // 卸载插件
-	OpPluginTodoWrite           Operation = "plugin.todo.write"            // 建待办、改待办完成状态
-	OpPluginCalendarWrite       Operation = "plugin.calendar.write"        // 建、改、删日程
-	OpPluginActionExternalWrite Operation = "plugin.action.external_write" // 无 CC 绑定时直接触发对外写入插件动作
-	OpPluginActionApprove       Operation = "plugin.action.approve"        // 批准或拒绝待你处理里的插件对外写入动作
+	OpConversationProactive     Operation = "conversation.proactive"          // 让某个对话的 Agent 主动处理一件事
+	OpConversationDirectSend    Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
+	OpHistoryOwnerRead          Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
+	OpConversationSync          Operation = "conversation.messages.sync"      // 手动同步对话消息
+	OpRoundSteer                Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
+	OpRoundInstruction          Operation = "round.instruction"               // 对轮次追加引导
+	OpRoundReply                Operation = "round.reply"                     // 本人直接回复
+	OpStandChatSay              Operation = "stand.chat.say"                  // 对 Stand 说一句话
+	OpStandChatNewSession       Operation = "stand.chat.new_session"          // 给 Stand 的对话新开会话
+	OpExecutionSessionCreate    Operation = "execution_session.create"        // 新建执行会话
+	OpExecutionSessionSend      Operation = "execution_session.command"       // 向执行会话下指令
+	OpMissionRecordsManage      Operation = "mission.records.manage"          // 管理事项记录
+	OpPluginInstall             Operation = "plugin.install"                  // 安装插件并授权
+	OpPluginImport              Operation = "plugin.import"                   // 从 GitHub 仓库或本机目录导入待确认插件
+	OpPluginSourceWrite         Operation = "plugin.source.write"             // 修改社区插件索引源地址
+	OpPluginWrite               Operation = "plugin.write"                    // 改插件的启停、权限与白名单
+	OpPluginDelete              Operation = "plugin.delete"                   // 卸载插件
+	OpPluginTodoWrite           Operation = "plugin.todo.write"               // 建待办、改待办完成状态
+	OpPluginCalendarWrite       Operation = "plugin.calendar.write"           // 建、改、删日程
+	OpPluginActionExternalWrite Operation = "plugin.action.external_write"    // 无 CC 绑定时直接触发对外写入插件动作
+	OpPluginActionApprove       Operation = "plugin.action.approve"           // 批准或拒绝待你处理里的插件对外写入动作
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -76,6 +77,7 @@ var policies = map[Operation]Policy{
 	OpConversationProactive:     OwnerOnly,
 	OpConversationDirectSend:    OwnerOnly,
 	OpConversationSync:          OwnerOnly,
+	OpHistoryOwnerRead:          OwnerOnly,
 	OpRoundSteer:                OwnerOnly,
 	OpRoundInstruction:          OwnerOnly,
 	OpRoundReply:                OwnerOnly,

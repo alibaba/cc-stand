@@ -384,10 +384,10 @@ func (s *Store) startupSubscriptionCleanup(cfg *dingconfig.Config, retention tim
 		}
 		// Drop every derived projection, then rebuild from committed disk state.
 		// loadLocked replaces summaries as well as full bodies and proxy identities.
-		s.msgLastTime = map[string]time.Time{}
+		s.archiveEpoch.Add(1)
 		s.readStats = newInboxReadStats()
 		s.residentSizes, s.residentBytes = map[string]int{}, 0
-		if err := s.load(retention); err != nil {
+		if err := s.loadConfigured(retention, cfg); err != nil {
 			return err
 		}
 	}
@@ -405,6 +405,15 @@ func (s *Store) SubscriptionCleanupBlockers(subID string) []string {
 		return []string{"无法检查全归档状态，拒绝清理"}
 	}
 	defer tx.Rollback()
+	p, err := readProgress(context.Background(), tx, s.archiveRefLocked(subID))
+	if err != nil {
+		return []string{"无法检查消息归档，拒绝清理"}
+	}
+	if p.id != 0 {
+		if err = exclusiveStreamTx(tx, p.id, p.binding); err != nil {
+			return []string{"无法确认该归档仅属于当前订阅，拒绝清理"}
+		}
+	}
 	blockers, err := cleanupBlockersTx(tx, subID, time.Now())
 	if err != nil {
 		return []string{"无法可靠检查全归档及 Talk 状态，拒绝清理"}
@@ -474,6 +483,13 @@ func cleanupBlockersTx(tx *sql.Tx, subID string, now time.Time) ([]string, error
 	if err != nil {
 		return nil, err
 	}
+	var outstanding bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM events WHERE scope=? AND status IN ('pending','held'))", subID).Scan(&outstanding); err != nil {
+		return nil, err
+	}
+	if outstanding {
+		reasons["有未完成的收件箱事件"] = true
+	}
 	var data []byte
 	err = tx.QueryRow("SELECT value FROM kv WHERE key='talks'").Scan(&data)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -485,7 +501,7 @@ func cleanupBlockersTx(tx *sql.Tx, subID string, now time.Time) ([]string, error
 			return nil, err
 		}
 		for _, talk := range talks {
-			if talk != nil && (talk.Subscription.ID == subID || talk.PolicySubscriptionID == subID || talk.HistorySubscriptionID == subID) && (talk.Active() || talk.Delivery != nil) {
+			if talk != nil && (talk.Subscription.ID == subID || talk.PolicySubscriptionID == subID || talk.HistorySubscriptionID == subID) && (talk.Active() || talk.Delivery != nil || len(talk.Pending) > 0) {
 				reasons["存在活动 Talk 或未决 App 投递"] = true
 			}
 		}
@@ -505,12 +521,8 @@ func cleanupUncertain(status string) bool {
 func (s *Store) cleanupCategory(root *os.Root, sub dingconfig.SubscriptionConfig, job SubscriptionCleanupJob, category string, cfg *dingconfig.Config) ([]string, error) {
 	switch category {
 	case SubscriptionCleanupMessages:
-		// Durable admission fence precedes file removal; a crash can only suppress
-		// old input, never refill a cleared file. No unselected inbox rows are touched.
-		if err := s.cleanupDatabase(job, false, false); err != nil {
-			return nil, err
-		}
-		return nil, cleanupMessageFile(root, filepath.Join("messages", sub.ID+".json"))
+		// Legacy files are upgrade backups and require the backups category.
+		return nil, s.cleanupDatabase(job, false, false)
 	case SubscriptionCleanupProcessing:
 		return nil, s.cleanupDatabase(job, true, false)
 	case SubscriptionCleanupAgentSessions:
@@ -545,7 +557,9 @@ func (s *Store) cleanupCategory(root *os.Root, sub dingconfig.SubscriptionConfig
 		}
 		return warnings, nil
 	case SubscriptionCleanupBackups:
-		return cleanupBackups(root, job), nil
+		ref := s.archiveRefLocked(job.SubscriptionID)
+		warnings := s.cleanImportedBackups(root, ref)
+		return append(warnings, cleanupBackups(root, job, ref)...), nil
 	}
 	return nil, errors.New("bridge: 未知清理类别")
 }
@@ -565,10 +579,15 @@ func (s *Store) cleanupDatabase(job SubscriptionCleanupJob, processing, sessions
 		return err
 	}
 	defer tx.Rollback()
+	if !processing && !sessions && slices.Contains(job.Categories, SubscriptionCleanupMessages) {
+		if err := clearArchiveTx(tx, s.archiveRefLocked(job.SubscriptionID), job.Cutoff); err != nil {
+			return err
+		}
+	}
 	if err := cleanupDatabaseTx(tx, job, processing, sessions); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitArchiveBindings(tx)
 }
 
 // Shared by the live startup writer and supported, standalone backup DBs.
@@ -747,14 +766,14 @@ func (s *Store) loadCleanupMetadataLocked() error {
 func (s *Store) SubscriptionCleanupCutoff(subID string) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cleanupCutoffs[subID]
+	return s.messageCutoffLocked(subID)
 }
 
 func cleanupMessageAllowed(cutoff time.Time, message platformapi.Message) bool {
 	if cutoff.IsZero() {
 		return true
 	}
-	at := computeLastMessageTime(&messageFile{Messages: []platformapi.Message{message}})
+	at := messageTime(message)
 	// Unknown timestamps are not evidence that a remote message is new.
 	return !at.IsZero() && at.After(cutoff)
 }
@@ -762,7 +781,7 @@ func cleanupMessageAllowed(cutoff time.Time, message platformapi.Message) bool {
 func (s *Store) SubscriptionCleanupAllowsMessage(subID string, message platformapi.Message) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return cleanupMessageAllowed(s.cleanupCutoffs[subID], message)
+	return cleanupMessageAllowed(s.messageCutoffLocked(subID), message)
 }
 
 // checkCleanupItemTx is at the common raw persistence boundary, covering
@@ -1180,6 +1199,68 @@ func cleanupWorkspacePathContains(parent, child string) (bool, error) {
 	}
 }
 
+// Imported JSON stays at its original name even after a subscription rename.
+// Only the explicitly selected backups category may remove verified inputs.
+func (s *Store) cleanImportedBackups(root *os.Root, ref archiveRef) []string {
+	rows, err := s.db.db.Query(`SELECT i.name,i.digest FROM message_imports i JOIN message_streams s USING(stream_id) JOIN message_bindings b USING(stream_id)
+ WHERE b.subscription_id=? AND s.source_key=? AND NOT EXISTS(SELECT 1 FROM message_bindings other WHERE other.stream_id=s.stream_id AND other.binding_id<>b.binding_id)`, ref.sub, ref.source)
+	if err != nil {
+		return []string{"升级前备份归属校验失败，已保留"}
+	}
+	defer func() { _ = rows.Close() }()
+	var warnings []string
+	for rows.Next() {
+		var name, digest string
+		if err := rows.Scan(&name, &digest); err != nil || filepath.Base(name) != name || !filepath.IsLocal(name) || !strings.HasSuffix(name, ".json") {
+			warnings = append(warnings, "升级前备份名称无法确认，已保留")
+			continue
+		}
+		if err := removeImportedBackup(root, filepath.Join("messages", name), digest); err != nil && !errors.Is(err, os.ErrNotExist) {
+			warnings = append(warnings, "升级前备份已变更或无法安全清理，已保留 "+name)
+		}
+	}
+	if rows.Err() != nil {
+		warnings = append(warnings, "升级前备份未全部读取")
+	}
+	return warnings
+}
+
+func removeImportedBackup(root *os.Root, path, digest string) error {
+	parent, name, err := cleanupParent(root, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("invalid legacy backup type")
+	}
+	file, err := parent.Open(name)
+	if err != nil {
+		return err
+	}
+	actual, err := statUniqueSQLiteFile(file)
+	if err != nil || !os.SameFile(info, actual) {
+		return errors.Join(errors.New("unsafe legacy backup"), file.Close())
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != digest {
+		return errors.New("legacy backup has changed")
+	}
+	current, err := parent.Lstat(name)
+	if err != nil || !os.SameFile(info, current) {
+		return errors.New("legacy backup replaced")
+	}
+	return parent.Remove(name)
+}
+
 func cleanupMessageFile(root *os.Root, path string) error {
 	data, err := cleanupReadFile(root, path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1192,7 +1273,9 @@ func cleanupMessageFile(root *os.Root, path string) error {
 	if err := json.Unmarshal(data, &mf); err != nil || mf == nil {
 		return errors.New("消息文件损坏，未清理")
 	}
-	// Preserve all non-body progress, including unknown future coverage fields.
+	// An empty backup must not attest to a complete historical interval.
+	delete(mf, "history_route")
+	delete(mf, "history_coverage")
 	delete(mf, "message_sequence")
 	mf["messages"] = json.RawMessage(`[]`)
 	data, err = json.Marshal(mf)
@@ -1202,7 +1285,7 @@ func cleanupMessageFile(root *os.Root, path string) error {
 	return cleanupAtomicWrite(root, path, data)
 }
 
-func cleanupBackups(root *os.Root, job SubscriptionCleanupJob) []string {
+func cleanupBackups(root *os.Root, job SubscriptionCleanupJob, ref archiveRef) []string {
 	var warnings []string
 	var visit func(string, int)
 	visit = func(path string, depth int) {
@@ -1257,7 +1340,7 @@ func cleanupBackups(root *os.Root, job SubscriptionCleanupJob) []string {
 		base := filepath.Base(path)
 		switch {
 		case strings.HasPrefix(base, "state.db") && (strings.HasSuffix(base, ".bak") || base == "state.db"):
-			err = cleanupBackupDB(root, path, job)
+			err = cleanupBackupDB(root, path, job, ref)
 		case base == "state.json" || strings.HasPrefix(base, "state.json.") && strings.HasSuffix(base, ".bak"):
 			err = cleanupBackupJSON(root, path, job.SubscriptionID)
 		case filepath.Base(filepath.Dir(path)) == "messages" && base == job.SubscriptionID+".json":
@@ -1303,7 +1386,7 @@ func cleanupBackups(root *os.Root, job SubscriptionCleanupJob) []string {
 	return warnings
 }
 
-func cleanupBackupDB(root *os.Root, path string, job SubscriptionCleanupJob) error {
+func cleanupBackupDB(root *os.Root, path string, job SubscriptionCleanupJob, ref archiveRef) error {
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := root.Lstat(path + suffix); err == nil {
 			return errors.New("备份数据库有 sidecar，无法确认一致性")
@@ -1341,8 +1424,22 @@ func cleanupBackupDB(root *os.Root, path string, job SubscriptionCleanupJob) err
 	if err := tx.QueryRow("SELECT value FROM meta WHERE key='schema_version'").Scan(&version); err != nil {
 		return err
 	}
-	if version != sqliteSchemaVersion {
+	if version != sqliteSchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 		return errors.New("不支持的备份 schema")
+	}
+	if version != sqliteV11SchemaVersion {
+		// Old maintenance snapshots can predate the first binding. Do not
+		// claim an ambiguous or differently bound backup as this account's.
+		var total, matched int
+		if err := tx.QueryRow("SELECT count(*),count(CASE WHEN source_key=? THEN 1 END) FROM message_bindings JOIN message_streams USING(stream_id) WHERE subscription_id=?", ref.source, ref.sub).Scan(&total, &matched); err != nil {
+			return err
+		}
+		if total != matched {
+			return errors.New("无法确认备份的对话归属，已保留")
+		}
+		if err := clearArchiveTx(tx, ref, job.Cutoff); err != nil {
+			return err
+		}
 	}
 	if err := cleanupDatabaseTx(tx, job, true, true); err != nil {
 		return err

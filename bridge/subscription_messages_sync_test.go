@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -479,9 +478,7 @@ func TestSubscriptionMessagesSyncAPIFailuresAreNotSuccess(t *testing.T) {
 				cancel()
 			}
 			if scenario == "persist" {
-				if err := os.Mkdir(engine.store.msgPath(sub.ID)+".tmp", 0o755); err != nil {
-					t.Fatal(err)
-				}
+				engine.store.SetFaultPersist(func() error { return errors.New("synthetic-secret") })
 			}
 			if scenario == "platform_unavailable" {
 				engine.platformsMu.Lock()
@@ -524,7 +521,7 @@ func TestSubscriptionMessagesSyncAPIFailuresAreNotSuccess(t *testing.T) {
 			if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "error") || strings.Contains(rec.Body.String(), "new_messages") {
 				t.Fatalf("failed sync reported success: status=%d body=%s", rec.Code, rec.Body.String())
 			}
-			for _, private := range []string{"synthetic-secret", "synthetic-private-payload", engine.store.msgPath(sub.ID)} {
+			for _, private := range []string{"synthetic-secret", "synthetic-private-payload", engine.store.dataDir} {
 				if strings.Contains(rec.Body.String(), private) {
 					t.Fatalf("console error exposed private detail %q", private)
 				}

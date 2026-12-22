@@ -667,25 +667,28 @@ actions:
 	// 6. 存量 ActionTypeTodoCreate 的插件授权见 TestLegacyTodoActionsFollowPluginOnceInstalled
 }
 
-func TestPluginSandboxPageAssetServingAndV11Migration(t *testing.T) {
+func TestPluginSandboxPageAssetServingAndV12Migration(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	// 验证从 v11（缺少 plugin_action_approvals）平滑升到 v12
-	if _, err := store.db.db.Exec("DROP TABLE plugin_action_approvals; UPDATE meta SET value='11' WHERE key='schema_version'"); err != nil {
-		t.Fatalf("downgrade to v11 for test: %v", err)
+	// 验证从 v12（消息归档已完成、缺少 plugin_action_approvals）平滑升到 v13
+	if _, err := store.db.db.Exec("DROP TABLE plugin_action_approvals; UPDATE meta SET value='12' WHERE key='schema_version'"); err != nil {
+		t.Fatalf("downgrade to v12 for test: %v", err)
 	}
 	_ = store.Close()
 
 	store, err = NewStore(dir)
 	if err != nil {
-		t.Fatalf("reopen v11 store: %v", err)
+		t.Fatalf("reopen v12 store: %v", err)
 	}
 	defer store.Close()
 	if v, _, err := store.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
-		t.Fatalf("schema version after v11->v12 = %q, %v", v, err)
+		t.Fatalf("schema version after v12->v13 = %q, %v", v, err)
+	}
+	if _, err := store.ListPluginActionApprovals("all", 1); err != nil {
+		t.Fatalf("plugin approvals after v12->v13: %v", err)
 	}
 
 	pluginDir := filepath.Join(dir, "plugins", "graph-ui")

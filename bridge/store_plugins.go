@@ -74,7 +74,8 @@ CREATE INDEX IF NOT EXISTS idx_plugin_action_approvals_status ON plugin_action_a
 	return err
 }
 
-func (b *sqliteBackend) migrateSQLiteV11ToV12() error {
+// migrateSQLiteV12ToV13 补上插件外发审批单的表。
+func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
@@ -83,7 +84,7 @@ func (b *sqliteBackend) migrateSQLiteV11ToV12() error {
 	if err = createPluginApprovalsSchemaTx(tx); err != nil {
 		return err
 	}
-	result, err := tx.Exec("UPDATE meta SET value='12' WHERE key=? AND value='11'", metaSchemaVersion)
+	result, err := tx.Exec("UPDATE meta SET value='13' WHERE key=? AND value='12'", metaSchemaVersion)
 	if err != nil {
 		return err
 	}

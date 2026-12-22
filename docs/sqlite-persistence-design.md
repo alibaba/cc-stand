@@ -1,5 +1,15 @@
 # SQLite 持久化层设计
 
+## 插件外发审批单（schema 13）
+
+schema 13 新增 `plugin_action_approvals`，保存插件对外写入动作的审批单，见 [插件体系设计](plugin-system-design.md)。它接在消息归档后面：归档把库带到 12，`migrateSQLiteV12ToV13` 再幂等建表，并以 `schema_version='12'` 的 CAS 推进到 13。初装时表已经建好，同样走这一步。
+
+## 消息归档（schema 12）
+
+[消息归档与实时受理](message-archive-design.md)接续 schema 11 的事件收件箱。已有库、旧 JSON 状态导入和初装沿同一入口发布。升级前保存一致备份，逐个导入旧消息文件，最后校验引用并提交 `schema_version=12` 与 `message_archive=complete`。中途失败保留未发布的进度。已发布后不再回读旧消息文件。
+
+`message_streams`、`message_bindings`、`messages`、`im_receipts` 和 `message_imports` 均由 Store 负责，独立于全量 State 保存。正文与进度按行更新，`eventinbox.PutTx` 参与实时页事务。所有权、升级与清理显式校验引用，不依赖外键级联。读者只在读取一页时持有只读事务。
+
 ## CC 与缓存会话（schema 8）
 
 schema 8 新增 `cc` 和 `cc_sessions`，不新增对话表。没有接管 CC 的对话仍完全由 `config.yaml`
@@ -142,9 +152,8 @@ DWS 慢查询或锁竞争。这解释了“状态越积越重”：inbox 是只�
 - **daemon 仍是 data dir 单写者**。`acquireDirLock`（flock）不变，先于打开
   SQLite 执行；第二个进程 fail-fast。SQLite 额外以 `MaxOpenConns(1)` 串行化
   本进程内写入。
-- **三类 cursor 语义不变**。`poll_cursor`、`sync_cursor`（仍在
-  `messages/<sub>.json`）、`profile_ingest_cursor` 的推进条件、故障边界、
-  单调性守卫全部保留，只是落盘目标从整文件覆写换成单行 upsert。
+- **各类游标独立推进**。同步进度位于 `message_bindings.sync_cursor`。处理、连续扫描
+  和 profile 检查点仍由各自的路径推进。历史覆盖证明不能替代这些检查点。
 - **终态不可重开、sending/unknown 不盲发、外部副作用前先持久化 claim** 等
   不变量由上层状态机保证，持久化层只负责把每次 commit 原子落盘。
 
@@ -366,29 +375,12 @@ verified_mentions、poll_cursors、profile_ingest_cursors 等），`SetSession`
   `["inbox", subId]`，仍在 `["inbox"]` 前缀下，故既有 `inv.inbox()` 前缀失效
   依旧覆盖它），timeline/inspector 改用它；sidebar/dashboard/inbox/runtime 的
   全局计数仍用全量 `useInbox()`，API shape 不变。
-- **`UpdateMessages` no-op 不再整文件写**：消息页读取路径会对刚加载的消息再调
-  一次 `UpdateMessages`（为持久化附件下载结果）。此前只要 ID 命中就标记 changed，
-  语义完全相同的 80 条消息也会重写整个文件（11 MB 约 68 ms 并刷新 mtime）。
-  现改为按确定性 JSON 比较，只有内容真正变化才写；真实附件/字段变更仍原子持久化
-  且可重开（见 `TestUpdateMessagesNoOpDoesNotRewriteFile`）。
-- **`LastMessageTime` 使用派生内存缓存**：另一候选在
-  21 订阅 × 5000 条消息上测得冷读约 274.8 ms，证明
-  `subscriptionViews` 的周期调用仍会重复读取和反序列化分片 JSON。统一 baseline
-  吸收其已验证的 per-subscription cache，但不改变 message 文件格式或 API：
-  首次读取从文件派生，后续读取命中缓存；`saveMsgFile` 只在 atomic rename 成功后
-  刷新缓存。缓存不是持久化权威，重启后安全冷建。
-
-  subscription ID 迁移时，只有 message 文件 rename 成功才移动缓存归属；旧 ID
-  没有缓存时会主动失效目标 ID 的旧 entry，防止目标文件被替换后返回旧时间；
-  rename 失败则保持原缓存不动。该规则覆盖了原候选未说明的失败与目标已有缓存
-  边界；若启动事务随后因 config 保存失败而回滚文件与 State，则整体清空该派生
-  缓存并按恢复后的文件冷建（见
-  `TestMigrateSubscriptionIDInvalidatesStaleMessageTimeCache`、
-  `TestMigrateSubscriptionIDKeepsCacheOnRenameFailure` 和
-  `TestSubscriptionMigrationRollbackInvalidatesMessageTimeCache`）。
-
-  `TestLastMessageTimeCostAcrossSubscriptions` 分别记录进程冷读和 steady-state
-  cache-hit 成本；阈值只防灾难性回归，不把机器负载差异当正确性失败。
+- 版本 12 中 `UpdateMessages` 只改动有差异的行。时间线无需下载时不排队申请写连接，
+  有变化时在写入前验证当前读取版本。参见 `TestUpdateMessagesOnlyWritesChangedRow`。
+- `LastMessageTime` 从流内时间索引定位最新记录。改名只切换绑定。一次配置保存失败后，
+  恢复绑定和未交付 IM 事件的原归属即可恢复正确的最新时间。相关测试为
+  `TestSubscriptionMigrationRollbackRestoresMessageBinding` 和
+  `TestLastMessageTimeCostAcrossSubscriptions`。
 
 第三版补充（摄取热路径的算法放大）：
 
@@ -452,9 +444,8 @@ SQLite 把持久化写放大降到单行后，隔离 probe（`t.TempDir()`，200
   反序列化，维持既有并发模型与恢复扫描语义。
 - inbox 行内仍是 JSON payload：InboxItem 字段多且演进频繁，行内 JSON 保持
   schema 兼容弹性；边界是“单条记录有界”，写放大不再来自全表。
-- `messages/<sub>.json` 的持久化格式不在本次范围：它仍按 subscription 分片、
-  上限 5000 条，继续保留 sync_cursor、排序和 atomic rename。统一 baseline
-  只消除 no-op 写盘并缓存可从该文件重建的最新时间，不新增第二份持久化权威。
+- 版本 12 从旧分片迁入消息后取消 5,000 条自动截断。代价是本地库持续增长，
+  由控制台显示每个对话的条数、逻辑大小、容量提醒和显式清理入口。
 
 ## 相关文档
 
