@@ -54,7 +54,8 @@ it("drops local history pages and in-flight pages after subscription cleanup", a
   </TooltipProvider></QueryClientProvider>)
   const loadPage = () => intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
   try {
-    await waitFor(() => expect(client.getQueryData(queryKeys.subscriptionMessages(subscription.id))).toBeDefined())
+    await waitFor(() => expect(intersect).toBeTypeOf("function"))
+    expect(client.getQueryData(queryKeys.subscriptionMessages(subscription.id))).toBeDefined()
     act(loadPage)
     expect(await screen.findByText(message.content)).toBeVisible()
     act(loadPage)
@@ -66,6 +67,43 @@ it("drops local history pages and in-flight pages after subscription cleanup", a
     await waitFor(() => expect(screen.queryByText(message.content)).not.toBeInTheDocument())
     await act(async () => resolvePage({ messages: [{ ...message, id: "late", content: "清理前的在途正文" }], has_more: false }))
     expect(screen.queryByText("清理前的在途正文")).not.toBeInTheDocument()
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
+})
+
+it("uses the first page cursor even if the top sentinel is visible on the first render", async () => {
+  let triggered = false
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe() {
+      if (triggered) return
+      triggered = true
+      this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+    }
+    disconnect() {}
+  })
+  Element.prototype.scrollTo = vi.fn()
+  const sub = { id: "preloaded", source: { type: "group", target: "group" } } as Subscription
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const latest = { id: "last", sender: "合成联系人", content: "同毫秒，后到", create_time: "2026-09-09T10:00:00Z" }
+  client.setQueryData(queryKeys.subscriptionMessages(sub.id), {
+    messages: [latest], next_cursor: "page:exact", next_before: latest.create_time, has_more: true,
+  })
+  const requests: string[] = []
+  vi.spyOn(api, "get").mockImplementation(async path => {
+    if (path.startsWith("/api/inbox")) return []
+    if (!path.includes("before=")) throw new Error(path)
+    requests.push(new URL(path, "http://localhost").searchParams.get("before")!)
+    return { messages: [{ ...latest, id: "first", content: "同毫秒，先到" }], has_more: false }
+  })
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={sub} onOpenMission={vi.fn()} />
+  </TooltipProvider></QueryClientProvider>)
+  try {
+    expect(await screen.findByText("同毫秒，先到")).toBeVisible()
+    expect(requests).toEqual(["page:exact"])
   } finally {
     mounted.unmount()
     client.clear()
@@ -104,6 +142,7 @@ it("refreshes the timeline after cursor expiry without falling back to an ambigu
   const more = () => intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
   try {
     expect(await screen.findByText(message.content)).toBeVisible()
+    await waitFor(() => expect(intersect).toBeTypeOf("function"))
     act(more)
     await waitFor(() => expect(reads).toBe(2))
     await waitFor(() => expect(screen.getByText(/已刷新时间线/)).toBeVisible())
