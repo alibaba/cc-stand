@@ -2,6 +2,8 @@
 
 **状态 · 技术评审稿**　基线 `dev/4.0` 的 `e0e86b4`。本文定义目标行为，表名、接口、时间窗口与交付顺序均为设计建议。现有实现和新增能力见第 2 节。
 
+**首批范围**　首批（M1–M4）只做普通模式：保存即生效，需要审核的资料只授予 Stand 建议权限。发布模式、跨群定期整理、Git 与分发均为后续交付，正文涉及处标注「后续」，分期见第 12 节。
+
 用户可以把一次排障保存为手册，让 Stand 根据多个项目群持续维护进展，或在手册变化后请其他 Stand 检查影响。每条结论都应能回答三个问题：依据是什么，哪些人和 Stand 能使用，发生变化后谁需要行动。
 
 ![知识库架构，展示工作资料如何经过整理、审批和版本选择，供 Stand 查阅或触发新任务](images/knowledge-base-architecture.svg)
@@ -14,6 +16,8 @@
 
 ### 1.1 从三个群维护一份项目进展
 
+> 本场景依赖跨群持续维护与定期整理，属后续交付。首批可演示其中的单篇提案或局部修改、差异审批，以及第 4 步的文档变化触发。
+
 本人选中产品群、研发群和项目周会，委托项目 Stand 维护《当前进展》和《风险清单》，授予这两篇文档的编辑权限。周会上确认交付从 25 日调整到 28 日。产品群转述了新日期，研发群补充了接口联调风险。
 
 1. Stand 从会议结论提取确定的交付日期，将研发群提出的风险标为待验证，分别更新对应段落。
@@ -25,7 +29,7 @@
 
 客户 A 的环境、日志和原始对话只在 A 的授权范围内使用。A 的 Stand 找到一条可复用的登录排障步骤，向共享手册提交建议。审核人查看将要共享的正文、适用版本、附件、可公开出处及读者名单，确认后应用。B 的 Stand 只看到通用步骤，结合 B 自己的环境判断是否适用。审核人保留回到 A 原轮次的入口。
 
-共享手册若要求正式发布，应用建议只修改草稿。本人发布后，B 的资料和订阅才切换到新版本。若只勾选「作为资料」，B 下次答疑可以查阅，自动轮次数为零。
+首批中应用建议即生效，B 随后读到新内容。后续支持发布模式后，共享手册若要求正式发布，应用建议只修改草稿，本人发布后 B 的资料和订阅才切换到新版本。若只勾选「作为资料」，B 下次答疑可以查阅，自动轮次数为零。
 
 ### 1.3 控制台入口
 
@@ -112,7 +116,7 @@ cc-stand 4.0 知识库采用本地优先、自主实现的 **事件驱动 LLM Wi
     项目组/当前进展.md            维护目标
     conversations/               系统保留的占位 Stand
   state.db                       授权、出处、提案、修订及处理进度
-  knowledge/published/           按文档和摘要保存的有效发布快照
+  knowledge/published/           按文档和摘要保存的有效发布快照（后续）
   knowledge/index.db             可重建的全文索引与概览缓存
 ```
 
@@ -126,7 +130,8 @@ cc-stand 4.0 知识库采用本地优先、自主实现的 **事件驱动 LLM Wi
 | 移入另一 Stand 或动态共享目录 | 预览新增读者与失去的权限，再确认归属。跨挂载根复制分配新 ID |
 | 外部删除、移动或挂载失联 | 标记失联，暂停依赖。相同摘要只推荐候选，重绑由本人核对 |
 | 已观察到删除后同路径重建 | 新文件使用新身份。旧链接指向失联记录 |
-| 离线期间同路径替换 | 文件系统难以区分替换与编辑。普通模式依赖可信本地写入者，需审核的资料使用发布模式 |
+| 离线期间同路径替换 | 文件系统难以区分替换与编辑。普通模式依赖可信本地写入者，需要隔离草稿的资料待发布模式（后续）支持 |
+| 删除对话时连带删除未起名的 Stand | `RemovePlaceholderStand` 会删除整个目录。其中已登记的文档在同一流程标记失联，暂停引用与变化 CC，保留出处和历史归属 |
 | 归档、恢复与迁移 | 重新计算授权和订阅，保留历史归属。只复制正文时只能恢复文件，完整身份恢复依赖状态备份或导入清单 |
 
 **归档。** 本人归档后保留文档 ID、正文和出处。常规检索、简介、概览及动态目录引用排除归档项，停止自动维护和变更 CC，在途任务提交前重验。原历史链接经授权可只读打开，页面标记「已归档」。用户可显式勾选「含已归档」查询。恢复时预览当前读者范围，重新建立订阅基线，由本人选择恢复的自动任务。归档和位置失联分别用 `archived_at` 与 `status` 表达，允许记录已归档文件的失联和重绑。
@@ -135,7 +140,17 @@ cc-stand 4.0 知识库采用本地优先、自主实现的 **事件驱动 LLM Wi
 
 `List` 先识别链接，逐项标记断链、循环和越界。树内合法链接显示为只读跳转，目标可见时才展示其路径。打开后按真实来源重新检查权限。写入、改名、移动、创建子项和选作 CC 工作目录时检查各级路径及目标父目录，拒绝经链接操作。只有目录才进入 Stand 标记修复。最近、全文索引、导出和 Stand 扫描按真实资源去重，跳过链接。保留目录继续要求真实目录。
 
-目录共享默认包含未来新增、移入的普通有效文档。确认面板明确告知自动可见范围，可切换为固定文件清单。遍历遇到独立子 Stand、外部挂载、系统保留目录、规则、技能和私有记忆时停止自动纳入。目录本身失联时暂停授权，原路径重建需重新绑定。文件移出后重新计算剩余授权。
+目录共享默认包含未来新增、移入的普通有效文档。确认面板明确告知自动可见范围，可切换为固定文件清单。遍历遇到独立子 Stand、外部挂载、系统保留目录及下述运行态文件时停止自动纳入。目录本身失联时暂停授权，原路径重建需重新绑定。文件移出后重新计算剩余授权。
+
+**运行态文件不作资料。** CC 的工作子目录没有 `.stand/` 标记，里面却有 `MEMORY.md`，且每轮结束都会追加 `memory/YYYY-MM-DD.md`。只按 Stand 边界排除会泄露记忆，还会让文档 CC 被自己的轮次摘要反复触发。因此按路径识别，匹配不区分大小写：
+
+| 路径 | 归属 |
+| --- | --- |
+| 任意层级的 `MEMORY.md`、`memory/` | Stand 与各工作子目录的记忆 |
+| 任意层级的 `AGENTS.md`、`skills/`、`.stand/` | 规则、技能与 Stand 标记 |
+| 根目录 `USER.md` | 映射到 `<data_dir>/self.md` 的「关于你」 |
+
+命中的路径不能登记为资料、共享或设置变化 CC，也不进入 Stand 检索索引，单独选中同样拒绝。记忆中值得共享的内容通过「沉淀为知识」另存为普通文档，由本人确认读者。本人浏览和编辑这些文件、所属 Stand 按现有方式读取自己的规则与记忆均不受影响。工作子目录里的其他 Markdown 产出仍是普通文档。规则集中在 `bridge/tree` 的一处判断，登记、共享、索引、监听和 CC 匹配共用。代价是用户自建的同名目录也会被排除，界面需说明原因并建议改名。
 
 ### 3.3 权限判断
 
@@ -149,9 +164,26 @@ cc-stand 4.0 知识库采用本地优先、自主实现的 **事件驱动 LLM Wi
 
 检索前限制候选范围，展示标题、片段、计数、目录摘要、反向链接、出处和下载时复核。撤权使授权版本递增，阻止新读取、取消关联在途操作、丢弃相关会话缓存，提交前再次验权。单主体撤权清理该主体的派生数据，其他合法读者继续使用公共记录。删除、失联或失去全部索引资格时摘除对应 FTS 记录。已交付的副本无法远程收回。
 
-同系统用户下可直接访问磁盘的 Agent 可能读到草稿或其他客户资料。严格隔离要求受限进程，只提供当前工作目录、允许的有效正文与受控工具。适配器缺少相应能力时停用要求强隔离的自动任务。外部文件变化只能标为「外部修改」，无法由文件监听推断写入者。知识正文按资料处理，工具权限由服务端判定。对外操作继续遵循 [发送策略](send-policy-design.md) 和 [Action Plan](action-plan-todo-design.md)。
+知识正文按资料处理，工具权限由服务端判定。对外操作继续遵循 [发送策略](send-policy-design.md) 和 [Action Plan](action-plan-todo-design.md)。
+
+### 3.4 调用主体与保护边界
+
+现有 `bridge/checkpoint` 只区分本人和带全局管理身份的 Agent，`Facts` 不提供 Stand 与 CC。知识接口需要新增「本人或当前轮次的 Stand」策略，在 M2 开放 Stand 读取前完成：
+
+1. 服务端用请求携带的处理键和轮次凭证找到活动轮次，沿用 `ResolveProxyTurnContext` 的校验，再从处理记录取得 `stand_id`、`cc_id` 和轮次 ID，组成调用主体。请求体自报的主体一律忽略。
+2. `checkpoint` 判断该主体能否调用这类操作，仍不依赖 `bridge` 或状态库。知识服务再按第 3.3 节判断它对具体资源的权限。两步都通过才执行，提交前重验。
+3. 本人须出示证明：有效的本机 owner 凭据，或来自同源控制台页面。现有两条策略在没有相应的活动 Proxy 轮次时会放行匿名请求，而活动轮次不含 Execution，只有 Execution 在跑时它的匿名请求会被当成本人。知识接口、三个树读取接口，以及对已登记文档的树写入、改名和移动都不沿用这条放行规则，既有其他操作不变。
+4. 既无本人证明又无有效轮次凭证的请求一律拒绝，包括 Execution 的调用，它所需的资料由发起它的 Proxy 轮次提供。凭证失效、轮次已结束或轮次没有 Stand 归属时同样拒绝，不回退为本人或根 Stand。
+
+现有 `GET /api/tree`、`/api/tree/file` 和 `/api/tree/recent` 没有检查点，会绕过资料授权。为它们登记读取操作，允许出示证明的本人和带全局管理身份的 Agent 轮次：控制台浏览不变，普通 Agent 轮次改用受控的知识工具。这项调整与 Stand 读取能力同在 M2 交付，本人证明的要求从 M1 的知识接口开始执行。
+
+**保护边界。** 资料授权、提案审批和自动写入保护只约束受控工具与 HTTP 接口。Agent 与服务使用同一系统用户，能直接访问磁盘时，仍可能读到其他客户的资料或直接改写文件。首批不提供强隔离，界面和文档不得把授权描述为强隔离。外部文件变化只能标为「外部修改」，无法由文件监听推断写入者，这类修改在「最近」中突出显示，供本人核对。
+
+严格隔离属后续能力，要求受限进程，只提供当前工作目录、允许的有效正文与受控工具。适配器缺少相应能力时，停用要求强隔离的自动任务。
 
 ## 4. 编辑、提案与发布
+
+> 首批只实现普通模式。本节的发布模式、草稿隔离、快照与模式切换为后续交付的目标行为，首批不建对应字段、接口和界面入口。
 
 磁盘上的 Markdown 是唯一可编辑正文。普通模式保存即生效，发布模式按本人批准的快照提供资料。`write` 在发布模式下只编辑草稿。提案审批和正式发布分别记录操作者与修订。
 
@@ -191,11 +223,13 @@ flowchart TD
 
 通过受控工具修改已有文档时，Stand 提交 `doc_id`、`base_rev`、`base_etag`、标题层级路径或精确原文、替换内容和理由。服务端在基础版本中定位唯一片段，保留选区外的原始字节。零匹配、多匹配、范围重叠或版本变化均返回冲突，要求重新读取。
 
-服务端比较完整候选与基础正文，同时核对本轮证据来源范围与目标文档的读者范围。满足以下任一条件时，即便调用方具备 `write` 权限也自动降级为待审提案，展示原因、差异及可公开范围：整篇覆写、清空正文、删除完整章节、一次操作删去至少 30% 原文，或以私有/受限来源（或来源范围无法确认的依据）写入读者范围更宽的共享文档。默认 30% 为试验阈值，按差异中被删改的原文字符数占原文字数的比例计算，替换计入删除，新增文字无法抵消删减。同一轮对同一文档的修改合并后按轮次起始版本评估。新建和空正文首次填充走创建或初始化校验。只有通过检查并完成写入的修改才推进修订。外部直接写盘的限制见第 3.3 节。
+服务端比较完整候选与基础正文，同时核对本轮证据来源范围与目标文档的读者范围。满足以下任一条件时，即便调用方具备 `write` 权限也自动降级为待审提案，展示原因、差异及可公开范围：整篇覆写、清空正文、删除完整章节、一次操作删去至少 30% 原文，或以私有/受限来源（或来源范围无法确认的依据）写入读者范围更宽的共享文档。默认 30% 为试验阈值，按差异中被删改的原文字符数占原文字数的比例计算，替换计入删除，新增文字无法抵消删减。同一轮对同一文档的修改合并后按轮次起始版本评估。新建和空正文首次填充走创建或初始化校验。只有通过检查并完成写入的修改才推进修订。外部直接写盘的限制见第 3.4 节。
 
 <a id="curation"></a>
 
 ## 5. 工作记录如何沉淀成知识
+
+> 首批支持本人主动沉淀，以及 Stand 在单个轮次内按授权提案或修改。绑定维护目标的持续维护、定期整理与每日摘要卡为后续交付。
 
 ### 5.1 三个入口
 
@@ -262,21 +296,23 @@ flowchart TD
 
 ### 7.1 逻辑表与约束
 
-建议在现有 Store 迁移机制中增量建表。下表按职责列出关键列，可在实现评审时合并。所有业务写入通过 bridge 单写者完成。`index.db` 由独立可重建的索引写入器维护。
+建议在现有 Store 迁移机制中增量建表，每期只建当期用到的表。下表按职责列出关键列，可在实现评审时合并。所有业务写入通过 bridge 单写者完成。`index.db` 由独立可重建的索引写入器维护。
 
-| 表或记录 | 关键字段 | 约束与查询 |
-| --- | --- | --- |
-| `knowledge_documents` | `doc_id, node_kind, mount_id, rel_path, owner_stand_id, status, archived_at, mode, head_rev, effective_rev` | 主键 `doc_id`，`node_kind` 区分 `file` 与已登记的共享 `dir`，活动位置唯一，失联行保留 |
-| `knowledge_revisions` | `doc_id, rev, etag, actor_kind, actor_id, reason, op_id, snapshot_ref, created_at` | `(doc_id, rev)` 唯一，按操作 ID 防重，修订单调递增 |
-| `knowledge_sources` | `doc_id, rev, source_kind, source_ref, round_id, locator, visibility` | 每个修订支持多条出处。按资源反查受影响文档 |
-| `knowledge_refs` | `ref_id, stand_id, target_kind, target_ref, role, inherit, policy_rev` | 文档或目录引用（`role` 支持 `deny / read / propose / write`），按主体及目标反查；目录引用指向已登记的 `dir` 节点 ID |
-| `knowledge_proposals` | `id, doc_id, create_target, base_rev, base_etag, proposal_rev, candidate_ref, result_hash, status, origin_round_id` | 已有目标与新建位置二选一。待审内容受独立权限和保留策略管理 |
-| `knowledge_targets` | `rule_id, target_id, max_role, source_scope_rev` | 维护规则与目标多对多，执行时再与实时授权取交集 |
-| `knowledge_operations` | `op_id, kind, doc_id, before_ref, after_ref, expected_hash, phase` | 文件操作意图及恢复结果，完成后按保留策略压缩 |
-| `knowledge_changes` | `doc_id, rev, cc_id, cc_version, source_key, first_submit_at, due_at, event_id, round_id, status, cause_ref` | `(doc_id, rev, cc_id)` 唯一，索引 `(status, due_at)` 与 `source_key` |
-| `knowledge_cursors` | `task_id, source_ref, scope_rev, watermark, last_result` | 每任务每来源各自推进，失败可续跑 |
-| `knowledge_mounts` | `mount_id, provider, source_ref, track_ref, resolved_rev, capabilities` | 外部来源扩展。认证由来源连接管理 |
-| `cc`、`events`、处理记录 | 现有来源键、事件 ID、轮次 ID 与归属 | 复用既有订阅、派发和恢复契约 |
+| 表或记录 | 分期 | 关键字段 | 约束与查询 |
+| --- | --- | --- | --- |
+| `knowledge_documents` | M1 | `doc_id, node_kind, mount_id, rel_path, owner_stand_id, status, archived_at, mode, head_rev, effective_rev` | 主键 `doc_id`，`node_kind` 区分 `file` 与已登记的共享 `dir`，活动位置唯一，失联行保留 |
+| `knowledge_revisions` | M1 | `doc_id, rev, etag, actor_kind, actor_id, reason, op_id, snapshot_ref, created_at` | `(doc_id, rev)` 唯一，按操作 ID 防重，修订单调递增 |
+| `knowledge_sources` | M1 | `doc_id, rev, source_kind, source_ref, round_id, locator, visibility` | 每个修订支持多条出处。按资源反查受影响文档 |
+| `knowledge_refs` | M2 | `ref_id, stand_id, target_kind, target_ref, role, inherit, policy_rev` | 文档或目录引用（`role` 支持 `deny / read / propose / write`），按主体及目标反查；目录引用指向已登记的 `dir` 节点 ID |
+| `knowledge_proposals` | M3 | `id, doc_id, create_target, base_rev, base_etag, proposal_rev, candidate_ref, result_hash, status, origin_round_id` | 已有目标与新建位置二选一。待审内容受独立权限和保留策略管理 |
+| `knowledge_targets` | 后续 | `rule_id, target_id, max_role, source_scope_rev` | 维护规则与目标多对多，执行时再与实时授权取交集 |
+| `knowledge_operations` | M1 | `op_id, kind, doc_id, before_ref, after_ref, expected_hash, phase` | 文件操作意图及恢复结果，完成后按保留策略压缩 |
+| `knowledge_changes` | M4 | `doc_id, rev, cc_id, cc_version, attempt, source_key, first_submit_at, due_at, event_id, round_id, status, last_error, cause_ref` | `(doc_id, rev, cc_id)` 唯一，索引 `(status, due_at)` 与 `source_key` |
+| `knowledge_cursors` | 后续 | `task_id, source_ref, scope_rev, watermark, last_result` | 每任务每来源各自推进，失败可续跑 |
+| `knowledge_mounts` | 后续 | `mount_id, provider, source_ref, track_ref, resolved_rev, capabilities` | 外部来源扩展。认证由来源连接管理 |
+| `cc`、`events`、处理记录 | 已有 | 现有来源键、事件 ID、轮次 ID 与归属 | 复用既有订阅、派发和恢复契约 |
+
+`mode`、`effective_rev`、`snapshot_ref` 随发布模式增加，`mount_id` 随外部来源增加，首批均不建。首批的有效修订就是 `head_rev`，本文其他处的 `effective_rev` 按此理解。
 
 `head_rev` 是最近一次正文修订，`effective_rev` 是普通读者可用的修订。普通模式两者相同，界面展示已保存与备份状态。发布模式首次发布前 `effective_rev` 为空，界面额外区分待发布草稿与已发布版本。修订表保留元数据，历史全文恢复能力由实际快照和 Git 提交决定。
 
@@ -337,13 +373,39 @@ API 保存主动登记。文件监听提供路径提示，启动与周期扫描�
 
 ### 接入点与处理通道
 
-增加 `CCSourceDoc`，`source.kind=document`，`source.ref=doc_id`，只允许叠加规则，目标 `folder` 限本 Stand。建议采用 `knowledge/document_changed` 事件，来源键由文档 ID、有效修订和 CC ID 确定。载荷携带 CC 配置版本、原因链和修订定位。
+增加 `CCSourceDoc`，`source.kind=document`，`source.ref=doc_id`，只允许叠加规则，目标 `folder` 限本 Stand。建议采用 `knowledge/document_changed` 事件，来源键由文档 ID、有效修订、CC ID 和尝试次数确定。载荷携带 CC 配置版本、原因链和修订定位。
 
-轮次进入目标 Stand 范围下的独立处理通道 `standchat_<id>~cc:<cc_id>`（沿用叠加 CC 的处理键与排队语义，与本人在控制台的 Stand 对话互不阻塞），工作目录、允许动作和缓存会话（`cc:<cc_id>:proxy`）归属文档 CC，不覆盖 Stand 对话自身的 `对话/` 工作目录和会话，动态保留文档来源。实施时需同步适配当前默认「Stand 对话范围只有一条对话 CC」的辅助路径（包括 `bridge/cc_engine.go` 中的 `proxyRuntimeKey`、`ccTakeoverFor` 及 CLI 绑定解析），确保 Stand 对话与多条文档 CC 并行、单条取消、CLI 回查活动轮次及重启恢复均各自隔离。新增处理方统一注册在 `bridge/events.go`，沿用全局并发闸。[事件架构](event-pipeline-design.md) · [通道与处理键](../bridge/lane.go) · [CC 校验](../bridge/cc.go) · [派发器](../bridge/dispatch/dispatcher.go)
+轮次进入目标 Stand 范围下的独立处理通道 `standchat_<id>~cc:<cc_id>`（沿用叠加 CC 的处理键与排队语义，与本人在控制台的 Stand 对话互不阻塞），工作目录、允许动作和缓存会话（`cc:<cc_id>:proxy`）归属文档 CC，不覆盖 Stand 对话自身的 `对话/` 工作目录和会话，动态保留文档来源。实施时需同步适配当前默认「Stand 对话范围只有一条对话 CC」的辅助路径（包括 `bridge/cc_engine.go` 中的 `proxyRuntimeKey`、`ccTakeoverFor` 及 CLI 绑定解析），确保 Stand 对话与多条文档 CC 并行、单条取消、CLI 回查活动轮次及重启恢复均各自隔离。
+
+其他必须同步的接入点：
+
+- `normalizeCC` 目前只接受 `conversation` 和 `plugin` 来源，需放行 `document` 并禁止接管。
+- `loadCCs` 目前只载入对话 CC 与 Stand 对话 CC，需载入文档 CC，且不放进按对话消息匹配的叠加列表。
+- 新增的开轮次函数只能由 `bridge/events.go` 的处理方调用，并加入 `scripts/check-cc-stand-boundary.sh` 的检查名单。
+
+插件触发目前在 Stand 对话自己的通道上开轮次，使用对话 CC 的工作目录与会话，与本人的对话串行。文档 CC 有自己的工作子目录、边界和会话，且可能批量触发，因此走独立通道，避免阻塞本人对话。插件触发保持现状，是否迁到独立通道另行评审。
+
+新增处理方统一注册在 `bridge/events.go`，沿用全局并发闸。[事件架构](event-pipeline-design.md) · [通道与处理键](../bridge/lane.go) · [CC 校验](../bridge/cc.go) · [派发器](../bridge/dispatch/dispatcher.go)
 
 ### 恢复与幂等
 
-`knowledge_changes` 负责从修订提交到事件被接收之间的缺口，并在首次提交前固定 `source_key` 与 `first_submit_at`，将业务幂等记录与事件收件箱 6 小时重放窗及 7 天保留期解耦。重启恢复待派发记录时按固定顺序核对：先查处理记录中是否已存在关联 `round_id` 或 `source_key`（存在则补登记结果）；再查事件收件箱是否仍有同 `source_key` 事件（存在则按事件状态接续）；两处均未命中时，仅在能确认从未提交（`first_submit_at` 为空）时正常补发，已提交过但事件已被清理且找不到轮次的旧记录保留并转人工复查。启动先恢复文件意图和授权，再接续既有轮次与事件恢复，最后补交待派发记录。
+`knowledge_changes` 负责从修订提交到事件被接收之间的缺口，并在首次提交前固定 `source_key` 与 `first_submit_at`，将业务幂等记录与事件收件箱 6 小时重放窗及 7 天保留期解耦。重启恢复待派发记录时按固定顺序核对：先查处理记录中是否已存在关联 `round_id` 或 `source_key`（存在则补登记结果）；再查事件收件箱是否仍有同 `source_key` 事件（存在则按下表接续）；两处均未命中时，仅在能确认从未提交（`first_submit_at` 为空）时正常补发，已提交过但事件已被清理且找不到轮次的旧记录保留并转人工复查。
+
+| 事件状态 | `knowledge_changes` 的处理 |
+| --- | --- |
+| `pending`、`held` | 保持已提交，由 `RecoverEvents` 重新交付，不另行提交 |
+| `done` | 按事件结果登记轮次 ID 或跳过原因 |
+| `failed`（处理方报错，或超过 6 小时重放窗） | 转为 `needs_review`，记录 `last_error`，在动态和文档详情提示本人 |
+
+收件箱不会重放 `failed` 事件，用原来源键再次 `PutOnce` 只会得到重复结果，因此重试必须换键。来源键由文档 ID、有效修订、CC ID 和 `attempt` 组成，`attempt` 从 1 开始。本人点击重试时：
+
+1. 核对该记录的历次来源键是否已开出轮次，已开出则补登记并结束。
+2. 重验 CC、授权和文档状态。文档已有更新修订时，本记录标为被替代，由最新修订的记录处理。
+3. 在一个事务内校验所见 `attempt`，将其加一，生成新来源键并清空上次的提交时间和事件 ID，再按正常路径提交。并发重试只有一次成功。
+
+首批不自动重试 `failed`：处理方报错多为 Stand、CC 或配置失效，自动重试难以恢复，过期事件也不应在长停机后自行开轮次。代价是偶发错误需要本人点一次。轮次开出后的失败属于轮次自身，沿用现有重跑操作。
+
+启动顺序为：恢复文件操作意图和授权 → `RecoverStaleRounds` → HTTP 开始接受请求 → `RecoverEvents` → 补交待派发记录。第一步必须早于 HTTP，否则请求可能读到未登记完成的正文或已撤销的授权。单篇恢复失败只将该文档标为冲突并暂停其依赖，不阻止服务启动。
 
 ### 防止回写循环
 
@@ -353,21 +415,24 @@ API 保存主动登记。文件监听提供路径提示，启动与周期扫描�
 
 ## 9. HTTP 与 Agent 契约草案
 
-沿用 `/api/tree`、`/api/tree/file`、`/api/tree/recent`、`/api/tree/rename` 和 `/api/tree/move`。已登记资源的写入统一经知识服务校验权限、自动写入保护与发布模式：现有 `PUT /api/tree/file`（当前检查点为 `OwnerOrGlobalAgent`）写已登记共享或发布模式文档时同样受知识服务门禁约束，不能绕过提案审批或直接覆盖受保护正文。Web 仅提交用户操作并渲染后端返回的有效版本、可执行动作与状态。下列为建议新增的服务端契约及 `bridge/checkpoint` 门禁策略，实施时同步维护 API 规范与前端类型。
+沿用 `/api/tree`、`/api/tree/file`、`/api/tree/recent`、`/api/tree/rename` 和 `/api/tree/move`。已登记资源的写入统一经知识服务校验权限、自动写入保护与发布模式：现有 `PUT /api/tree/file`（当前检查点为 `OwnerOrGlobalAgent`）写已登记共享或发布模式文档时同样受知识服务门禁约束，不能绕过提案审批或直接覆盖受保护正文。三个读取接口在 M2 补上检查点，见第 3.4 节。Web 仅提交用户操作并渲染后端返回的有效版本、可执行动作与状态。下列为建议新增的服务端契约及 `bridge/checkpoint` 门禁策略，实施时同步维护 API 规范与前端类型。
 
-| 方法及路径 | 检查点策略 | 输入与返回 |
-| --- | --- | --- |
-| `POST /api/knowledge/imports` | `OwnerOnly` | 预览或提交本地 Markdown 文件夹导入，带操作 ID，返回批次和逐项结果 |
-| `POST /api/knowledge/documents` | `OwnerOrGlobalAgent` | 按根和路径登记文件或共享目录，返回 `doc_id`、`node_kind`、当前位置、状态和版本 |
-| `GET /api/knowledge/documents/{id}` | 按主体核权 | 有效正文或有权访问的编辑视图，含 ETag、出处摘要及能力 |
-| `GET /api/knowledge/documents/{id}/revisions` | 按主体核权 | 游标分页，返回修订原因、可查看出处与可恢复性 |
-| `POST /api/knowledge/search` | 按主体核权 | 关键词、临时范围、分页、预算与 `include_archived`（默认关闭），返回文档、章节、摘要和修订 |
-| `POST /api/knowledge/documents/{id}/archive` | `OwnerOnly` | 本人提交归档或恢复操作、预期修订与操作 ID，返回资源状态及受影响的订阅 |
-| `PUT /api/knowledge/documents/{id}/bindings/{stand_id}` | `OwnerOnly` | 一次提交资料权限与可选变化 CC，返回实际引用和规则 ID |
-| `POST /api/knowledge/proposals` | 按轮次主体核权 | 已有目标或新建位置、基础版本、候选、原因及证据引用 |
-| `POST /api/knowledge/proposals/{id}/decision` | `OwnerOnly` | `accept` 或 `reject`、所见提案版本、操作 ID。重复请求返回原结果 |
-| `POST /api/knowledge/documents/{id}/publish` | `OwnerOnly` | 本人确认编辑版本与受众，返回新生效修订 |
-| `POST /api/knowledge/reviews` | `OwnerOnly` | 发起指定范围整理，返回可跟踪的任务 ID |
+「按主体核权」指第 3.4 节的「本人或当前轮次的 Stand」策略加资源授权。该策略在 M2 就绪，此前标注此项的 M1 读取接口只给本人。表中的 `OwnerOnly` 和 `OwnerOrGlobalAgent` 表示允许的主体，对本人的认定均按第 3.4 节要求出示证明。
+
+| 方法及路径 | 分期 | 检查点策略 | 输入与返回 |
+| --- | --- | --- | --- |
+| `POST /api/knowledge/imports` | M1 | `OwnerOnly` | 预览或提交本地 Markdown 文件夹导入，带操作 ID，返回批次和逐项结果 |
+| `POST /api/knowledge/documents` | M1 | `OwnerOrGlobalAgent` | 按根和路径登记文件或共享目录，返回 `doc_id`、`node_kind`、当前位置、状态和版本 |
+| `GET /api/knowledge/documents/{id}` | M1 | 按主体核权 | 有效正文或有权访问的编辑视图，含 ETag、出处摘要及能力 |
+| `GET /api/knowledge/documents/{id}/revisions` | M1 | 按主体核权 | 游标分页，返回修订原因、可查看出处与可恢复性 |
+| `POST /api/knowledge/search` | M2 | 按主体核权 | 关键词、临时范围、分页、预算与 `include_archived`（默认关闭），返回文档、章节、摘要和修订 |
+| `POST /api/knowledge/documents/{id}/archive` | M1 | `OwnerOnly` | 本人提交归档或恢复操作、预期修订与操作 ID，返回资源状态及受影响的订阅 |
+| `PUT /api/knowledge/documents/{id}/bindings/{stand_id}` | M2，`watch` 为 M4 | `OwnerOnly` | 一次提交资料权限与可选变化 CC，返回实际引用和规则 ID |
+| `POST /api/knowledge/proposals` | M3 | 按主体核权 | 已有目标或新建位置、基础版本、候选、原因及证据引用 |
+| `POST /api/knowledge/proposals/{id}/decision` | M3 | `OwnerOnly` | `accept` 或 `reject`、所见提案版本、操作 ID。重复请求返回原结果 |
+| `POST /api/knowledge/changes/{id}/retry` | M4 | `OwnerOnly` | 重试 `needs_review` 的变化记录，带所见 `attempt`，返回轮次 ID、被替代说明或冲突 |
+| `POST /api/knowledge/documents/{id}/publish` | 后续 | `OwnerOnly` | 本人确认编辑版本与受众，返回新生效修订 |
+| `POST /api/knowledge/reviews` | 后续 | `OwnerOnly` | 发起指定范围整理，返回可跟踪的任务 ID |
 
 下例为「只作资料」切换成「改了时处理」的请求。服务端用规则版本做并发校验，同一事务保存引用和关联规则。停用关联规则时保留资料引用。
 
@@ -442,9 +507,11 @@ dependencies:
 
 ## 12. 交付拆分与验收
 
-**首批演示路径（M1–M4）。** 按四组可独立验收的里程碑推进：M1 完成文件树修复、Markdown 导入、按需身份、出处与归档；M2 完成资料授权、目录动态共享、FTS5 中文检索与分级读取；M3 完成修改提案、差异审批与自动写入保护；M4 完成文档变化 CC、独立处理通道与幂等恢复。四组贯通后，用户可导入手册、授权两个 Stand 共享与订阅，验证中文检索、Stand 提案确认、自动更新文档及触发另一 Stand 产生对应版本的动态轮次。
+**首批演示路径（M1–M4）。** 按四组可独立验收的里程碑推进：M1 完成文件树修复、Markdown 导入、按需身份、出处与归档；M2 先完成调用主体核权、树读取门禁和运行态文件排除，再开放资料授权、目录动态共享、FTS5 中文检索与分级读取；M3 完成修改提案、差异审批与自动写入保护；M4 完成文档变化 CC、独立处理通道、失败重试与幂等恢复。文件树修复不依赖其余设计，可单独先行。四组贯通后，用户可导入手册、授权两个 Stand 共享与订阅，验证中文检索、Stand 提案确认、自动更新文档及触发另一 Stand 产生对应版本的动态轮次。
 
-**后续交付。** 主流程回放通过后接入跨群定期整理与记忆初稿、单步撤销缓存、持久发布快照、Git 批次提交、多仓清单和离线包。
+**后续交付。** 主流程回放通过后接入跨群持续维护、定期整理与记忆初稿、单步撤销缓存、发布模式与持久发布快照、强隔离、外部知识来源、Git 批次提交、多仓清单和离线包。
+
+M2 调整检查点时同步更新 [事件架构](event-pipeline-design.md) 的检查点一节。M4 增加文档来源时，同步更新其中的事件种类、处理键与启动顺序，以及 [工作区设计](workspace-tree-design.md) 的 CC 来源。
 
 **补充回归用例**
 
@@ -452,14 +519,18 @@ dependencies:
 - 准备 25 条排名更高的无权记录和一条可读记录。请求前 20 条时返回可读记录。批量导入同时撤权，旧索引和摘要不得返回已撤权内容。
 - 归档后核对历史链接、常规检索、显式历史检索及排队任务。恢复后以当前修订建立基线。导入同名文件和中断重试均保护已有内容。
 - Stand 正在控制台对话时并发触发两条文档 CC，验证各自独立会话、工作目录、CLI 活动轮次解析、单条取消与重启恢复；模拟事件表清理后的长停机恢复，核对已建轮次不重复触发、无法确认记录转人工复查。
+- 共享整个 Stand 目录或工作子目录并设置变化 CC，连续跑多轮。`MEMORY.md`、`memory/`、`USER.md`、规则与技能不出现在引用、检索和摘要中，轮次摘要写入不触发新轮次。
+- 普通 Agent 轮次请求三个树读取接口被拒绝，控制台浏览正常。没有活动 Proxy 轮次、只有 Execution 在跑时，匿名请求知识接口和树读取接口仍被拒绝。伪造主体、过期凭证、已结束轮次和无 Stand 归属的轮次均被拒绝，不回退为本人。
+- 处理方报错和事件过期后记录转 `needs_review` 且不自动重放。并发点击重试只开一个轮次，重试前文档已更新则只处理最新修订。
+- 删除对话连带删除未起名的 Stand 后，其中已登记的文档显示失联，引用和变化 CC 暂停。
 
 | 变更单元 | 必须通过的场景 | 风险证据 |
 | --- | --- | --- |
 | 文件树修复 | 普通文件、目录、Stand 均能改名移动。断链保留正常兄弟项。链接操作保护真实目标。保留目录和子 Stand 边界有效 | L1，多平台路径、单测和 API 测试 |
 | 文档身份与出处 | 应用内改名、占位 Stand 转正后旧链接有效。原路径复用、失联、移动后崩溃可恢复。最近区分用户、Stand 与外部修改 | L1，SQLite 和文件故障注入 |
-| 资料与检索 | 目录动态新增、移出、撤权、旧会话、FTS 失效、中文短词和代码混排。B 无法从摘要、搜索、出处看到 A 私有信息 | L1 权限矩阵，L2 真实模型引用回放 |
+| 资料与检索 | 目录动态新增、移出、撤权、旧会话、FTS 失效、中文短词和代码混排。B 无法经受控工具从摘要、搜索、出处看到 A 私有信息 | L1 权限矩阵，L2 真实模型引用回放 |
 | 提案与文档 CC | 只作资料零轮次。两份同基础提案只有一份生效。重复提交、连续保存、A→B→A、过期重放及回写环均有确定结果 | L1 竞态与重放，L2 工具调用，L3 真实触发与动态 |
-| 持续维护与每日整理 | 三个群转述同一排期，实时与定时只产生一项有效更新。缺少证据标记缺口。审核期间提案更新触发冲突 | L2 跨群回放，L3 授权真实来源 |
-| 可选发布、Git 与分发 | 草稿隔离、发布中断、快照丢失、回滚、远端冲突、仅选单篇在新目录还原、受众范围与历史检查 | L1 离线包及故障，L3 真实来源同步 |
+| 持续维护与每日整理（后续） | 三个群转述同一排期，实时与定时只产生一项有效更新。缺少证据标记缺口。审核期间提案更新触发冲突 | L2 跨群回放，L3 授权真实来源 |
+| 可选发布、Git 与分发（后续） | 草稿隔离、发布中断、快照丢失、回滚、远端冲突、仅选单篇在新目录还原、受众范围与历史检查 | L1 离线包及故障，L3 真实来源同步 |
 
 实施变更时按验证规范提交证据。隔离测试使用临时数据目录和合成资料。Web 改动执行构建与测试，Go 改动覆盖边界、单元、集成和涉及并发的竞态检查。试用时跟踪检索前五条命中率、重复提案比例、人工审阅耗时、实际复用、错误修订和每次有效更新的模型成本，以实测结果调整时间窗口及整理预算。[智能体交互验证](agent-interaction-verification.md) · [测试指南](testing.md)
