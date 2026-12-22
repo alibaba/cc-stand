@@ -89,7 +89,7 @@ DWS 结果冒充真实链路。所有 fixture、日志和回放记录必须合�
 
 ## GitHub Actions
 
-向 `main` 提交 PR 或推送提交时，[CI](../.github/workflows/ci.yml) 并行运行以下检查。
+向 `main`、`release/*` 或 `dev/*` 提交 PR 或推送提交时，[CI](../.github/workflows/ci.yml) 并行运行以下检查。
 
 | 检查 | 覆盖范围 |
 | --- | --- |
