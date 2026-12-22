@@ -74,6 +74,8 @@ func (f requestFacts) SameOriginConsole() bool {
 	return f.server.isSameOriginBrowserControl(f.request)
 }
 
+func (f requestFacts) LocalCaller() bool { return localTerminalRequest(f.request) }
+
 func (f requestFacts) TurnVerified() bool {
 	return f.server.authorizeProxyTurnView(f.identity(), f.capability()) == nil
 }

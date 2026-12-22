@@ -354,8 +354,9 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 			},
 		},
 	}
-	section := buildStandPluginPromptSection(pm, binding)
-	if !strings.Contains(section, "calendar:event_create") || strings.Contains(section, "calendar:event_delete") {
+	section := buildStandPluginPromptSection(pm, binding, "/opt/cc-stand --context-file /tmp/ctx.json")
+	if !strings.Contains(section, "calendar:event_create") || strings.Contains(section, "calendar:event_delete") ||
+		!strings.Contains(section, "`/opt/cc-stand --context-file /tmp/ctx.json plugin act ") {
 		t.Fatalf("unexpected Stand plugin prompt section:\n%s", section)
 	}
 	// 仅整理信息（AllowedActions 为空数组）时不应注入任何动作
@@ -554,7 +555,7 @@ actions:
 	// 2. local_write 在 approval 策略下允许直接执行，写入 plugin-data/people-graph/ 且不泄露宿主环境变量
 	reqBody := `{"stand_id":"root","cc_id":"cc-graph-approval","params":{"name":"张三"}}`
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/record_local", bytes.NewBufferString(reqBody))
+	req := consoleRequest(http.MethodPost, "/api/plugins/people-graph/actions/record_local", reqBody)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("local_write expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -573,7 +574,7 @@ actions:
 
 	// 3. external_write 在 approval 策略下进入「待你处理」审批单（不直接执行）
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(reqBody))
+	req = consoleRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", reqBody)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("external_write under approval policy expected 200 pending_approval, got %d: %s", rec.Code, rec.Body.String())
@@ -607,24 +608,24 @@ actions:
 
 	// 3b. 本人批准后真正执行 CLI 动作；重复批准返回 409 防重入
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", nil))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"executed"`) {
 		t.Fatalf("owner approve expected 200 executed, got %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", nil))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/approvals/"+approvalID+"/approve", ""))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate approve expected 409, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 3c. 再提一条并由本人拒绝：状态变为 rejected
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(reqBody)))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", reqBody))
 	var secondResp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &secondResp)
 	secondID, _ := secondResp["approval_id"].(string)
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+secondID+"/reject", nil))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/approvals/"+secondID+"/reject", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"rejected"`) {
 		t.Fatalf("owner reject expected 200 rejected, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -641,7 +642,7 @@ actions:
 
 	// 4. external_write 在 auto 策略下允许直接执行
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", bytes.NewBufferString(`{"stand_id":"root","cc_id":"cc-graph-auto","params":{"name":"张三"}}`))
+	req = consoleRequest(http.MethodPost, "/api/plugins/people-graph/actions/push_external", `{"stand_id":"root","cc_id":"cc-graph-auto","params":{"name":"张三"}}`)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("external_write under auto policy expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -1011,7 +1012,7 @@ actions:
 		t.Fatalf("write README: %v", err)
 	}
 
-	// Agent 轮次尝试调用 /api/plugins/import 必须被 OwnerOnly 检查点拒绝（403）
+	// Agent 轮次尝试调用 /api/plugins/import 必须被检查点拒绝（403）
 	agentReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"`+filepath.ToSlash(localSrc)+`"}`))
 	agentReq.Header.Set(ProxyTurnCapabilityHeader, "agent-cap")
 	agentReq.Header.Set(ProxySubscriptionHeader, "sub_agent")
@@ -1022,7 +1023,7 @@ actions:
 	}
 
 	// 本人调用导入成功，且处于未安装状态（必须再由本人确认安装）
-	ownerReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"`+filepath.ToSlash(localSrc)+`"}`))
+	ownerReq := consoleRequest(http.MethodPost, "/api/plugins/import", `{"source":"`+filepath.ToSlash(localSrc)+`"}`)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, ownerReq)
 	if rec.Code != http.StatusOK {
@@ -1074,7 +1075,7 @@ actions:
 	defer ghSrv.Close()
 	srv.pluginManager().githubArchiveBaseURL = ghSrv.URL
 
-	ghReq := httptest.NewRequest(http.MethodPost, "/api/plugins/import", strings.NewReader(`{"source":"github:alice/demo-plugins/my-plug"}`))
+	ghReq := consoleRequest(http.MethodPost, "/api/plugins/import", `{"source":"github:alice/demo-plugins/my-plug"}`)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, ghReq)
 	if rec.Code != http.StatusOK {
@@ -1086,7 +1087,7 @@ actions:
 
 	// 3. GET/PUT /api/plugins/source：支持自定义索引源、关闭、恢复默认，并拦截 Agent 写入
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/plugins/source", strings.NewReader(`{"url":"https://internal.example/plugins/index.json"}`)))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPut, "/api/plugins/source", `{"url":"https://internal.example/plugins/index.json"}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/plugins/source expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -1100,7 +1101,7 @@ actions:
 
 	// 非法 URL 拒绝 400
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/plugins/source", strings.NewReader(`{"url":"not-a-url"}`)))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPut, "/api/plugins/source", `{"url":"not-a-url"}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid source URL expected 400, got %d", rec.Code)
 	}
@@ -1304,7 +1305,7 @@ actions:
 
 	// 1. 触发动作进入 pending 审批单
 	rec := httptest.NewRecorder()
-	actReq := httptest.NewRequest(http.MethodPost, "/api/plugins/slow-hook/actions/send", strings.NewReader(`{"stand_id":"root","cc_id":"cc-slow","params":{"x":"1"}}`))
+	actReq := consoleRequest(http.MethodPost, "/api/plugins/slow-hook/actions/send", `{"stand_id":"root","cc_id":"cc-slow","params":{"x":"1"}}`)
 	srv.Handler().ServeHTTP(rec, actReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("action expected 200 pending_approval, got %d: %s", rec.Code, rec.Body.String())
@@ -1322,7 +1323,7 @@ actions:
 
 	// 2. 本人批准执行，由于端点超时应进入 unknown 人工核对状态
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+actResp.Approval.ID+"/approve", nil))
+	srv.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/approvals/"+actResp.Approval.ID+"/approve", ""))
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("timed-out approve expected 504, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -1333,10 +1334,10 @@ actions:
 
 	// 3. 本人核对目标平台后手动标记为 executed
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+	srv.Handler().ServeHTTP(rec, consoleRequest(
 		http.MethodPost,
 		"/api/plugins/approvals/"+actResp.Approval.ID+"/resolve",
-		strings.NewReader(`{"outcome":"executed","note":"已在目标系统确认生效"}`),
+		`{"outcome":"executed","note":"已在目标系统确认生效"}`,
 	))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resolve expected 200, got %d: %s", rec.Code, rec.Body.String())

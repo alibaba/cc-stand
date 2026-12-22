@@ -13,9 +13,10 @@ export default defineConfig({
   server: {
     port: Number(process.env.PORT) || 5173,
     proxy: {
+      // 不改 Host：后端按 Origin 和 Host 是否一致认出控制台页面，改了会把本人的操作当成别的网页
       "/api": {
         target: "http://localhost:8420",
-        changeOrigin: true,
+        changeOrigin: false,
       },
     },
   },

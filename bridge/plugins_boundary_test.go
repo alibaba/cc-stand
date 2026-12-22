@@ -41,6 +41,77 @@ actions:
     command: ["./act.sh"]
 `
 
+// consoleRequest 是本人在这台电脑的控制台页面上发的请求。
+func consoleRequest(method, path, body string) *http.Request {
+	r := httptest.NewRequest(method, "http://127.0.0.1:8420"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:50000"
+	r.Header.Set("Origin", "http://127.0.0.1:8420")
+	return r
+}
+
+// 没有 Agent 在跑时也不信匿名请求：填了自动发送的 CC 也不能执行动作，别的网页和其他设备不能导入。
+func TestPluginEndpointsAlwaysVerifyTheOwner(t *testing.T) {
+	f := newApprovalFixture(t)
+	pluginDir := filepath.Join(f.dir, "plugins", "my-plug")
+	writeTestPlugin(t, pluginDir, boundaryPluginManifest, "echo ran > \"$CC_STAND_PLUGIN_DATA_DIR/ran\"\necho '{}'\n")
+	if _, err := f.store.PutCC(CCRule{
+		ID: "cc-auto", StandID: "root", State: CCStateActive,
+		Source:   CCSource{Kind: CCSourcePlugin, Ref: "my-plug:tick"},
+		Boundary: &CCBoundary{AllowedActions: []string{"plugin:my-plug:push"}, SendPolicy: dingconfig.SendPolicyAuto},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "other")
+	writeTestPlugin(t, src, strings.Replace(boundaryPluginManifest, "id: my-plug", "id: other-plug", 1), "")
+	importBody := fmt.Sprintf(`{"source":%q}`, filepath.ToSlash(src))
+	const installBody, runBody = `{"granted_permissions":["ext","look"]}`, `{"cc_id":"cc-auto","params":{}}`
+
+	send := func(step string, want int, method, path, body string, change func(*http.Request)) {
+		t.Helper()
+		r := consoleRequest(method, path, body)
+		if change != nil {
+			change(r)
+		}
+		rec := httptest.NewRecorder()
+		f.server.Handler().ServeHTTP(rec, r)
+		if rec.Code != want {
+			t.Fatalf("%s = %d %s, want %d", step, rec.Code, rec.Body.String(), want)
+		}
+	}
+	commandLine := func(r *http.Request) { r.Header.Del("Origin") }
+	anotherPage := func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }
+	anotherDevice := func(r *http.Request) {
+		r.RemoteAddr, r.Host = "192.0.2.7:443", "192.0.2.1:8420"
+		r.Header.Set("Origin", "http://192.0.2.1:8420")
+	}
+	rebound := func(r *http.Request) {
+		r.Host = "evil.example:8420"
+		r.Header.Set("Origin", "http://evil.example:8420")
+	}
+
+	const install, run, importPath = "/api/plugins/my-plug/install", "/api/plugins/my-plug/actions/push", "/api/plugins/import"
+	send("anonymous install", http.StatusForbidden, http.MethodPost, install, installBody, commandLine)
+	send("cross-site install", http.StatusForbidden, http.MethodPost, install, installBody, anotherPage)
+	send("console install", http.StatusOK, http.MethodPost, install, installBody, nil)
+
+	send("anonymous run", http.StatusForbidden, http.MethodPost, run, runBody, commandLine)
+	send("cross-site run", http.StatusForbidden, http.MethodPost, run, runBody, anotherPage)
+	ran := filepath.Join(f.dir, "plugin-data", "my-plug", "ran")
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatalf("a rejected request ran the plugin: %v", err)
+	}
+	send("console run", http.StatusOK, http.MethodPost, run, runBody, nil)
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("the owner's request did not run the plugin: %v", err)
+	}
+
+	send("cross-site import", http.StatusForbidden, http.MethodPost, importPath, importBody, anotherPage)
+	send("import from another device", http.StatusForbidden, http.MethodPost, importPath, importBody, anotherDevice)
+	send("import after dns rebinding", http.StatusForbidden, http.MethodPost, importPath, importBody, rebound)
+	send("command line import", http.StatusOK, http.MethodPost, importPath, importBody, commandLine)
+	send("cross-site gallery source", http.StatusForbidden, http.MethodPut, "/api/plugins/source", `{"url":"off"}`, anotherPage)
+}
+
 func writeTestPlugin(t *testing.T, dir, manifest, script string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -479,7 +550,7 @@ func (f *approvalFixture) pending(t *testing.T, pluginID, actionID string, param
 
 func (f *approvalFixture) approve(t *testing.T, ctx context.Context, id string) PluginActionApproval {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+id+"/approve", nil).WithContext(ctx)
+	req := consoleRequest(http.MethodPost, "/api/plugins/approvals/"+id+"/approve", "").WithContext(ctx)
 	f.server.Handler().ServeHTTP(httptest.NewRecorder(), req)
 	rec, ok, err := f.store.GetPluginActionApproval(id)
 	if err != nil || !ok {
@@ -578,7 +649,7 @@ func TestExecutingApprovalBecomesUnknownAfterRestart(t *testing.T) {
 		t.Fatalf("after restart = %+v", rec)
 	}
 	rec := httptest.NewRecorder()
-	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/approvals/"+id+"/resolve", strings.NewReader(`{"outcome":"failed"}`)))
+	restarted.Handler().ServeHTTP(rec, consoleRequest(http.MethodPost, "/api/plugins/approvals/"+id+"/resolve", `{"outcome":"failed"}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resolve = %d: %s", rec.Code, rec.Body.String())
 	}

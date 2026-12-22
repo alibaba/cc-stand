@@ -31,7 +31,7 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 - 清单声明与授权状态分离：`plugin.yaml` 只声明插件需要什么能力；是否安装、是否启用、已授权限和 Stand 白名单归控制面 SQLite（`state.db`）所有，避免编辑或升级清单时静默扩权。
 - 能力 Seam 复用，不造第二套通道：官方插件消费 `platform/*` 窄接口（`platform.Tasks`、`platform.Calendar`），不直接接触 DWS 凭据或绕过 `bridge` 外发；插件触发器与动作统一接入 CC，不另造触发引擎或第二套审批流。
 - 隔离运行，单点故障不拖垮主进程：不引入 Go 动态 `.so`，不在 `bridge` 内嵌第三方 JS 引擎或加载进程内插件模块；单个插件校验失败、运行时超时或崩溃只影响该插件自身。
-- 后端硬门禁，不靠提示词防注入：安装、启停、修改授权、调整 Stand 白名单和卸载等写接口在后端鉴权层直接拒绝来自 Agent 会话的调用，必须由本人在控制台显式确认。
+- 后端把关，不靠提示词：导入、安装、启停、修改授权、调整 Stand 白名单、卸载和批准等写接口在后端拒绝 Agent 轮次的调用，也不放行说不清来源的请求，必须由本人确认（规则见「谁能操作插件」）。
 
 ## 安装目录与数据隔离
 
@@ -214,7 +214,11 @@ stateDiagram-v2
   - 官方插件的实现编在程序里，不核对文件；清单被改成运行命令、请求外部地址、加载自己的页面或技能时才核对。
   - 代价：让 Stand 改本地插件，每改一次都要点一次确认。升级到这一版时，已装的非官方插件没有摘要，要确认一次。
   - 不防直接改 `state.db`：能写数据目录的本机程序不在这条规则的防范范围内。
-- 后端硬拒绝 Agent 写操作：`POST /api/plugins/{id}/install`、`PUT /api/plugins/{id}`、`DELETE /api/plugins/{id}` 统一走人工控制鉴权，拒绝来自 Proxy / Execution / Stand 对话等 Agent 轮次的直接调用（返回 403）。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
+- 谁能操作插件：插件会在本机运行程序，所以比其他管理接口更严，由 `bridge/checkpoint` 的两条策略判定。
+  - `OwnerVerified`（安装、启停、改授权、卸载、批准、待办和日历的写接口、不在轮次里执行动作）：每次都要带本机 owner 凭据，或来自同源的控制台页面。没有 Agent 在跑时也不放行匿名请求；只读和本地写动作同样要求，因为它们也会运行插件的程序；请求里填了 `cc_id` 不能代替身份。
+  - `OwnerLocal`（导入、从源更新、改索引源）：请求必须从运行 cc-stand 的电脑、用 `127.0.0.1` 或 `localhost` 发起，不能是别的网页发来的。引入的代码还要本人确认才会运行，所以没有 Agent 在跑时，本机命令行 `plugin import` 不配凭据也能用。代价是不能从其他设备或反向代理后面导入和更新插件。
+  - 带轮次身份的 Agent 一律返回 403。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
+  - 防不住刻意冒充控制台的本机进程，那需要操作系统级的隔离。
 - 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。`plugins` 表里保留一行 `installed=0`，用来区分「本人卸载了」和「从没装过」（见「存量待办动作归口」）。
 - 导入时以清单里的 `id` 为准，不要求来源目录同名（GitHub 归档的顶层目录是 `owner-repo-sha`），落盘时放进 `plugins/<id>/`；清单没写 `id`、或 `id` 是官方保留的 `todos` / `calendar` 时拒绝导入。
 
@@ -288,9 +292,10 @@ sequenceDiagram
   - 被拒绝时整份行动计划返回 `plan_rejected`，指出是哪个动作、什么原因，由 Agent 去掉后重新提交。后端不替它删掉待办再照发，否则可能发出「已加待办」而实际没建。
   - 代价：没装插件的用户，这几个动作不受插件授权约束。等统一权限模型（[#74](https://github.com/alibaba/cc-stand/issues/74)）落地后收掉这条兼容规则。
 - 执行载体与 Stand 调用入口：
-  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --stand <id> --cc <cc_id> --params '<json>'` 调用插件动作；后端先按 CC `boundary.allowed_actions`（复用 `checkpoint.ActionAllowed`）核验动作边界，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单），并按 `side_effect` 执行发送策略检查：
+  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --params '<json>'` 调用插件动作（提示词里给的是程序完整路径，要靠文件传身份的 Agent 还带 `--context-file`；轮次身份由凭证带入，不用填 `--stand` 和 `--cc`）；后端先按 CC `boundary.allowed_actions`（复用 `checkpoint.ActionAllowed`）核验动作边界，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单），并按 `side_effect` 执行发送策略检查：
     - `read` 与 `local_write` 动作在权限通过后可直接执行；
-    - 凡 `external_write` 动作在绑定 CC 且发送策略为 `auto`/`always` 时直接执行；为默认 `approval` 时写入 SQLite `plugin_action_approvals` 表（`status=pending`），广播 `plugin_approvals_changed` 进入「动态 → 待你处理」卡片，展示操作参数摘要并由本人点击「批准执行」或「拒绝」（批准前重新校验权限与边界，原子 `pending → executing` 防双击重入；结果不明时转为 `unknown` 留在「待你处理」，由本人核对外部平台后点击「已核对生效」或「确认未生效」手动归档，避免盲目重放）；未绑定 CC 时必须通过检查点 `OpPluginActionExternalWrite`（`OwnerOnly`），防止 Agent 省略 `cc_id` 绕过审批。
+    - 凡 `external_write` 动作在绑定 CC 且发送策略为 `auto`/`always` 时直接执行；为默认 `approval` 时写入 SQLite `plugin_action_approvals` 表（`status=pending`），广播 `plugin_approvals_changed` 进入「动态 → 待你处理」卡片，展示操作参数摘要并由本人点击「批准执行」或「拒绝」（批准前重新校验权限与边界，原子 `pending → executing` 防双击重入；结果不明时转为 `unknown` 留在「待你处理」，由本人核对外部平台后点击「已核对生效」或「确认未生效」手动归档，避免盲目重放）；不属于任何 CC 的轮次一律拒绝。
+    - 没带轮次凭证的请求按 `OwnerVerified` 判定（`checkpoint.OpPluginActionRun`），不论动作是只读还是写入、填没填 `cc_id`。
     - 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致，没填的按当前轮次补上；凭证对不上正在跑的轮次时返回 403。Agent 不能借用另一条自动发送的 CC 绕过批准。
     - 批准后的执行不跟着请求走：刷新或关闭页面不会取消动作（总时限 1 分钟）。请求已经发出、但证明不了有没有生效的，一律记 `unknown`：超时、连接中断、HTTP 5xx、脚本被信号结束，以及平台没有明确拒绝的错误。脚本自己以非零码退出、HTTP 4xx、请求没发出去，记 `failed`。执行期间服务退出的，下次启动转为 `unknown`。
   - `Engine.SetPluginManager` 装配后，Stand 提示词上下文会自动按当前 Stand 与 CC 边界注入允许调用的插件动作说明及 `skills/` 文档（只读且防目录逃逸）。
@@ -325,9 +330,9 @@ sequenceDiagram
 
 - `GET /api/plugins`：返回已安装插件与目录列表，每项包含 `id`、`name`、`version`、`summary`、`author`、`author_avatar`、`source`、`homepage`、`repo_url`、`recipe_url`、`preview_url`、`install_prompt`、`official`、`stars`、`updated_at`、`installed`、`enabled`、`status`（`available | active | disabled | pending_reapproval | error`）、`error`、`permissions`、`granted_permissions`、`triggers`、`actions`、`artifacts`、`page`、`stand_ids`、`manifest_path`。
 - `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` / `README.md` 正文（支持本地目录、官方内置与远程社区 GitHub 代理缓存），供详情弹窗骨架屏加载后直出 Markdown。
-- `POST /api/plugins/import`（仅本人，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
-- `POST /api/plugins/{id}/update`（仅本人，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
-- `GET / PUT /api/plugins/source`（写操作仅本人，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
+- `POST /api/plugins/import`（仅本人、在本机，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
+- `POST /api/plugins/{id}/update`（仅本人、在本机，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
+- `GET / PUT /api/plugins/source`（写操作仅本人、在本机，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
 - `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions` ∩ `external_write` 的 `send_policy` 门禁，支持 `builtin`、`cli` 子进程与防 SSRF 的 `http` 动作执行；绑定 `send_policy=approval` CC 的对外写动作会写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`。
 - `GET /api/plugins/approvals`：列出插件对外写入审批单（支持 `?status=pending|all`），供「待你处理」卡片展示。
 - `POST /api/plugins/approvals/{id}/approve`、`POST /api/plugins/approvals/{id}/reject`、`POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行、拒绝或对结果不明（`unknown`）的审批单人工确认核对结果（`outcome: "executed" | "failed"`），广播 `plugin_approvals_changed`。
@@ -361,7 +366,7 @@ sequenceDiagram
 | 卸载插件 | 删除 `<data_dir>/plugins/<id>/` 与控制面授权行；若存在 `<data_dir>/plugin-data/<id>/` 默认保留；关联 CC 保留并标记为失效原因「插件已卸载」；钉钉/飞书已创建的待办与日程不受影响。 |
 | 手改 `plugin.yaml` 格式或字段错误 | 仅该插件进入 `status: error`（fail-closed），插件页展示脱敏校验错误，不影响 daemon 与其他插件。 |
 | 升级或编辑清单新增未授权限，或插件文件和上次确认时不同 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复；目录读不出来也按变了处理。 |
-| Agent 尝试直接调用安装/授权/卸载接口 | 后端鉴权层直接返回 403，不改状态、不落盘。 |
+| Agent 尝试直接调用安装/授权/卸载接口，或匿名、其他网页的请求调用插件写接口 | 后端直接返回 403，不改状态、不落盘、不运行插件。 |
 | 当前消息平台未实现 `Tasks` 或 `Calendar` | 插件页与 CC 明确展示平台不支持，不空转、不伪造成功结果。 |
 | 待办或日历平台写入超时/结果不明 | 进入 Action Plan 既有 `unknown` 人工核对状态，不盲目重放造成重复创建。 |
 | 官网 Gallery 静态索引不可达 | 控制台降级为仅展示本地已安装插件与内置官方插件（待办、日历），不影响任何本地功能。 |

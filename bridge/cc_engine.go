@@ -407,7 +407,8 @@ func (e *Engine) discardCCSession(ccID string) {
 }
 
 // ccStandPrompt 是接到 system prompt 末尾的 Stand 说明；不是 CC 的配置或 CC 用不了时为空。
-func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
+// command 是这个 Agent 调用 cc-stand 的命令前缀。
+func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig, command string) string {
 	if sub.CCID == "" {
 		return ""
 	}
@@ -424,14 +425,14 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 		base = buildCCStandPrompt(b)
 	}
 	if pm := e.plugins.Load(); pm != nil {
-		if extra := buildStandPluginPromptSection(pm, b); extra != "" {
+		if extra := buildStandPluginPromptSection(pm, b, command); extra != "" {
 			return base + "\n" + extra
 		}
 	}
 	return base
 }
 
-func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
+func buildStandPluginPromptSection(pm *PluginManager, b ccBinding, command string) string {
 	if pm == nil {
 		return ""
 	}
@@ -443,7 +444,7 @@ func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
 	var sb strings.Builder
 	writePromptHeading(&sb, 3, "可用插件能力（已通过插件授权与当前 CC 边界）")
 	if len(actions) > 0 {
-		writePromptBullet(&sb, fmt.Sprintf("可通过 `cc-stand plugin act <plugin>:<action> --stand %s --cc %s --params '<json>'` 调用以下受控动作（后端会再次校验权限与 CC 边界）：", b.stand.ID, b.rule.ID))
+		writePromptBullet(&sb, fmt.Sprintf("可通过 `%s plugin act <plugin>:<action> --params '<json>'` 调用以下受控动作（按当前轮次的身份执行，后端会再次校验权限与 CC 边界）：", command))
 		for _, item := range actions {
 			var params []string
 			for _, p := range item.Action.Params {

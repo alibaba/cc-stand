@@ -642,22 +642,22 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/import`
 
-仅本人可调用（`checkpoint.OpPluginImport`）。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
+仅本人可调用，并且要在运行 cc-stand 的电脑上用 `127.0.0.1` 或 `localhost` 发起（`checkpoint.OpPluginImport`，`OwnerLocal`）；其他网页、其他设备的请求返回 403。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
 
 ### POST `/api/plugins/{id}/update`（仅本人）
 
-仅本人可调用（`checkpoint.OpPluginImport`）。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；文件有变化时进入 `pending_reapproval`，`error` 写明原因），广播 `plugins_changed`。
+放行条件同 `POST /api/plugins/import`。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；文件有变化时进入 `pending_reapproval`，`error` 写明原因），广播 `plugins_changed`。
 
 ### GET / PUT `/api/plugins/source`
 
-读取或修改（仅本人，`checkpoint.OpPluginSourceWrite`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
+读取或修改（放行条件同 `POST /api/plugins/import`，`checkpoint.OpPluginSourceWrite`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
 
 ### POST `/api/plugins/{id}/actions/{action}`
 
 Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
-1. 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致（不一致或凭证过期返回 403），没填的按当前轮次补上；带有 `cc_id` 或 `item_id` 时校验 CC 归属与 `boundary.allowed_actions`；
+1. 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致（不一致或凭证过期返回 403），没填的按当前轮次补上；没带轮次凭证时必须是本人（`checkpoint.OpPluginActionRun`，`OwnerVerified`：本机 owner 凭据或同源控制台页面），只读动作也一样；带有 `cc_id` 或 `item_id` 时校验 CC 归属与 `boundary.allowed_actions`；
 2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；
-3. 若动作是对外写（`side_effect` 与所引用权限 `risk` 中较高的一档为 `external_write`），绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；未绑定 CC 时要求通过人工控制鉴权。
+3. 若动作是对外写（`side_effect` 与所引用权限 `risk` 中较高的一档为 `external_write`），绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；不属于任何 CC 的轮次返回 403，本人直接执行。
 
 支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）、`runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）与 `runtime.kind: http`（防回环/链路本地 SSRF、禁止自动重定向、超时上限 30s、响应 64 KiB 上限）。
 

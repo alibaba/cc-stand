@@ -304,6 +304,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 			return nil, httpError{status: http.StatusForbidden, msg: "cc_id、stand_id、item_id 必须与当前轮次一致"}
 		}
 		ccID, standID, itemID = turn.CCID, turn.StandID, turn.ID
+	} else if err := s.checkManagement(r, checkpoint.OpPluginActionRun); err != nil {
+		// 没带轮次凭证的只能是本人。只读和本地写同样会运行插件的程序；填了 cc_id 也不能证明是那条 CC 的轮次。
+		return nil, err
 	}
 	if ccID == "" && itemID != "" && s.engine != nil && s.engine.Store() != nil {
 		if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
@@ -348,7 +351,7 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	// 发送策略门禁：凡 external_write 动作，
 	// 1. 绑定 CC 且 send_policy 为 auto/always 时直接执行；
 	// 2. 绑定 CC 且 send_policy 为 approval（默认）时写入 plugin_action_approvals，进入「待你处理」由本人批准后再执行；
-	// 3. 未绑定 CC 时必须通过检查点 OwnerOnly 校验（控制台本人/沙箱页面桥接可直接执行，防止 Agent 省略 cc_id 绕过）。
+	// 3. 未绑定 CC 时只有本人能执行（控制台和沙箱页面桥接），不属于 CC 的轮次一律拒绝。
 	params := body.Params
 	if params == nil {
 		params = map[string]any{}
@@ -407,7 +410,7 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 				}, nil
 			}
 		} else {
-			if err := s.checkManagement(r, checkpoint.OpPluginActionExternalWrite); err != nil {
+			if err := s.checkManagement(r, checkpoint.OpPluginActionRun); err != nil {
 				return nil, err
 			}
 		}
