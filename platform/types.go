@@ -170,13 +170,12 @@ type TodoCreateInput struct {
 }
 
 type TodoTask struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Done      bool   `json:"done"`
-	DueAt     string `json:"due_at,omitempty"`
-	CreatedAt string `json:"created_at,omitempty"`
-	Priority  int    `json:"priority,omitempty"`
-	Profile   string `json:"profile,omitempty"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Done     bool   `json:"done"`
+	DueAt    string `json:"due_at,omitempty"`
+	Priority int    `json:"priority,omitempty"`
+	Profile  string `json:"profile,omitempty"`
 }
 
 type TodoReminder struct {

@@ -140,9 +140,6 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
 			return s.handlePluginTodos(r)
 		}
-		if len(parts) == 2 && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
-			return s.handlePluginTodoUpdate(r, parts[1])
-		}
 		if len(parts) == 3 && parts[2] == "done" && r.Method == http.MethodPost {
 			return s.handlePluginTodoDone(r, parts[1])
 		}
@@ -634,54 +631,6 @@ func (s *Server) requirePluginPermission(pluginID, permission string) error {
 	return nil
 }
 
-const todoSearchCacheTTL = 60 * time.Second
-
-type todoSearchCacheEntry struct {
-	tasks     []platformapi.TodoTask
-	fetchedAt time.Time
-}
-
-func (s *Server) invalidateTodoSearchCache() {
-	s.todoSearchMu.Lock()
-	s.todoSearchCache = nil
-	s.todoSearchMu.Unlock()
-}
-
-func (s *Server) searchCachedTodos(ctx context.Context, cacheKey string, doneFilter *bool, forceRefresh bool) ([]platformapi.TodoTask, error) {
-	if !forceRefresh {
-		s.todoSearchMu.Lock()
-		if entry, ok := s.todoSearchCache[cacheKey]; ok && time.Since(entry.fetchedAt) < todoSearchCacheTTL {
-			out := append([]platformapi.TodoTask(nil), entry.tasks...)
-			s.todoSearchMu.Unlock()
-			return out, nil
-		}
-		s.todoSearchMu.Unlock()
-	}
-	// DWS 无服务端关键词过滤参数：拉取最近 100 条并在本地内存短缓存 60s，后续键入即搜 <5ms
-	tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, 100)
-	if err != nil {
-		return nil, err
-	}
-	if tasks == nil {
-		tasks = []platformapi.TodoTask{}
-	}
-	if doneFilter != nil {
-		for i := range tasks {
-			tasks[i].Done = *doneFilter
-		}
-	}
-	s.todoSearchMu.Lock()
-	if s.todoSearchCache == nil {
-		s.todoSearchCache = map[string]todoSearchCacheEntry{}
-	}
-	s.todoSearchCache[cacheKey] = todoSearchCacheEntry{
-		tasks:     append([]platformapi.TodoTask(nil), tasks...),
-		fetchedAt: time.Now(),
-	}
-	s.todoSearchMu.Unlock()
-	return tasks, nil
-}
-
 func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 	ctx := r.Context()
 	switch r.Method {
@@ -690,82 +639,56 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 			return nil, err
 		}
 		doneParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("done")))
-		queryText := strings.TrimSpace(r.URL.Query().Get("q"))
-		forceRefresh := strings.TrimSpace(r.URL.Query().Get("refresh")) == "1"
-		if forceRefresh {
-			s.invalidateTodoSearchCache()
-		}
-		page := 1
-		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
-				page = n
-			}
-		}
-		size := 20
+		size := 50
 		if raw := strings.TrimSpace(r.URL.Query().Get("size")); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 100 {
 				size = n
 			}
 		}
+		if doneParam == "all" || doneParam == "" {
+			openFlag, doneFlag := false, true
+			openTasks, errOpen := s.engine.ListTodos(ctx, "", &openFlag, 1, size)
+			if errOpen != nil {
+				return nil, httpError{status: http.StatusBadGateway, msg: errOpen.Error()}
+			}
+			doneTasks, errDone := s.engine.ListTodos(ctx, "", &doneFlag, 1, size)
+			if errDone != nil {
+				return nil, httpError{status: http.StatusBadGateway, msg: errDone.Error()}
+			}
+			seen := make(map[string]bool, len(openTasks)+len(doneTasks))
+			merged := make([]platformapi.TodoTask, 0, len(openTasks)+len(doneTasks))
+			for _, t := range openTasks {
+				t.Done = false
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					merged = append(merged, t)
+				}
+			}
+			for _, t := range doneTasks {
+				t.Done = true
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					merged = append(merged, t)
+				}
+			}
+			return map[string]any{"tasks": merged}, nil
+		}
 		var doneFilter *bool
-		cacheKey := "all"
 		if doneParam == "true" {
 			v := true
 			doneFilter = &v
-			cacheKey = "true"
 		} else if doneParam == "false" {
 			v := false
 			doneFilter = &v
-			cacheKey = "false"
 		}
-
-		if queryText != "" {
-			allTasks, err := s.searchCachedTodos(ctx, cacheKey, doneFilter, forceRefresh)
-			if err != nil {
-				return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-			}
-			needle := strings.ToLower(queryText)
-			matched := make([]platformapi.TodoTask, 0, len(allTasks))
-			for _, t := range allTasks {
-				if strings.Contains(strings.ToLower(t.Title), needle) {
-					matched = append(matched, t)
-				}
-			}
-			start := (page - 1) * size
-			if start > len(matched) {
-				start = len(matched)
-			}
-			end := start + size
-			if end > len(matched) {
-				end = len(matched)
-			}
-			return map[string]any{
-				"tasks":    matched[start:end],
-				"page":     page,
-				"size":     size,
-				"has_more": end < len(matched),
-				"total":    len(matched),
-			}, nil
-		}
-
-		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, page, size)
+		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
 		if err != nil {
 			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		if tasks == nil {
 			tasks = []platformapi.TodoTask{}
 		}
-		if doneFilter != nil {
-			for i := range tasks {
-				tasks[i].Done = *doneFilter
-			}
-		}
-		return map[string]any{
-			"tasks":    tasks,
-			"page":     page,
-			"size":     size,
-			"has_more": len(tasks) >= size,
-		}, nil
+		return map[string]any{"tasks": tasks}, nil
 
 	case http.MethodPost:
 		if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
@@ -782,78 +705,14 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 		}
-		cleanTitle := strings.TrimSpace(body.Title)
-		cleanDue := strings.TrimSpace(body.DueAt)
-		task, err := s.engine.CreateSelfTodo(ctx, cleanTitle, cleanDue, body.Priority)
+		task, err := s.engine.CreateSelfTodo(ctx, strings.TrimSpace(body.Title), strings.TrimSpace(body.DueAt), body.Priority)
 		if err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
 		}
-		if strings.TrimSpace(task.Title) == "" {
-			task.Title = cleanTitle
-		}
-		if strings.TrimSpace(task.DueAt) == "" && cleanDue != "" {
-			task.DueAt = cleanDue
-		}
-		if strings.TrimSpace(task.CreatedAt) == "" {
-			task.CreatedAt = time.Now().Format(time.RFC3339)
-		}
-		if task.Priority == 0 && body.Priority != 0 {
-			task.Priority = body.Priority
-		}
-		s.invalidateTodoSearchCache()
 		return task, nil
 	default:
 		return nil, methodNotAllowed()
 	}
-}
-
-func (s *Server) handlePluginTodoUpdate(r *http.Request, taskID string) (any, error) {
-	if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
-		return nil, err
-	}
-	if err := s.checkManagement(r, checkpoint.OpPluginTodoWrite); err != nil {
-		return nil, err
-	}
-	var body struct {
-		Title    *string `json:"title"`
-		DueAt    *string `json:"due_at"`
-		Priority *int    `json:"priority"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-	}
-	var patch platformapi.TodoPatch
-	if body.Title != nil {
-		trimmed := strings.TrimSpace(*body.Title)
-		if trimmed == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "待办标题不能为空"}
-		}
-		patch.Title = &trimmed
-	}
-	if body.DueAt != nil {
-		trimmed := strings.TrimSpace(*body.DueAt)
-		if trimmed != "" {
-			patch.DueAt = &trimmed
-		}
-	}
-	if body.Priority != nil && *body.Priority > 0 {
-		p := *body.Priority
-		patch.Priority = &p
-	}
-	if patch.Title == nil && patch.DueAt == nil && patch.Priority == nil {
-		return nil, httpError{status: http.StatusBadRequest, msg: "至少需要提供一项要修改的字段"}
-	}
-	if err := s.engine.UpdateTodoDirect(r.Context(), "", taskID, patch); err != nil {
-		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-	}
-	s.invalidateTodoSearchCache()
-	return map[string]any{
-		"ok":       true,
-		"id":       taskID,
-		"title":    patch.Title,
-		"due_at":   patch.DueAt,
-		"priority": patch.Priority,
-	}, nil
 }
 
 func (s *Server) handlePluginTodoDone(r *http.Request, taskID string) (any, error) {
@@ -872,7 +731,6 @@ func (s *Server) handlePluginTodoDone(r *http.Request, taskID string) (any, erro
 	if err := s.engine.SetTodoDoneDirect(r.Context(), "", taskID, body.Done); err != nil {
 		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 	}
-	s.invalidateTodoSearchCache()
 	return map[string]any{"ok": true, "id": taskID, "done": body.Done}, nil
 }
 

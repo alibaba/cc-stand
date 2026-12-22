@@ -87,7 +87,6 @@ export type TodoTask = {
   title: string
   done: boolean
   due_at?: string
-  created_at?: string
   priority?: number
   profile?: string
 }

@@ -41,8 +41,6 @@ import (
 type Server struct {
 	engine             *Engine
 	plugins            *PluginManager
-	todoSearchMu       sync.Mutex
-	todoSearchCache    map[string]todoSearchCacheEntry
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
