@@ -406,7 +406,7 @@ func TestApprovedPluginActionSurvivesClientDisconnect(t *testing.T) {
 	}
 }
 
-// 官方日历走 DWS：超时归 unknown，被明确拒绝归 failed。
+// 官方待办和日历走 DWS：超时归 unknown，被明确拒绝、确认没有生效的归 failed。
 func TestApprovedBuiltinActionClassifiesTheOutcome(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
 		{"timeout", "echo 'request timeout' >&2; exit 1", "unknown"},
@@ -419,16 +419,26 @@ func TestApprovedBuiltinActionClassifiesTheOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.engine.platforms["dingtalkdws"] = dingtalkdws.New(map[string]any{"dws_bin": dws})
-			if _, err := f.server.pluginManager().Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
-				t.Fatal(err)
-			}
-			for actionID, params := range map[string]map[string]any{
-				"event_create": {"title": "评审", "start": "2026-12-23T10:00:00+08:00", "end": "2026-12-23T11:00:00+08:00"},
-				"event_delete": {"id": "evt-1"},
+			for pluginID, perms := range map[string][]string{
+				"calendar": {"calendar.read", "calendar.write"},
+				"todos":    {"todo.read", "todo.write"},
 			} {
-				rec := f.approve(t, context.Background(), f.pending(t, "calendar", actionID, params))
+				if _, err := f.server.pluginManager().Install(pluginID, perms, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, action := range []struct {
+				pluginID, actionID string
+				params             map[string]any
+			}{
+				{"calendar", "event_create", map[string]any{"title": "评审", "start": "2026-12-23T10:00:00+08:00", "end": "2026-12-23T11:00:00+08:00"}},
+				{"calendar", "event_delete", map[string]any{"id": "evt-1"}},
+				{"todos", "todo_update", map[string]any{"id": "t1", "title": "改名"}},
+				{"todos", "todo_done", map[string]any{"id": "t1"}},
+			} {
+				rec := f.approve(t, context.Background(), f.pending(t, action.pluginID, action.actionID, action.params))
 				if rec.Status != tc.want {
-					t.Fatalf("%s status = %s (%s), want %s", actionID, rec.Status, rec.Error, tc.want)
+					t.Fatalf("%s status = %s (%s), want %s", action.actionID, rec.Status, rec.Error, tc.want)
 				}
 			}
 		})

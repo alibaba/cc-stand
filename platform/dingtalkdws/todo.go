@@ -167,7 +167,7 @@ func (a *Adapter) UpdateTodo(ctx context.Context, profile, taskID string, patch 
 		if patch.DueAt != nil {
 			values = append(values, *patch.DueAt)
 		}
-		return fmt.Errorf("dingtalkdws: update todo: %w", redactTodoError(err, values...))
+		return fmt.Errorf("dingtalkdws: update todo: %w", classifyTodoWriteError(ctx, err, values...))
 	}
 	return nil
 }
@@ -184,15 +184,16 @@ func (a *Adapter) SetTodoDone(ctx context.Context, profile, taskID string, done 
 		"--format", "json",
 	)
 	if err != nil {
-		return fmt.Errorf("dingtalkdws: set todo done: %w", redactTodoError(err, id))
+		return fmt.Errorf("dingtalkdws: set todo done: %w", classifyTodoWriteError(ctx, err, id))
 	}
+	// 下面两处都确认了状态没有改成，按明确失败返回；重复标记同一个状态没有副作用，可以放心重试。
 	if err := checkTodoDoneResponse(out); err != nil {
-		return err
+		return &TodoWriteError{Err: err}
 	}
 	// 钉钉外部三方应用推送的待办（source=todo_open_*）有时会返回成功但实际未变更状态，
 	// 读回核验一次，避免前端误报「已完成」。
 	if task, getErr := a.GetTodo(ctx, profile, id); getErr == nil && task.ID != "" && task.Done != done {
-		return fmt.Errorf("该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理")
+		return &TodoWriteError{Err: errors.New("该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理")}
 	}
 	return nil
 }

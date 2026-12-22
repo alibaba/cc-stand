@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 func TestClassifyTodoWriteErrorDistinguishesDefiniteAndAmbiguous(t *testing.T) {
@@ -78,6 +80,23 @@ func TestTodoWriteErrorRedactsPrivateInput(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "超级秘密标题") {
 		t.Fatalf("error leaked todo title: %v", err)
+	}
+}
+
+// 确认状态没有改成时按明确失败返回，不能让调用方当成结果不明去核对。
+func TestSetTodoDoneReportsUnappliedChangeAsDefinite(t *testing.T) {
+	for name, response := range map[string]string{
+		"rejected":            `{"success":false}`,
+		"not applied":         `{"result":false}`,
+		"unchanged on reread": `{"result":{"taskId":"task-1","subject":"外部待办","isDone":false}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			adapter, _ := newTodoCommandAdapter(t, response)
+			err := adapter.SetTodoDone(context.Background(), "", "task-1", true)
+			if err == nil || platformapi.IsUnknownMutation(err) {
+				t.Fatalf("SetTodoDone() = %v, want a definite failure", err)
+			}
+		})
 	}
 }
 
