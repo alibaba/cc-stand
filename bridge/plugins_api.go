@@ -479,10 +479,11 @@ func (s *Server) executePluginAction(
 			size = 50
 		}
 		var doneFilter *bool
-		if doneStr == "true" {
+		switch doneStr {
+		case "true":
 			v := true
 			doneFilter = &v
-		} else if doneStr == "" || doneStr == "false" {
+		case "", "false":
 			v := false
 			doneFilter = &v
 		}

@@ -220,7 +220,7 @@ func executeHTTPPluginAction(
 		}
 		return nil, pluginOutcomeUnknownError(fmt.Errorf("HTTP 插件动作 %s:%s 请求失败：%w", manifest.ID, action.ID, err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, fmt.Errorf("HTTP 插件动作 %s:%s 返回重定向（HTTP %d），安全策略不自动跟随重定向", manifest.ID, action.ID, resp.StatusCode)

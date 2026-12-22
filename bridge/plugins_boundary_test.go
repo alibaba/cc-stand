@@ -169,7 +169,7 @@ func TestPluginStopsUntilReapprovedWhenItsFilesChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	pm := NewPluginManager(dir, store)
 	expect := func(step, id, want string) {
 		t.Helper()
@@ -280,25 +280,25 @@ func TestCLIPluginSubprocessDoesNotWaitForLeftoverChildren(t *testing.T) {
 	pm := NewPluginManager(t.TempDir(), nil)
 	dir := filepath.Join(pm.rootDir, "my-plug")
 	marker := filepath.Join(t.TempDir(), "child-survived")
-	run := func(script string, timeout time.Duration) ([]byte, error, time.Duration) {
+	run := func(script string, timeout time.Duration) ([]byte, time.Duration, error) {
 		writeTestPlugin(t, dir, boundaryPluginManifest, script)
 		start := time.Now()
 		out, err := runCLIPluginSubprocess(context.Background(), pm, "my-plug", []string{"./act.sh"}, timeout, "", "", "push", nil)
-		return out, err, time.Since(start)
+		return out, time.Since(start), err
 	}
 
 	// 超时：连同后台子进程一起结束，按时返回。
-	_, err, took := run(fmt.Sprintf("(sleep 6; touch %q) &\nsleep 30\n", marker), time.Second)
+	_, took, err := run(fmt.Sprintf("(sleep 6; touch %q) &\nsleep 30\n", marker), time.Second)
 	if err == nil || !isPluginActionOutcomeUnknown(err) || took > 5*time.Second {
 		t.Fatalf("timeout: err=%v after %s", err, took)
 	}
 	// 正常退出、留下占着管道的子进程：结果有效，不等子进程。
-	out, err, took := run(fmt.Sprintf("(sleep 6; touch %q) &\necho '{\"ok\":1}'\n", marker), 20*time.Second)
+	out, took, err := run(fmt.Sprintf("(sleep 6; touch %q) &\necho '{\"ok\":1}'\n", marker), 20*time.Second)
 	if err != nil || string(out) != `{"ok":1}` || took > 5*time.Second {
 		t.Fatalf("leftover child: out=%q err=%v after %s", out, err, took)
 	}
 	// 脚本自己报错：明确失败，不算结果不明。
-	if _, err, _ := run("exit 3\n", 5*time.Second); err == nil || isPluginActionOutcomeUnknown(err) {
+	if _, _, err := run("exit 3\n", 5*time.Second); err == nil || isPluginActionOutcomeUnknown(err) {
 		t.Fatalf("non-zero exit = %v, want a definite failure", err)
 	}
 	time.Sleep(7 * time.Second)
@@ -393,7 +393,7 @@ func TestPluginTriggersDoNotFloodOnHistoryOrMissingTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	overdue := PluginWatch{PluginID: "todos", TriggerID: "overdue", cc: CCRule{
 		ID: "cc-overdue", StandID: "root", CreatedAt: now.Add(-48 * time.Hour).UnixMilli(),
 		Source: CCSource{Kind: CCSourcePlugin, Ref: "todos:overdue"},
@@ -495,7 +495,7 @@ func TestPluginSourceAndExternalCallsAreRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	pm := NewPluginManager(t.TempDir(), store)
 	src := filepath.Join(t.TempDir(), "anywhere")
 	writeTestPlugin(t, src, boundaryPluginManifest, "")

@@ -432,7 +432,7 @@ func (s *Store) ListPluginActionApprovals(status string, limit int) ([]PluginAct
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]PluginActionApproval, 0)
 	for rows.Next() {
 		rec, err := scanPluginActionApproval(rows)

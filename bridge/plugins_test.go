@@ -1402,12 +1402,7 @@ actions:
 	}
 
 	// 源目录升级到 v2，新增 external_write 权限
-	v2YAML := v1YAML + `  - id: crm.write
-    label: 写入外部 CRM
-    risk: external_write
-`
-	// 把 crm.write 放到 permissions 段（直接写完整 v2 清单）
-	v2YAML = `api_version: cc-stand.plugin/v1
+	v2YAML := `api_version: cc-stand.plugin/v1
 id: crm-sync
 name: CRM 同步
 version: 2.0.0

@@ -315,7 +315,7 @@ func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef,
 	if err != nil {
 		return PluginEntry{}, fmt.Errorf("下载 GitHub 仓库失败：%w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return PluginEntry{}, fmt.Errorf("%w: 下载 GitHub 仓库失败（HTTP %d），请检查仓库是否公开以及路径是否正确", ErrPluginInvalid, resp.StatusCode)
 	}
@@ -324,7 +324,7 @@ func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef,
 	if err != nil {
 		return PluginEntry{}, fmt.Errorf("create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	repoRoot, err := extractSafeTarGz(io.LimitReader(resp.Body, maxPluginArchiveBytes+1), tmpDir)
 	if err != nil {
@@ -500,7 +500,7 @@ func extractSafeTarGz(r io.Reader, dstRoot string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: 归档不是有效的 tar.gz：%v", ErrPluginInvalid, err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	var (
@@ -516,8 +516,8 @@ func extractSafeTarGz(r io.Reader, dstRoot string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: 解压归档失败：%v", ErrPluginInvalid, err)
 		}
-		// 只允许普通文件（含旧式 TypeRegA）和目录，跳过符号链接/硬链接/设备文件防止逃逸
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != tar.TypeDir {
+		// 只允许普通文件和目录，跳过符号链接/硬链接/设备文件防止逃逸
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
 			continue
 		}
 		cleaned := path.Clean(strings.TrimPrefix(hdr.Name, "/"))
@@ -632,7 +632,7 @@ func copySafePluginDir(srcDir, dstDir string) error {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
+		defer func() { _ = in.Close() }()
 		mode := info.Mode().Perm() & 0o755
 		if mode == 0 {
 			mode = 0o644
@@ -741,7 +741,7 @@ func fetchRemoteRecipeDoc(rawURL string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", false
 	}
