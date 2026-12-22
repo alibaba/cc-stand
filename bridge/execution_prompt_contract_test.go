@@ -159,7 +159,10 @@ func TestNamedClaudeExecutionSessionStartsFreshOnLegacyPromptContract(t *testing
 }
 
 func TestNamedACPExecutionCutsOverLegacyTransport(t *testing.T) {
-	for _, agentType := range []string{"hermes", "opencode", "openclaw"} {
+	for agentType, previousContract := range map[string]string{
+		"hermes": "", "opencode": "", "openclaw": "",
+		"antigravity": "antigravity/oneshot-stream-json/v1",
+	} {
 		t.Run(agentType, func(t *testing.T) {
 			engine, sub, itemID := newInternalTestEngine(t, dingconfig.SendPolicyApproval)
 			blockProgressWorker(t, engine, sub)
@@ -171,7 +174,7 @@ func TestNamedACPExecutionCutsOverLegacyTransport(t *testing.T) {
 			if err := engine.CompleteExternalExecute(itemID, start.ExecID, "done", "", ExternalExecuteCompleteOptions{Workspace: start.Workspace, SessionID: start.SessionID, Name: start.Name, AgentSessionID: "old-provider-id", PromptDeliveryContract: start.PromptDeliveryContract}); err != nil {
 				t.Fatal(err)
 			}
-			setExecutionSessionContractStateForTest(t, engine, start.Workspace, start.SessionID, "", "old-provider-id")
+			setExecutionSessionContractStateForTest(t, engine, start.Workspace, start.SessionID, previousContract, "old-provider-id")
 			next := newRoundItem(sub, []platformapi.Message{testMessage("acp-next", "继续")}, nil)
 			if err := engine.store.UpsertItem(next); err != nil {
 				t.Fatal(err)

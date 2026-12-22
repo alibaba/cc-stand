@@ -302,13 +302,3 @@ func (a *DescriptorAgent) GlobalMemoryFile() string {
 	}
 	return filepath.Join(home, filepath.FromSlash(a.desc.GlobalMemoryRel))
 }
-
-func inlineProviderFailure(content string) bool {
-	trimmed := strings.TrimSpace(content)
-	if trimmed == "" {
-		return false
-	}
-	// Hermes ACP wraps fatal upstream HTTP errors (401/404/429/5xx) as an inline
-	// diagnostic message with stopReason=end_turn instead of a JSON-RPC error.
-	return strings.Contains(trimmed, "didn't answer after ") && strings.Contains(trimmed, "Provider said:")
-}
