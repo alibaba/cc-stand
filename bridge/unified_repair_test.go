@@ -23,6 +23,12 @@ import (
 // 写法（secondary 账号用 corpId；primary 账号会被规范成空标签）。
 func newUnifiedRepairFixTestServer(t *testing.T, grantCase, probeCases string, subs ...dingconfig.SubscriptionConfig) (*Server, *Engine, *Store, string) {
 	t.Helper()
+	profileList := `{"success":true,"primaryProfile":"corp-primary:user-1","currentProfile":"corp-primary:user-1","profiles":[{"profile":"corp-primary:user-1","corpId":"corp-primary","corpName":"主组织","userName":"me","status":"active","isPrimary":true},{"profile":"corp-second:user-2","corpId":"corp-second","corpName":"第二组织","userName":"me2","status":"active"}]}`
+	return newUnifiedRepairFixTestServerWithProfileList(t, grantCase, probeCases, profileList, subs...)
+}
+
+func newUnifiedRepairFixTestServerWithProfileList(t *testing.T, grantCase, probeCases, profileList string, subs ...dingconfig.SubscriptionConfig) (*Server, *Engine, *Store, string) {
+	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "dws")
 	script := fmt.Sprintf(`#!/bin/sh
@@ -31,10 +37,10 @@ case "$*" in
   "version --format json") echo '{"version":"1.2.3"}' ;;
   "contact user get-self --format json") echo '{"result":[{"orgEmployeeModel":{"orgUserName":"Tester","nick":"Tester","userId":"u1","openId":"o1"}}]}' ;;
   "cache refresh") echo '{"success":true}' ;;
-  "profile list --format json") echo '{"success":true,"primaryProfile":"corp-primary:user-1","currentProfile":"corp-primary:user-1","profiles":[{"profile":"corp-primary:user-1","corpId":"corp-primary","corpName":"主组织","userName":"me","status":"active","isPrimary":true},{"profile":"corp-second:user-2","corpId":"corp-second","corpName":"第二组织","userName":"me2","status":"active"}]}' ;;
+  "profile list --format json") echo '%s' ;;
 %s%s  *) echo "unexpected args: $*" >&2; exit 1 ;;
 esac
-`, grantCase, probeCases)
+`, profileList, grantCase, probeCases)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +159,37 @@ func TestDWSFixUnifiedRepairGrantsCrossOrgBatch(t *testing.T) {
 		}
 	}
 	waitFor(t, time.Second, func() bool { return replays.Load() == 1 }, "background replay ran once")
+}
+
+// TestDWSFixUnifiedRepairGrantsSingleActiveWithoutPrimaryProfile：DWS 1.0.67
+// 的 profile list 可能省略 primaryProfile 且 isPrimary=false；隔离行记录的是
+// 主账号空标签，必须回退到唯一 active 账号完成授权并解除隔离。
+func TestDWSFixUnifiedRepairGrantsSingleActiveWithoutPrimaryProfile(t *testing.T) {
+	profileList := `{"success":true,"currentProfile":"corp-prime:user-1","profiles":[{"profile":"corp-prime:user-1","corpId":"corp-prime","corpName":"主组织","userId":"user-1","userName":"me","status":"active","isPrimary":false,"isCurrent":true,"isOrgCurrent":true}]}`
+	source := dingconfig.SourceConfig{Type: "user", Target: "peer-primary"}
+	subID := deriveSubscriptionID(source)
+	server, engine, store, _ := newUnifiedRepairFixTestServerWithProfileList(t, unifiedGrantSuccessCase(), "", profileList,
+		dingconfig.SubscriptionConfig{
+			ID: subID, Name: "主账号外部单聊", Platform: "dingtalkdws", Source: source,
+		},
+	)
+	engine.postGrantReplayPoll = func(context.Context) (int, error) { return 0, nil }
+	noteCrossOrgIssue(t, store, subID, "")
+
+	response := decodeFixResponse(t, postDWSFix(t, server))
+	summary := decodeUnifiedRepair(t, response)
+	if len(summary.CrossOrgSubmitted) != 1 {
+		t.Fatalf("cross_org_submitted = %+v, want one grant for the single active account", summary.CrossOrgSubmitted)
+	}
+	if entry := summary.CrossOrgSubmitted[0]; entry.Profile != "corp-prime:user-1" || entry.Status != "submitted" {
+		t.Fatalf("grant entry = %+v, want submitted for the exact primary account", entry)
+	}
+	if len(summary.ManualRequired) != 0 || len(summary.CrossOrgFailed) != 0 {
+		t.Fatalf("manual=%+v failed=%+v, want none", summary.ManualRequired, summary.CrossOrgFailed)
+	}
+	if issue, _ := store.SubscriptionIngestIssue(subID); issue.Active() {
+		t.Fatal("quarantine must be lifted after the grant is submitted")
+	}
 }
 
 // TestDWSFixUnifiedRepairReboundsBlankProfile：统一修复一轮同时覆盖空

@@ -628,7 +628,7 @@ export function AgentBubble({
                 />
               </div>
             ) : pendingReplyText ? (
-              <AgentMarkdown content={pendingReplyText} itemId={item.id} className="[&>p:first-child]:pr-10" />
+              <AgentMarkdown content={pendingReplyText} itemId={item.id} className="[&>p:first-child]:pr-10 [&>div:first-child]:mt-7" />
             ) : null}
           </div>
 
@@ -926,7 +926,7 @@ export function AgentBubble({
                 </div>
               )}
               {compactProcessTrace}
-              <AgentMarkdown content={draft} itemId={item.id} className="[&>p:first-child]:pr-14" />
+              <AgentMarkdown content={draft} itemId={item.id} className="[&>p:first-child]:pr-14 [&>div:first-child]:mt-7" />
             </div>
           ) : (
             <AgentMarkdown content={draft} itemId={item.id} className="mx-3 mb-2 rounded-md bg-surface-muted/60 px-2.5 py-2" />
