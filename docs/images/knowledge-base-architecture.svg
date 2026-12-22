@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 726" width="1040" height="726" role="img" aria-labelledby="title description" lang="zh-CN">
   <title id="title">cc-stand 4.0 知识库架构设计</title>
-  <desc id="description">Stand 按授权整理原始资料，通过修改提案或直接编辑更新 Markdown。首批普通模式保存即生效，后续的发布模式使用本人发布的快照。引用资料时按权限逐层查看，订阅变更时通过事件收件箱和派发器启动 Stand 轮次。正文、业务记录和可重建索引分别管理。</desc>
+  <desc id="description">Stand 按授权整理原始资料，通过修改提案或直接编辑更新 Markdown。首批普通模式保存即生效，后续的发布模式使用本人发布的快照。引用资料时按权限逐层查看，订阅的单篇文档变更时通过事件收件箱和派发器启动 Stand 轮次。正文与撤销备份、业务记录和可重建索引分别管理。</desc>
   <defs>
     <style>
       text { font-family: 'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif; }
@@ -72,7 +72,7 @@
     <rect x="88" y="424" width="920" height="104" rx="12" fill="#f0f3ff" stroke="#bfcdf6"/>
     <path d="M109 450H125L119 459H130L114 474L118 463H109Z" class="icon" color="#354ca1"/>
     <text x="146" y="466" class="heading task">变化时处理</text>
-    <text x="110" y="500">命中文档 CC</text>
+    <text x="110" y="500">命中单篇文档 CC</text>
     <path d="M285 445V507" stroke="#bfcdf6"/>
     <text x="403" y="466" text-anchor="middle" class="heading task">事件收件箱</text>
     <text x="403" y="500" text-anchor="middle">稳定合并后落库去重</text>
@@ -89,7 +89,7 @@
     <path d="M130 570H1008" class="rule"/>
     <text x="32" y="613" class="heading">文件系统</text>
     <text x="32" y="645">工作树保存可编辑正文</text>
-    <text x="32" y="674">发布快照存于工作树外（后续）</text>
+    <text x="32" y="674">撤销备份存于工作树外</text>
     <path d="M328 594V682" class="rule"/>
     <text x="358" y="613" class="heading">SQLite · state.db</text>
     <text x="358" y="645">文档身份、出处、修订与授权</text>
