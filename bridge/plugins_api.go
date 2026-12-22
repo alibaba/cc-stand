@@ -618,7 +618,7 @@ func (s *Server) requirePluginPermission(pluginID, permission string) error {
 	}
 	if !active {
 		if entry.Status == "pending_reapproval" {
-			return httpError{status: http.StatusForbidden, msg: "插件声明了新权限，请先在插件页重新确认授权"}
+			return httpError{status: http.StatusForbidden, msg: entry.Error}
 		}
 		if entry.Status == "error" {
 			return httpError{status: http.StatusForbidden, msg: "插件清单异常：" + entry.Error}

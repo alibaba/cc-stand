@@ -6,6 +6,7 @@ import { api } from "@/api/client"
 import type { PluginEntry } from "./plugins"
 import { PluginsPage, isDirectPluginSource } from "./PluginsPage"
 import { StandFollowing } from "./StandFollowing"
+import { usePluginOverlayStore } from "./plugin-ui"
 
 const officialPlugins: PluginEntry[] = [
   {
@@ -196,6 +197,27 @@ describe("PluginsPage unified discover & import", () => {
       }),
     )
     expect(await screen.findByText("安装「人际图谱」")).toBeInTheDocument()
+  })
+
+  it("goes straight to reapproval when updating from source changes the plugin files", async () => {
+    const installed: PluginEntry = {
+      ...communityPlugin,
+      manifest_path: "plugins/people-graph/plugin.yaml",
+      installed: true,
+      enabled: true,
+      status: "active",
+      granted_permissions: ["graph.local"],
+    }
+    vi.spyOn(api, "post").mockResolvedValue({
+      plugin: { ...installed, status: "pending_reapproval", error: "插件的文件和上次确认时不同，重新确认后才会继续运行" },
+    })
+    usePluginOverlayStore.setState({ confirmPluginId: null })
+    mountPlugins([...officialPlugins, installed])
+
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件 人际图谱" }))
+    fireEvent.click(await screen.findByRole("button", { name: "从源更新" }))
+    await waitFor(() => expect(usePluginOverlayStore.getState().confirmPluginId).toBe("people-graph"))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
   it("renders plugin-triggered CCs (calendar:after_event and todos:overdue) inside StandFollowing", async () => {

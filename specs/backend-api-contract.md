@@ -646,7 +646,7 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/{id}/update`（仅本人）
 
-仅本人可调用（`checkpoint.OpPluginImport`）。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；若新版新增未授权限则自动进入 `pending_reapproval`），广播 `plugins_changed`。
+仅本人可调用（`checkpoint.OpPluginImport`）。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；文件有变化时进入 `pending_reapproval`，`error` 写明原因），广播 `plugins_changed`。
 
 ### GET / PUT `/api/plugins/source`
 
@@ -681,7 +681,7 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 ### PUT `/api/plugins/{id}`（仅本人）
 
-修改插件 `enabled`、`stand_ids`（或 `reset_stand_ids: true` 恢复全部 Stand）或重审 `granted_permissions`，广播 `plugins_changed`。来自 Agent 轮次的请求返回 403。
+修改插件 `enabled`、`stand_ids`（或 `reset_stand_ids: true` 恢复全部 Stand）或重新确认 `granted_permissions`，广播 `plugins_changed`。带 `granted_permissions` 就是本人确认了插件现在的文件；只改开关或 Stand 范围不会让 `pending_reapproval` 恢复。来自 Agent 轮次的请求返回 403。
 
 ### DELETE `/api/plugins/{id}`（仅本人）
 

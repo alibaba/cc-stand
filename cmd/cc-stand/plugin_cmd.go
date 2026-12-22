@@ -196,7 +196,7 @@ func runPluginImport(args []string) {
 	if !out.Plugin.Installed {
 		fmt.Println("请在 cc-stand 控制台「插件」页核对权限并点击「同意并安装」。")
 	} else if out.Plugin.Status == "pending_reapproval" {
-		fmt.Println("新版插件申请了额外权限，请在控制台「插件」页重新确认授权。")
+		fmt.Println(out.Plugin.Error + "，请到控制台「插件」页确认。")
 	}
 }
 

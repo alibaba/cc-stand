@@ -205,6 +205,7 @@ type PluginManager struct {
 	onGalleryChanged     func() // 后台刷新拿到新索引后调用；创建后、使用前设置
 	githubArchiveBaseURL string
 	recipeCache          map[string]string
+	digests              map[string]pluginDigest
 	memStates            map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
@@ -226,6 +227,7 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 		order:       order,
 		galleryURL:  resolvePluginGalleryURL(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL"), flag.Lookup("test.v") != nil),
 		recipeCache: map[string]string{},
+		digests:     map[string]pluginDigest{},
 		memStates:   map[string]PluginStateRecord{},
 	}
 	if custom, ok := pm.readGallerySourceFileLocked(); ok {
@@ -593,13 +595,14 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 3. 放入 plugins/<id>/ 时不得覆盖已有同名插件；持久化数据归 plugin-data/<id>/，严禁读写 state.db 或平台凭据。
 4. 放好文件后必须运行静态校验：cc-stand plugin check <data_dir>/plugins/<id>。
 5. Agent 禁止直接调用安装、授权或卸载写接口（后端会返回 403）；校验通过后请引导用户在控制台「插件」页点击「同意并安装」。
+6. 已安装的插件改了任何文件都会暂停，等本人在控制台重新确认；一次改完再请用户确认。
 
 ## plugin.yaml 最小格式（cc-stand.plugin/v1）
 - 必填：api_version (cc-stand.plugin/v1)、id (^[a-z0-9][a-z0-9-]{0,31}$)、name
 - 运行时：runtime.kind 支持 builtin | cli（cli 插件通过 actions[].command 和 triggers[].command 声明可执行命令或插件内相对脚本，单次超时上限 30 秒）
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
 - 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束
-- CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db
+- CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db。运行时产生的文件一律写进 CC_STAND_PLUGIN_DATA_DIR，写在插件目录里会被当成改了代码而暂停插件
 - 触发器脚本返回的每个事件要带 entity_id；同一对象可能多次触发时必须带 occurrence_time（这次发生的时间），不带则同一对象只触发一次
 - 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），可选 page.nav_icon（approvals | contacts | database | file | globe | terminal | workflow | bell | sparkles），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init，含 plugin 元数据、theme 与 palette 配色），收到 host-init 后应自动拉取首屏数据并以结构化列表/卡片呈现（避免裸露原始 JSON）；界面使用紧凑 13px 字号并消费 host-init.palette 的主色与边框色（避免硬编码大号标题或未自定义 appearance 的原生下拉框），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
 `
@@ -666,7 +669,7 @@ func (m *PluginManager) AuthorizeAction(pluginID, actionID, standID string) (Plu
 		return PluginManifest{}, PluginEntry{}, PluginAction{}, err
 	}
 	if !entry.Installed || !entry.Enabled || entry.Status != "active" {
-		return manifest, entry, PluginAction{}, fmt.Errorf("%w: %s", ErrPluginDisabled, pluginID)
+		return manifest, entry, PluginAction{}, pluginInactiveError(entry)
 	}
 	if standID != "" && !pluginAllowsStand(entry.StandIDs, standID) {
 		return manifest, entry, PluginAction{}, fmt.Errorf("%w: stand %q is not allowed for plugin %q", ErrPluginStandDenied, standID, pluginID)
@@ -683,6 +686,14 @@ func (m *PluginManager) AuthorizeAction(pluginID, actionID, standID string) (Plu
 		return manifest, entry, act, nil
 	}
 	return manifest, entry, PluginAction{}, fmt.Errorf("%w: %s.%s", ErrPluginActionNotFound, pluginID, actionID)
+}
+
+// pluginInactiveError 带上插件停下来的原因，Agent 才能转告本人该做什么。
+func pluginInactiveError(entry PluginEntry) error {
+	if entry.Error != "" {
+		return fmt.Errorf("%w: %s（%s）", ErrPluginDisabled, entry.ID, entry.Error)
+	}
+	return fmt.Errorf("%w: %s", ErrPluginDisabled, entry.ID)
 }
 
 // AuthorizeLegacyAction 校验插件出现之前就有的内置动作（CC 轮次里的 todo_*）。
@@ -709,7 +720,7 @@ func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (P
 		return PluginManifest{}, PluginEntry{}, PluginTrigger{}, err
 	}
 	if !entry.Installed || !entry.Enabled || entry.Status != "active" {
-		return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: %s", ErrPluginDisabled, pluginID)
+		return manifest, entry, PluginTrigger{}, pluginInactiveError(entry)
 	}
 	if standID != "" && !pluginAllowsStand(entry.StandIDs, standID) {
 		return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: stand %q is not allowed for plugin %q", ErrPluginStandDenied, standID, pluginID)
@@ -829,11 +840,16 @@ func (m *PluginManager) Install(id string, grantedPermissions []string, sourceUR
 	if err != nil {
 		return PluginEntry{}, err
 	}
+	digest, err := m.contentDigestLocked(id)
+	if err != nil {
+		return PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, err)
+	}
 	rec := PluginStateRecord{
 		ID:                 id,
 		Installed:          true,
 		Enabled:            true,
 		GrantedPermissions: granted,
+		ApprovedDigest:     digest,
 		StandIDs:           prev.StandIDs,
 		SourceURL:          firstNonEmpty(prev.SourceURL, strings.TrimSpace(sourceURL), def.Homepage), // 以导入时记下的来源为准，展示链接不能覆盖它
 		UpdatedAt:          time.Now(),
@@ -867,6 +883,10 @@ func (m *PluginManager) Update(id string, patch PluginPatch) (PluginEntry, error
 		state.StandIDs = &copied
 	}
 	if patch.GrantedPermissions != nil {
+		// 重新授权针对的是现在这份文件。
+		if state.ApprovedDigest, err = m.contentDigestLocked(id); err != nil {
+			return PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, err)
+		}
 		state.GrantedPermissions = normalizeStringList(*patch.GrantedPermissions)
 	}
 	state.UpdatedAt = time.Now()
@@ -1450,7 +1470,10 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		entry.Status = "available"
 	case len(missingPermissions(permissionIDs(manifest.Permissions), state.GrantedPermissions)) > 0:
 		entry.Status = "pending_reapproval"
-		entry.Error = "plugin.yaml 声明了新权限，需要重新确认授权后生效"
+		entry.Error = "插件声明了新权限，重新确认后才会继续运行"
+	case m.contentChangedLocked(entry, manifest, state):
+		entry.Status = "pending_reapproval"
+		entry.Error = "插件的文件和上次确认时不同，重新确认后才会继续运行"
 	case !state.Enabled:
 		entry.Status = "disabled"
 	default:

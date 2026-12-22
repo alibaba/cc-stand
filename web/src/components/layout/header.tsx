@@ -45,7 +45,7 @@ type NavItem = typeof NAV[number]
  * - pinnedPlugins：用户固定在导航栏的已启用页面插件（待办/日历默认固定，第三方默认收进插件菜单防溢出）
  * - activePagePlugins：全部已启用带页面的插件（供插件快捷菜单列出与切换固定）
  * - unpinnedPagePlugins：未固定到导航栏的已启用页面插件
- * - pendingPlugins：待用户确认安装或权限变更待重审的插件
+ * - pendingPlugins：待用户确认安装或重新确认的插件
  */
 function useNavGroups() {
   const allPlugins = usePlugins()
@@ -191,7 +191,7 @@ function PluginQuickMenu({
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium text-text-primary">{plugin.name}</div>
                       <div className="truncate text-[11px] text-text-secondary">
-                        {isReapproval ? "新增权限待确认" : "已就绪，待确认安装"}
+                        {isReapproval ? "有变化，待重新确认" : "已就绪，待确认安装"}
                       </div>
                     </div>
                     <button

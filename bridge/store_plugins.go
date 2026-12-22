@@ -19,6 +19,8 @@ type PluginStateRecord struct {
 	Installed          bool
 	Enabled            bool
 	GrantedPermissions []string
+	// ApprovedDigest 是本人安装或重新确认时插件目录的摘要，见 plugins_digest.go。
+	ApprovedDigest string
 	// StandIDs 为 nil 表示允许全部 Stand；非 nil（含空切片）表示仅允许列表内的 Stand。
 	StandIDs  *[]string
 	SourceURL string
@@ -31,6 +33,7 @@ func createPluginsSchemaTx(tx *sql.Tx) error {
  installed INTEGER NOT NULL DEFAULT 0,
  enabled INTEGER NOT NULL DEFAULT 0,
  granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+ approved_digest TEXT NOT NULL DEFAULT '',
  stand_ids_json TEXT,
  source_url TEXT NOT NULL DEFAULT '',
  updated_at INTEGER NOT NULL
@@ -74,7 +77,8 @@ CREATE INDEX IF NOT EXISTS idx_plugin_action_approvals_status ON plugin_action_a
 	return err
 }
 
-// migrateSQLiteV12ToV13 补上插件外发审批单的表。
+// migrateSQLiteV12ToV13 补上插件外发审批单的表，并给 plugins 加上文件摘要列。
+// 之前装的插件没有摘要，非官方插件升级后要本人重新确认一次。
 func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
 	tx, err := b.beginTx()
 	if err != nil {
@@ -83,6 +87,15 @@ func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
 	defer func() { _ = tx.Rollback() }()
 	if err = createPluginApprovalsSchemaTx(tx); err != nil {
 		return err
+	}
+	var hasDigest int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM pragma_table_info('plugins') WHERE name='approved_digest'").Scan(&hasDigest); err != nil {
+		return err
+	}
+	if hasDigest == 0 {
+		if _, err = tx.Exec("ALTER TABLE plugins ADD COLUMN approved_digest TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 	}
 	result, err := tx.Exec("UPDATE meta SET value='13' WHERE key=? AND value='12'", metaSchemaVersion)
 	if err != nil {
@@ -127,7 +140,7 @@ func scanPluginStateRecord(row interface{ Scan(...any) error }) (PluginStateReco
 	var permsJSON string
 	var standsJSON sql.NullString
 	var updatedAt int64
-	if err := row.Scan(&rec.ID, &installedInt, &enabledInt, &permsJSON, &standsJSON, &rec.SourceURL, &updatedAt); err != nil {
+	if err := row.Scan(&rec.ID, &installedInt, &enabledInt, &permsJSON, &rec.ApprovedDigest, &standsJSON, &rec.SourceURL, &updatedAt); err != nil {
 		return PluginStateRecord{}, err
 	}
 	rec.Installed = installedInt != 0
@@ -157,7 +170,7 @@ func (s *Store) ListPluginStates() (map[string]PluginStateRecord, error) {
 		return nil, err
 	}
 	defer unlock()
-	rows, err := db.db.Query("SELECT id,installed,enabled,granted_permissions_json,stand_ids_json,source_url,updated_at FROM plugins ORDER BY id")
+	rows, err := db.db.Query("SELECT id,installed,enabled,granted_permissions_json,approved_digest,stand_ids_json,source_url,updated_at FROM plugins ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +193,7 @@ func (s *Store) GetPluginState(id string) (PluginStateRecord, bool, error) {
 	}
 	defer unlock()
 	rec, err := scanPluginStateRecord(db.db.QueryRow(
-		"SELECT id,installed,enabled,granted_permissions_json,stand_ids_json,source_url,updated_at FROM plugins WHERE id=?",
+		"SELECT id,installed,enabled,granted_permissions_json,approved_digest,stand_ids_json,source_url,updated_at FROM plugins WHERE id=?",
 		id,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -221,16 +234,17 @@ func (s *Store) PutPluginState(rec PluginStateRecord) error {
 	if updatedAt.IsZero() {
 		updatedAt = time.Now()
 	}
-	_, err = db.db.Exec(`INSERT INTO plugins(id,installed,enabled,granted_permissions_json,stand_ids_json,source_url,updated_at)
- VALUES(?,?,?,?,?,?,?)
+	_, err = db.db.Exec(`INSERT INTO plugins(id,installed,enabled,granted_permissions_json,approved_digest,stand_ids_json,source_url,updated_at)
+ VALUES(?,?,?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET
   installed=excluded.installed,
   enabled=excluded.enabled,
   granted_permissions_json=excluded.granted_permissions_json,
+  approved_digest=excluded.approved_digest,
   stand_ids_json=excluded.stand_ids_json,
   source_url=excluded.source_url,
   updated_at=excluded.updated_at`,
-		rec.ID, installedInt, enabledInt, string(permsBytes), standsVal, strings.TrimSpace(rec.SourceURL), updatedAt.UnixMilli())
+		rec.ID, installedInt, enabledInt, string(permsBytes), rec.ApprovedDigest, standsVal, strings.TrimSpace(rec.SourceURL), updatedAt.UnixMilli())
 	return err
 }
 

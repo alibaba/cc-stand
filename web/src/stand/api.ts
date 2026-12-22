@@ -267,8 +267,10 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
             id: `plugin-install-${plugin.id}`,
             kind: "plugin_install",
             status: "pending",
-            title: isReapproval ? `插件权限待重审 · ${plugin.name}` : `插件待确认安装 · ${plugin.name}`,
-            detail: plugin.summary || (isReapproval ? "插件清单新增了权限，确认后恢复运行" : "已准备好本地插件，确认权限后即可使用"),
+            title: isReapproval ? `插件待重新确认 · ${plugin.name}` : `插件待确认安装 · ${plugin.name}`,
+            detail: isReapproval
+              ? plugin.error || "插件有变化，重新确认后才会继续运行"
+              : plugin.summary || "已准备好本地插件，确认权限后即可使用",
             at: plugin.updated_at || new Date().toISOString(),
             subscriptionId: "",
             standIds: ["root"],
@@ -366,9 +368,8 @@ export function useRefreshPluginFromSource() {
   return useMutation({
     mutationFn: ({ id, source }: { id: string; source?: string }) =>
       api.post<{ plugin: PluginEntry }>(`/api/plugins/${encodeURIComponent(id)}/update`, source ? { source } : {}),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: standKeys.plugins })
-    },
+    // 等列表刷新完再算结束：更新后通常要重新确认，弹窗里用的是列表里的状态
+    onSuccess: () => client.invalidateQueries({ queryKey: standKeys.plugins }),
     onError: (error) => errorToast(error instanceof Error ? error.message : "从来源更新插件失败"),
   })
 }

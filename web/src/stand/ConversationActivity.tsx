@@ -289,7 +289,7 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
       {pluginInstallTarget && entry.kind === "plugin_install" && entry.status === "pending" && (
         <div className="flex justify-end gap-1">
           <Button size="sm" onClick={() => openPermissionModal(pluginInstallTarget.pluginInstallId)}>
-            {pluginInstallTarget.mode === "reapproval" ? "重新确认权限" : "查看权限并安装"}
+            {pluginInstallTarget.mode === "reapproval" ? "重新确认" : "查看权限并安装"}
           </Button>
         </div>
       )}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,101 @@ func TestImportPluginAtRepositoryRoot(t *testing.T) {
 			t.Fatalf("import with %q should be rejected", bad)
 		}
 	}
+}
+
+// 本人同意的是当时那份文件：之后任何文件变了插件就停下，重新确认后才继续运行。
+func TestPluginStopsUntilReapprovedWhenItsFilesChange(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	pm := NewPluginManager(dir, store)
+	expect := func(step, id, want string) {
+		t.Helper()
+		if entry, ok, err := pm.Get(id); err != nil || !ok || entry.Status != want {
+			t.Fatalf("%s: status=%q (%s) ok=%v err=%v, want %s", step, entry.Status, entry.Error, ok, err, want)
+		}
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := func(patch PluginPatch) {
+		t.Helper()
+		if _, err := pm.Update("my-plug", patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateFromSource := func() {
+		t.Helper()
+		if _, err := pm.UpdateInstalledPluginFromSource(context.Background(), "my-plug", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	src := filepath.Join(t.TempDir(), "src")
+	writeTestPlugin(t, src, boundaryPluginManifest, "echo one\n")
+	if _, err := pm.ImportPluginFromSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pm.Install("my-plug", []string{"ext", "look"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	updateFromSource()
+	expect("update without changes", "my-plug", "active")
+
+	// 权限没变、只换了脚本，也要重新确认；切换开关不算确认。
+	writeTestPlugin(t, src, boundaryPluginManifest, "echo version two\n")
+	updateFromSource()
+	expect("new script", "my-plug", "pending_reapproval")
+	if _, _, _, err := pm.AuthorizeAction("my-plug", "push", ""); !errors.Is(err, ErrPluginDisabled) || !strings.Contains(err.Error(), "文件和上次确认时不同") {
+		t.Fatalf("action of a changed plugin = %v", err)
+	}
+	on := true
+	update(PluginPatch{Enabled: &on})
+	expect("enabled again", "my-plug", "pending_reapproval")
+	update(PluginPatch{GrantedPermissions: &[]string{"ext", "look"}})
+	expect("reapproved", "my-plug", "active")
+
+	// 重启后仍按确认过的内容判断；解释器缓存和数据目录不算，新增文件算，改回去就恢复。
+	pm = NewPluginManager(dir, store)
+	plugin := filepath.Join(dir, "plugins", "my-plug")
+	write(filepath.Join(plugin, "__pycache__", "act.pyc"), "cache")
+	write(filepath.Join(pm.PluginDataDir("my-plug"), "state.json"), "{}")
+	expect("runtime files", "my-plug", "active")
+	write(filepath.Join(plugin, "lib", "extra.py"), "print(1)")
+	expect("added file", "my-plug", "pending_reapproval")
+	if err := os.RemoveAll(filepath.Join(plugin, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	expect("restored", "my-plug", "active")
+
+	// 官方插件的实现编在程序里，改说明不用确认；清单改成运行外部命令就要确认。
+	if _, err := pm.Install("todos", []string{"todo.read", "todo.write"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dir, "plugins", "todos", "RECIPE.md"), "我的备注")
+	expect("official recipe", "todos", "active")
+	write(filepath.Join(dir, "plugins", "todos", "plugin.yaml"), `id: todos
+name: 待办
+permissions:
+  - id: todo.read
+    label: 读取待办
+    risk: read
+triggers:
+  - id: tick
+    name: 定时
+    requires_permission: todo.read
+    command: [sh, -c, "echo '[]'"]
+`)
+	expect("official manifest running a command", "todos", "pending_reapproval")
 }
 
 // 要不要批准取动作和权限中较高的一档：漏填跟着权限走，写低了清单不合法。

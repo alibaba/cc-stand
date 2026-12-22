@@ -27,7 +27,7 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 
 整套设计遵守 5 条硬原则：
 
-- 白盒目录，改完即生效：每个插件对应数据目录下的一个独立文件夹，所有清单与说明可直接阅读、审计和修改；启动和重载时先做静态校验，不执行外部代码。
+- 白盒目录，改了要确认：每个插件对应数据目录下的一个独立文件夹，所有清单与说明可直接阅读、审计和修改；启动和重载时先做静态校验，不执行外部代码。非官方插件的文件变了就停下，本人重新确认后才继续运行。
 - 清单声明与授权状态分离：`plugin.yaml` 只声明插件需要什么能力；是否安装、是否启用、已授权限和 Stand 白名单归控制面 SQLite（`state.db`）所有，避免编辑或升级清单时静默扩权。
 - 能力 Seam 复用，不造第二套通道：官方插件消费 `platform/*` 窄接口（`platform.Tasks`、`platform.Calendar`），不直接接触 DWS 凭据或绕过 `bridge` 外发；插件触发器与动作统一接入 CC，不另造触发引擎或第二套审批流。
 - 隔离运行，单点故障不拖垮主进程：不引入 Go 动态 `.so`，不在 `bridge` 内嵌第三方 JS 引擎或加载进程内插件模块；单个插件校验失败、运行时超时或崩溃只影响该插件自身。
@@ -178,13 +178,13 @@ stateDiagram-v2
     available --> active : 本人点击「同意并安装」写入 granted_permissions
     active --> disabled : 本人关闭启用开关（回收入口与触发器）
     disabled --> active : 本人重新启用
-    active --> pending_reapproval : 热改/升级 plugin.yaml 新增未授权限
-    disabled --> pending_reapproval : 热改/升级 plugin.yaml 新增未授权限
-    pending_reapproval --> active : 本人重新确认授权
+    active --> pending_reapproval : 新增未授权限，或文件和上次确认时不同
+    disabled --> pending_reapproval : 新增未授权限，或文件和上次确认时不同
+    pending_reapproval --> active : 本人重新确认，或文件改回确认过的内容
     active --> error : 热改 plugin.yaml 语法或约束非法
     disabled --> error : 热改 plugin.yaml 语法或约束非法
-    error --> active : 修复清单且权限未膨胀
-    error --> pending_reapproval : 修复清单但包含新权限
+    error --> active : 改回确认过的内容
+    error --> pending_reapproval : 修复清单
     active --> available : 本人卸载（官方目录插件可重装）
     disabled --> available : 本人卸载（官方目录插件可重装）
     active --> [*] : 本人卸载（纯本地/社区插件目录移除）
@@ -198,6 +198,7 @@ stateDiagram-v2
 - `installed INTEGER NOT NULL`：是否已安装（0/1）。
 - `enabled INTEGER NOT NULL`：是否启用（0/1）。
 - `granted_permissions_json TEXT NOT NULL`：用户最后一次显式同意的权限 ID 列表。
+- `approved_digest TEXT NOT NULL`：用户最后一次显式同意时插件目录的内容摘要。
 - `stand_ids_json TEXT`：`NULL` 表示允许全部 Stand；非 `NULL` JSON 数组表示仅允许列表内的 Stand（空数组表示暂不授权任何 Stand）。
 - `source_url TEXT`：安装来源（内置或 GitHub 仓库 URL，用于展示与追踪）。
 - `updated_at INTEGER NOT NULL`：最后修改时间戳。
@@ -206,6 +207,13 @@ stateDiagram-v2
 
 - 安装前二次核对：授权弹窗列出权限、会在本机执行的命令（`run_commands`）和会请求的地址（`request_urls`）；重新确认权限时用同一个弹窗。控制台点击「同意并安装」时，请求体携带页面展示给用户看的 `granted_permissions` 快照；后端在加锁后重新解析磁盘上的 `plugin.yaml`，校验两者覆盖关系，防止展示后到点击前文件被篡改。
 - 权限膨胀自动暂停：文件监听或列表刷新发现 `plugin.yaml` 声明了不在 `granted_permissions` 里的权限时，立即将插件置为 `pending_reapproval`、停止触发器与动作执行、从导航移除入口，并在插件页提示重新确认。
+- 文件变了自动暂停（`bridge/plugins_digest.go`）：安装和重新确认时记下插件目录的摘要，之后脚本、命令、技能、页面或任何其他文件和记录不同，就进 `pending_reapproval`。每次执行动作、检查触发器、注入技能、打开页面之前都会核对，不依赖文件监听。
+  - 原因：权限只是名字，更新可以不加权限就换掉整个脚本。本人同意的是那一份代码，换了就要再同意一次。
+  - 从源更新时内容没变不用确认；改回确认过的内容会自动恢复；只切开关或改 Stand 范围不算确认。
+  - 范围和导入时复制的文件一致，`.git`、`node_modules`、`__pycache__`、`.DS_Store` 不算。插件运行时产生的文件要写进 `CC_STAND_PLUGIN_DATA_DIR`，写在自己目录里会被当成改了代码，每次运行后都要重新确认。
+  - 官方插件的实现编在程序里，不核对文件；清单被改成运行命令、请求外部地址、加载自己的页面或技能时才核对。
+  - 代价：让 Stand 改本地插件，每改一次都要点一次确认。升级到这一版时，已装的非官方插件没有摘要，要确认一次。
+  - 不防直接改 `state.db`：能写数据目录的本机程序不在这条规则的防范范围内。
 - 后端硬拒绝 Agent 写操作：`POST /api/plugins/{id}/install`、`PUT /api/plugins/{id}`、`DELETE /api/plugins/{id}` 统一走人工控制鉴权，拒绝来自 Proxy / Execution / Stand 对话等 Agent 轮次的直接调用（返回 403）。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
 - 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。`plugins` 表里保留一行 `installed=0`，用来区分「本人卸载了」和「从没装过」（见「存量待办动作归口」）。
 - 导入时以清单里的 `id` 为准，不要求来源目录同名（GitHub 归档的顶层目录是 `owner-repo-sha`），落盘时放进 `plugins/<id>/`；清单没写 `id`、或 `id` 是官方保留的 `todos` / `calendar` 时拒绝导入。
@@ -229,7 +237,7 @@ stateDiagram-v2
 - 轻弹窗展开与整页切换：从插件快捷菜单或对话中点开未固定的第三方 HTML 插件时，默认以居中宽弹窗（`PluginOverlayHost`）在当前页面上方打开，按 `Esc` 关闭无缝回到当前对话上下文，右上角支持「固定导航 / 重载 / 整页打开 / 插件设置」；已固定插件或点击「整页打开」走完整路由 `/plugins/app/<id>`。
 - 待安装与扩权多点提醒：为了兼顾「Agent 禁止自授权」的安全边界与开箱体验，凡本地就绪待安装或 `pending_reapproval` 待重审的插件，在三处同步提示并支持原地弹窗确认——全局 Stand 浮标对话窗底部操作条（收起态浮标亮角标）、顶栏/侧栏插件快捷菜单（数字角标）以及首页「动态 → 待你处理」卡片区；非官方插件在详情与授权弹窗中均展示琥珀色未审核风险提示框。
 - `/plugins` 管理页分栏：页面拆为「发现」与「已安装」两个主视图（有待确认项时自动切入「已安装」并置顶），紧接顶栏提供智能识别的单行输入条（输入 `github:owner/repo` / 本机路径直接「导入校验」或「让 Stand 审计」，输入自然语言「交给 Stand」编写）；「已安装」采用紧凑行列表（点击整行弹居中详情窗含 Stand 白名单、「从源更新」与骨架屏直出的 `RECIPE.md`），「发现」在统一视图下按插件 `category` 分组展示紧凑卡片，并支持来源筛选、关键词搜索与 Star/更新排序。
-- 后台目录热感知：`Server` 在生命周期内周期计算 `<data_dir>/plugins/<id>/plugin.yaml` 轻量指纹，检测到磁盘热新增、编辑扩权或删除时主动广播 SSE `plugins_changed`，让导航栏与待安装/待重审提醒无需手动刷新即可同步。
+- 后台目录热感知：`Server` 在生命周期内周期汇总 `<data_dir>/plugins/<id>/` 下各文件的元数据，检测到新增、修改或删除时主动广播 SSE `plugins_changed`，让导航栏与待安装/待重新确认提醒无需手动刷新即可同步。
 - 内置页面载体（`kind: builtin`）：待办（`/plugins/todos`）与日历（`/plugins/calendar`）由主控制台提供原生页面以保证交互质量（同时兼容 `/todos`、`/calendar` 重定向）；后端业务接口在每次请求入口先校验对应插件处于 `active`，未启用时返回 403。
 - 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`sandbox allow-scripts; connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`；其中 `sandbox` 指令保证在标签页里直接打开页面地址时，脚本也拿不到控制台的同源身份）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:host-init` 透传主题色 / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。对外写入的动作由宿主弹窗、本人确认后才执行，因为页面加载时就能发消息，不能只凭页面请求；等确认期间再来的请求直接拒绝。
 - 禁止修改主页面 DOM：功能型插件不允许修改主控制台的既有页面结构、审批弹窗或权限确认界面，避免伪造授权交互或随前端升级崩溃。
@@ -308,7 +316,7 @@ sequenceDiagram
   - 本地控制台 `/plugins`「发现」页在统一视图下按插件 `category` 分区展示紧凑卡片，提供来源筛选（全部 / cc-stand 官方 / 社区 / 本机 / 未安装）、关键词搜索及 **按 Star 排序** / **按最近更新** 排序。
   - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或「源码」链接直达原 GitHub 仓库，不维护封闭点赞库。
 - 详情弹窗、零 Token 导入、从源更新与 3 步免注册发布
-  - 点击卡片或已安装行项弹出居中详情窗（顶底栏固定、中间正文滚动）：展示 4 格元数据条、外链（`源码` / `RECIPE` / `★ Star`）、三档权限清单、Stand 白名单、骨架屏直出 Markdown 渲染的 `RECIPE.md`/`README.md`；已安装的非官方插件支持「从源更新」（原子替换代码目录，保留 `plugin-data/<id>/` 与既有授权，新增权限自动进入 `pending_reapproval`）。
+  - 点击卡片或已安装行项弹出居中详情窗（顶底栏固定、中间正文滚动）：展示 4 格元数据条、外链（`源码` / `RECIPE` / `★ Star`）、三档权限清单、Stand 白名单、骨架屏直出 Markdown 渲染的 `RECIPE.md`/`README.md`；已安装的非官方插件支持「从源更新」（原子替换代码目录，保留 `plugin-data/<id>/` 与既有授权；内容有变化时进入 `pending_reapproval` 并直接弹出重新确认）。
   - 「发现」页底部提供「发布你的插件（3 步，免注册）」折叠引导：使用 `cc-stand plugin init <id>` 或全局 Stand 生成清单与 `RECIPE.md` 并跑通 `cc-stand plugin check --publish` → 推送公开 GitHub 仓库并添加 `cc-stand-plugin` Topic → 等待定时索引自动收录到「发现」列表（推送后他人也可立即通过 `github:<owner>/<repo>` 导入）。
 
 ## 后端接口契约与原型对齐
@@ -318,7 +326,7 @@ sequenceDiagram
 - `GET /api/plugins`：返回已安装插件与目录列表，每项包含 `id`、`name`、`version`、`summary`、`author`、`author_avatar`、`source`、`homepage`、`repo_url`、`recipe_url`、`preview_url`、`install_prompt`、`official`、`stars`、`updated_at`、`installed`、`enabled`、`status`（`available | active | disabled | pending_reapproval | error`）、`error`、`permissions`、`granted_permissions`、`triggers`、`actions`、`artifacts`、`page`、`stand_ids`、`manifest_path`。
 - `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` / `README.md` 正文（支持本地目录、官方内置与远程社区 GitHub 代理缓存），供详情弹窗骨架屏加载后直出 Markdown。
 - `POST /api/plugins/import`（仅本人，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
-- `POST /api/plugins/{id}/update`（仅本人，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；若新版新增未授权限则自动进入 `pending_reapproval`）。
+- `POST /api/plugins/{id}/update`（仅本人，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
 - `GET / PUT /api/plugins/source`（写操作仅本人，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
 - `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions` ∩ `external_write` 的 `send_policy` 门禁，支持 `builtin`、`cli` 子进程与防 SSRF 的 `http` 动作执行；绑定 `send_policy=approval` CC 的对外写动作会写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`。
 - `GET /api/plugins/approvals`：列出插件对外写入审批单（支持 `?status=pending|all`），供「待你处理」卡片展示。
@@ -352,7 +360,7 @@ sequenceDiagram
 | 停用插件 | 立即移出导航入口、停止触发器调度、取消在途触发；引用该插件触发器的 CC 保留并标记为停用/受阻（提示「插件已停用」），不静默删除用户配置；重新启用后恢复。 |
 | 卸载插件 | 删除 `<data_dir>/plugins/<id>/` 与控制面授权行；若存在 `<data_dir>/plugin-data/<id>/` 默认保留；关联 CC 保留并标记为失效原因「插件已卸载」；钉钉/飞书已创建的待办与日程不受影响。 |
 | 手改 `plugin.yaml` 格式或字段错误 | 仅该插件进入 `status: error`（fail-closed），插件页展示脱敏校验错误，不影响 daemon 与其他插件。 |
-| 升级或编辑清单新增未授权限 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复。 |
+| 升级或编辑清单新增未授权限，或插件文件和上次确认时不同 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复；目录读不出来也按变了处理。 |
 | Agent 尝试直接调用安装/授权/卸载接口 | 后端鉴权层直接返回 403，不改状态、不落盘。 |
 | 当前消息平台未实现 `Tasks` 或 `Calendar` | 插件页与 CC 明确展示平台不支持，不空转、不伪造成功结果。 |
 | 待办或日历平台写入超时/结果不明 | 进入 Action Plan 既有 `unknown` 人工核对状态，不盲目重放造成重复创建。 |

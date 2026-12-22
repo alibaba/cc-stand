@@ -1,8 +1,8 @@
 # SQLite 持久化层设计
 
-## 插件外发审批单（schema 13）
+## 插件外发审批单与文件摘要（schema 13）
 
-schema 13 新增 `plugin_action_approvals`，保存插件对外写入动作的审批单，见 [插件体系设计](plugin-system-design.md)。它接在消息归档后面：归档把库带到 12，`migrateSQLiteV12ToV13` 再幂等建表，并以 `schema_version='12'` 的 CAS 推进到 13。初装时表已经建好，同样走这一步。
+schema 13 新增 `plugin_action_approvals`，保存插件对外写入动作的审批单；`plugins` 表加一列 `approved_digest`，记录本人确认时插件文件的摘要。两者见 [插件体系设计](plugin-system-design.md)。它接在消息归档后面：归档把库带到 12，`migrateSQLiteV12ToV13` 再幂等建表、补列，并以 `schema_version='12'` 的 CAS 推进到 13。初装时表和列已经建好，同样走这一步。
 
 ## 消息归档（schema 12）
 

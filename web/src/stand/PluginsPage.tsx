@@ -112,6 +112,7 @@ export function PluginsPage() {
   const uninstallPlugin = useUninstallPlugin()
   const importPlugin = useImportPlugin()
   const openPluginModal = usePluginOverlayStore((s) => s.openPluginModal)
+  const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
   const navigate = useNavigate()
 
   const installed = useMemo(() => plugins.filter((p) => p.installed), [plugins])
@@ -212,6 +213,17 @@ export function PluginsPage() {
         }
       },
     })
+  }
+
+  /** 重新确认走全局的授权弹窗；官方和本地已就绪的直接核对权限；社区插件先导入 */
+  const requestInstall = (plugin: PluginEntry) => {
+    if (isPluginPendingReapproval(plugin)) {
+      openPermissionModal(plugin.id)
+    } else if (plugin.official || plugin.manifest_path) {
+      setConfirming(plugin)
+    } else {
+      handleQuickImportAndConfirm(plugin)
+    }
   }
 
   const handleConfirmInstall = () => {
@@ -514,13 +526,7 @@ export function PluginsPage() {
                           importing={importPlugin.isPending && importPlugin.variables === (plugin.repo_url || plugin.homepage)}
                           onSelect={() => setInspectingId(plugin.id)}
                           onOpen={() => handleOpenPlugin(plugin)}
-                          onInstall={() => {
-                            if (plugin.official || plugin.manifest_path) {
-                              setConfirming(plugin)
-                            } else {
-                              handleQuickImportAndConfirm(plugin)
-                            }
-                          }}
+                          onInstall={() => requestInstall(plugin)}
                         />
                       ))}
                     </div>
@@ -536,13 +542,7 @@ export function PluginsPage() {
                     importing={importPlugin.isPending && importPlugin.variables === (plugin.repo_url || plugin.homepage)}
                     onSelect={() => setInspectingId(plugin.id)}
                     onOpen={() => handleOpenPlugin(plugin)}
-                    onInstall={() => {
-                      if (plugin.official || plugin.manifest_path) {
-                        setConfirming(plugin)
-                      } else {
-                        handleQuickImportAndConfirm(plugin)
-                      }
-                    }}
+                    onInstall={() => requestInstall(plugin)}
                   />
                 ))}
               </div>
@@ -694,11 +694,7 @@ export function PluginsPage() {
         }}
         onRequestInstall={(p) => {
           setInspectingId(null)
-          if (p.official || p.manifest_path) {
-            setConfirming(p)
-          } else {
-            handleQuickImportAndConfirm(p)
-          }
+          requestInstall(p)
         }}
       />
 
@@ -883,7 +879,7 @@ function DiscoverPluginCard({
               className="h-7 rounded-full px-2.5 text-xs"
               onClick={onInstall}
             >
-              {isPluginPendingReapproval(plugin) ? "重审" : "安装"}
+              {isPluginPendingReapproval(plugin) ? "重新确认" : "安装"}
             </Button>
           ) : plugin.installed ? (
             <span className="inline-flex h-7 items-center rounded-full bg-surface-muted px-2.5 text-[11px] text-text-muted">
@@ -989,7 +985,7 @@ function InstalledPluginRow({
             )}
             {needsReapproval && (
               <span className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                新增权限待确认
+                待重新确认
               </span>
             )}
             {plugin.status === "error" && (
@@ -1009,7 +1005,7 @@ function InstalledPluginRow({
         {needsReapproval && (
           <Button type="button" size="sm" onClick={() => openPermissionModal(plugin.id)}>
             <ShieldAlert className="mr-1 size-3.5" aria-hidden />
-            重新确认授权
+            重新确认
           </Button>
         )}
         {isActive && plugin.page && (
@@ -1162,7 +1158,11 @@ function PluginDetailDialog({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              {plugin.installed ? (
+              {isPluginPendingReapproval(plugin) ? (
+                <Button type="button" size="sm" className="rounded-full px-3.5" onClick={() => onRequestInstall(plugin)}>
+                  重新确认
+                </Button>
+              ) : plugin.installed ? (
                 plugin.page ? (
                   <Button type="button" size="sm" className="rounded-full px-3.5" onClick={() => onOpenPage(plugin)}>
                     打开{plugin.name}
@@ -1286,7 +1286,7 @@ function PluginDetailDialog({
                       {
                         onSuccess: ({ plugin: refreshed }) => {
                           if (refreshed.status === "pending_reapproval") {
-                            toast.info(`已更新「${refreshed.name}」，新版申请了新权限，请重新确认授权`)
+                            onRequestInstall(refreshed)
                           } else {
                             toast.success(`已从来源更新「${refreshed.name}」`)
                           }

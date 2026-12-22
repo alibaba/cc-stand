@@ -51,12 +51,12 @@ export function isPluginPendingInstall(plugin: PluginEntry): boolean {
   return !plugin.installed && !plugin.official && Boolean(plugin.manifest_path)
 }
 
-/** 已安装但清单新增权限、暂停等待用户重新授权的插件 */
+/** 已安装但申请了新权限或文件变了、暂停等待用户重新确认的插件 */
 export function isPluginPendingReapproval(plugin: PluginEntry): boolean {
   return plugin.installed && plugin.status === "pending_reapproval"
 }
 
-/** 需要用户拍板确认的插件（待确认安装或扩权待重审） */
+/** 需要用户拍板确认的插件（待确认安装或待重新确认） */
 export function isPluginAwaitingAttention(plugin: PluginEntry): boolean {
   return isPluginPendingInstall(plugin) || isPluginPendingReapproval(plugin)
 }

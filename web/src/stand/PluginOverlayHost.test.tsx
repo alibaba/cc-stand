@@ -117,6 +117,7 @@ describe("PluginOverlayHost", () => {
         { id: "approvals.write", label: "发起或处理钉钉审批", risk: "external_write" },
       ],
       granted_permissions: ["approvals.read"],
+      error: "插件的文件和上次确认时不同，重新确认后才会继续运行",
     }
     const putSpy = vi.spyOn(api, "put").mockResolvedValue({ ...reapprovalPlugin, enabled: true, status: "active" })
     usePluginOverlayStore.setState({ confirmPluginId: "ding-approvals" })
@@ -124,6 +125,7 @@ describe("PluginOverlayHost", () => {
 
     expect(await screen.findByText("新增")).toBeInTheDocument()
     expect(screen.getByText("发起或处理钉钉审批")).toBeInTheDocument()
+    expect(screen.getByText(/文件和上次确认时不同/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "同意并恢复" }))
     await waitFor(() =>

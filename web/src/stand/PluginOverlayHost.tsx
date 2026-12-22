@@ -170,7 +170,7 @@ function PluginPermissionModal() {
         {
           onSuccess: () => {
             closePermissionModal()
-            toast.success(`已重新确认「${plugin.name}」权限并恢复运行`)
+            toast.success(`已重新确认「${plugin.name}」`)
           },
         },
       )
@@ -214,10 +214,12 @@ function PluginPermissionModal() {
           </span>
           <div className="min-w-0 flex-1">
             <DialogTitle className="text-base">
-              {isReapproval ? `重新确认「${plugin.name}」权限` : `安装「${plugin.name}」`}
+              {isReapproval ? `重新确认「${plugin.name}」` : `安装「${plugin.name}」`}
             </DialogTitle>
             <DialogDescription className="mt-1">
-              {plugin.summary || (isReapproval ? "插件清单新增了权限，确认后才会恢复触发与动作。" : "请核对以下权限，同意后才会启用该插件。")}
+              {isReapproval
+                ? plugin.error || "插件有变化，重新确认后才会继续运行。"
+                : plugin.summary || "请核对以下权限，同意后才会启用该插件。"}
             </DialogDescription>
           </div>
         </div>

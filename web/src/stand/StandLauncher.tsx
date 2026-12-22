@@ -295,7 +295,7 @@ export function StandLauncher() {
             <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden />
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium text-text-primary">
-                「{pendingPlugins[0].name}」{isPluginPendingReapproval(pendingPlugins[0]) ? "权限有变更" : "已就绪，待确认安装"}
+                「{pendingPlugins[0].name}」{isPluginPendingReapproval(pendingPlugins[0]) ? "有变化，待重新确认" : "已就绪，待确认安装"}
                 {pendingPlugins.length > 1 ? ` 等 ${pendingPlugins.length} 个` : ""}
               </div>
             </div>

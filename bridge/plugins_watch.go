@@ -3,18 +3,16 @@ package bridge
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
 
 const pluginDirWatchInterval = 3 * time.Second
 
-// pluginDirFingerprint 仅读取 <data_dir>/plugins/ 下各插件目录及其 plugin.yaml 的元数据，
-// 计算轻量指纹，用于在不引入额外系统依赖的情况下感知磁盘热新增、手改清单扩权或删除。
+// pluginDirFingerprint 汇总 <data_dir>/plugins/ 下各插件目录的文件元数据，
+// 用于在不引入额外系统依赖的情况下感知磁盘上的新增、修改和删除。
 func pluginDirFingerprint(rootDir string) string {
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" {
@@ -27,26 +25,20 @@ func pluginDirFingerprint(rootDir string) string {
 	parts := make([]string, 0, len(entries))
 	for _, de := range entries {
 		name := de.Name()
-		if !de.IsDir() || strings.HasPrefix(name, ".") {
+		if !de.IsDir() || !pluginIDPattern.MatchString(name) {
 			continue
 		}
-		if !pluginIDPattern.MatchString(name) {
-			continue
+		stamp, err := pluginFilesStamp(filepath.Join(rootDir, name))
+		if err != nil {
+			stamp = "unreadable"
 		}
-		mfPath := filepath.Join(rootDir, name, pluginManifestFile)
-		info, statErr := os.Stat(mfPath)
-		if statErr != nil {
-			parts = append(parts, name+":missing")
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%s:%d:%d", name, info.Size(), info.ModTime().UnixNano()))
+		parts = append(parts, name+":"+stamp)
 	}
-	sort.Strings(parts)
 	return strings.Join(parts, "|")
 }
 
 // runPluginDirWatcher 在 Server 生命周期内周期检测 plugins/ 目录变动，
-// 当本地 Stand 写完新插件目录或用户手改 plugin.yaml 时主动推送 SSE plugins_changed，
+// 当本地 Stand 写完新插件目录、改了插件文件或用户手改 plugin.yaml 时主动推送 SSE plugins_changed，
 // 让导航栏、待安装提醒与 pending_reapproval 状态无需手动刷新即可同步。
 func (s *Server) runPluginDirWatcher(ctx context.Context) {
 	defer close(s.pluginWatchDone)

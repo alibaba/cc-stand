@@ -296,7 +296,7 @@ export function PluginSandboxPage() {
             </h1>
             <p className="mt-2 text-sm text-text-secondary">
               {plugin?.status === "pending_reapproval"
-                ? "该插件声明了新权限，请先在插件页重新确认授权后再打开。"
+                ? `${plugin.error || "插件有变化，重新确认后才会继续运行"}。请先到插件页确认。`
                 : "请确认插件已安装、处于启用状态，且在 plugin.yaml 中声明了 page.kind: html。"}
             </p>
             <div className="mt-4 flex justify-center">

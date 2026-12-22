@@ -174,8 +174,8 @@ describe("PluginSandboxPage", () => {
   })
 
   it("shows a fallback gate when the plugin is disabled or pending reapproval", async () => {
-    renderSandbox([{ ...activeHtmlPlugin, enabled: false, status: "pending_reapproval" }])
-    expect(await screen.findByText(/声明了新权限/)).toBeInTheDocument()
+    renderSandbox([{ ...activeHtmlPlugin, enabled: false, status: "pending_reapproval", error: "插件的文件和上次确认时不同，重新确认后才会继续运行" }])
+    expect(await screen.findByText(/文件和上次确认时不同.*到插件页确认/)).toBeInTheDocument()
     expect(screen.queryByTitle("人际图谱")).not.toBeInTheDocument()
   })
 })
