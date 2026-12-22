@@ -235,7 +235,7 @@ func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dir, store)
 	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
@@ -324,7 +324,7 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dir, store)
 	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
@@ -373,7 +373,7 @@ func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dir, store)
 	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
@@ -460,7 +460,7 @@ func TestCLIPluginActionExecutorProbeTriggerAndSendPolicyGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// 构造一个真实可运行的 CLI 插件（模拟人际图谱写入 plugin-data/<id>/ 与脚本探测触发）
 	pluginDir := filepath.Join(dir, "plugins", "people-graph")
@@ -687,7 +687,7 @@ func TestPluginSandboxPageAssetServingAndV12Migration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen v12 store: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if v, _, err := store.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
 		t.Fatalf("schema version after v12->v13 = %q, %v", v, err)
 	}
@@ -973,7 +973,7 @@ func TestPluginImportFromLocalDirAndGitHubArchiveAndGallerySource(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dataDir
@@ -1234,7 +1234,7 @@ func TestPluginApprovalTimeoutUnknownAndManualResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// 起一个延迟超过 1s 超时阈值的测试端点
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1354,7 +1354,7 @@ func TestUpdateInstalledPluginFromSourcePreservesDataAndReapproves(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dataDir, store)
 
