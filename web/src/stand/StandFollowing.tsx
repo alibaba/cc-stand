@@ -70,7 +70,9 @@ export function StandFollowing({ standId }: { standId: string }) {
                   leading={pluginIcon(info.pluginId)}
                   trigger={info.title}
                   meta={delegationMeta(info.sourceLabel, rule.prompt ?? "")}
-                  enabled={rule.state === "active"}
+                  enabled={rule.state === "active" && !rule.blocked_reason}
+                  status={rule.blocked_reason ? "未生效" : undefined}
+                  note={rule.blocked_reason}
                 />
               </Link>
             </li>

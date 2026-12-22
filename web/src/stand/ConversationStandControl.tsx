@@ -20,7 +20,7 @@ import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } f
 import { NewStandDialog } from "./NewStandDialog"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
 import { conversationTriggerLabel, delegationActions, isNamedStand, type ConversationTrigger, type DelegationAction } from "./stands"
-import { pluginCCActionId } from "./plugins"
+import { pluginActionFor, pluginCCActionId } from "./plugins"
 import { useConversationStand, usePauseConversation, usePlugins, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
 
 const widePanelQuery = "(min-width: 64rem)"
@@ -143,7 +143,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const usablePlugins = activePlugins.filter((p) => !targetStandId || p.stand_ids == null || p.stand_ids.includes(targetStandId))
   const pluginActionOptions = usablePlugins.flatMap((p) =>
     (p.actions ?? [])
-      .filter((act) => !(p.id === "todos" && (act.id === "todo_create" || act.id === "todo_done")))
+      .filter((act) => pluginActionFor(act, "model") && !(p.id === "todos" && (act.id === "todo_create" || act.id === "todo_done")))
       .map((act) => ({ value: pluginCCActionId(p.id, act.id), label: `${p.name} · ${act.name}` })),
   )
   const pluginTriggerLabels = usablePlugins.flatMap((p) =>

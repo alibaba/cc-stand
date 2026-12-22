@@ -347,6 +347,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	if err != nil {
 		return nil, pluginAPIError(err)
 	}
+	if isTurn && !pluginActionFor(action, "model") {
+		return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("动作 %s:%s 只能在插件页面里使用", pluginID, actionID)}
+	}
 
 	// 发送策略门禁：凡 external_write 动作，
 	// 1. 绑定 CC 且 send_policy 为 auto/always 时直接执行；

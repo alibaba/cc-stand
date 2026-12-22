@@ -242,6 +242,7 @@ describe("PluginsPage unified discover & import", () => {
               source: { kind: "plugin", ref: "todos:overdue" },
               when: { plugin_params: { grace_minutes: 15 } },
               prompt: "提醒跟进逾期事项",
+              blocked_reason: "插件已停用",
             },
           ],
         }
@@ -270,6 +271,11 @@ describe("PluginsPage unified discover & import", () => {
     expect(await screen.findByText(/日程结束后（结束后 5 分钟）/)).toBeInTheDocument()
     expect(await screen.findByText(/待办已逾期时（逾期 15 分钟）/)).toBeInTheDocument()
     expect(screen.getByText(/日历插件 · 会后整理会议纪要/)).toBeInTheDocument()
+    // 插件停用后，开着的 CC 不再显示「已启用」
+    expect(within(screen.getByRole("link", { name: /日程结束后/ })).getByText("已启用")).toBeInTheDocument()
+    const blocked = screen.getByRole("link", { name: /待办已逾期时/ })
+    expect(within(blocked).getByText("未生效")).toBeInTheDocument()
+    expect(within(blocked).getByText("插件已停用")).toBeInTheDocument()
   })
 
   it("surfaces locally prepared third-party plugins in 待确认安装 with one-click 同意并安装", async () => {

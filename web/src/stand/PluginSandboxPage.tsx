@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { useAppStore } from "@/stores/app-store"
 import { usePlugins } from "./api"
 import { pageBody } from "./layout"
-import type { PluginEntry } from "./plugins"
+import { pluginActionFor, type PluginEntry } from "./plugins"
 import { resolvePluginIcon, usePluginPinStore } from "./plugin-ui"
 
 type OriginLike = {
@@ -109,7 +109,7 @@ export function PluginSandboxFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const originStateRef = useRef<SandboxOriginState>(createSandboxOriginState())
   const allowedActionIds = useMemo(
-    () => new Set((plugin.actions ?? []).map((act) => act.id)),
+    () => new Set((plugin.actions ?? []).filter((act) => pluginActionFor(act, "app")).map((act) => act.id)),
     [plugin.actions],
   )
 
@@ -195,7 +195,7 @@ export function PluginSandboxFrame({
         }
 
         if (!actionId || !allowedActionIds.has(actionId)) {
-          reply(false, { error: `动作 ${actionId || "(empty)"} 未在插件清单中声明` })
+          reply(false, { error: `动作 ${actionId || "(empty)"} 没有在插件清单里开放给页面` })
           return
         }
         const params = isPlainObject(msg.params) ? msg.params : {}

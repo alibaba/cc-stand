@@ -27,6 +27,7 @@ const activeHtmlPlugin: PluginEntry = {
   granted_permissions: ["graph.read"],
   actions: [
     { id: "list_contacts", name: "查询联系人", side_effect: "read", requires_permission: "graph.read" },
+    { id: "stand_only", name: "只给 Stand", side_effect: "read", visibility: ["model"] },
   ],
 }
 
@@ -88,18 +89,20 @@ describe("PluginSandboxPage", () => {
       "*",
     ))
 
-    // 3. 合法 iframe 调未声明动作：直接拒绝，不打后端
+    // 3. 合法 iframe 调未声明的动作，或只给 Stand 用的动作：直接拒绝，不打后端
     postSpy.mockClear()
-    window.dispatchEvent(new MessageEvent("message", {
-      source: fakeChildWindow,
-      origin: "null",
-      data: { type: "cc-stand:plugin-call", request_id: "req-2", action: "undeclared_drop_all", params: {} },
-    }))
+    for (const action of ["undeclared_drop_all", "stand_only"]) {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: fakeChildWindow,
+        origin: "null",
+        data: { type: "cc-stand:plugin-call", request_id: `req-${action}`, action, params: {} },
+      }))
+      expect(fakeChildPost).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "cc-stand:plugin-result", request_id: `req-${action}`, ok: false }),
+        "*",
+      )
+    }
     expect(postSpy).not.toHaveBeenCalled()
-    expect(fakeChildPost).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "cc-stand:plugin-result", request_id: "req-2", ok: false }),
-      "*",
-    )
 
     // 4. 伪造来源窗口（非当前 iframe contentWindow）：静默忽略
     const spoofedWindow = { postMessage: vi.fn() } as unknown as Window

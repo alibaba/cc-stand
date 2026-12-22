@@ -499,6 +499,9 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 			continue
 		}
 		for _, act := range entry.Actions {
+			if !pluginActionFor(act, "model") {
+				continue
+			}
 			if act.RequiresPermission != "" && !slices.Contains(entry.GrantedPermissions, act.RequiresPermission) {
 				continue
 			}
@@ -514,6 +517,11 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 		}
 	}
 	return out
+}
+
+// pluginActionFor 判断一个动作给不给某一方用：model 是 Stand，app 是插件自己的页面。没写 visibility 时两边都给。
+func pluginActionFor(action PluginAction, audience string) bool {
+	return len(action.Visibility) == 0 || slices.Contains(action.Visibility, audience)
 }
 
 func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoundary) bool {
@@ -599,9 +607,9 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 
 ## plugin.yaml 最小格式（cc-stand.plugin/v1）
 - 必填：api_version (cc-stand.plugin/v1)、id (^[a-z0-9][a-z0-9-]{0,31}$)、name
-- 运行时：runtime.kind 支持 builtin | cli（cli 插件通过 actions[].command 和 triggers[].command 声明可执行命令或插件内相对脚本，单次超时上限 30 秒）
+- 运行时：runtime.kind 支持 builtin | cli | http（cli 插件通过 actions[].command 和 triggers[].command 声明可执行命令或插件内相对脚本；http 插件通过 runtime.endpoint 或 actions[].endpoint 声明请求地址；单次超时上限 30 秒）
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
-- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束
+- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束；动作的 visibility 可写 model（给 Stand 用）、app（给插件页面用），不写两边都给
 - CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db。运行时产生的文件一律写进 CC_STAND_PLUGIN_DATA_DIR，写在插件目录里会被当成改了代码而暂停插件
 - 触发器脚本返回的每个事件要带 entity_id；同一对象可能多次触发时必须带 occurrence_time（这次发生的时间），不带则同一对象只触发一次
 - 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），可选 page.nav_icon（approvals | contacts | database | file | globe | terminal | workflow | bell | sparkles），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init，含 plugin 元数据、theme 与 palette 配色），收到 host-init 后应自动拉取首屏数据并以结构化列表/卡片呈现（避免裸露原始 JSON）；界面使用紧凑 13px 字号并消费 host-init.palette 的主色与边框色（避免硬编码大号标题或未自定义 appearance 的原生下拉框），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
@@ -737,6 +745,28 @@ func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (P
 		return manifest, entry, trig, nil
 	}
 	return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: trigger %s:%s", ErrPluginNotFound, pluginID, triggerID)
+}
+
+// TriggerBlockedReason 说明一条开着的插件 CC 现在为什么不会触发，给本人看；能触发时为空。
+func (m *PluginManager) TriggerBlockedReason(sourceRef, standID string) string {
+	pluginID, triggerID, _ := strings.Cut(sourceRef, ":")
+	_, entry, _, err := m.AuthorizeTrigger(pluginID, triggerID, standID)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrPluginInvalid):
+		return "插件清单有误"
+	case errors.Is(err, ErrPluginStandDenied):
+		return "插件没有给这个 Stand 用"
+	case entry.Status == "pending_reapproval":
+		return "插件待重新确认"
+	case entry.Status == "disabled":
+		return "插件已停用"
+	case !entry.Installed:
+		return "插件已卸载"
+	default:
+		return "插件已没有这个触发器"
+	}
 }
 
 // ActiveSkillsForStand 返回对指定 Stand 生效的已启用插件 skills/ 文档（只读且防目录逃逸）。
@@ -1093,6 +1123,11 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		}
 		if a.TimeoutSec < 0 || a.TimeoutSec > 30 {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 timeout_sec 超出范围（0~30）", aid))
+		}
+		for _, v := range a.Visibility {
+			if v != "model" && v != "app" {
+				errs = append(errs, fmt.Sprintf("动作 %q 的 visibility %q 无效（仅支持 model | app）", aid, v))
+			}
 		}
 		if len(a.Command) > 0 {
 			if err := validatePluginCommandPath(pluginDir, a.Command[0]); err != nil {

@@ -131,6 +131,11 @@ export function pluginCCActionId(pluginId: string, actionId: string): `plugin:${
   return `plugin:${pluginId}:${actionId}`
 }
 
+/** 动作给不给某一方用：model 是 Stand，app 是插件自己的页面；没写 visibility 时两边都给 */
+export function pluginActionFor(action: PluginAction, audience: "model" | "app"): boolean {
+  return !action.visibility?.length || action.visibility.includes(audience)
+}
+
 export function permissionRiskLabel(risk?: string): { text: string; tone: "muted" | "warn" } {
   switch (risk) {
     case "external_write":

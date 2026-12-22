@@ -663,7 +663,7 @@ export function PluginsPage() {
           <DialogContent>
             <DialogTitle>卸载「{uninstalling.name}」</DialogTitle>
             <DialogDescription>
-              卸载后会移除 <code>plugins/{uninstalling.id}/</code> 与授权记录，并从导航中移除入口；引用它的 CC 会保留并暂停；外部平台数据不会被删除。
+              卸载后会移除 <code>plugins/{uninstalling.id}/</code> 与授权记录，并从导航中移除入口；引用它的 CC 会保留，但不再触发；外部平台数据不会被删除。
             </DialogDescription>
             <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
               <input
@@ -1576,6 +1576,7 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
                         {tName}{paramHint} → {stand?.name ?? rule.stand_id}
                       </div>
                       {rule.prompt && <div className="mt-0.5 truncate text-text-muted">{rule.prompt}</div>}
+                      {rule.blocked_reason && <div className="mt-0.5 text-warning">未生效：{rule.blocked_reason}</div>}
                     </div>
                     <Button
                       type="button"

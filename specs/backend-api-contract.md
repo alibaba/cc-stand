@@ -656,7 +656,7 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
 1. 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致（不一致或凭证过期返回 403），没填的按当前轮次补上；没带轮次凭证时必须是本人（`checkpoint.OpPluginActionRun`，`OwnerVerified`：本机 owner 凭据或同源控制台页面），只读动作也一样；带有 `cc_id` 或 `item_id` 时校验 CC 归属与 `boundary.allowed_actions`；
-2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；
+2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；轮次调用只给插件页面用的动作（`visibility` 只有 `app`）返回 403；
 3. 若动作是对外写（`side_effect` 与所引用权限 `risk` 中较高的一档为 `external_write`），绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；不属于任何 CC 的轮次返回 403，本人直接执行。
 
 支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）、`runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）与 `runtime.kind: http`（防回环/链路本地 SSRF、禁止自动重定向、超时上限 30s、响应 64 KiB 上限）。
@@ -702,7 +702,7 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 `source_kind` 不传时不含 Stand 对话的内部 CC（`source.kind` 为 `chat`、`source.ref` 是 Stand 的 id、`created_by` 为 `system`，每个 Stand 最多一条，`id` 为 `cc_chat_` 加 12 位十六进制）；传 `source_kind=chat` 才列出。它们由后端管理：不计入 `GET /api/stands` 的 `cc_count`，对它们 PUT、DELETE 返回 409。
 
-Response: `{"cc":[CCRule]}`。
+Response: `{"cc":[CCRule]}`。插件来源的 CC 开着（`state` 为 `active`）但现在不会触发时，多一个 `blocked_reason`，写明原因：插件已停用、已卸载、待重新确认、清单有误、没有给这个 Stand 用，或已没有这个触发器。它按插件当前状态现算，不改 `state`；插件变化时会广播 `plugins_changed`。`GET /api/cc/{id}` 不带这个字段。
 
 ### GET `/api/cc/{id}`
 
@@ -1249,6 +1249,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-22 | 插件写接口和不在轮次里的动作执行始终验证本人，导入、更新和改索引源只能在本机操作；插件文件和确认时不同进入 `pending_reapproval`；`GET /api/cc` 的插件 CC 新增 `blocked_reason`；只给页面用的动作拒绝轮次调用 |
 | 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v13）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |

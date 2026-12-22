@@ -96,6 +96,8 @@ export interface CCRule {
   created_by?: string
   created_at?: number
   updated_at?: number
+  /** 只在列表里给：开着但现在不会触发的原因，例如插件已停用 */
+  blocked_reason?: string
 }
 
 /** 新对话的默认规则：新私聊、新群聊各一份，形状和 CC 一样 */

@@ -78,8 +78,10 @@ export function startEventStream(queryClient: QueryClient): () => void {
     invalidate({ queryKey: standKeys.cc })
     invalidate({ queryKey: standKeys.stands })
   })
+  // 插件启停和卸载会改变插件 CC 是否生效
   source.addEventListener("plugins_changed", () => {
     invalidate({ queryKey: standKeys.plugins })
+    invalidate({ queryKey: standKeys.cc })
   })
   source.addEventListener("plugin_approvals_changed", () => {
     invalidate({ queryKey: ["stand-workspace", "plugin-approvals"] })

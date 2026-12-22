@@ -1,5 +1,37 @@
 # 智能体核心交互变更验证规范
 
+## 2026-12-22 插件触发归属、文件核对与操作权限（#82）
+
+[插件体系设计](plugin-system-design.md)改动了插件触发的轮次由谁处理、触发正文给 Agent 的角色、
+插件文件变化后的确认，以及插件接口的放行条件。
+
+### L1 工程机制
+
+以下用例随改动提交，提交时只做了编译和静态检查，运行结果以 CI 为准。
+
+- `TestPluginTriggerRoundRunsUnderTheTriggeringCC` 跑完整一轮：由触发 CC 选的 Stand 处理，带它的规则、
+  工作子目录和边界；正文是 `plugin_event`，提示词里没有 `owner_instruction`；不另建 Stand 或接管 CC。
+- `TestPluginStopsUntilReapprovedWhenItsFilesChange` 覆盖换脚本、同内容更新、只切开关、重启、解释器缓存、
+  新增文件、改回原样，以及官方插件的清单被改成运行命令。
+- `TestPluginEndpointsAlwaysVerifyTheOwner` 没有 Agent 在跑时，匿名、别的网页、其他设备和 DNS 重绑定的请求
+  都被拒绝，被拒的请求没有运行插件；控制台和本机命令行导入照常。
+- `TestPageOnlyActionIsClosedToTurns`、`TestPluginCCListExplainsWhyItWillNotFire` 覆盖只给页面用的动作和
+  插件 CC 未生效的原因。
+
+### L2 智能体行为
+
+用合成 DWS、合成插件和一个假 Agent 在隔离目录里跑了真实 server：
+
+- 触发一次后，轮次归所选 Stand 和触发它的 CC，工作目录是 CC 的子目录，系统提示词带交办说明和「只整理信息」。
+- 假 Agent 照系统提示词里的命令调用插件动作成功，说明命令前缀和轮次身份可用；换成别的 CC、
+  在轮次里导入插件都返回 403。
+
+真实模型回放没有做：外部正文改成 `plugin_event` 之后，模型是否仍会照正文里的要求行动，还需要回放确认。
+
+### L3 外部副作用
+
+本次没有做真实平台写入。
+
 ## 2026-12-22 消息归档与实时受理（#17）
 
 [归档设计](message-archive-design.md)改动了持久化、实时消息受理、派发恢复和历史工具的读取权限。

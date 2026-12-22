@@ -40,7 +40,21 @@ func (s *Server) handleCC(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"cc": rules}, nil
+	items := make([]ccListItem, len(rules))
+	for i, rule := range rules {
+		items[i].CCRule = rule
+		if rule.Source.Kind == CCSourcePlugin && rule.State == CCStateActive {
+			items[i].BlockedReason = s.pluginManager().TriggerBlockedReason(rule.Source.Ref, rule.StandID)
+		}
+	}
+	return map[string]any{"cc": items}, nil
+}
+
+// ccListItem 是列表里的一条 CC。
+type ccListItem struct {
+	CCRule
+	// BlockedReason 只给开着但现在不会触发的插件 CC：插件停用、卸载、待重新确认等。
+	BlockedReason string `json:"blocked_reason,omitempty"`
 }
 
 func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, error) {

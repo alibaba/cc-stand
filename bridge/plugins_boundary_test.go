@@ -709,6 +709,112 @@ func TestPluginActionIsBoundToTheCurrentTurn(t *testing.T) {
 	}
 }
 
+// 只开放给页面的动作不给 Stand：提示词里没有，轮次调用也被拒；本人从控制台调用照常。
+func TestPageOnlyActionIsClosedToTurns(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	action := "  - id: %s\n    name: 查看\n    requires_permission: look\n%s    command: [\"./act.sh\"]\n"
+	manifest := boundaryPluginManifest + fmt.Sprintf(action, "page_only", "    visibility: [app]\n") + fmt.Sprintf(action, "both", "")
+	writeTestPlugin(t, filepath.Join(f.dir, "plugins", "my-plug"), manifest, "echo '{}'\n")
+	pm := f.server.pluginManager()
+	if _, err := pm.Install("my-plug", []string{"ext", "look"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var offered []string
+	for _, a := range pm.AllowedActionsForCC(f.stand.ID, nil) {
+		offered = append(offered, a.CommandRef)
+	}
+	if got := strings.Join(offered, " "); got != "my-plug:push my-plug:both" {
+		t.Fatalf("actions offered to the stand = %q", got)
+	}
+
+	scope := standChatScopeID(f.stand.ID)
+	codes := map[string]int{}
+	call := func(r *http.Request) int {
+		rec := httptest.NewRecorder()
+		f.server.Handler().ServeHTTP(rec, r)
+		return rec.Code
+	}
+	f.agent.behaviors = []stubBehavior{{respond: func(string) string {
+		turn, err := f.engine.ResolveProxyTurnContext(scope)
+		if err != nil {
+			t.Errorf("resolve turn: %v", err)
+			return "失败"
+		}
+		for _, id := range []string{"page_only", "both"} {
+			r := httptest.NewRequest(http.MethodPost, "/api/plugins/my-plug/actions/"+id, strings.NewReader(`{}`))
+			r.Header.Set(ProxyTurnCapabilityHeader, turn.Capability)
+			r.Header.Set(ProxySubscriptionHeader, scope)
+			codes[id] = call(r)
+		}
+		return "好了"
+	}}}
+	f.say(t, "看一下", StatusPendingReply)
+	if codes["page_only"] != http.StatusForbidden || codes["both"] != http.StatusOK {
+		t.Fatalf("turn calls = %v, want page_only rejected and both allowed", codes)
+	}
+	if code := call(consoleRequest(http.MethodPost, "/api/plugins/my-plug/actions/page_only", `{}`)); code != http.StatusOK {
+		t.Fatalf("console call of a page-only action = %d", code)
+	}
+	if report := CheckPluginYAML("my-plug", strings.Replace(manifest, "[app]", "[page]", 1)); report.OK {
+		t.Fatal("an unknown visibility must be rejected")
+	}
+}
+
+// 插件停用、待确认、卸载或不给这个 Stand 用时，开着的 CC 在列表里说明为什么不会触发。
+func TestPluginCCListExplainsWhyItWillNotFire(t *testing.T) {
+	f := newApprovalFixture(t)
+	pluginDir := filepath.Join(f.dir, "plugins", "my-plug")
+	manifest := boundaryPluginManifest + "triggers:\n  - id: tick\n    name: 定时\n    requires_permission: look\n"
+	writeTestPlugin(t, pluginDir, manifest, "")
+	pm := f.server.pluginManager()
+	granted := []string{"ext", "look"}
+	if _, err := pm.Install("my-plug", granted, ""); err != nil {
+		t.Fatal(err)
+	}
+	for id, state := range map[string]string{"cc-tick": CCStateActive, "cc-paused": CCStatePaused} {
+		if _, err := f.store.PutCC(CCRule{ID: id, StandID: "root", State: state, Source: CCSource{Kind: CCSourcePlugin, Ref: "my-plug:tick"}}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(want string) {
+		t.Helper()
+		rec := standAPIRequest(f.server.Handler(), http.MethodGet, "/api/cc?source_kind=plugin", "", nil)
+		requireStandAPIStatus(t, rec, http.StatusOK)
+		reasons := map[string]string{}
+		for _, item := range decodeStandAPIResponse[struct {
+			CC []ccListItem `json:"cc"`
+		}](t, rec).CC {
+			reasons[item.ID] = item.BlockedReason
+		}
+		if len(reasons) != 2 || reasons["cc-tick"] != want || reasons["cc-paused"] != "" {
+			t.Fatalf("blocked reasons = %v, want cc-tick %q", reasons, want)
+		}
+	}
+	update := func(patch PluginPatch) {
+		t.Helper()
+		if _, err := pm.Update("my-plug", patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on, off := true, false
+	expect("")
+	update(PluginPatch{Enabled: &off})
+	expect("插件已停用")
+	update(PluginPatch{Enabled: &on, StandIDs: &[]string{"stand_other"}})
+	expect("插件没有给这个 Stand 用")
+	update(PluginPatch{ResetStandIDs: true})
+	writeTestPlugin(t, pluginDir, boundaryPluginManifest, "")
+	expect("插件待重新确认")
+	update(PluginPatch{GrantedPermissions: &granted})
+	expect("插件已没有这个触发器")
+	writeTestPlugin(t, pluginDir, "id: other", "")
+	expect("插件清单有误")
+	if err := pm.Uninstall("my-plug", false); err != nil {
+		t.Fatal(err)
+	}
+	expect("插件已卸载")
+}
+
 // 从没装过 todos：CC 建待办照旧；装过之后按插件授权，停用、卸载、撤权、移出白名单都拦。
 func TestLegacyTodoActionsFollowPluginOnceInstalled(t *testing.T) {
 	f := newApprovalFixture(t)
