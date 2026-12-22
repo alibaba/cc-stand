@@ -49,7 +49,8 @@ func consoleRequest(method, path, body string) *http.Request {
 	return r
 }
 
-// 没有 Agent 在跑时也不信匿名请求：填了自动发送的 CC 也不能执行动作，别的网页和其他设备不能导入。
+// 没有 Agent 在跑时也不信匿名请求：填了自动发送的 CC 也不能执行动作，别的网页和匿名的远程请求不能导入；
+// 从其他设备打开的控制台可以。
 func TestPluginEndpointsAlwaysVerifyTheOwner(t *testing.T) {
 	f := newApprovalFixture(t)
 	pluginDir := filepath.Join(f.dir, "plugins", "my-plug")
@@ -84,9 +85,9 @@ func TestPluginEndpointsAlwaysVerifyTheOwner(t *testing.T) {
 		r.RemoteAddr, r.Host = "192.0.2.7:443", "192.0.2.1:8420"
 		r.Header.Set("Origin", "http://192.0.2.1:8420")
 	}
-	rebound := func(r *http.Request) {
-		r.Host = "evil.example:8420"
-		r.Header.Set("Origin", "http://evil.example:8420")
+	remoteAnonymous := func(r *http.Request) {
+		anotherDevice(r)
+		r.Header.Del("Origin")
 	}
 
 	const install, run, importPath = "/api/plugins/my-plug/install", "/api/plugins/my-plug/actions/push", "/api/plugins/import"
@@ -106,8 +107,8 @@ func TestPluginEndpointsAlwaysVerifyTheOwner(t *testing.T) {
 	}
 
 	send("cross-site import", http.StatusForbidden, http.MethodPost, importPath, importBody, anotherPage)
-	send("import from another device", http.StatusForbidden, http.MethodPost, importPath, importBody, anotherDevice)
-	send("import after dns rebinding", http.StatusForbidden, http.MethodPost, importPath, importBody, rebound)
+	send("anonymous import from another device", http.StatusForbidden, http.MethodPost, importPath, importBody, remoteAnonymous)
+	send("console import from another device", http.StatusOK, http.MethodPost, importPath, importBody, anotherDevice)
 	send("command line import", http.StatusOK, http.MethodPost, importPath, importBody, commandLine)
 	send("cross-site gallery source", http.StatusForbidden, http.MethodPut, "/api/plugins/source", `{"url":"off"}`, anotherPage)
 }

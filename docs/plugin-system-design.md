@@ -216,8 +216,8 @@ stateDiagram-v2
   - 代价：让 Stand 改本地插件，每改一次都要点一次确认。升级到这一版时，已装的非官方插件没有摘要，要确认一次。
   - 不防直接改 `state.db`：能写数据目录的本机程序不在这条规则的防范范围内。
 - 谁能操作插件：插件会在本机运行程序，所以比其他管理接口更严，由 `bridge/checkpoint` 的两条策略判定。
-  - `OwnerVerified`（安装、启停、改授权、卸载、批准、待办和日历的写接口、不在轮次里执行动作）：每次都要带本机 owner 凭据，或来自同源的控制台页面。没有 Agent 在跑时也不放行匿名请求；只读和本地写动作同样要求，因为它们也会运行插件的程序；请求里填了 `cc_id` 不能代替身份。
-  - `OwnerLocal`（导入、从源更新、改索引源）：请求必须从运行 cc-stand 的电脑、用 `127.0.0.1` 或 `localhost` 发起，不能是别的网页发来的。引入的代码还要本人确认才会运行，所以没有 Agent 在跑时，本机命令行 `plugin import` 不配凭据也能用。代价是不能从其他设备或反向代理后面导入和更新插件。
+  - `OwnerVerified`（安装、启停、改授权、卸载、批准、改索引源、待办和日历的写接口、不在轮次里执行动作）：每次都要带本机 owner 凭据，或来自同源的控制台页面。没有 Agent 在跑时也不放行匿名请求；只读和本地写动作同样要求，因为它们也会运行插件的程序；请求里填了 `cc_id` 不能代替身份。
+  - `OwnerOrLocalCLI`（导入、从源更新）：放行条件同 `OwnerVerified`，不限制控制台是从哪台设备打开的，因为 cc-stand 常部署在另一台机器或云端。引入的代码还要本人确认才会运行，所以没有 Agent 在跑时，本机命令行 `plugin import` 不配凭据也能用。
   - 带轮次身份的 Agent 一律返回 403。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
   - 防不住刻意冒充控制台的本机进程，那需要操作系统级的隔离。
 - 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。`plugins` 表里保留一行 `installed=0`，用来区分「本人卸载了」和「从没装过」（见「存量待办动作归口」）。
@@ -331,9 +331,9 @@ sequenceDiagram
 
 - `GET /api/plugins`：返回已安装插件与目录列表，每项包含 `id`、`name`、`version`、`summary`、`author`、`author_avatar`、`source`、`homepage`、`repo_url`、`recipe_url`、`preview_url`、`install_prompt`、`official`、`stars`、`updated_at`、`installed`、`enabled`、`status`（`available | active | disabled | pending_reapproval | error`）、`error`、`permissions`、`granted_permissions`、`triggers`、`actions`、`artifacts`、`page`、`stand_ids`、`manifest_path`。
 - `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` / `README.md` 正文（支持本地目录、官方内置与远程社区 GitHub 代理缓存），供详情弹窗骨架屏加载后直出 Markdown。
-- `POST /api/plugins/import`（仅本人、在本机，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
-- `POST /api/plugins/{id}/update`（仅本人、在本机，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
-- `GET / PUT /api/plugins/source`（写操作仅本人、在本机，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
+- `POST /api/plugins/import`（仅本人，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
+- `POST /api/plugins/{id}/update`（仅本人，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
+- `GET / PUT /api/plugins/source`（写操作仅本人，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
 - `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions` ∩ `external_write` 的 `send_policy` 门禁，支持 `builtin`、`cli` 子进程与防 SSRF 的 `http` 动作执行；绑定 `send_policy=approval` CC 的对外写动作会写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`。
 - `GET /api/plugins/approvals`：列出插件对外写入审批单（支持 `?status=pending|all`），供「待你处理」卡片展示。
 - `POST /api/plugins/approvals/{id}/approve`、`POST /api/plugins/approvals/{id}/reject`、`POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行、拒绝或对结果不明（`unknown`）的审批单人工确认核对结果（`outcome: "executed" | "failed"`），广播 `plugin_approvals_changed`。

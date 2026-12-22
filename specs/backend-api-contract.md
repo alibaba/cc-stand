@@ -642,7 +642,7 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/import`
 
-仅本人可调用，并且要在运行 cc-stand 的电脑上用 `127.0.0.1` 或 `localhost` 发起（`checkpoint.OpPluginImport`，`OwnerLocal`）；其他网页、其他设备的请求返回 403。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
+仅本人可调用（`checkpoint.OpPluginImport`，`OwnerOrLocalCLI`：同源控制台页面、本机 owner 凭据，或没有 Agent 在跑时的本机命令行）；其他网页和匿名的远程请求返回 403。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
 
 ### POST `/api/plugins/{id}/update`（仅本人）
 
@@ -650,7 +650,7 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### GET / PUT `/api/plugins/source`
 
-读取或修改（放行条件同 `POST /api/plugins/import`，`checkpoint.OpPluginSourceWrite`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
+读取或修改（仅本人，`checkpoint.OpPluginSourceWrite`，`OwnerVerified`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
 
 ### POST `/api/plugins/{id}/actions/{action}`
 
@@ -1249,7 +1249,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-12-22 | 插件写接口和不在轮次里的动作执行始终验证本人，导入、更新和改索引源只能在本机操作；插件文件和确认时不同进入 `pending_reapproval`；`GET /api/cc` 的插件 CC 新增 `blocked_reason`；只给页面用的动作拒绝轮次调用 |
+| 2026-12-22 | 插件写接口和不在轮次里的动作执行始终验证本人；插件文件和确认时不同进入 `pending_reapproval`；`GET /api/cc` 的插件 CC 新增 `blocked_reason`；只给页面用的动作拒绝轮次调用 |
 | 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v13）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |

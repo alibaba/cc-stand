@@ -13,8 +13,8 @@
   工作子目录和边界；正文是 `plugin_event`，提示词里没有 `owner_instruction`；不另建 Stand 或接管 CC。
 - `TestPluginStopsUntilReapprovedWhenItsFilesChange` 覆盖换脚本、同内容更新、只切开关、重启、解释器缓存、
   新增文件、改回原样，以及官方插件的清单被改成运行命令。
-- `TestPluginEndpointsAlwaysVerifyTheOwner` 没有 Agent 在跑时，匿名、别的网页、其他设备和 DNS 重绑定的请求
-  都被拒绝，被拒的请求没有运行插件；控制台和本机命令行导入照常。
+- `TestPluginEndpointsAlwaysVerifyTheOwner` 没有 Agent 在跑时，匿名和别的网页的请求都被拒绝，被拒的请求没有
+  运行插件；控制台（包括从其他设备打开的）和本机命令行导入照常。
 - `TestPageOnlyActionIsClosedToTurns`、`TestPluginCCListExplainsWhyItWillNotFire` 覆盖只给页面用的动作和
   插件 CC 未生效的原因。
 

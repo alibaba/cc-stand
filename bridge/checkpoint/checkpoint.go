@@ -28,9 +28,9 @@ const (
 	// OwnerVerified：只给本人，而且每次都要出示本机 owner 凭据或来自同源的控制台页面；
 	// 没有 Agent 在跑时也不放行匿名请求。用于授权和运行插件。
 	OwnerVerified
-	// OwnerLocal：在 OwnerOnly 之上，请求还要从本机发起，并且不是别的网页发来的。
-	// 用于按请求里给的地址引入外部代码；本机命令行不配凭据也能用。
-	OwnerLocal
+	// OwnerOrLocalCLI：和 OwnerVerified 一样，另外放行本机命令行的匿名请求（没有 Agent 在跑时）。
+	// 用于引入外部代码：引入之后还要本人确认才会运行，命令行不配凭据也能用。
+	OwnerOrLocalCLI
 )
 
 // 管理操作。名字是「对象.动作」。
@@ -57,10 +57,10 @@ const (
 	OpPluginCalendarWrite Operation = "plugin.calendar.write" // 建、改、删日程
 	OpPluginActionRun     Operation = "plugin.action.run"     // 不在 CC 轮次里执行插件动作
 	OpPluginActionApprove Operation = "plugin.action.approve" // 批准或拒绝待你处理里的插件对外写入动作
+	OpPluginSourceWrite   Operation = "plugin.source.write"   // 修改社区插件索引源地址
 
-	// 引入外部代码：只给本人，并且要在本机操作。
-	OpPluginImport      Operation = "plugin.import"       // 从 GitHub 仓库或本机目录导入、更新插件
-	OpPluginSourceWrite Operation = "plugin.source.write" // 修改社区插件索引源地址
+	// 引入外部代码：只给本人，本机命令行可以匿名。
+	OpPluginImport Operation = "plugin.import" // 从 GitHub 仓库或本机目录导入、更新插件
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -105,9 +105,9 @@ var policies = map[Operation]Policy{
 	OpPluginCalendarWrite: OwnerVerified,
 	OpPluginActionRun:     OwnerVerified,
 	OpPluginActionApprove: OwnerVerified,
+	OpPluginSourceWrite:   OwnerVerified,
 
-	OpPluginImport:      OwnerLocal,
-	OpPluginSourceWrite: OwnerLocal,
+	OpPluginImport: OwnerOrLocalCLI,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,
@@ -196,8 +196,8 @@ func CheckPolicy(policy Policy, facts Facts) Decision {
 		return checkOwnerOrGlobalAgent(facts)
 	case OwnerVerified:
 		return checkOwnerVerified(facts)
-	case OwnerLocal:
-		return checkOwnerLocal(facts)
+	case OwnerOrLocalCLI:
+		return checkOwnerOrLocalCLI(facts)
 	}
 	return deny("unknown-policy", "unknown checkpoint policy")
 }
@@ -218,16 +218,12 @@ func checkOwnerVerified(facts Facts) Decision {
 	return deny("owner-verified/anonymous", "此操作只能由本人在 cc-stand 控制台进行；命令行需要设置本机 owner 凭据")
 }
 
-// checkOwnerLocal 只比 OwnerOnly 多一道限制。引入的代码要等本人确认才会运行，所以本机命令行仍可以匿名调用。
-func checkOwnerLocal(facts Facts) Decision {
-	decision := checkOwnerOnly(facts)
-	if !decision.Allowed {
-		return deny(decision.Rule, "此操作只能由本人进行；有 Agent 在处理时，请在 cc-stand 控制台操作，或给命令行设置本机 owner 凭据")
+// checkOwnerOrLocalCLI 不看控制台是从哪台设备打开的：cc-stand 常部署在另一台机器或云端，本人就是从远程操作。
+func checkOwnerOrLocalCLI(facts Facts) Decision {
+	if facts.TurnCapability() || facts.AgentIdentity() || facts.AnyAgentTurnActive() || !facts.LocalCaller() {
+		return checkOwnerVerified(facts)
 	}
-	if !facts.LocalCaller() {
-		return deny("owner-local/not-local", "此操作会引入外部代码，请在运行 cc-stand 的电脑上打开本机控制台（127.0.0.1）操作")
-	}
-	return decision
+	return allow("owner-or-local-cli/local-caller")
 }
 
 // Conversation input belongs to the owner control plane. Global Agents retain

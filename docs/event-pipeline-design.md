@@ -140,7 +140,7 @@ Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 
 
 - 每个操作有名字（`cc.write`、`stand.chat.say`、`round.control`……），名字对应一条策略；接口只报操作名（`s.checkManagement(r, op)`），不自己判断调用方。没登记的操作一律拒绝。
 - 判定结果带着依据：命中的规则名和给调用方的说明。
-- 原有接口用两条策略，和改造前各接口上的判断逐条一致：`OwnerOnly`（只给本人）、`OwnerOrGlobalAgent`（本人，或带全局管理身份的 Agent 轮次）。插件会在本机运行程序，另有两条更严的：`OwnerVerified`（只给本人，每次都要证明）、`OwnerLocal`（只给本人，并且要在本机操作），见[插件体系设计](plugin-system-design.md)「谁能操作插件」。
+- 原有接口用两条策略，和改造前各接口上的判断逐条一致：`OwnerOnly`（只给本人）、`OwnerOrGlobalAgent`（本人，或带全局管理身份的 Agent 轮次）。插件会在本机运行程序，另有两条更严的：`OwnerVerified`（只给本人，每次都要证明）、`OwnerOrLocalCLI`（同上，另外放行本机命令行），见[插件体系设计](plugin-system-design.md)「谁能操作插件」。
 - CC 边界对动作类型的判断（`allowed_actions`）也在这个包里。
 
 这一步不改变原有接口的放行结果。它的作用是给以后的授权机制留一个唯一的挂载点：换策略只改 `bridge/checkpoint`，接口层不动。清理记录接口（`authorizeSubscriptionCleanup`）的本机同源校验更严，仍在原处。
