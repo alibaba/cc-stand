@@ -34,8 +34,8 @@ Collaborators who currently have write, maintain, or admin access on this reposi
 
 列名只允许提交 PR，不授予维护权限，也不保证方案获采纳。功能改动和新 Agent 仍请先到 [Ideas](https://github.com/alibaba/cc-stand/discussions/new?category=ideas) 讨论。
 
-1. [Fork 仓库](https://github.com/alibaba/cc-stand/fork)，从 `main` 创建分支。按[本地验证](#本地验证)记录复现步骤、命令和结果。
-2. 向 `alibaba/cc-stand:main` 提交 PR，说明改动范围，附上相关 Issue 或讨论链接（如有）。
+1. [Fork 仓库](https://github.com/alibaba/cc-stand/fork)，从目标基线分支创建主题分支（常规功能与修复基于 `main`；大版本重构如 4.0 基于对应开发分支 `dev/4.0`；历史大版本补丁基于对应 `release/*` 分支）。按[本地验证](#本地验证)记录复现步骤、命令和结果。
+2. 向对应目标分支（日常为 `alibaba/cc-stand:main`，大版本开发为 `alibaba/cc-stand:dev/4.0`，维护补丁为对应 `release/*`）提交 PR，说明改动范围，附上相关 Issue 或讨论链接（如有），详细分支规范见 [版本与发布流程](docs/release-versioning.md#分支模型与协作规范)。
 3. 查看 Checks 和 CLA Assistant 留言。若 `license/cla` 提示未签署，请本人阅读并按提示处理。已签署但仍在等待时，可点留言中的 `recheck`。提交时的 DCO 签名和 CLA 分别处理。
 4. 维护者按 [CODEOWNERS](.github/CODEOWNERS) 中的目录分工评审。修改实现后，请在 PR 中补充最新验证结果。等待评审的 PR 不会因长期无活动被自动关闭。
 

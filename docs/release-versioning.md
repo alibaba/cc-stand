@@ -1,6 +1,15 @@
 # cc-stand 版本与发布流程
 
-维护者先通过 PR 合入版本和发布说明，再给已验证的主分支提交打 tag。GitHub Actions 创建 GitHub Release 后，正式版会自动发布到公共 npm，随后更新官网。GitHub Packages 保持独立发布。
+维护者先通过 PR 合入版本和发布说明，再给发版分支上已验证的提交打 tag。发版分支是 `main`，或某个大版本的维护分支（如 `release/3.x`）。GitHub Actions 创建 GitHub Release 后，正式版会自动发布到公共 npm，随后更新官网。GitHub Packages 保持独立发布。
+
+## 分支模型与协作规范
+
+仓库按四类分支分工，避免未完成的大版本重构直接污染主干或官网：
+
+- **`main`（稳定迭代主干）**：始终保持可构建、可发布状态，仅接受已完成并通过门禁的功能、修复与文档 PR（受分支保护与必需检查约束）；**不直接承接未完成的大版本重构或半成品开发态**。
+- **`release/<major>.x`（如 `release/3.x`，维护与官网源分支）**：已发布大版本的维护分支，用于该大版本的补丁修复与官网构建源（由仓库变量 `PAGES_SOURCE_BRANCH` 指定，当前为 `release/3.x`）。
+- **`dev/<major>.<minor>`（如 `dev/4.0`，大版本集成开发分支）**：跨大版本或不兼容重构的协作主分支（如 4.0 北极星原型与基础模块）。各模块从 `dev/4.0` 拉短期分支开发并向 `dev/4.0` 提交 PR（触发 CI 检查）；待大版本功能闭环、升级迁移与文档就绪后，再统一合入 `main` 并发布正式版。`dev/*` 不触发官网部署，也不直接打正式发版 tag。
+- **`feat/*`、`fix/*`、`docs/*`、`chore/*`（短期主题分支）**：按改动归属分别向 `main`、`dev/<version>` 或 `release/<major>.x` 提交 PR，合入后及时清理。
 
 ## 版本来源
 
@@ -15,8 +24,10 @@ VERSION := v2.0.0
 - Go 二进制、release 文件名、git tag 和 `dist/desktop/<version>/` 使用带 `v` 的版本，例如 `v2.0.1`。
 - Tauri、Cargo、Web 和 npm package metadata 使用无 `v` 的 semver，例如 `2.0.1`。
 - 不要手动分别改多个 package 文件；用同步脚本统一更新。
-- `main` 上的 `VERSION` 必须等于最新已发布 tag。发版提交只留在 release 分支不写回 `main`，
-  会让 `main` 长期显示旧版本，也会丢掉该版本的 release notes 和依赖 pin。
+- 发版 tag 所在分支（`main` 或 `release/*`）的 `VERSION` 必须等于该 tag；版本 PR 合入发版分支后再打 tag，
+  版本文件、release notes 和依赖 pin 都留在该分支上。
+- 大版本开发分支（如 `dev/4.0`）上的 `VERSION` 可承载预发布开发版本号（如 `v4.0.0-alpha.1`），
+  不要求等于已发布 tag；应用内更新判定只读取 npm 与 GitHub 的已发布正式清单，不受开发分支 `VERSION` 影响。
 
 ## 应用内更新判定与本地后缀构建
 
@@ -132,11 +143,12 @@ make desktop-package-win-x64
 
 ## 打 tag
 
-在版本 PR 中一并提交版本文件、依赖更新和 `docs/releases/<tag>.md`。合并后，确认 `origin/main` 上准备打 tag 的提交通过了 [CI](./testing.md#github-actions)，并核对版本和发布说明。以下命令从该提交读取版本，推送 tag 会触发正式发布。
+在版本 PR 中一并提交版本文件、依赖更新和 `docs/releases/<tag>.md`。合并后，确认发版分支上准备打 tag 的提交通过了 [CI](./testing.md#github-actions)，并核对版本和发布说明。以下命令从该提交读取版本，推送 tag 会触发正式发布；从维护分支发补丁版时，将 `branch` 改为对应分支。
 
 ```bash
-git fetch origin main --tags
-commit=$(git rev-parse origin/main)
+branch=main
+git fetch origin "$branch" --tags
+commit=$(git rev-parse "origin/$branch")
 tag=$(git show "$commit":Makefile | awk '$1 == "VERSION" {print $3; exit}')
 git log -1 --oneline "$commit"
 git show "$commit:docs/releases/$tag.md"
@@ -156,7 +168,7 @@ git push origin "refs/tags/$tag"
 1. [Release](../.github/workflows/release.yml) 先检查 tag、各组件版本和发布说明，记录提交 ID。随后并行构建 Linux、macOS、Windows 的 amd64 和 arm64 二进制。
 2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
 3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
-4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从官网来源分支构建官网、文档和演示，复用已发布稳定版的文件与清单。官网来源分支由仓库变量 `PAGES_SOURCE_BRANCH` 指定，未设置时为默认分支。`main` 开发下一个大版本期间，将其设为当前维护分支（如 `release/3.x`），官网就只展示已发布版本的内容；来源分支上相关路径的推送也会触发官网构建。新的大版本发布后，删除该变量或改回 `main`。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从官网来源分支构建官网、文档和演示，复用已发布稳定版的文件与清单。官网来源分支由仓库变量 `PAGES_SOURCE_BRANCH` 指定，未设置时为默认分支。大版本开发与过渡期间，将其设为当前维护分支（如 `release/3.x`），官网就只展示已发布版本的内容；来源分支上相关路径的推送也会触发官网构建。新的大版本合入 `main` 并发布后，删除该变量或改回 `main`。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
 
 ### 官网搜索收录
 
