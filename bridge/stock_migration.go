@@ -130,7 +130,11 @@ func (s *Server) buildStockMigrationPreview(ctx context.Context) *StockMigration
 	orgNames := s.stockMigrationOrgNames(ctx, adapter)
 
 	for _, sub := range blanks {
-		suppliers := subscriptionSupplierProfiles(s.engine.store.LoadMessages(sub.ID, 0, 0, maxStoredMessages))
+		suppliers, err := s.engine.store.archiveSupplierProfiles(ctx, sub.ID)
+		if err != nil {
+			preview.Manual = append(preview.Manual, UnifiedRepairManualEntry{SubscriptionID: sub.ID, SubscriptionName: sub.Name, Reason: "读取消息来源失败，无法确认组织"})
+			continue
+		}
 		explicit := make([]string, 0, len(suppliers))
 		for profile := range suppliers {
 			if strings.TrimSpace(profile) != "" {
@@ -465,7 +469,10 @@ func (s *Server) repairPreviewCounts() RepairPreviewCounts {
 			continue
 		}
 		counts.OrgUnclearTotal++
-		suppliers := subscriptionSupplierProfiles(s.engine.store.LoadMessages(sub.ID, 0, 0, maxStoredMessages))
+		suppliers, err := s.engine.store.archiveSupplierProfiles(context.Background(), sub.ID)
+		if err != nil {
+			continue
+		}
 		explicit := 0
 		for profile := range suppliers {
 			if strings.TrimSpace(profile) != "" {

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -209,10 +207,10 @@ func TestHistoryQueryEmptyTruncatedAndRouteChange(t *testing.T) {
 func TestHistoryQueryRejectsStorageFailureAndStaleRoute(t *testing.T) {
 	t.Run("corrupt", func(t *testing.T) {
 		e, sub, now := historyFixture(t)
-		if err := os.MkdirAll(filepath.Dir(e.store.msgPath(sub.ID)), 0755); err != nil {
+		if _, err := e.store.PersistMessages(sub.ID, []platformapi.Message{historyContext(now)}, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(e.store.msgPath(sub.ID), []byte("invalid json"), 0600); err != nil {
+		if _, err := e.store.db.db.Exec("UPDATE messages SET payload='invalid json'"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.queryHistory(context.Background(), sub.ID, 0, 0, 20, now, time.Second); err == nil {
@@ -237,15 +235,17 @@ func TestHistoryQueryRejectsStorageFailureAndStaleRoute(t *testing.T) {
 	})
 }
 
-func TestHistoryCoverageInvalidatedByRetention(t *testing.T) {
+func TestHistoryCoverageSurvivesLargePage(t *testing.T) {
 	e, sub, now := historyFixture(t)
-	messages := make([]platformapi.Message, maxStoredMessages+1)
+	messages := make([]platformapi.Message, 5001)
 	for i := range messages {
 		messages[i] = platformapi.Message{ID: time.UnixMilli(int64(i)).String(), CreateTimeUnixMilli: now.Add(-time.Hour).UnixMilli()}
 	}
 	e.platforms[sub.Platform] = completeHistoryTransport(messages)
-	r, err := e.queryHistory(context.Background(), sub.ID, 0, 0, 20, now, time.Second)
-	if err != nil || r.CoverageComplete || r.BackfillReason != "retention_limit" {
+	// This is a retention test. Use the production page budget, including
+	// under the race detector. Deadlines are exercised independently above.
+	r, err := e.queryHistory(context.Background(), sub.ID, 0, 0, 20, now, historyBackfillTimeout)
+	if err != nil || !r.CoverageComplete || !r.Truncated || r.MessagesReturned != 20 || len(e.store.LoadMessages(sub.ID, 0, 0, 6000)) != 5001 {
 		t.Fatalf("retention=%+v %v", r, err)
 	}
 }
@@ -330,10 +330,7 @@ func TestHistoryQueryIncompleteAndFailedPersistence(t *testing.T) {
 	t.Run("write-failure", func(t *testing.T) {
 		e, sub, now := historyFixture(t)
 		e.platforms[sub.Platform] = completeHistoryTransport([]platformapi.Message{historyContext(now)})
-		// The temp destination is a directory, so the atomic message write must fail.
-		if err := os.MkdirAll(e.store.msgPath(sub.ID)+".tmp", 0755); err != nil {
-			t.Fatal(err)
-		}
+		e.store.SetFaultPersist(func() error { return errors.New("forced archive failure") })
 		if _, err := e.queryHistory(context.Background(), sub.ID, 0, 0, 20, now, time.Second); !errors.Is(err, errHistoryStorage) {
 			t.Fatalf("write failure=%v", err)
 		}
@@ -350,5 +347,29 @@ func TestHistoryCoverageMergedGapsRemainUnproven(t *testing.T) {
 	want := []HistoryRange{{0, 0}, {11, 19}, {41, 50}}
 	if !reflect.DeepEqual(missing, want) {
 		t.Fatalf("gaps=%v want=%v", missing, want)
+	}
+}
+
+func TestHistoryQueryRespectsCleanupBoundaryBeforePlatformRead(t *testing.T) {
+	e, sub, now := historyFixture(t)
+	cutoff := now.Add(-30 * time.Minute)
+	e.store.mu.Lock()
+	e.store.cleanupCutoffs[sub.ID] = cutoff
+	e.store.mu.Unlock()
+	p := &historyTestTransport{read: func(ctx context.Context, req platformapi.ReadRequest, consume func(platformapi.ReadPage) error) (platformapi.ReadResult, error) {
+		if !req.From.After(cutoff) {
+			t.Fatalf("read through cleanup cutoff: %v", req.From)
+		}
+		err := consume(platformapi.ReadPage{Messages: []platformapi.Message{historyQuestion(now)}, CoveredThrough: req.Through})
+		return platformapi.ReadResult{Complete: err == nil}, err
+	}}
+	e.platforms[sub.Platform] = p
+	res, err := e.queryHistory(t.Context(), sub.ID, cutoff.Add(-time.Hour).UnixMilli(), cutoff.UnixMilli(), 10, now, time.Second)
+	if err != nil || p.calls.Load() != 0 || res.BackfillAttempted || res.CoverageComplete || res.BackfillReason != "cleanup_cutoff" {
+		t.Fatalf("queried a removed interval err=%v calls=%d reason=%q", err, p.calls.Load(), res.BackfillReason)
+	}
+	res, err = e.queryHistory(t.Context(), sub.ID, 0, 0, 10, now, time.Second)
+	if err != nil || p.calls.Load() != 1 || res.MessagesReturned != 1 || res.CoverageComplete || res.BackfillReason != "cleanup_cutoff" || len(res.MissingRanges) != 1 || res.MissingRanges[0].End != cutoff.UnixMilli() {
+		t.Fatalf("incorrect partial evidence err=%v calls=%d reason=%q gaps=%v", err, p.calls.Load(), res.BackfillReason, res.MissingRanges)
 	}
 }

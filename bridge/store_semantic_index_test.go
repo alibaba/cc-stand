@@ -158,6 +158,7 @@ func TestSemanticIndexBackfillFromV3(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	removeV12ArchiveForLegacyFixture(t, store)
 	if _, err := store.db.db.Exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'"); err != nil {
 		t.Fatal(err)
 	}

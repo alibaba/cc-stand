@@ -117,12 +117,14 @@ corpId。空 profile 在内部稳定解析为 primary，不再跟随 DWS current
 ```
 
 profile 为空时保持旧 key，避免现有订阅迁移。显式创建的额外 profile 订阅即使使用相同会话
-ID，也会得到不同订阅 ID，因此 `poll_cursor`、`sync_cursor`、Seen 集合和消息文件天然隔离。
+ID，也会得到不同订阅 ID。各自的 `poll_cursor`、`sync_cursor` 和 Seen 集合相互隔离。
+[消息归档](message-archive-design.md)按平台实例、规范账号和会话身份隔离原文。
 默认自动发现会额外按稳定 `conversation_id` 去重跨 profile 镜像：已有订阅优先，同批首次发现
 时 primary 优先；不同 conversation ID 和无法证明同源的未绑定私聊仍按 profile 隔离。该规则
 只阻止自动创建副本，不合并或删除用户显式配置的订阅。
 
-subscription ID 同时也是 inbox、消息文件、cursor、memory 和 agent session 的状态边界。
+subscription ID 仍是 inbox、处理游标、memory 和 Agent session 的状态边界。
+归档原文使用稳定的流 ID，订阅绑定分别保留同步和初始化进度。
 已有 ID 的 platform、profile、source type、target 或 target_open_id 不允许通过单订阅 PUT
 或全量配置 PUT 原地修改；需要换组织或会话时必须创建新订阅。`conversation_id` 仍允许按前述
 学习流程补全，因为它不改变对端身份和确定性 ID。

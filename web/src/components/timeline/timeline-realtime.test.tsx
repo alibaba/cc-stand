@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
-import { api } from "@/api/client"
+import { api, ApiError } from "@/api/client"
 import { queryKeys } from "@/api/queries"
 import { startEventStream, stopEventStream } from "@/api/events"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -40,7 +40,8 @@ it("drops local history pages and in-flight pages after subscription cleanup", a
   let page = 0
   vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path.includes("before=")) {
-      if (page++ === 0) return { messages: [message], has_more: true, next_before: "synthetic-cursor" }
+      if (page++ === 0) return { messages: [message], has_more: true, next_before: "legacy-before", next_cursor: "page:synthetic-cursor" }
+      expect(path).toContain("before=page%3Asynthetic-cursor")
       return new Promise((resolve) => { resolvePage = resolve })
     }
     if (path.includes("/messages")) return { messages: [], has_more: true }
@@ -65,6 +66,50 @@ it("drops local history pages and in-flight pages after subscription cleanup", a
     await waitFor(() => expect(screen.queryByText(message.content)).not.toBeInTheDocument())
     await act(async () => resolvePage({ messages: [{ ...message, id: "late", content: "清理前的在途正文" }], has_more: false }))
     expect(screen.queryByText("清理前的在途正文")).not.toBeInTheDocument()
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
+})
+
+it("refreshes the timeline after cursor expiry without falling back to an ambiguous timestamp", async () => {
+  let intersect!: IntersectionObserverCallback
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: IntersectionObserverCallback) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  Element.prototype.scrollTo = vi.fn()
+  const sub = { id: "cursor-test", source: { type: "group", target: "group" } } as Subscription
+  const message = { id: "latest", sender: "合成联系人", content: "最新一页", create_time: "2026-09-09T10:00:00Z" }
+  let reads = 0
+  const cursors: string[] = []
+  vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path.startsWith("/api/inbox")) return []
+    if (path.includes("before=")) {
+      const cursor = new URL(path, "http://localhost").searchParams.get("before")!
+      cursors.push(cursor)
+      if (cursor === "page:old") throw new ApiError(409, "游标失效")
+      return { messages: [{ ...message, id: "older", content: "上一页" }], has_more: false }
+    }
+    if (path.includes("/messages")) {
+      return { messages: [message], has_more: true, next_cursor: ++reads === 1 ? "page:old" : "page:new" }
+    }
+    throw new Error(path)
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={sub} onOpenMission={vi.fn()} />
+  </TooltipProvider></QueryClientProvider>)
+  const more = () => intersect([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+  try {
+    expect(await screen.findByText(message.content)).toBeVisible()
+    act(more)
+    await waitFor(() => expect(reads).toBe(2))
+    await waitFor(() => expect(screen.getByText(/已刷新时间线/)).toBeVisible())
+    act(more)
+    expect(await screen.findByText("上一页")).toBeVisible()
+    expect(cursors).toEqual(["page:old", "page:new"])
   } finally {
     mounted.unmount()
     client.clear()

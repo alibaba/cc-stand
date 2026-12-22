@@ -129,6 +129,44 @@ runtime:
 暂停订阅或停止 daemon 后仍可手动拉取；启用订阅的新消息后续仍按原触发规则和发送策略处理。
 如遇权限、登录或限流错误，先按错误提示解决，手动拉取不会绕过 DWS 授权。
 
+## 查询和导出本地消息
+
+在本机服务运行时，把下例中的 `$SUB` 换成当前订阅 ID。第一条按默认文本格式查看，第二条逐页导出本机已有的消息。
+
+```bash
+cc-stand history "$SUB" --limit 20
+cc-stand history "$SUB" --local-only --format jsonl --all-pages
+```
+
+默认查最近 24 小时。`--after`、`--before` 接受 Unix 秒，起止时间都不包含在窗口内，最长 30 天。
+`--limit` 为每页条数，范围 1 到 100，默认 20。`--local-only` 跳过平台读取，仍需连接本机服务。
+联网查询只会补齐能确认的历史缺口，不会为历史消息新开轮次。
+
+JSONL 模式的标准输出每行一条，正文中的换行会转义。标准错误单独给出范围、各对话缺口、
+是否截断和下一页游标。适合将正文和摘要分开处理，例如在本机用 `rg` 搜索。
+
+```bash
+set -o pipefail
+cc-stand history "$SUB" --local-only --format jsonl --all-pages | rg -F '发布窗口'
+```
+
+单查 `cc-stand history` 的 JSONL 退出码，0 表示覆盖完整且输出完毕，3 表示部分覆盖或仍有未展示的记录，
+1 表示请求或读写失败，2 表示参数不合法。管道整体的状态也会受搜索命令影响。搜索无匹配时请先检查
+覆盖摘要，不能根据不完整的输出判断此前没有消息。
+
+不使用 `--all-pages` 时，可以带上相同参数并增加 `--cursor "$CURSOR"` 读取下一页。
+游标过期或服务重启后重新从第一页查询。`--all-pages` 只遍历本次时间窗，输出按时间从新到旧排列。
+导出的文件可能含私人消息，请按敏感数据保管。
+
+本人可重复使用 `--also`，一次最多合并 32 个不同对话。CLI 与本机服务需使用相同的
+`CC_STAND_OWNER_CONTROL_TOKEN`，不要把 owner 凭据传给 Agent。
+
+```bash
+cc-stand history "$SUB" --also "$OTHER_SUB" --local-only --format jsonl --all-pages
+```
+
+普通 Agent 调用只允许当前获准的对话。叠加 CC 只可查看本轮命中的输入。授权与游标在每页重新验证。
+
 ## Dream 增量记忆
 
 `runtime.dream_enabled` 控制后台 Dream 调度，`runtime.dream_time` 是每日最早执行时间；具体订阅还需

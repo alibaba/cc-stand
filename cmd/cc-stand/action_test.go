@@ -1293,7 +1293,7 @@ func TestExecuteForegroundInjectsProgressIdentity(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/internal/execute/start":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"item_id": "item-progress", "exec_id": "exec-progress", "session_id": "session-progress",
+				"item_id": "item-progress", "exec_id": "exec-progress", "session_id": "session-progress", "history_capability": "synthetic-read-grant",
 				"status": "started", "prompt": "执行任务", "agent": map[string]any{"type": agentType},
 			})
 		case "/api/internal/execute/event", "/api/internal/execute/result":
@@ -1314,6 +1314,7 @@ func TestExecuteForegroundInjectsProgressIdentity(t *testing.T) {
 		"CC_STAND_EXEC_ITEM_ID=item-progress",
 		"CC_STAND_EXEC_ID=exec-progress",
 		"CC_STAND_EXEC_SESSION_ID=session-progress",
+		bridge.ExecHistoryCapabilityEnv + "=synthetic-read-grant",
 		"CC_STAND_BIN=",
 	} {
 		if !strings.Contains(joined, want) {

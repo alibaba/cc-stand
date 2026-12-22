@@ -347,6 +347,7 @@ func TestLegacyMissionRetirementPreservesUncertainAndSentFacts(t *testing.T) {
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec(`DELETE FROM meta WHERE key='mission_record_protocol';
 DROP TABLE mission_records;
 DROP INDEX internal_message_id;

@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 import * as React from "react"
 import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
@@ -155,6 +156,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   replyContext?: { itemId: string; destination: string; author?: string }
 }) {
   const messagesQuery = useSubscriptionMessages(subscription.id)
+  const refreshMessages = messagesQuery.refetch
   const inboxQuery = useSubscriptionInbox(subscription.id)
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -214,7 +216,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   React.useEffect(() => {
     if (!messagesQuery.data || olderMessages.length > 0) return
     setHasMore(messagesQuery.data.has_more ?? true)
-    setNextBefore(messagesQuery.data.next_before || undefined)
+    setNextBefore(messagesQuery.data.next_cursor || messagesQuery.data.next_before || undefined)
   }, [messagesQuery.data, olderMessages.length])
 
   const allMessages = React.useMemo(() => {
@@ -252,7 +254,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       if (generation !== historyGeneration.current) return
       setOlderSyncError(data.sync_error ?? null)
       setHasMore(data.has_more ?? true)
-      setNextBefore(data.next_before || undefined)
+      setNextBefore(data.next_cursor || data.next_before || undefined)
       if (data.messages?.length) {
         setOlderMessages((prev) => [...data.messages, ...prev])
         requestAnimationFrame(() => {
@@ -260,13 +262,31 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
         })
       }
     } catch (err) {
-      if (generation === historyGeneration.current) {
+      if (generation !== historyGeneration.current) return
+      if (err instanceof ApiError && err.status === 409 && beforeTime.startsWith("page:")) {
+        // A timestamp fallback could skip messages from the same millisecond.
+        // Start a fresh snapshot and drop the invalidated pages together.
+        setOlderMessages([])
+        setHasMore(false)
+        setNextBefore(undefined)
+        setOlderSyncError(null)
+        const fresh = await refreshMessages()
+        if (generation !== historyGeneration.current) return
+        if (fresh.isSuccess && fresh.data.next_cursor !== beforeTime) {
+          setNextBefore(fresh.data.next_cursor || fresh.data.next_before || undefined)
+          setHasMore(fresh.data.has_more ?? true)
+          setOlderLoadError("历史页已过期，已刷新时间线。上滑可继续查看。")
+        } else {
+          setHasMore(false)
+          setOlderLoadError("历史页已过期，请刷新对话。")
+        }
+      } else {
         setOlderLoadError(err instanceof Error ? err.message : "更早消息加载失败")
       }
     } finally {
       if (generation === historyGeneration.current) setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, allMessages, nextBefore, subscription.id])
+  }, [loadingMore, hasMore, allMessages, nextBefore, subscription.id, refreshMessages])
 
   // 滚动到顶部时自动加载更多
   React.useEffect(() => {

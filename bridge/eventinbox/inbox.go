@@ -13,6 +13,7 @@
 package eventinbox
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -138,17 +139,7 @@ func newSourceKey() (string, error) {
 // Put 写入一行事件，返回落库后的那一行。created 报告这次调用是不是让它（重新）进入了 pending：
 // 新建、或 PutAgain 覆盖已有行时为 true；PutOnce 遇到已有行时为 false，返回的是已有行。
 // 返回时事件已经落盘。
-func (in *Inbox) Put(ev Event, mode PutMode) (stored Event, created bool, err error) {
-	ev.Source, ev.Kind = strings.TrimSpace(ev.Source), strings.TrimSpace(ev.Kind)
-	ev.SourceKey, ev.Scope = strings.TrimSpace(ev.SourceKey), strings.TrimSpace(ev.Scope)
-	if ev.Source == "" || ev.Kind == "" {
-		return Event{}, false, fmt.Errorf("%w: source and kind are required", ErrInvalid)
-	}
-	if ev.SourceKey == "" {
-		if ev.SourceKey, err = newSourceKey(); err != nil {
-			return Event{}, false, err
-		}
-	}
+func (in *Inbox) Put(ev Event, mode PutMode) (Event, bool, error) {
 	db, release, err := in.conn()
 	if err != nil {
 		return Event{}, false, err
@@ -159,11 +150,34 @@ func (in *Inbox) Put(ev Event, mode PutMode) (stored Event, created bool, err er
 		return Event{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	stored, created, err := in.PutTx(context.Background(), tx, ev, mode)
+	if err != nil {
+		return Event{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Event{}, false, err
+	}
+	return stored, created, nil
+}
+
+// PutTx joins the caller's state.db transaction. It never acquires another
+// connection or commits. The caller must only dispatch after a successful commit.
+func (in *Inbox) PutTx(ctx context.Context, tx *sql.Tx, ev Event, mode PutMode) (stored Event, created bool, err error) {
+	ev.Source, ev.Kind = strings.TrimSpace(ev.Source), strings.TrimSpace(ev.Kind)
+	ev.SourceKey, ev.Scope = strings.TrimSpace(ev.SourceKey), strings.TrimSpace(ev.Scope)
+	if ev.Source == "" || ev.Kind == "" {
+		return Event{}, false, fmt.Errorf("%w: source and kind are required", ErrInvalid)
+	}
+	if ev.SourceKey == "" {
+		if ev.SourceKey, err = newSourceKey(); err != nil {
+			return Event{}, false, err
+		}
+	}
 	now := in.now().UnixMilli()
-	existing, scanErr := scan(tx.QueryRow("SELECT "+selectColumns+" FROM events WHERE source=? AND source_key=?", ev.Source, ev.SourceKey))
+	existing, scanErr := scan(tx.QueryRowContext(ctx, "SELECT "+selectColumns+" FROM events WHERE source=? AND source_key=?", ev.Source, ev.SourceKey))
 	switch {
 	case errors.Is(scanErr, sql.ErrNoRows):
-		result, err := tx.Exec(`INSERT INTO events (source, kind, source_key, scope, actor, payload, status, created_at, updated_at)
+		result, err := tx.ExecContext(ctx, `INSERT INTO events (source, kind, source_key, scope, actor, payload, status, created_at, updated_at)
  VALUES (?,?,?,?,?,?,?,?,?)`, ev.Source, ev.Kind, ev.SourceKey, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, now)
 		if err != nil {
 			return Event{}, false, err
@@ -179,16 +193,13 @@ func (in *Inbox) Put(ev Event, mode PutMode) (stored Event, created bool, err er
 	case mode == PutOnce:
 		return existing, false, nil
 	default:
-		if _, err := tx.Exec(`UPDATE events SET kind=?, scope=?, actor=?, payload=?, status=?, outcome='', error='', updated_at=? WHERE id=?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET kind=?, scope=?, actor=?, payload=?, status=?, outcome='', error='', updated_at=? WHERE id=?`,
 			ev.Kind, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, existing.ID); err != nil {
 			return Event{}, false, err
 		}
 		ev.ID, ev.Status, ev.Outcome, ev.Error = existing.ID, StatusPending, "", ""
 		ev.CreatedAt, ev.UpdatedAt = existing.CreatedAt, time.UnixMilli(now)
 		stored, created = ev, true
-	}
-	if err := tx.Commit(); err != nil {
-		return Event{}, false, err
 	}
 	return stored, created, nil
 }
@@ -368,4 +379,61 @@ func (in *Inbox) DeleteScope(scope string) (int, error) {
 	}
 	n, err := result.RowsAffected()
 	return int(n), err
+}
+
+// MigrateSourceTx visits a source in bounded batches during a Store migration.
+// A blank scope visits all scopes, including finished evidence. A named scope
+// visits only its unfinished deliveries. Callers may update the key, scope and
+// payload of an unfinished event. Its ID, lifecycle and replay age never change.
+// Finish each SELECT before the callback writes through the same transaction.
+func MigrateSourceTx(tx *sql.Tx, source, scope string, visit func(*Event) error) error {
+	const size = 128
+	query := "SELECT " + selectColumns + " FROM events WHERE source=? AND id>?"
+	if scope != "" {
+		query += " AND scope=? AND status IN ('pending','held')"
+	}
+	query += " ORDER BY id LIMIT ?"
+	var after int64
+	for {
+		args := []any{source, after}
+		if scope != "" {
+			args = append(args, scope)
+		}
+		rows, err := tx.Query(query, append(args, size)...)
+		if err != nil {
+			return err
+		}
+		var batch []Event
+		for rows.Next() {
+			ev, err := scan(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, ev)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, ev := range batch {
+			after = ev.ID
+			current := ev
+			if err := visit(&current); err != nil {
+				return err
+			}
+			if ev.Status.Finished() || ev.Scope == current.Scope && ev.SourceKey == current.SourceKey && string(current.Payload) == string(ev.Payload) {
+				continue
+			}
+			if _, err := tx.Exec("UPDATE events SET scope=?,source_key=?,payload=? WHERE id=?", current.Scope, current.SourceKey, string(current.Payload), ev.ID); err != nil {
+				return err
+			}
+		}
+		if len(batch) < size {
+			return nil
+		}
+	}
 }
