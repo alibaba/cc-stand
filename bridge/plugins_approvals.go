@@ -8,7 +8,9 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,13 +18,46 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
+	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-func isPluginActionTimeoutError(err error) bool {
+// pluginApprovalExecTimeout 是批准后执行一次动作的总时限；cli / http 执行器自己的时限（最长 30 秒）更短。
+const pluginApprovalExecTimeout = time.Minute
+
+// pluginMutationError 带着「外部操作可能已经生效」的判断，供审批单决定记 failed 还是 unknown。
+type pluginMutationError struct {
+	err     error
+	unknown bool
+}
+
+func (e *pluginMutationError) Error() string        { return e.err.Error() }
+func (e *pluginMutationError) Unwrap() error        { return e.err }
+func (e *pluginMutationError) OutcomeUnknown() bool { return e.unknown }
+
+// pluginOutcomeUnknownError 标记请求已经发出、但证明不了外部有没有生效的错误。
+func pluginOutcomeUnknownError(err error) error { return &pluginMutationError{err: err, unknown: true} }
+
+// pluginNotSentError 标记还没有向外部发出请求就失败的错误。
+func pluginNotSentError(msg string) error { return &pluginMutationError{err: errors.New(msg)} }
+
+// builtinMutationError 包装内置写动作的错误：平台没有明确拒绝的，都按结果不明处理。
+func builtinMutationError(err error) error {
+	return httpError{
+		status: http.StatusBadGateway, msg: err.Error(),
+		cause: &pluginMutationError{err: err, unknown: platformapi.IsUnknownMutation(err)},
+	}
+}
+
+// isPluginActionOutcomeUnknown 判断一次动作失败后，外部操作是否仍可能已经生效。
+func isPluginActionOutcomeUnknown(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	var outcome platformapi.MutationOutcome
+	if errors.As(err, &outcome) {
+		return outcome.OutcomeUnknown()
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
 	var netErr net.Error
@@ -162,7 +197,7 @@ func (s *Server) handlePluginApprovalAction(r *http.Request, approvalID, verb st
 		return nil, httpError{status: http.StatusConflict, msg: fmt.Sprintf("审批单状态为 %s，无法重复处理", rec.Status)}
 	}
 	if verb == "resolve" && rec.Status != "unknown" {
-		return nil, httpError{status: http.StatusConflict, msg: fmt.Sprintf("只有超时待核对（unknown）状态的审批单支持人工确认结果，当前状态为 %s", rec.Status)}
+		return nil, httpError{status: http.StatusConflict, msg: fmt.Sprintf("只有结果待核对（unknown）状态的审批单支持人工确认结果，当前状态为 %s", rec.Status)}
 	}
 
 	switch verb {
@@ -204,10 +239,13 @@ func (s *Server) handlePluginApprovalAction(r *http.Request, approvalID, verb st
 			return nil, httpError{status: http.StatusConflict, msg: "审批单正在执行或已被处理"}
 		}
 
-		res, execErr := s.executePluginAction(r.Context(), manifest, action, claimed.StandID, claimed.CCID, claimed.Params)
+		// 执行不跟着请求走：批准后刷新或关掉页面，动作照样做完并记下结果。
+		execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(r.Context()), pluginApprovalExecTimeout)
+		defer cancelExec()
+		res, execErr := s.executePluginAction(execCtx, manifest, action, claimed.StandID, claimed.CCID, claimed.Params)
 		if execErr != nil {
-			if isPluginActionTimeoutError(execErr) {
-				errText := fmt.Sprintf("执行超时，外部操作可能已生效，请核对目标平台后再确认结果（%v）", execErr)
+			if isPluginActionOutcomeUnknown(execErr) {
+				errText := fmt.Sprintf("执行结果不明，外部操作可能已生效，请核对目标平台后再确认结果（%v）", execErr)
 				updated, _ := store.ResolvePluginActionApproval(approvalID, "unknown", nil, errText, time.Now())
 				s.Broadcast("plugin_approvals_changed", map[string]any{"id": approvalID, "status": "unknown"})
 				return nil, httpError{
@@ -300,9 +338,9 @@ func (s *Server) handlePluginPageAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rel := strings.TrimSpace(manifest.Page.Entry)
+	rel, isEntry := strings.TrimSpace(manifest.Page.Entry), true
 	if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-		rel = strings.TrimSpace(parts[1])
+		rel, isEntry = strings.TrimSpace(parts[1]), false
 	}
 	if rel == "" {
 		http.NotFound(w, r)
@@ -327,6 +365,13 @@ func (s *Server) handlePluginPageAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if isEntry {
+		// 跳到入口文件自己的地址，页面里用相对路径引用的 JS/CSS 才能解析到插件目录里。
+		target := url.URL{Path: "/api/plugin-pages/" + pluginID + "/" + path.Clean(filepath.ToSlash(rel)), RawQuery: r.URL.RawQuery}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, target.String(), http.StatusFound)
+		return
+	}
 	data, err := os.ReadFile(fullPath)
 	if err != nil {
 		http.Error(w, "read plugin asset failed", http.StatusInternalServerError)
@@ -340,12 +385,15 @@ func (s *Server) handlePluginPageAsset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	// 沙箱页面是不透明来源，加载自己的 JS/CSS 也算跨源，same-origin 会把它们全部拦下。
+	// 放开的只是插件自带的静态文件；页面能不能访问控制台接口由下面 CSP 的 connect-src 限制。
+	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
 	w.Header().Set("Cache-Control", "no-store")
+	// sandbox 指令让页面在标签页里直接打开时也落在不透明来源里，不只依赖控制台 iframe 的 sandbox 属性。
 	w.Header().Set("Content-Security-Policy",
-		"default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'",
+		"sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'",
 	)
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {

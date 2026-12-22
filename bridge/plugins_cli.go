@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/alibaba/cc-stand/internal/procgroup"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	defaultCLIPluginTriggerTimeout = 10 * time.Second
 	maxCLIPluginTimeout            = 30 * time.Second
 	maxCLIPluginOutputBytes        = 64 * 1024
+	// cliPluginWaitDelay 是脚本结束或被取消后，最多再等输出管道关闭多久。
+	cliPluginWaitDelay = 2 * time.Second
 )
 
 type cliPluginActionRequest struct {
@@ -146,6 +151,10 @@ func runCLIPluginSubprocess(
 	cmd.Dir = pluginDir
 	cmd.Env = buildCLIPluginEnv(pluginID, pluginDir, dataDir, standID, ccID, subID)
 	cmd.Stdin = bytes.NewReader(rawIn)
+	// 超时或取消时结束脚本启动的整个进程组；WaitDelay 保证有子进程占着输出管道时 Run 也会返回。
+	procgroup.Prepare(cmd)
+	cmd.Cancel = func() error { return procgroup.ForceKill(cmd) }
+	cmd.WaitDelay = cliPluginWaitDelay
 
 	var stdoutBuf, stderrBuf limitedBuffer
 	stdoutBuf.limit = maxCLIPluginOutputBytes
@@ -153,15 +162,30 @@ func runCLIPluginSubprocess(
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// 脚本自己已经正常退出，只是留下了占着管道的子进程：输出有效；插件不允许常驻进程，一并结束。
+		if killErr := procgroup.ForceKill(cmd); killErr != nil {
+			slog.Warn("cli plugin left child processes behind", "plugin", pluginID, "error", killErr)
+		}
+		err = nil
+	}
+	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("plugin %q command timed out after %s: %w", pluginID, timeout, context.DeadlineExceeded)
 		}
 		errMsg := strings.TrimSpace(stderrBuf.String())
 		if errMsg != "" {
-			return nil, fmt.Errorf("plugin %q command failed: %w (%s)", pluginID, err, errMsg)
+			err = fmt.Errorf("plugin %q command failed: %w (%s)", pluginID, err, errMsg)
+		} else {
+			err = fmt.Errorf("plugin %q command failed: %w", pluginID, err)
 		}
-		return nil, fmt.Errorf("plugin %q command failed: %w", pluginID, err)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && !exitErr.Exited() {
+			// 被信号结束：脚本没来得及报告结果。
+			return nil, pluginOutcomeUnknownError(err)
+		}
+		return nil, err
 	}
 	return bytes.TrimSpace(stdoutBuf.Bytes()), nil
 }

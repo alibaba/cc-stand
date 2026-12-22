@@ -680,6 +680,23 @@ func (m *PluginManager) AuthorizeAction(pluginID, actionID, standID string) (Plu
 	return manifest, entry, PluginAction{}, fmt.Errorf("%w: %s.%s", ErrPluginActionNotFound, pluginID, actionID)
 }
 
+// AuthorizeLegacyAction 校验插件出现之前就有的内置动作（CC 轮次里的 todo_*）。
+// 本人从没装过这个插件（没有状态行）时沿用原有行为放行；装过之后（含停用、卸载、待重审）按插件授权判断。
+// 读不到状态时返回错误，不当作没装过。
+func (m *PluginManager) AuthorizeLegacyAction(pluginID, actionID, standID string) error {
+	m.mu.Lock()
+	_, everInstalled, err := m.getStateLocked(pluginID)
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("load plugin state %q: %w", pluginID, err)
+	}
+	if !everInstalled {
+		return nil
+	}
+	_, _, _, err = m.AuthorizeAction(pluginID, actionID, standID)
+	return err
+}
+
 // AuthorizeTrigger 校验指定插件触发器是否对目标 Stand 处于可触发状态。
 func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (PluginManifest, PluginEntry, PluginTrigger, error) {
 	manifest, entry, err := m.GetManifest(pluginID)
@@ -869,7 +886,12 @@ func (m *PluginManager) Uninstall(id string, purgeData bool) error {
 	if !pluginIDPattern.MatchString(id) {
 		return fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
 	}
-	if err := m.deleteStateLocked(id); err != nil {
+	if _, official := m.catalog[id]; official {
+		// 官方插件卸载后留一行 installed=0：AuthorizeLegacyAction 靠它区分「本人卸载了」和「从没装过」。
+		if err := m.putStateLocked(PluginStateRecord{ID: id, UpdatedAt: time.Now()}); err != nil {
+			return err
+		}
+	} else if err := m.deleteStateLocked(id); err != nil {
 		return err
 	}
 	dir := filepath.Join(m.rootDir, id)
@@ -887,6 +909,12 @@ func (m *PluginManager) Uninstall(id string, purgeData bool) error {
 
 // CheckPluginDir 对本地插件目录做无副作用静态校验（供 cc-stand plugin check 与 API 共用）。
 func CheckPluginDir(dir string) PluginCheckReport {
+	return checkPluginDir(dir, true)
+}
+
+// checkPluginDir 的 requireDirID 表示目录名必须等于插件 id。导入的来源目录（例如 GitHub 归档解出的
+// owner-repo-sha）不受这个限制：以清单里的 id 为准，落盘时再放进 plugins/<id>/。
+func checkPluginDir(dir string, requireDirID bool) PluginCheckReport {
 	clean := filepath.Clean(strings.TrimSpace(dir))
 	report := PluginCheckReport{Path: clean}
 	info, err := os.Stat(clean)
@@ -898,10 +926,13 @@ func CheckPluginDir(dir string) PluginCheckReport {
 		report.Errors = append(report.Errors, "目标路径不是目录")
 		return report
 	}
-	dirID := filepath.Base(clean)
-	report.ID = dirID
-	if !pluginIDPattern.MatchString(dirID) {
-		report.Errors = append(report.Errors, fmt.Sprintf("目录名 %q 不符合插件 ID 规范（^[a-z0-9][a-z0-9-]{0,31}$）", dirID))
+	expectedID := ""
+	if requireDirID {
+		expectedID = filepath.Base(clean)
+		report.ID = expectedID
+		if !pluginIDPattern.MatchString(expectedID) {
+			report.Errors = append(report.Errors, fmt.Sprintf("目录名 %q 不符合插件 ID 规范（^[a-z0-9][a-z0-9-]{0,31}$）", expectedID))
+		}
 	}
 	manifestPath := filepath.Join(clean, pluginManifestFile)
 	raw, err := os.ReadFile(manifestPath)
@@ -914,7 +945,10 @@ func CheckPluginDir(dir string) PluginCheckReport {
 		report.Errors = append(report.Errors, fmt.Sprintf("解析 %s 失败：%v", pluginManifestFile, err))
 		return report
 	}
-	errs, warns := validateManifestRules(&manifest, dirID, clean)
+	errs, warns := validateManifestRules(&manifest, expectedID, clean)
+	if !requireDirID {
+		report.ID = manifest.ID
+	}
 	report.Errors = append(report.Errors, errs...)
 	report.Warnings = append(report.Warnings, warns...)
 	if _, err := os.Stat(filepath.Join(clean, "RECIPE.md")); errors.Is(err, os.ErrNotExist) {
@@ -1011,7 +1045,7 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 
 	// 校验动作
 	actionSet := make(map[string]bool, len(manifest.Actions))
-	for _, a := range manifest.Actions {
+	for i, a := range manifest.Actions {
 		aid := strings.TrimSpace(a.ID)
 		if !pluginSubIDPattern.MatchString(aid) {
 			errs = append(errs, fmt.Sprintf("动作 id %q 非法", a.ID))
@@ -1024,6 +1058,13 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		}
 		if se := strings.TrimSpace(a.SideEffect); se != "" && normalizePermissionRisk(se) == "" {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect %q 无效", aid, se))
+		} else if effective := effectiveActionSideEffect(*manifest, a); se == "" {
+			// 漏填时取所引用权限的风险档，不按 read 处理；写回清单，页面和审批看到的是同一档。
+			manifest.Actions[i].SideEffect = effective
+		} else if declared := normalizePermissionRisk(se); declared != effective {
+			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect 是 %s，低于所引用权限 %q 的风险 %s", aid, declared, strings.TrimSpace(a.RequiresPermission), effective))
+		} else if risk := declaredPermissionRisk(*manifest, a.RequiresPermission); risk != "" && risk != declared {
+			warns = append(warns, fmt.Sprintf("动作 %q 的 side_effect 是 %s，高于所引用权限 %q 的风险 %s；授权时只会按权限的风险提示本人，建议调高权限风险", aid, declared, strings.TrimSpace(a.RequiresPermission), risk))
 		}
 		if a.TimeoutSec < 0 || a.TimeoutSec > 30 {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 timeout_sec 超出范围（0~30）", aid))
@@ -1095,6 +1136,27 @@ func normalizePermissionRisk(raw string) string {
 	default:
 		return ""
 	}
+}
+
+// declaredPermissionRisk 返回清单里某项权限的风险档；没有声明这项权限时为空。
+func declaredPermissionRisk(manifest PluginManifest, permission string) string {
+	permission = strings.TrimSpace(permission)
+	for _, p := range manifest.Permissions {
+		if permission != "" && strings.TrimSpace(p.ID) == permission {
+			return normalizePermissionRisk(p.Risk)
+		}
+	}
+	return ""
+}
+
+// effectiveActionSideEffect 是判断要不要本人批准时用的风险档：动作的 side_effect 和所引用权限的 risk 取较高的一档。
+func effectiveActionSideEffect(manifest PluginManifest, action PluginAction) string {
+	rank := map[string]int{"read": 0, "local_write": 1, "external_write": 2}
+	effect := normalizePermissionRisk(action.SideEffect)
+	if risk := declaredPermissionRisk(manifest, action.RequiresPermission); rank[risk] > rank[effect] {
+		return risk
+	}
+	return effect
 }
 
 func validatePluginCommandPath(pluginDir, bin string) error {

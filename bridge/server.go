@@ -268,6 +268,11 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	if n := engine.RecoverStaleRounds(recoveryCtx); n > 0 {
 		slog.Info("recovered stale in-flight rounds from previous process", "count", n)
 	}
+	if n, err := engine.Store().RecoverExecutingPluginApprovals(time.Now()); err != nil {
+		slog.Warn("recover executing plugin approvals failed", "error", err)
+	} else if n > 0 {
+		slog.Info("plugin approvals left executing by previous process need manual check", "count", n)
+	}
 	// Startup eviction (issue #688576): drop terminal rounds older than the
 	// retention window so a restart does not re-accumulate them in memory.
 	// Runs after RecoverStaleRounds so recovery still sees recent rounds.
@@ -5039,13 +5044,21 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	reaperDone := make(chan struct{})
 	go func() { defer close(reaperDone); s.engine.runSessionReaper(reaperCtx) }()
 	defer func() { stopReaper(); <-reaperDone }()
+	triggerCtx, stopTriggers := context.WithCancel(ctx)
+	triggersDone := make(chan struct{})
+	go func() {
+		defer close(triggersDone)
+		newPluginTriggerRunner(func() ([]PluginWatch, error) {
+			return ResolveActivePluginWatches(s.engine.Store(), s.pluginManager())
+		}, s.checkPluginWatches).run(triggerCtx, pluginTriggerCheckInterval)
+	}()
+	defer func() { stopTriggers(); <-triggersDone }()
 
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
-	lastPluginTriggerReconcile := time.Time{}
 	for {
 		pollCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		n, err := s.engine.PollOnce(pollCtx)
@@ -5054,12 +5067,6 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 			slog.Error("poll failed", "error", err)
 		} else if n > 0 {
 			slog.Info("poll completed", "new_messages", n)
-		}
-		if now := time.Now(); now.Sub(lastPluginTriggerReconcile) >= pluginTriggerReconcileInterval {
-			pluginCtx, pluginCancel := context.WithTimeout(ctx, 30*time.Second)
-			s.reconcilePluginTriggersOnce(pluginCtx, now)
-			pluginCancel()
-			lastPluginTriggerReconcile = now
 		}
 		dreamCtx, dreamCancel := context.WithTimeout(ctx, 10*time.Minute)
 		s.engine.RunDueDreams(dreamCtx, time.Now())

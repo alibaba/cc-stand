@@ -193,7 +193,7 @@ func (a *Adapter) DeleteCalendarEvent(ctx context.Context, profile, eventID stri
 		"--format", "json",
 	)
 	if err != nil {
-		return fmt.Errorf("dingtalkdws: delete calendar event: %w", redactTodoError(err, profile, id))
+		return fmt.Errorf("dingtalkdws: delete calendar event: %w", classifyTodoWriteError(ctx, err, profile, id))
 	}
 	return nil
 }

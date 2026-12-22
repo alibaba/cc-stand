@@ -119,7 +119,7 @@ actions:
 		t.Fatalf("expected action blocked during pending_reapproval")
 	}
 
-	// 默认卸载（purgeData=false）：代码目录与 SQLite 行清理，但保留 plugin-data/todos/
+	// 默认卸载（purgeData=false）：清理代码目录与授权，但保留 plugin-data/todos/
 	if err := pm.Uninstall("todos", false); err != nil {
 		t.Fatalf("Uninstall todos: %v", err)
 	}
@@ -129,8 +129,8 @@ actions:
 	if _, err := os.Stat(pluginDataFile); err != nil {
 		t.Fatalf("expected plugin-data preserved on default uninstall: %v", err)
 	}
-	if _, ok, _ := store.GetPluginState("todos"); ok {
-		t.Fatalf("expected SQLite row removed on uninstall")
+	if st, ok, err := store.GetPluginState("todos"); err != nil || !ok || st.Installed || st.Enabled || len(st.GrantedPermissions) != 0 || st.StandIDs != nil {
+		t.Fatalf("uninstalling an official plugin should leave only an installed=0 row, got %+v ok=%v err=%v", st, ok, err)
 	}
 
 	// purgeData=true 时一并清除 plugin-data
@@ -210,6 +210,24 @@ actions:
 	}
 }
 
+// matchAndRecordPluginTriggers 检查全部生效中的 Watch，并像派发成功之后那样记下已触发。
+func matchAndRecordPluginTriggers(ctx context.Context, store *Store, pm *PluginManager, deps PluginTriggerDependencies, now time.Time) ([]PluginTriggerMatch, error) {
+	watches, err := ResolveActivePluginWatches(store, pm)
+	if err != nil {
+		return nil, err
+	}
+	matches, err := matchPluginWatches(ctx, store, pm, deps, watches, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range matches {
+		if _, err := store.MarkPluginTriggerFired(m.DedupKey, m.CC.ID, m.PluginID, m.TriggerID, m.EntityID, m.OccurrenceTime, now); err != nil {
+			return nil, err
+		}
+	}
+	return matches, nil
+}
+
 func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
@@ -253,7 +271,7 @@ func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
 	}
 
 	// 第一次对账：仅命中带「评审」的 ev-1
-	matches, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, now)
+	matches, err := matchAndRecordPluginTriggers(context.Background(), store, pm, deps, now)
 	if err != nil {
 		t.Fatalf("ReconcilePluginTriggers 1: %v", err)
 	}
@@ -262,7 +280,7 @@ func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
 	}
 
 	// 同一时间点重复对账：去重不重复触发
-	matches, err = ReconcilePluginTriggers(context.Background(), store, pm, deps, now.Add(2*time.Minute))
+	matches, err = matchAndRecordPluginTriggers(context.Background(), store, pm, deps, now.Add(2*time.Minute))
 	if err != nil {
 		t.Fatalf("ReconcilePluginTriggers 2: %v", err)
 	}
@@ -274,7 +292,7 @@ func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
 	events[0].Start = "2026-12-18T19:00:00+08:00"
 	events[0].End = "2026-12-18T20:00:00+08:00"
 	later := time.Date(2026, 12, 18, 18, 40, 0, 0, time.FixedZone("CST", 8*3600))
-	matches, err = ReconcilePluginTriggers(context.Background(), store, pm, deps, later)
+	matches, err = matchAndRecordPluginTriggers(context.Background(), store, pm, deps, later)
 	if err != nil {
 		t.Fatalf("ReconcilePluginTriggers rescheduled: %v", err)
 	}
@@ -404,7 +422,7 @@ func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
 
 	// 15:02：会议刚结束 2 分钟（未满 delay=5 分钟），但 t-overdue 已逾期 32 分钟应命中
 	t1 := time.Date(2026, 12, 19, 15, 2, 0, 0, time.FixedZone("CST", 8*3600))
-	m1, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t1)
+	m1, err := matchAndRecordPluginTriggers(context.Background(), store, pm, deps, t1)
 	if err != nil {
 		t.Fatalf("Reconcile 1: %v", err)
 	}
@@ -414,7 +432,7 @@ func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
 
 	// 15:06：会议结束已满 6 分钟，应命中 calendar:after_event，且 t-overdue 已被去重不重复触发
 	t2 := time.Date(2026, 12, 19, 15, 6, 0, 0, time.FixedZone("CST", 8*3600))
-	m2, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t2)
+	m2, err := matchAndRecordPluginTriggers(context.Background(), store, pm, deps, t2)
 	if err != nil {
 		t.Fatalf("Reconcile 2: %v", err)
 	}
@@ -425,7 +443,7 @@ func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
 	// 会议改期延长到 16:00 结束：16:06 按新结束时间重新触发
 	events[0].End = "2026-12-19T16:00:00+08:00"
 	t3 := time.Date(2026, 12, 19, 16, 6, 0, 0, time.FixedZone("CST", 8*3600))
-	m3, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, t3)
+	m3, err := matchAndRecordPluginTriggers(context.Background(), store, pm, deps, t3)
 	if err != nil {
 		t.Fatalf("Reconcile 3: %v", err)
 	}
@@ -630,14 +648,14 @@ actions:
 
 	// 5. CLI 脚本探测型触发器应命中一次，并在二次对账时被 SQLite 去重
 	now := time.Date(2026, 12, 19, 12, 1, 0, 0, time.UTC)
-	matches, err := ReconcilePluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now)
+	matches, err := matchAndRecordPluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now)
 	if err != nil {
 		t.Fatalf("ReconcilePluginTriggers cli probe 1: %v", err)
 	}
 	if len(matches) != 2 { // cc-graph-approval 和 cc-graph-auto 各命中一次
 		t.Fatalf("expected 2 cli probe matches (one per CC), got %d: %+v", len(matches), matches)
 	}
-	matches2, err := ReconcilePluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now.Add(time.Minute))
+	matches2, err := matchAndRecordPluginTriggers(context.Background(), store, srv.pluginManager(), PluginTriggerDependencies{}, now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("ReconcilePluginTriggers cli probe 2: %v", err)
 	}
@@ -645,21 +663,7 @@ actions:
 		t.Fatalf("expected cli probe dedup to suppress repeat fire, got %+v", matches2)
 	}
 
-	// 6. 存量 ActionTypeTodoCreate 受 todos 插件归口校验（未安装 todos 时拒绝，安装后放行）
-	todoCC := CCRule{ID: "cc-todo-gate", StandID: "root", State: CCStateActive, Source: CCSource{Kind: CCSourceConversation, Ref: "sub-1"}}
-	if _, err := store.PutCC(todoCC, time.Now()); err != nil {
-		t.Fatalf("PutCC todo gate: %v", err)
-	}
-	item := &InboxItem{ID: "item-1", CCID: "cc-todo-gate"}
-	if err := engine.ccActionAllowed(item, ActionTypeTodoCreate); err == nil {
-		t.Fatalf("expected ccActionAllowed(todo_create) denied when todos plugin is not installed")
-	}
-	if _, err := srv.pluginManager().Install("todos", []string{"todo.read", "todo.write"}, ""); err != nil {
-		t.Fatalf("Install todos: %v", err)
-	}
-	if err := engine.ccActionAllowed(item, ActionTypeTodoCreate); err != nil {
-		t.Fatalf("expected ccActionAllowed(todo_create) allowed when todos plugin active: %v", err)
-	}
+	// 6. 存量 ActionTypeTodoCreate 的插件授权见 TestLegacyTodoActionsFollowPluginOnceInstalled
 }
 
 func TestPluginSandboxPageAssetServingAndV11Migration(t *testing.T) {
@@ -735,13 +739,20 @@ permissions:
 		t.Fatalf("expected sandbox route /plugins/app/graph-ui (html), got page=%q kind=%q", entry.Page, entry.PageKind)
 	}
 
-	// 激活后正常下发入口 HTML，并带严格沙箱安全响应头
+	// 激活后入口地址跳到入口文件自己的路径（相对引用才能解析），再下发 HTML 并带严格沙箱安全响应头
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui", nil))
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui?v=1", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/api/plugin-pages/graph-ui/ui/index.html?v=1" {
+		t.Fatalf("entry = %d to %q, want a redirect to the entry file", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugin-pages/graph-ui/ui/index.html?v=1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("active html plugin page expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "connect-src 'none'") ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox allow-scripts;") ||
+		rec.Header().Get("Cross-Origin-Resource-Policy") != "cross-origin" ||
 		rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
 		rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
 		t.Fatalf("missing strict sandbox headers: %+v", rec.Header())

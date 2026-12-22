@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -379,6 +380,9 @@ func (e *Engine) StartProactiveWithOptions(ctx context.Context, subscriptionID, 
 	return e.submitProactive(ctx, source, "", sub, content, opts)
 }
 
+// errProactiveAlreadySubmitted：收件箱里已有同一个标识的事件，但它没有对应的轮次（被丢弃、失败或还没处理完）。
+var errProactiveAlreadySubmitted = errors.New("already submitted")
+
 // submitProactive 把一次主动发起写入事件收件箱。sourceKey 非空时同一个标识只开一轮
 // （定时任务的某一次到期、对话里的某一条命令消息）。
 func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions) (*InboxItem, error) {
@@ -405,7 +409,7 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 		if item := e.store.ItemSnapshot(outcome.Ref); item != nil {
 			return item, nil
 		}
-		return nil, fmt.Errorf("proactive event %q was already submitted", sourceKey)
+		return nil, fmt.Errorf("proactive event %q: %w", sourceKey, errProactiveAlreadySubmitted)
 	}
 	return eventItem(outcome), nil
 }

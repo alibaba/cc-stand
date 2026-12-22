@@ -655,9 +655,9 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 ### POST `/api/plugins/{id}/actions/{action}`
 
 Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
-1. 若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；
+1. 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致（不一致或凭证过期返回 403），没填的按当前轮次补上；带有 `cc_id` 或 `item_id` 时校验 CC 归属与 `boundary.allowed_actions`；
 2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；
-3. 若动作 `side_effect == "external_write"`，绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；未绑定 CC 时要求通过人工控制鉴权。
+3. 若动作是对外写（`side_effect` 与所引用权限 `risk` 中较高的一档为 `external_write`），绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；未绑定 CC 时要求通过人工控制鉴权。
 
 支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）、`runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）与 `runtime.kind: http`（防回环/链路本地 SSRF、禁止自动重定向、超时上限 30s、响应 64 KiB 上限）。
 
@@ -666,7 +666,7 @@ Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"tit
 ### GET `/api/plugins/approvals` & POST `/api/plugins/approvals/{id}/approve|reject|resolve`
 
 - `GET /api/plugins/approvals?status=pending|all`：列出插件对外写入审批单。
-- `POST /api/plugins/approvals/{id}/approve|reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作；若批准执行发生超时，状态转为 `unknown`（返回 HTTP 504），需人工核对外部平台后处理。
+- `POST /api/plugins/approvals/{id}/approve|reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作；客户端断开不会取消执行。结果不明（超时、连接中断、5xx、执行期间服务退出等）时状态转为 `unknown`（请求仍在时返回 HTTP 504），需人工核对外部平台后处理。
 - `POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：将处于 `unknown` 状态的审批单人工确认为 `{"outcome": "executed" | "failed", "note": "..."}`，广播 `plugin_approvals_changed`。
 
 ### POST `/api/plugins/check`
@@ -685,7 +685,7 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 ### DELETE `/api/plugins/{id}`（仅本人）
 
-卸载插件：删除 `plugins/<id>/` 与控制面授权行；默认保留独立数据目录 `plugin-data/<id>/`（传 `?purge_data=true` 时一并清除）；广播 `plugins_changed`。
+卸载插件：删除 `plugins/<id>/` 与授权（官方插件在 `plugins` 表保留一行 `installed=0`）；默认保留独立数据目录 `plugin-data/<id>/`（传 `?purge_data=true` 时一并清除）；广播 `plugins_changed`。
 
 ### 插件业务接口（待办 #44 与日历 #45）
 

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,8 +11,6 @@ import (
 
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
-
-const pluginTriggerReconcileInterval = time.Minute
 
 // PluginTriggerMatch 表示一次由插件触发源对账命中的待派发事件。
 // 去重键包含 occurrence_time：日程改期后时间点改变，旧计划自动失效、新时间窗口重新触发。
@@ -100,20 +99,16 @@ func (s *Server) handlePluginWatches(_ *http.Request) (any, error) {
 	return map[string]any{"watches": watches}, nil
 }
 
-// ReconcilePluginTriggers 按当前生效的 PluginWatch 清单动态计算命中项，
-// 并用 SQLite plugin_trigger_runs 去重后交给调用方写入事件收件箱。
-func ReconcilePluginTriggers(
+// matchPluginWatches 检查一组 Watch，返回还没触发过的命中项。这里只读 plugin_trigger_runs：
+// 事件写进收件箱之后才记「已触发」（见 dispatchPluginTriggerMatches），中途退出不会丢掉这次触发。
+func matchPluginWatches(
 	ctx context.Context,
 	store *Store,
 	pm *PluginManager,
 	deps PluginTriggerDependencies,
+	watches []PluginWatch,
 	now time.Time,
 ) ([]PluginTriggerMatch, error) {
-	watches, err := ResolveActivePluginWatches(store, pm)
-	if err != nil || len(watches) == 0 {
-		return nil, err
-	}
-
 	var (
 		cachedEvents []platformapi.CalendarEvent
 		eventsLoaded bool
@@ -161,8 +156,7 @@ func ReconcilePluginTriggers(
 				}
 				occ := startTime.UTC().Format(time.RFC3339)
 				dedupKey := fmt.Sprintf("%s|calendar:before_event|%s|%s", rule.ID, ev.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, ev.ID, occ, now)
-				if err != nil || !inserted {
+				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue
 				}
 				matches = append(matches, PluginTriggerMatch{
@@ -215,8 +209,7 @@ func ReconcilePluginTriggers(
 				}
 				occ := endTime.UTC().Format(time.RFC3339)
 				dedupKey := fmt.Sprintf("%s|calendar:after_event|%s|%s", rule.ID, ev.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, ev.ID, occ, now)
-				if err != nil || !inserted {
+				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue
 				}
 				matches = append(matches, PluginTriggerMatch{
@@ -261,8 +254,7 @@ func ReconcilePluginTriggers(
 				}
 				occ := dueTime.UTC().Format(time.RFC3339)
 				dedupKey := fmt.Sprintf("%s|todos:due_soon|%s|%s", rule.ID, task.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, task.ID, occ, now)
-				if err != nil || !inserted {
+				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue
 				}
 				matches = append(matches, PluginTriggerMatch{
@@ -303,8 +295,7 @@ func ReconcilePluginTriggers(
 				}
 				occ := dueTime.UTC().Format(time.RFC3339)
 				dedupKey := fmt.Sprintf("%s|todos:overdue|%s|%s", rule.ID, task.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, task.ID, occ, now)
-				if err != nil || !inserted {
+				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue
 				}
 				matches = append(matches, PluginTriggerMatch{
@@ -343,8 +334,7 @@ func ReconcilePluginTriggers(
 					occ = now.UTC().Format(time.RFC3339)
 				}
 				dedupKey := fmt.Sprintf("%s|%s:%s|%s|%s", rule.ID, pluginID, triggerID, entityID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, entityID, occ, now)
-				if err != nil || !inserted {
+				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue
 				}
 				ctxText := strings.TrimSpace(ev.Context)
@@ -496,13 +486,8 @@ func validatePluginWhenParams(schema map[string]PluginWhenField, params map[stri
 	return nil
 }
 
-// reconcilePluginTriggersOnce 在 daemon 周期中对账全部启用中的插件触发器 CC，
-// 并将命中的触发事件投递给对应 Stand。无启用中的插件 CC 时 O(1) 返回，不调用 DWS。
-func (s *Server) reconcilePluginTriggersOnce(ctx context.Context, now time.Time) {
-	if s == nil || s.engine == nil || s.engine.Store() == nil {
-		return
-	}
-	pm := s.pluginManager()
+// checkPluginWatches 检查一组 Watch，并将命中的触发事件投递给对应 Stand。由 pluginTriggerRunner 调度。
+func (s *Server) checkPluginWatches(ctx context.Context, watches []PluginWatch, now time.Time) {
 	deps := PluginTriggerDependencies{
 		ListTodos: func(c context.Context) ([]platformapi.TodoTask, error) {
 			undone := false
@@ -512,22 +497,25 @@ func (s *Server) reconcilePluginTriggersOnce(ctx context.Context, now time.Time)
 			return s.engine.ListCalendarEvents(c, "", start, end, 100)
 		},
 	}
-	matches, err := ReconcilePluginTriggers(ctx, s.engine.Store(), pm, deps, now)
+	matches, err := matchPluginWatches(ctx, s.engine.Store(), s.pluginManager(), deps, watches, now)
 	if err != nil {
-		slog.Warn("reconcile plugin triggers failed", "error", err)
+		slog.Warn("check plugin triggers failed", "check", pluginCheckKey(watches[0]), "error", err)
 	}
 	s.dispatchPluginTriggerMatches(ctx, matches)
 }
 
 // dispatchPluginTriggerMatches 把命中的触发逐条提交事件收件箱（plugin/proactive，见 events.go），
 // 由派发器在对应 Stand 的对话范围上开主动发起轮次；先落库再交付，同一个去重键只开一轮。
+// 收件箱接收之后才记「已触发」；没收下的（例如状态库暂时写不进）留到下次检查重试。
 func (s *Server) dispatchPluginTriggerMatches(ctx context.Context, matches []PluginTriggerMatch) {
 	for _, m := range matches {
 		prompt := m.PromptContext
 		if instr := strings.TrimSpace(m.CC.Prompt); instr != "" {
 			prompt = fmt.Sprintf("%s\n\n触发要求：%s", prompt, instr)
 		}
-		if _, err := s.engine.submitPluginTrigger(ctx, m, prompt); err != nil {
+		_, err := s.engine.submitPluginTrigger(ctx, m, prompt)
+		alreadySubmitted := errors.Is(err, errProactiveAlreadySubmitted)
+		if err != nil && !alreadySubmitted {
 			slog.Warn("dispatch plugin trigger to stand failed",
 				"cc_id", m.CC.ID,
 				"stand_id", m.CC.StandID,
@@ -535,6 +523,13 @@ func (s *Server) dispatchPluginTriggerMatches(ctx context.Context, matches []Plu
 				"trigger", m.TriggerID,
 				"error", err,
 			)
+			continue
+		}
+		if _, err := s.engine.Store().MarkPluginTriggerFired(m.DedupKey, m.CC.ID, m.PluginID, m.TriggerID, m.EntityID, m.OccurrenceTime, time.Now()); err != nil {
+			// 没记上时，下次检查会再提交一次，由收件箱的去重键挡住。
+			slog.Warn("record plugin trigger run failed", "cc_id", m.CC.ID, "plugin", m.PluginID, "trigger", m.TriggerID, "error", err)
+		}
+		if alreadySubmitted {
 			continue
 		}
 		slog.Info("dispatched plugin trigger to stand",

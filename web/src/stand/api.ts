@@ -232,7 +232,7 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
           rec.status === "rejected"
             ? "（已拒绝）"
             : rec.status === "unknown"
-              ? "（执行超时，待人工核对）"
+              ? "（结果不明，待人工核对）"
               : rec.status === "failed" && rec.error
                 ? `（失败：${rec.error}）`
                 : ""

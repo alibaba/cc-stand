@@ -101,14 +101,13 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 	// cannot authorize an approval draft or another forbidden shape. Legacy
 	// reaction compatibility calls this helper with continuationCommit=false and
 	// remains a separate internal sequence, never reachable through `act`.
-	ccActions := make([]ActionType, 0, len(request.Actions))
-	for _, action := range request.Actions {
-		ccActions = append(ccActions, action.Type)
-	}
-	if err := e.ccActionAllowed(item, ccActions...); err != nil {
+	if problems, err := e.ccActionProblems(item, request.Actions); err != nil || len(problems) > 0 {
 		e.pollMu.RUnlock()
 		w.mu.Unlock()
-		return ActionPlanResult{}, err
+		if err != nil {
+			return ActionPlanResult{}, err
+		}
+		return ActionPlanResult{Status: "plan_rejected", CurrentRevision: item.CurrentRevision(), CurrentMessages: turnMessages(item), Errors: problems}, nil
 	}
 	if continuationCommit {
 		if len(request.Actions) != 1 || request.Actions[0].Type != ActionTypeReply {

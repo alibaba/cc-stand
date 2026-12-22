@@ -45,11 +45,41 @@ func pluginTriggerFixture(t *testing.T) (*standChatFixture, []PluginTriggerMatch
 			}, nil
 		},
 	}
-	matches, err := ReconcilePluginTriggers(context.Background(), f.store, pm, deps, now)
+	watches, err := ResolveActivePluginWatches(f.store, pm)
+	if err != nil {
+		t.Fatalf("resolve watches: %v", err)
+	}
+	matches, err := matchPluginWatches(context.Background(), f.store, pm, deps, watches, now)
 	if err != nil || len(matches) != 1 {
-		t.Fatalf("reconcile = %+v, %v, want one match", matches, err)
+		t.Fatalf("match = %+v, %v, want one match", matches, err)
 	}
 	return f, matches
+}
+
+// 收件箱收下之后才记「已触发」：没收下的那次不记，留给下次检查重试。
+func TestPluginTriggerIsRecordedOnlyAfterTheInboxAcceptsIt(t *testing.T) {
+	f, matches := pluginTriggerFixture(t)
+	fired := func() bool {
+		t.Helper()
+		ok, err := f.store.HasPluginTriggerFired(matches[0].DedupKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if fired() {
+		t.Fatal("matching alone must not record the trigger as fired")
+	}
+	broken := matches[0]
+	broken.CC.StandID = "stand_gone"
+	f.server.dispatchPluginTriggerMatches(context.Background(), []PluginTriggerMatch{broken})
+	if fired() || len(f.store.ListInbox()) != 0 {
+		t.Fatal("a trigger the inbox never accepted was recorded as fired")
+	}
+	f.server.dispatchPluginTriggerMatches(context.Background(), matches)
+	if !fired() || len(f.store.ListInbox()) != 1 {
+		t.Fatalf("retry: fired=%v rounds=%d, want one recorded round", fired(), len(f.store.ListInbox()))
+	}
 }
 
 func TestPluginTriggerGoesThroughEventInbox(t *testing.T) {

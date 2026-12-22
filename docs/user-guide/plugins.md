@@ -93,7 +93,8 @@ cc-stand rich read --doc-node target-node --platform work-dingtalk --account tar
 - **目录与数据隔离**：插件代码与清单 `plugin.yaml` 放在 `<data_dir>/plugins/<id>/`，持久化数据（如独立 SQLite）单独放在 `<data_dir>/plugin-data/<id>/`（通过 `CC_STAND_PLUGIN_DATA_DIR` 注入），禁止直接读写主库 `state.db` 或平台凭据。
 - **安装与授权边界**：可以在控制台 `/plugins` 页直接安装内置官方插件（待办、日历），或直接输入 `github:<owner>/<repo>` / 本机文件夹零 Token 静态校验导入，也可以描述需求交给全局 Stand 编写并运行 `cc-stand plugin check <dir>` 校验。Stand 不能替用户直接安装或授权；就绪后会在全局 Stand 浮标底部、顶栏插件菜单角标和首页「动态 → 待你处理」三处提醒，由本人核对权限后点「同意并安装」。若插件更新或编辑后新增未授权限，会自动暂停并要求重新确认。
 - **导航固定与弹窗打开**：官方待办、日历安装后默认固定在主导航；第三方带页面插件（`page.kind: html`）默认收在顶栏/侧栏的「插件快捷菜单」里，点开以居中弹窗在隔离 iframe 中运行（按 `Esc` 返回当前对话），也可以随时用图钉固定到导航栏或切整页查看。
-- **动作审批与超时核对**：插件支持 `builtin`、`cli` 子进程和防 SSRF 的 `http` 动作；声明的 `external_write` 动作遵守 CC 的 `send_policy`，默认进入「动态 → 待你处理」等待本人批准执行（若执行超时导致外部结果不确定，进入 `unknown` 待人工核对状态，避免盲目重发）。
+- **动作审批与结果核对**：插件支持 `builtin`、`cli` 子进程和防 SSRF 的 `http` 动作；对外写的动作遵守 CC 的 `send_policy`，默认进入「动态 → 待你处理」等待本人批准执行。批准后可以关掉页面，动作会继续做完；超时、连接中断等结果不明的情况进入 `unknown`，核对外部平台后再手动归档，避免重复执行。
+- **升级说明：原有的建待办能力不变**。没装过待办插件时，对话里让 cc-stand 建、改、完成待办和以前一样；安装待办插件后，改由插件授权管理，停用、卸载插件或把某个 Stand 移出白名单，就不再允许它操作待办。
 - **编写、发布与发现**：可用 `cc-stand plugin init <id> [--with-page]` 生成规范脚手架，用 `cc-stand plugin check <dir> --publish` 做发布前检查，推送到公开 GitHub 仓库并添加 Topic `cc-stand-plugin` 即可被定时索引自动收录到插件页「发现」列表（按原仓库 Star 与最近更新排序）；他人也可以立即通过 `github:<owner>/<repo>` 或 `cc-stand plugin import` 导入，已安装插件支持在详情弹窗点击「从源更新」。社区索引默认读取 GitHub Pages 托管的 `plugin-gallery/index.json`（可用 `CC_STAND_PLUGIN_GALLERY_URL` 覆盖或设为 `off` 关闭，离线自动回退本地缓存）。
 
 完整清单格式、沙箱通信契约与安全边界见 [插件体系设计](../plugin-system-design.md)。

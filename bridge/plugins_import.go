@@ -469,7 +469,7 @@ func (m *PluginManager) importFromLocalDirWithOptions(rawPath string, allowRepla
 // stageValidatedPluginDir 校验候选目录并将文件复制到 <data_dir>/plugins/<id>/。
 // allowReplaceInstalled=false 时放入未安装待确认态；true 时原位替换已安装插件代码目录（保留 plugin-data/<id>/ 与原授权，新增权限自动进 pending_reapproval）。
 func (m *PluginManager) stageValidatedPluginDir(srcDir, sourceURL string, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
-	check := CheckPluginDir(srcDir)
+	check := checkPluginDir(srcDir, false)
 	if !check.OK || !pluginIDPattern.MatchString(check.ID) {
 		reason := strings.Join(check.Errors, "；")
 		if reason == "" {
@@ -478,6 +478,9 @@ func (m *PluginManager) stageValidatedPluginDir(srcDir, sourceURL string, allowR
 		return PluginEntry{}, fmt.Errorf("%w: %s", ErrPluginInvalid, reason)
 	}
 	id := check.ID
+	if _, official := m.catalog[id]; official {
+		return PluginEntry{}, fmt.Errorf("%w: %q 为官方内置插件保留 ID，不能从外部来源导入", ErrPluginInvalid, id)
+	}
 	if expectedID != "" && id != expectedID {
 		return PluginEntry{}, fmt.Errorf("%w: 更新源的插件 id 为 %q，与目标插件 %q 不一致，已拒绝替换", ErrPluginInvalid, id, expectedID)
 	}

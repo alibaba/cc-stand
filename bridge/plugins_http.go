@@ -9,9 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -196,12 +198,19 @@ func executeHTTPPluginAction(
 		},
 	}
 
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+		WroteHeaders: func() { sent.Store(true) },
+	}))
 	resp, err := client.Do(req)
 	if err != nil {
+		if !sent.Load() {
+			return nil, pluginNotSentError(fmt.Sprintf("HTTP 插件动作 %s:%s 请求没有发出：%v", manifest.ID, action.ID, err))
+		}
 		if errors.Is(err, context.DeadlineExceeded) || reqCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("HTTP 插件动作 %s:%s 超时（>%s）：%w", manifest.ID, action.ID, timeout, context.DeadlineExceeded)
 		}
-		return nil, fmt.Errorf("HTTP 插件动作 %s:%s 请求失败：%w", manifest.ID, action.ID, err)
+		return nil, pluginOutcomeUnknownError(fmt.Errorf("HTTP 插件动作 %s:%s 请求失败：%w", manifest.ID, action.ID, err))
 	}
 	defer resp.Body.Close()
 
@@ -214,10 +223,10 @@ func executeHTTPPluginAction(
 		if errors.Is(readErr, context.DeadlineExceeded) || reqCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("读取 HTTP 插件响应超时：%w", context.DeadlineExceeded)
 		}
-		return nil, fmt.Errorf("读取 HTTP 插件响应失败：%w", readErr)
+		return nil, pluginOutcomeUnknownError(fmt.Errorf("读取 HTTP 插件响应失败：%w", readErr))
 	}
 	if len(rawResp) > maxCLIPluginOutputBytes {
-		return nil, fmt.Errorf("HTTP 插件动作 %s:%s 响应超过 64 KiB 上限", manifest.ID, action.ID)
+		return nil, pluginOutcomeUnknownError(fmt.Errorf("HTTP 插件动作 %s:%s 响应超过 64 KiB 上限", manifest.ID, action.ID))
 	}
 	trimmed := strings.TrimSpace(string(rawResp))
 	if resp.StatusCode >= 400 {
@@ -225,7 +234,12 @@ func executeHTTPPluginAction(
 		if msg == "" {
 			msg = resp.Status
 		}
-		return nil, fmt.Errorf("HTTP 插件动作 %s:%s 返回 HTTP %d：%s", manifest.ID, action.ID, resp.StatusCode, msg)
+		failure := fmt.Errorf("HTTP 插件动作 %s:%s 返回 HTTP %d：%s", manifest.ID, action.ID, resp.StatusCode, msg)
+		if resp.StatusCode >= 500 {
+			// 5xx 可能是网关超时或对方处理到一半出错，不能当作没有生效。
+			return nil, pluginOutcomeUnknownError(failure)
+		}
+		return nil, failure
 	}
 	if trimmed == "" {
 		return map[string]any{"ok": true, "action": manifest.ID + ":" + action.ID, "status_code": resp.StatusCode}, nil

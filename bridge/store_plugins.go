@@ -294,7 +294,7 @@ type PluginActionApproval struct {
 	SubscriptionID string         `json:"subscription_id,omitempty"`
 	Params         map[string]any `json:"params"`
 	Summary        string         `json:"summary"`
-	Status         string         `json:"status"` // pending | executing | executed | rejected | failed
+	Status         string         `json:"status"` // pending | executing | executed | rejected | failed | unknown
 	Result         any            `json:"result,omitempty"`
 	Error          string         `json:"error,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
@@ -457,6 +457,25 @@ func (s *Store) ClaimPluginActionApproval(id string, now time.Time) (PluginActio
 		return PluginActionApproval{}, false, err
 	}
 	return rec, true, nil
+}
+
+// RecoverExecutingPluginApprovals 在启动时把上一个进程没执行完的审批单转为 unknown：
+// 外部操作可能已经生效，只能由本人核对后归档，不自动重做。
+func (s *Store) RecoverExecutingPluginApprovals(now time.Time) (int, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	res, err := db.db.Exec(
+		`UPDATE plugin_action_approvals SET status='unknown', error=?, updated_at=? WHERE status='executing'`,
+		"执行期间服务退出，外部操作可能已生效，请核对目标平台后再确认结果", now.UnixMilli(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (s *Store) ResolvePluginActionApproval(id, status string, result any, errMsg string, now time.Time) (PluginActionApproval, error) {

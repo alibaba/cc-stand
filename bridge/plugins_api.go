@@ -266,6 +266,24 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 	return nil, httpError{status: http.StatusNotFound, msg: "plugin route not found"}
 }
 
+// pluginActionTurn 返回请求所带凭证对应的当前轮次；请求没带轮次凭证时 isTurn 为 false。
+// 带了凭证但对不上正在跑的轮次时返回 403。
+func (s *Server) pluginActionTurn(r *http.Request) (turn *InboxItem, isTurn bool, err error) {
+	facts := requestFacts{server: s, request: r}
+	if !facts.TurnCapability() && !facts.AgentIdentity() {
+		return nil, false, nil
+	}
+	stale := httpError{status: http.StatusForbidden, msg: "轮次凭证无效或已过期，不能调用插件动作"}
+	current, resolveErr := s.engine.ResolveProxyTurnContext(facts.identity())
+	if resolveErr != nil || facts.capability() == "" || facts.capability() != current.Capability {
+		return nil, true, stale
+	}
+	if turn = s.engine.Store().ItemSnapshot(current.ItemID); turn == nil {
+		return nil, true, stale
+	}
+	return turn, true, nil
+}
+
 func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID string) (any, error) {
 	var body struct {
 		StandID string         `json:"stand_id"`
@@ -278,8 +296,20 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
-	if ccID == "" && strings.TrimSpace(body.ItemID) != "" && s.engine != nil && s.engine.Store() != nil {
-		if item := s.engine.Store().ItemSnapshot(strings.TrimSpace(body.ItemID)); item != nil {
+	itemID := strings.TrimSpace(body.ItemID)
+	turn, isTurn, err := s.pluginActionTurn(r)
+	if err != nil {
+		return nil, err
+	}
+	if isTurn {
+		// 轮次只能以自己的身份调用：借用另一条 CC 的边界或发送策略一律拒绝，没填的按当前轮次补上。
+		if (ccID != "" && ccID != turn.CCID) || (standID != "" && standID != turn.StandID) || (itemID != "" && itemID != turn.ID) {
+			return nil, httpError{status: http.StatusForbidden, msg: "cc_id、stand_id、item_id 必须与当前轮次一致"}
+		}
+		ccID, standID, itemID = turn.CCID, turn.StandID, turn.ID
+	}
+	if ccID == "" && itemID != "" && s.engine != nil && s.engine.Store() != nil {
+		if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
 			ccID = strings.TrimSpace(item.CCID)
 		}
 	}
@@ -326,7 +356,7 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	if params == nil {
 		params = map[string]any{}
 	}
-	if normalizePermissionRisk(action.SideEffect) == "external_write" {
+	if effectiveActionSideEffect(manifest, action) == "external_write" {
 		if hasRule {
 			policy := boundRule.EffectiveSendPolicy()
 			if policy != dingconfig.SendPolicyAuto && policy != dingconfig.SendPolicyAlways {
@@ -337,7 +367,6 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 					}
 				}
 				subID := ""
-				itemID := strings.TrimSpace(body.ItemID)
 				if itemID != "" {
 					if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
 						subID = strings.TrimSpace(item.SubscriptionID)
@@ -470,7 +499,7 @@ func (s *Server) executePluginAction(
 		}
 		task, err := s.engine.CreateSelfTodo(ctx, title, strParam("due_at"), intParam("priority", 0))
 		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_create", "result": task}, nil
 
@@ -490,7 +519,7 @@ func (s *Server) executePluginAction(
 			patch.Priority = &p
 		}
 		if err := s.engine.UpdateTodoDirect(ctx, "", id, patch); err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_update", "id": id}, nil
 
@@ -501,7 +530,7 @@ func (s *Server) executePluginAction(
 		}
 		done := boolParam("done", true)
 		if err := s.engine.SetTodoDoneDirect(ctx, "", id, done); err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
 
@@ -544,7 +573,7 @@ func (s *Server) executePluginAction(
 			AddOnlineMeeting: &addOnline,
 		})
 		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_create", "result": ev}, nil
 
@@ -566,7 +595,7 @@ func (s *Server) executePluginAction(
 			IsAllDay:    allDay,
 		})
 		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_update", "result": ev}, nil
 
@@ -576,7 +605,7 @@ func (s *Server) executePluginAction(
 			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
 		}
 		if err := s.engine.DeleteCalendarEvent(ctx, "", id); err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
+			return nil, builtinMutationError(err)
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_delete", "id": id}, nil
 
@@ -975,11 +1004,11 @@ func pluginAPIError(err error) error {
 
 func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priority int) (platformapi.TodoTask, error) {
 	if strings.TrimSpace(title) == "" {
-		return platformapi.TodoTask{}, fmt.Errorf("待办标题不能为空")
+		return platformapi.TodoTask{}, pluginNotSentError("待办标题不能为空")
 	}
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.TodoTask{}, fmt.Errorf("当前平台不支持待办能力")
+		return platformapi.TodoTask{}, pluginNotSentError("当前平台不支持待办能力")
 	}
 	executorID := ""
 	if self := e.selfInfoForProfile(""); self != nil {
@@ -991,7 +1020,7 @@ func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priori
 		}
 	}
 	if executorID == "" {
-		return platformapi.TodoTask{}, fmt.Errorf("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
+		return platformapi.TodoTask{}, pluginNotSentError("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
 	}
 	return adapter.CreateTodo(ctx, "", platformapi.TodoCreateInput{
 		Title:           strings.TrimSpace(title),
@@ -1004,7 +1033,7 @@ func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priori
 func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, done bool) error {
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return fmt.Errorf("当前平台不支持待办能力")
+		return pluginNotSentError("当前平台不支持待办能力")
 	}
 	return adapter.SetTodoDone(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), done)
 }
@@ -1012,7 +1041,7 @@ func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, 
 func (e *Engine) UpdateTodoDirect(ctx context.Context, profile, taskID string, patch platformapi.TodoPatch) error {
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return fmt.Errorf("当前平台不支持待办能力")
+		return pluginNotSentError("当前平台不支持待办能力")
 	}
 	return adapter.UpdateTodo(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), patch)
 }
@@ -1028,7 +1057,7 @@ func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end str
 func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in platformapi.CalendarEventCreateInput) (platformapi.CalendarEvent, error) {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
+		return platformapi.CalendarEvent{}, pluginNotSentError("当前平台不支持日历能力")
 	}
 	return adapter.CreateCalendarEvent(ctx, strings.TrimSpace(profile), in)
 }
@@ -1036,7 +1065,7 @@ func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in pla
 func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID string, in platformapi.CalendarEventUpdateInput) (platformapi.CalendarEvent, error) {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
+		return platformapi.CalendarEvent{}, pluginNotSentError("当前平台不支持日历能力")
 	}
 	return adapter.UpdateCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID), in)
 }
@@ -1044,7 +1073,7 @@ func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID strin
 func (e *Engine) DeleteCalendarEvent(ctx context.Context, profile, eventID string) error {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return fmt.Errorf("当前平台不支持日历能力")
+		return pluginNotSentError("当前平台不支持日历能力")
 	}
 	return adapter.DeleteCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID))
 }

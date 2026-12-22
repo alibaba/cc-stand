@@ -2,8 +2,8 @@ import { defineConfig } from "vitest/config"
 import path from "node:path"
 
 export default defineConfig({
-  // 帮助中心测试与 vite.demo.config.ts 使用同一份 Markdown。
-  server: { fs: { allow: [__dirname, path.resolve(__dirname, "../docs/user-guide")] } },
+  // 帮助中心测试与 vite.demo.config.ts 使用同一份 Markdown；插件沙箱测试直接运行脚手架里的示例页面。
+  server: { fs: { allow: [__dirname, path.resolve(__dirname, "../docs/user-guide"), path.resolve(__dirname, "../bridge")] } },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

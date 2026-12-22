@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
+import scaffoldSource from "../../../bridge/plugins_scaffold.go?raw"
 import type { PluginEntry } from "./plugins"
 import { PluginSandboxPage } from "./PluginSandboxPage"
 
@@ -108,6 +109,37 @@ describe("PluginSandboxPage", () => {
       data: { type: "cc-stand:plugin-call", request_id: "req-3", action: "list_contacts", params: {} },
     }))
     expect(postSpy).not.toHaveBeenCalled()
+  })
+
+  // 直接跑 `cc-stand plugin init --with-page` 生成的页面脚本，保证模板和宿主的消息字段一致。
+  it("runs the scaffolded example page against the host bridge", async () => {
+    vi.spyOn(api, "post").mockResolvedValue({ ok: true, result: { pong: 1 } })
+    document.documentElement.style.setProperty("--color-background", "#010203")
+    document.documentElement.style.setProperty("--color-text-primary", "#040506")
+    document.documentElement.style.setProperty("--color-text-secondary", "#070809")
+    renderSandbox([{ ...activeHtmlPlugin, actions: [{ id: "ping", name: "检查状态", side_effect: "read" }] }])
+    const iframe = await screen.findByTitle("人际图谱") as HTMLIFrameElement
+
+    const page = new DOMParser().parseFromString(scaffoldSource.slice(scaffoldSource.indexOf("<!doctype html>")), "text/html")
+    let receive: (event: { data: unknown }) => void = () => {}
+    const child = { postMessage: (data: unknown) => receive({ data }) } as unknown as Window
+    Object.defineProperty(iframe, "contentWindow", { value: child, configurable: true })
+    const childWindow = {
+      addEventListener: (_type: string, listener: typeof receive) => { receive = listener },
+      parent: {
+        postMessage: (data: unknown) => window.dispatchEvent(new MessageEvent("message", { source: child, origin: "null", data })),
+      },
+    }
+    new Function("window", "document", page.querySelector("script")!.textContent!)(childWindow, page)
+
+    const style = page.documentElement.style
+    expect(style.getPropertyValue("--bg")).toBe("#010203")
+    expect(style.getPropertyValue("--text")).toBe("#040506")
+    expect(style.getPropertyValue("--muted")).toBe("#070809")
+
+    page.getElementById("ping-btn")!.click()
+    await waitFor(() => expect(page.getElementById("out")!.textContent).toContain('"pong": 1'))
+    document.documentElement.removeAttribute("style")
   })
 
   it("shows a fallback gate when the plugin is disabled or pending reapproval", async () => {

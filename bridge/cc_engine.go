@@ -571,6 +571,33 @@ func buildCCMemorySnapshot(conversationDir, workDir string) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// ccActionDeniedError 表示这条 CC 的边界或插件授权不允许某个动作，和「CC 查不到」区分开：
+// Agent 去掉这个动作就能重新提交。
+type ccActionDeniedError struct{ err error }
+
+func (e *ccActionDeniedError) Error() string { return e.err.Error() }
+func (e *ccActionDeniedError) Unwrap() error { return e.err }
+
+// ccActionProblems 逐条检查行动计划里的动作，返回每个被规则拦下的动作和原因。
+// 只要有一条被拦，整份计划都不提交：回复里可能写着「已加待办」，不能替 Agent 删掉待办再照发。
+func (e *Engine) ccActionProblems(item *InboxItem, actions []ActionRequest) ([]ActionPlanProblem, error) {
+	// 没有动作的计划（忽略）也要确认这条 CC 还在。
+	if err := e.ccActionAllowed(item); err != nil {
+		return nil, err
+	}
+	var problems []ActionPlanProblem
+	for i, action := range actions {
+		err := e.ccActionAllowed(item, action.Type)
+		var denied *ccActionDeniedError
+		if errors.As(err, &denied) {
+			problems = append(problems, ActionPlanProblem{Path: fmt.Sprintf("actions[%d].type", i), Reason: denied.Error()})
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return problems, nil
+}
+
 // ccActionAllowed 检查 CC 轮次的对外动作是否在这条 CC 的边界内。
 // 轮次属于某条 CC 但这条 CC 已经查不到时，一律拒绝，不按旧订阅放行。
 func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
@@ -594,11 +621,11 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	pm := e.plugins.Load()
 	for _, a := range actions {
 		if !rule.allows(a) {
-			return fmt.Errorf("cc %s does not allow action %q", item.CCID, a)
+			return &ccActionDeniedError{fmt.Errorf("cc %s does not allow action %q", item.CCID, a)}
 		}
 		if pm != nil && (a == ActionTypeTodoCreate || a == ActionTypeTodoUpdate || a == ActionTypeTodoDone) {
-			if _, _, _, err := pm.AuthorizeAction("todos", string(a), rule.StandID); err != nil {
-				return fmt.Errorf("todos plugin denied action %q for stand %q: %w", a, rule.StandID, err)
+			if err := pm.AuthorizeLegacyAction("todos", string(a), rule.StandID); err != nil {
+				return &ccActionDeniedError{fmt.Errorf("todos plugin denied action %q for stand %q: %w", a, rule.StandID, err)}
 			}
 		}
 	}

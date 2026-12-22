@@ -230,25 +230,25 @@ process.stdout.write(JSON.stringify({
       const msg = ev.data || {}
       if (msg.type === "cc-stand:host-init" && msg.palette) {
         const root = document.documentElement.style
-        if (msg.palette.bg) root.setProperty("--bg", msg.palette.bg)
+        if (msg.palette.background) root.setProperty("--bg", msg.palette.background)
         if (msg.palette.surface) root.setProperty("--surface", msg.palette.surface)
         if (msg.palette.border) root.setProperty("--border", msg.palette.border)
-        if (msg.palette.text) root.setProperty("--text", msg.palette.text)
-        if (msg.palette.textMuted) root.setProperty("--muted", msg.palette.textMuted)
+        if (msg.palette.textPrimary) root.setProperty("--text", msg.palette.textPrimary)
+        if (msg.palette.textSecondary) root.setProperty("--muted", msg.palette.textSecondary)
         if (msg.palette.primary) root.setProperty("--primary", msg.palette.primary)
       }
-      if (msg.type === "cc-stand:plugin-result" && pending.has(msg.id)) {
-        const { resolve, reject } = pending.get(msg.id)
-        pending.delete(msg.id)
-        if (msg.ok) resolve(msg.result)
+      if (msg.type === "cc-stand:plugin-result" && pending.has(msg.request_id)) {
+        const { resolve, reject } = pending.get(msg.request_id)
+        pending.delete(msg.request_id)
+        if (msg.ok) resolve(msg.data)
         else reject(new Error(msg.error || "调用失败"))
       }
     })
     function invoke(action, params = {}) {
       return new Promise((resolve, reject) => {
-        const id = "req-" + (++seq)
-        pending.set(id, { resolve, reject })
-        window.parent.postMessage({ type: "cc-stand:plugin-call", id, action, params }, "*")
+        const request_id = "req-" + (++seq)
+        pending.set(request_id, { resolve, reject })
+        window.parent.postMessage({ type: "cc-stand:plugin-call", request_id, action, params }, "*")
       })
     }
     window.parent.postMessage({ type: "cc-stand:plugin-ready" }, "*")
