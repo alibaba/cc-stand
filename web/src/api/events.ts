@@ -66,11 +66,13 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   source.addEventListener("subscriptions_changed", () => {
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: queryKeys.subscriptionCategories })
   })
 
   source.addEventListener("config_changed", () => {
     invalidate({ queryKey: queryKeys.config })
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: queryKeys.subscriptionCategories })
   })
 
   // DWS 设备码扫码登录进度：成功后刷新登录态（其它客户端/标签页也能感知）

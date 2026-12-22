@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useNavigate, useParams } from "@tanstack/react-router"
-import { AlertTriangle, ChevronDown, ChevronRight, Plus, Users, User, Inbox as InboxIcon, CheckCheck, Sparkles, Pause, Play, Search, X } from "lucide-react"
+import { AlertTriangle, ChevronDown, ChevronRight, Folder, Pin, Plus, RefreshCw, Users, User, Inbox as InboxIcon, CheckCheck, Sparkles, Pause, Play, Search, X } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
@@ -9,6 +9,8 @@ import {
   useDwsStatus,
   useActiveProfiles,
   useInbox,
+  useSubscriptionCategories,
+  useRefreshSubscriptionCategories,
   useSubscriptions,
   useUpdateSubscription,
   useDismissAll,
@@ -25,6 +27,7 @@ import {
 } from "@/lib/labels"
 import type { StatusFilter } from "@/lib/labels"
 import { useAppStore } from "@/stores/app-store"
+import { buildDingtalkSubscriptionGroups } from "@/lib/subscription-groups"
 import { toMillis, formatRelativeTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { EmptyState } from "@/components/ui/empty-state"
@@ -130,6 +133,12 @@ export function Sidebar({
     : "all"
   const subscriptionQuery = useAppStore((s) => s.subscriptionQuery)
   const setSubscriptionQuery = useAppStore((s) => s.setSubscriptionQuery)
+  const subscriptionGrouping = useAppStore((s) => s.subscriptionGrouping)
+  const setSubscriptionGrouping = useAppStore((s) => s.setSubscriptionGrouping)
+  const dingtalkMode = subscriptionGrouping === "dingtalk"
+  const categoriesQuery = useSubscriptionCategories(dingtalkMode)
+  const refreshCategories = useRefreshSubscriptionCategories()
+  const dingtalkData = categoriesQuery.data
   // 大列表下用 deferredValue 避免每次按键同步重排
   const deferredQuery = React.useDeferredValue(subscriptionQuery)
   const focusedInboxId = useAppStore((s) => s.focusedInboxId)
@@ -251,6 +260,26 @@ export function Sidebar({
     }
     return groups.filter((group) => group.items.length > 0)
   }, [sortedSubs, lastActiveMs])
+
+  const displayGroups: { key: string; label: string; icon: LucideIcon; items: Subscription[] }[] = React.useMemo(() => {
+    if (!dingtalkMode || !dingtalkData) return subscriptionGroups
+    return buildDingtalkSubscriptionGroups(sortedSubs, dingtalkData, lastActiveMs).map((group) => ({
+      key: group.key,
+      label: group.label,
+      icon: group.kind === "pinned"
+        ? Pin
+        : group.kind === "direct"
+          ? User
+          : group.kind === "group"
+            ? Users
+            : group.kind === "paused"
+              ? Pause
+              : group.kind === "ungrouped"
+                ? InboxIcon
+                : Folder,
+      items: group.items,
+    }))
+  }, [dingtalkMode, dingtalkData, subscriptionGroups, sortedSubs, lastActiveMs])
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -572,6 +601,90 @@ export function Sidebar({
             )}
           </div>
         </div>
+        <div className="shrink-0 px-2 pb-2">
+          <div className="flex items-center gap-1">
+            <div
+              role="group"
+              aria-label="订阅分组方式"
+              className="flex min-w-0 flex-1 rounded-md border border-border p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={!dingtalkMode}
+                onClick={() => setSubscriptionGrouping("default")}
+                className={cn(
+                  "flex-1 cursor-pointer rounded px-2 py-1 text-[11px] transition-colors",
+                  !dingtalkMode
+                    ? "bg-primary-soft font-medium text-primary"
+                    : "text-text-secondary hover:bg-surface-muted",
+                )}
+              >
+                类型
+              </button>
+              <button
+                type="button"
+                aria-pressed={dingtalkMode}
+                onClick={() => setSubscriptionGrouping("dingtalk")}
+                className={cn(
+                  "flex-1 cursor-pointer rounded px-2 py-1 text-[11px] transition-colors",
+                  dingtalkMode
+                    ? "bg-primary-soft font-medium text-primary"
+                    : "text-text-secondary hover:bg-surface-muted",
+                )}
+              >
+                钉钉分组
+              </button>
+            </div>
+            {dingtalkMode && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="刷新钉钉分组"
+                    title="刷新钉钉分组"
+                    onClick={() =>
+                      refreshCategories.mutate(undefined, {
+                        onSuccess: () => toast.success("钉钉分组已刷新"),
+                        onError: (err) => errorToast(`刷新钉钉分组失败：${err.message}`),
+                      })
+                    }
+                    disabled={refreshCategories.isPending}
+                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn("h-3.5 w-3.5", refreshCategories.isPending && "animate-spin")} aria-hidden />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">刷新钉钉分组（重新读取钉钉会话分组）</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+          {dingtalkMode && categoriesQuery.isFetching && !dingtalkData && (
+            <p className="mt-1 px-1 text-[11px] text-text-subtle">正在读取钉钉分组…</p>
+          )}
+          {dingtalkMode && categoriesQuery.isError && (
+            <p role="alert" className="mt-1 flex items-center gap-1 px-1 text-[11px] text-destructive">
+              <span className="min-w-0 flex-1 truncate">钉钉分组读取失败，已回退到类型分组</span>
+              <button type="button" onClick={() => void categoriesQuery.refetch()} className="underline">重试</button>
+            </p>
+          )}
+          {dingtalkMode && dingtalkData?.warning && (
+            <p role="status" className="mt-1 flex items-center gap-1 px-1 text-[11px] text-warning">
+              <span className="min-w-0 flex-1 truncate">{dingtalkData.warning}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  refreshCategories.mutate(undefined, {
+                    onSuccess: () => toast.success("钉钉分组已刷新"),
+                    onError: (err) => errorToast(`刷新钉钉分组失败：${err.message}`),
+                  })
+                }
+                className="underline"
+              >
+                刷新
+              </button>
+            </p>
+          )}
+        </div>
         {showSendPolicyFilter && (
           <div className="shrink-0 px-2 pb-2">
             <SendPolicyFilter compact value={sendPolicyFilter} onChange={setSendPolicyFilter} />
@@ -601,7 +714,7 @@ export function Sidebar({
             />
           )}
           <div className="space-y-1.5">
-            {subscriptionGroups.map((group) => {
+            {displayGroups.map((group) => {
               const GroupIcon = group.icon
               const collapsed = collapsedGroups[group.key] === true
               const Chevron = collapsed ? ChevronRight : ChevronDown

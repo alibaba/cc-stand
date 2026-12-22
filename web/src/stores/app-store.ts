@@ -4,6 +4,11 @@ import {
   getStoredInspectorOpen,
   setStoredInspectorOpen,
 } from "@/lib/inspector-storage"
+import {
+  getStoredSubscriptionGrouping,
+  setStoredSubscriptionGrouping,
+  type SubscriptionGrouping,
+} from "@/lib/sidebar-grouping"
 import { getNotificationEnabledRaw } from "@/lib/notifications"
 import {
   applyTheme,
@@ -24,6 +29,10 @@ interface AppState {
   // 订阅列表关键词搜索（名称/用户/群目标等维度，前端过滤）
   subscriptionQuery: string
   setSubscriptionQuery: (query: string) => void
+
+  // 订阅列表分组方式：按消息类型 / 按钉钉会话分组
+  subscriptionGrouping: SubscriptionGrouping
+  setSubscriptionGrouping: (grouping: SubscriptionGrouping) => void
 
   focusedInboxId: string | null
   setFocusedInboxId: (id: string | null) => void
@@ -57,6 +66,12 @@ export const useAppStore = create<AppState>((set) => ({
 
   subscriptionQuery: "",
   setSubscriptionQuery: (subscriptionQuery) => set({ subscriptionQuery }),
+
+  subscriptionGrouping: getStoredSubscriptionGrouping(),
+  setSubscriptionGrouping: (subscriptionGrouping) => {
+    setStoredSubscriptionGrouping(subscriptionGrouping)
+    set({ subscriptionGrouping })
+  },
 
   focusedInboxId: null,
   setFocusedInboxId: (focusedInboxId) => set({ focusedInboxId }),

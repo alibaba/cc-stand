@@ -46,6 +46,7 @@ import type {
   StatusResponse,
   StockMigrationConfirmResponse,
   Subscription,
+  SubscriptionCategoriesResponse,
   SubscriptionCleanupInput,
   SubscriptionCleanupPreview,
   SubscriptionForkTarget,
@@ -81,6 +82,7 @@ export const queryKeys = {
   dwsRepairPreview: ["dws", "repair-preview"] as const,
   dwsAuthorization: ["dws", "authorization"] as const,
   activeProfiles: ["dws", "active-profiles"] as const,
+  subscriptionCategories: ["dws", "subscription-categories"] as const,
   self: ["self"] as const,
   agentsMd: (id: string) => ["subscriptions", id, "agents-md"] as const,
   memoryFiles: (id: string) => ["subscriptions", id, "memory"] as const,
@@ -627,6 +629,32 @@ export function useActiveProfiles() {
     queryFn: fetchActiveProfiles,
     retry: false,
     staleTime: 30_000,
+  })
+}
+
+export function fetchSubscriptionCategories(refresh = false) {
+  return api.get<SubscriptionCategoriesResponse>(
+    `/api/dws/subscription-categories${refresh ? "?refresh=1" : ""}`,
+  )
+}
+
+export function useSubscriptionCategories(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.subscriptionCategories,
+    queryFn: () => fetchSubscriptionCategories(),
+    enabled,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+export function useRefreshSubscriptionCategories() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => fetchSubscriptionCategories(true),
+    onSuccess: (data) => {
+      qc.setQueryData(queryKeys.subscriptionCategories, data)
+    },
   })
 }
 

@@ -849,6 +849,25 @@ export interface ActiveProfile {
   current: boolean
 }
 
+// 钉钉会话分组展示（GET /api/dws/subscription-categories）。
+// 分组身份用 id（按账号 + categoryId 唯一），标题可重名。
+export interface SubscriptionCategoryGroup {
+  id: string
+  title: string
+  kind: "custom" | "pinned" | "direct" | "group"
+  organization?: string
+  profile: string
+  subscription_ids: string[]
+}
+
+export interface SubscriptionCategoriesResponse {
+  groups: SubscriptionCategoryGroup[]
+  ungrouped_subscription_ids: string[]
+  synced_at: string
+  stale?: boolean
+  warning?: string
+}
+
 export type DeviceLoginStatus =
   | "idle"
   | "starting"
