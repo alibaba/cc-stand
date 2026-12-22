@@ -37,7 +37,7 @@ func snapshotBindings(tx *sql.Tx) (map[int64]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := map[int64]string{}
 	for rows.Next() {
 		var id int64
@@ -266,7 +266,7 @@ func (s *Store) writeLearnedSources(cfg *dingconfig.Config, pending []byte) erro
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = reconcileLearnedSourcesTx(tx, archiveSources(cfg)); err != nil {
 		return err
 	}
@@ -286,7 +286,7 @@ func (s *Store) commitArchiveBindings(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	floors := map[string]time.Time{}
 	for rows.Next() {
 		var key string

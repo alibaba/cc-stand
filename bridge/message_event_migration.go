@@ -30,7 +30,7 @@ func (s *Store) importIMReceipts(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 	remember := func(stream messageProgress, id string, verified bool) error {
 		if id == "" {
 			return nil

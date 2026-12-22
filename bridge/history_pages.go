@@ -140,7 +140,7 @@ func readHistoryKeys(ctx context.Context, tx *sql.Tx, sub string, b historyBound
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var keys []historyKey
 	for rows.Next() {
 		key := historyKey{stream: b.id, sub: sub}
@@ -207,7 +207,7 @@ func (s *Store) historyPage(ctx context.Context, snap *historySnapshotPage, limi
 		if err != nil {
 			return err
 		}
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 		for _, key := range keys {
 			var raw []byte
 			if err := st.QueryRowContext(ctx, key.stream, key.id).Scan(&raw); err != nil {

@@ -90,7 +90,7 @@ func TestIMArchiveEventAndCursorsRollbackTogether(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { reopened.Close() })
+			t.Cleanup(func() { closeArchiveTestResource(t, reopened) })
 			recovered := NewEngine(e.cfg, reopened)
 			recovered.SetBatchWindow(time.Hour)
 			if !reopened.HasMessages(sub.ID) || !reopened.Seen(sub.ID, conv.Messages[0].ID) || eventCounts(t, recovered)[eventinbox.StatusPending] != 1 {
@@ -143,12 +143,12 @@ func TestIMArchiveReadPoolSaturationCannotBlockAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	defer closeArchiveTestResource(t, a)
 	b, err := readers.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Close()
+	defer closeArchiveTestResource(t, b)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	before := readers.Stats().WaitCount
@@ -174,8 +174,8 @@ func TestIMArchiveReadPoolSaturationCannotBlockAdmission(t *testing.T) {
 			t.Fatalf("delivery failed: %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		a.Close()
-		b.Close()
+		_ = a.Close()
+		_ = b.Close()
 		<-done
 		t.Fatal("real-time admission queued behind exhausted history pool")
 	}

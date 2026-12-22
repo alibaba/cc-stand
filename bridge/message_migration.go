@@ -92,7 +92,7 @@ func (s *Store) openMessageArchive(cfg *dingconfig.Config, existing bool) error 
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id, key string
 		if err := rows.Scan(&id, &key); err != nil {
@@ -110,7 +110,7 @@ func (s *Store) publishMessageSchema() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := s.importIMReceipts(tx); err != nil {
 		return fmt.Errorf("migrate IM evidence: %w", err)
 	}
@@ -157,8 +157,7 @@ func (s *Store) backupBeforeMessageImport() error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return f.Sync()
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func (s *Store) importLegacyMessages(cfg *dingconfig.Config, existing, resume bool) error {
@@ -166,7 +165,7 @@ func (s *Store) importLegacyMessages(cfg *dingconfig.Config, existing, resume bo
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	dir, err := root.Lstat("messages")
 	var names []string
 	if err == nil {
@@ -178,7 +177,7 @@ func (s *Store) importLegacyMessages(cfg *dingconfig.Config, existing, resume bo
 			return err
 		}
 		entries, err := d.ReadDir(-1)
-		d.Close()
+		err = errors.Join(err, d.Close())
 		if err != nil {
 			return err
 		}
@@ -204,7 +203,7 @@ func (s *Store) importLegacyMessages(cfg *dingconfig.Config, existing, resume bo
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		if _, err = tx.Exec(messageSchema); err != nil {
 			return err
 		}
@@ -253,7 +252,7 @@ func (s *Store) importMessageFile(root *os.Root, name string, cfg *dingconfig.Co
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	actual, err := statUniqueSQLiteFile(f)
 	if err != nil || !os.SameFile(info, actual) {
 		return errors.New("unsafe legacy message file identity")
@@ -316,7 +315,7 @@ func (s *Store) importMessageFile(root *os.Root, name string, cfg *dingconfig.Co
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	p, err := ensureProgress(ctx, tx, s.archiveRefLocked(sub))
 	if err != nil {
 		return err
@@ -373,7 +372,7 @@ func verifyMessageImport(tx *sql.Tx, p messageProgress, mf *messageFile, cutoff 
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id string
 		var seq uint64
@@ -478,7 +477,7 @@ func verifyMaintenanceImport(tx *sql.Tx, sub dingconfig.SubscriptionConfig, sour
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var m platformapi.Message
 		if err = rows.Scan(&m.Profile, &m.Platform, &m.ConversationID); err != nil {

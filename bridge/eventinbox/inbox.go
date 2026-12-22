@@ -407,14 +407,12 @@ func MigrateSourceTx(tx *sql.Tx, source, scope string, visit func(*Event) error)
 		for rows.Next() {
 			ev, err := scan(rows)
 			if err != nil {
-				rows.Close()
-				return err
+				return errors.Join(err, rows.Close())
 			}
 			batch = append(batch, ev)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		if err := rows.Close(); err != nil {
 			return err

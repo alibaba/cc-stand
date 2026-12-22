@@ -121,7 +121,7 @@ func (s *Store) bindArchiveSources(cfg *dingconfig.Config) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if cfg != nil {
 		if err := reconcileLearnedSourcesTx(tx, next); err != nil {
 			return err
@@ -291,7 +291,7 @@ func (p *messageProgress) insertMessages(ctx context.Context, tx *sql.Tx, msgs [
 	if err != nil {
 		return 0, err
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	n := 0
 	for _, m := range msgs {
 		if m.ID == "" || !cleanupMessageAllowed(cutoff, m) {
@@ -375,7 +375,7 @@ func (s *Store) persistMessagesLocked(ctx context.Context, subID string, msgs []
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, n, err := s.appendArchiveTx(ctx, tx, subID, msgs, sync, route, proof)
 	if err != nil {
 		return 0, err
@@ -411,7 +411,7 @@ func (s *Store) persistInitPage(ctx context.Context, subID string, msgs []platfo
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	p, err := ensureProgress(ctx, tx, s.archiveRefLocked(subID))
 	if err != nil {
 		return 0, err
@@ -439,7 +439,7 @@ func (s *Store) SetInitCursor(subID string, cursor *MemoryInitCursor) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	p, err := ensureProgress(context.Background(), tx, s.archiveRefLocked(subID))
 	if err != nil {
 		return err
@@ -471,7 +471,7 @@ func (s *Store) archiveRead(ctx context.Context, ids []string, read func(*sql.Tx
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	return read(tx, refs)
 }
 
@@ -528,7 +528,7 @@ func fetchArchiveRows(ctx context.Context, tx *sql.Tx, query string, args ...any
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []archiveRow
 	for rows.Next() {
 		var r archiveRow

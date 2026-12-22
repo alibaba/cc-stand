@@ -43,7 +43,7 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 	mustParseCLIArgs(fs, args)
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" || *limit < 1 || *limit > 100 || *before < 0 || *after < 0 || *before > math.MaxInt64/1000 || *after > math.MaxInt64/1000 ||
 		(*format != "jsonl" && (*format != "text" || *all || *cursor != "" || len(also) > 0)) {
-		fmt.Fprintln(diagnostic, "用法：cc-stand history <订阅ID> [--limit 1..100] [--after 秒] [--before 秒] [--local-only] [--format jsonl [--all-pages] [--also 订阅ID] [--cursor 游标]]")
+		_, _ = fmt.Fprintln(diagnostic, "用法：cc-stand history <订阅ID> [--limit 1..100] [--after 秒] [--before 秒] [--local-only] [--format jsonl [--all-pages] [--also 订阅ID] [--cursor 游标]]")
 		return 2
 	}
 	body := map[string]any{"subscription_id": fs.Arg(0), "limit": *limit}
@@ -67,7 +67,7 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 	headers := map[string]string{}
 	if hasImplicitProxyContext() && currentTurnCapability() == "" {
 		if _, err := resolveImplicitProxyTurn(*configPath); err != nil {
-			fmt.Fprintln(diagnostic, "当前代理轮次已失效，无法查询历史")
+			_, _ = fmt.Fprintln(diagnostic, "当前代理轮次已失效，无法查询历史")
 			return 1
 		}
 	}
@@ -75,7 +75,7 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 	grant := strings.TrimSpace(os.Getenv(bridge.ExecHistoryCapabilityEnv))
 	if execID != "" || itemID != "" || grant != "" || strings.TrimSpace(os.Getenv(bridge.ExecSubscriptionEnv)) != "" {
 		if execID == "" || itemID == "" || grant == "" || os.Getenv(bridge.ExecSubscriptionEnv) != fs.Arg(0) || len(also) != 0 || hasImplicitProxyContext() {
-			fmt.Fprintln(diagnostic, "执行任务只能查询当前来源对话")
+			_, _ = fmt.Fprintln(diagnostic, "执行任务只能查询当前来源对话")
 			return 1
 		}
 		headers[bridge.HistoryExecItemHeader] = itemID
@@ -91,16 +91,17 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 		}
 		res, err := doAPIRequestContext(ctx, apiHTTPClient, *configPath, http.MethodPost, endpoint, body, headers)
 		if err != nil {
-			fmt.Fprintln(diagnostic, "历史查询失败，请检查本地服务或重试")
+			_, _ = fmt.Fprintln(diagnostic, "历史查询失败，请检查本地服务或重试")
 			return 1
 		}
 		if res.Status != http.StatusOK {
-			if res.Status == http.StatusForbidden {
-				fmt.Fprintln(diagnostic, "本次调用无权读取该范围的历史消息")
-			} else if res.Status == http.StatusConflict {
-				fmt.Fprintln(diagnostic, "历史游标已失效，请重新查询")
-			} else {
-				fmt.Fprintf(diagnostic, "历史查询失败（HTTP %d），请检查范围与服务版本\n", res.Status)
+			switch res.Status {
+			case http.StatusForbidden:
+				_, _ = fmt.Fprintln(diagnostic, "本次调用无权读取该范围的历史消息")
+			case http.StatusConflict:
+				_, _ = fmt.Fprintln(diagnostic, "历史游标已失效，请重新查询")
+			default:
+				_, _ = fmt.Fprintf(diagnostic, "历史查询失败（HTTP %d），请检查范围与服务版本\n", res.Status)
 			}
 			return 1
 		}
@@ -109,7 +110,7 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 				Content string `json:"content"`
 			}
 			if err := json.Unmarshal(res.Body, &r); err != nil {
-				fmt.Fprintln(diagnostic, "历史响应格式无效")
+				_, _ = fmt.Fprintln(diagnostic, "历史响应格式无效")
 				return 1
 			}
 			if _, err := io.WriteString(out, r.Content); err != nil {
@@ -119,7 +120,7 @@ func historyCommand(ctx context.Context, args []string, out, diagnostic io.Write
 		}
 		var p bridge.HistoryPage
 		if err := json.Unmarshal(res.Body, &p); err != nil || p.Format != "jsonl" || (p.Status != "complete" && p.Status != "partial") || p.Next != "" && (!p.Truncated || len(p.Records) == 0 || p.Next == next) {
-			fmt.Fprintln(diagnostic, "JSONL 响应无效，请检查服务版本")
+			_, _ = fmt.Fprintln(diagnostic, "JSONL 响应无效，请检查服务版本")
 			return 1
 		}
 		for _, m := range p.Records {

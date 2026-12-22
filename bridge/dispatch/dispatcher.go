@@ -132,10 +132,10 @@ func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool) 
 	if !found {
 		return Outcome{}, errors.New("dispatch: committed event not found")
 	}
-	if ev.Status != eventinbox.StatusPending && !(replay && ev.Status == eventinbox.StatusHeld) {
-		return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
+	if ev.Status == eventinbox.StatusPending || (replay && ev.Status == eventinbox.StatusHeld) {
+		return d.dispatchClaimed(ctx, ev)
 	}
-	return d.dispatchClaimed(ctx, ev)
+	return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
 }
 
 // dispatch 交付一行已落库的事件并记下结果。

@@ -37,7 +37,7 @@ func (s *Store) storedMessages(ctx context.Context, sub string, ids []string, al
 		if err != nil {
 			return err
 		}
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 		for _, id := range ids {
 			if id == "" {
 				continue
@@ -94,7 +94,7 @@ func (s *Store) archiveSupplierProfiles(ctx context.Context, sub string) (map[st
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var key string
 			var n int
@@ -126,7 +126,7 @@ func (s *Store) updateMessages(ctx context.Context, sub string, msgs []platforma
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	p, err := readProgress(ctx, tx, s.archiveRefLocked(sub))
 	if err != nil {
 		return err

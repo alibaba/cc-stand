@@ -66,7 +66,7 @@ func TestMessageArchiveLegacyCutover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer s.Close()
+			defer closeArchiveTestResource(t, s)
 			after, err := os.ReadFile(p)
 			if err != nil || string(before) != string(after) {
 				t.Fatal("legacy changed on import")
@@ -98,16 +98,16 @@ func TestMessageArchiveLegacyCutover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer s.Close()
+			defer closeArchiveTestResource(t, s)
 			if len(s.LoadMessages("sub", 0, 0, 5)) != 2 {
 				t.Fatal("read legacy after cutover")
 			}
 			if _, err = s.db.db.Exec("DROP TABLE messages"); err != nil {
 				t.Fatal(err)
 			}
-			s.Close()
+			closeArchiveTestResource(t, s)
 			if bad, err := NewStore(dir); err == nil {
-				bad.Close()
+				closeArchiveTestResource(t, bad)
 				t.Fatal("missing archive silently reinitialized")
 			}
 		})
@@ -121,7 +121,7 @@ func TestMessageArchiveResumeAndRejectCorruptSource(t *testing.T) {
 	broken.MessageSequence["late"] = 32
 	writeLegacyArchive(t, dir, "b", broken)
 	if s, err := NewStore(dir); err == nil {
-		s.Close()
+		closeArchiveTestResource(t, s)
 		t.Fatal("conflicting sequence published")
 	}
 	b, err := openSQLiteBackend(dir)
@@ -132,7 +132,9 @@ func TestMessageArchiveResumeAndRejectCorruptSource(t *testing.T) {
 	mark, _, _ := b.metaGet(archiveMarker)
 	var n int
 	err = b.db.QueryRow("SELECT count(*) FROM messages").Scan(&n)
-	b.close()
+	if closeErr := b.close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	if v != sqliteV11SchemaVersion || mark != "importing" || n != 2 || err != nil {
 		t.Fatalf("cutover=%q marker=%q rows=%d err=%v", v, mark, n, err)
 	}
@@ -141,7 +143,7 @@ func TestMessageArchiveResumeAndRejectCorruptSource(t *testing.T) {
 	}
 	if s, err := NewStore(dir); err == nil || !strings.Contains(err.Error(), "changed") {
 		if s != nil {
-			s.Close()
+			closeArchiveTestResource(t, s)
 		}
 		t.Fatalf("drift accepted: %v", err)
 	}
@@ -152,7 +154,7 @@ func TestMessageArchiveResumeAndRejectCorruptSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	for _, id := range []string{"a", "b"} {
 		if len(s.LoadMessages(id, 0, 0, 8)) != 2 {
 			t.Fatal("bad resume", id)
@@ -174,7 +176,7 @@ func TestMessageArchiveDoesNotFollowLegacyLinks(t *testing.T) {
 				t.Skip(err)
 			}
 			if s, err := NewStore(dir); err == nil {
-				s.Close()
+				closeArchiveTestResource(t, s)
 				t.Fatal("alias was imported")
 			}
 		})
@@ -188,7 +190,7 @@ func TestMessageArchiveCleanupNoReimport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	job := SubscriptionCleanupJob{SubscriptionID: "sub", Cutoff: time.UnixMilli(701), Categories: []string{SubscriptionCleanupMessages}}
 	if err = s.cleanupDatabase(job, false, false); err != nil {
 		t.Fatal(err)
@@ -200,7 +202,7 @@ func TestMessageArchiveCleanupNoReimport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	if s.HasMessages("sub") {
 		t.Fatal("backup resurrected cleared messages")
 	}
@@ -228,7 +230,7 @@ func TestMessageArchiveUpgradeAdmitsOnlyUnprocessedIM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	messages := []platformapi.Message{{ID: "held"}, {ID: "expired"}, {ID: "seen"}, {ID: "only-in-history"}, {ID: "owner"}}
 	writeLegacyArchive(t, dir, "old", messageFile{Messages: messages})
 	if err := b.persistCursors(tx, "old", []string{"seen"}); err != nil {
@@ -263,7 +265,7 @@ func TestMessageArchiveUpgradeAdmitsOnlyUnprocessedIM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	in := s.EventInbox()
 	check := func(sid string) {
 		t.Helper()
@@ -318,7 +320,7 @@ func TestMessageArchiveMissingLegacyRowsField(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s, err := NewStore(dir); err == nil {
-		s.Close()
+		closeArchiveTestResource(t, s)
 		t.Fatal("unrecognizable archive accepted")
 	}
 }
@@ -331,7 +333,7 @@ func TestMessageArchiveLegacyBackupCleanupIsExplicitAndScoped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer s.Close()
+		defer closeArchiveTestResource(t, s)
 		if _, err = s.MigrateSubscriptionID("old", "new"); err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +341,7 @@ func TestMessageArchiveLegacyBackupCleanupIsExplicitAndScoped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer root.Close()
+		defer closeArchiveTestResource(t, root)
 		sub := dingconfig.SubscriptionConfig{ID: "new"}
 		job := SubscriptionCleanupJob{SubscriptionID: sub.ID, Cutoff: time.Now(), Categories: []string{SubscriptionCleanupMessages}}
 		if _, err = s.cleanupCategory(root, sub, job, SubscriptionCleanupMessages, nil); err != nil {
@@ -369,14 +371,14 @@ func TestMessageArchiveMigrationRequiresStableInputSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s, err := NewStore(dir); err == nil {
-		s.Close()
+		closeArchiveTestResource(t, s)
 		t.Fatal("broken input accepted")
 	}
 	if err := os.Remove(broken); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := NewStore(dir); err == nil {
-		s.Close()
+		closeArchiveTestResource(t, s)
 		t.Fatal("lost unimported file was ignored")
 	}
 	writeLegacyArchive(t, dir, "b", legacyArchive())
@@ -384,7 +386,7 @@ func TestMessageArchiveMigrationRequiresStableInputSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	if !s.HasMessages("a") || !s.HasMessages("b") {
 		t.Fatal("incomplete resumed archive")
 	}
@@ -402,7 +404,7 @@ func TestMessageArchiveRejectsContradictoryLegacyIdentity(t *testing.T) {
 		cfg.Runtime.DataDir = dir
 		writeLegacyArchive(t, dir, "sub", messageFile{Messages: []platformapi.Message{m}})
 		if s, err := NewStoreWithSubscriptionCleanup(dir, cfg); err == nil {
-			s.Close()
+			closeArchiveTestResource(t, s)
 			t.Fatal("legacy identity mismatch was adopted")
 		}
 	}
@@ -438,7 +440,7 @@ func TestMessageArchiveRejectsInconsistentAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		if s, err = NewStore(dir); err == nil {
-			s.Close()
+			closeArchiveTestResource(t, s)
 			t.Fatal("inconsistent authority opened", q)
 		}
 	}
@@ -458,7 +460,7 @@ func TestMessageArchiveMaintenanceCannotBindForeignLegacyData(t *testing.T) {
 	sub.Source.Profile = "other"
 	cfg := &dingconfig.Config{Subscriptions: []dingconfig.SubscriptionConfig{sub}}
 	if opened, err := NewStoreWithSubscriptionCleanup(dir, cfg); err == nil {
-		opened.Close()
+		closeArchiveTestResource(t, opened)
 		t.Fatal("maintenance import bypassed source verification")
 	}
 	cfg.Subscriptions[0].Source.Profile = "previous"
@@ -466,7 +468,7 @@ func TestMessageArchiveMaintenanceCannotBindForeignLegacyData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer valid.Close()
+	defer closeArchiveTestResource(t, valid)
 	if !valid.HasMessages("old") {
 		t.Fatal("failed bind consumed the original archive")
 	}

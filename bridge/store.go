@@ -135,17 +135,17 @@ func newStore(dataDir string, cleanupConfig *dingconfig.Config, loadRetention ..
 		proxyProviderSessionIDs: map[string]struct{}{},
 	}
 	if err := s.loadConfigured(retention, cleanupConfig); err != nil {
-		backend.close()
+		err = errors.Join(err, backend.close())
 		releaseDirLock(lock)
 		return nil, err
 	}
 	if err := s.bindArchiveSources(cleanupConfig); err != nil {
-		backend.close()
+		err = errors.Join(err, backend.close())
 		releaseDirLock(lock)
 		return nil, err
 	}
 	if err := s.startupSubscriptionCleanup(cleanupConfig, retention); err != nil {
-		backend.close()
+		err = errors.Join(err, backend.close())
 		releaseDirLock(lock)
 		return nil, err
 	}
@@ -2167,7 +2167,7 @@ func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := s.mergeArchiveTx(tx, loserID, keeperID); err != nil {
 		return fmt.Errorf("merge message archive: %w", err)
 	}

@@ -99,7 +99,7 @@ func (s *Store) commitLivePage(ctx context.Context, sub string, page liveMessage
 	if err != nil {
 		return out, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	progress, added, err := s.appendArchiveTx(ctx, tx, sub, page.archive, page.sync, "", nil)
 	if err != nil {
 		return out, err

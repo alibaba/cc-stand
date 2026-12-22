@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -11,13 +12,20 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
+func closeArchiveTestResource(t *testing.T, resource io.Closer) {
+	t.Helper()
+	if err := resource.Close(); err != nil {
+		t.Errorf("close archive test resource: %v", err)
+	}
+}
+
 func TestMessageArchiveRetainsHistoryAndSequence(t *testing.T) {
 	dir := t.TempDir()
 	s, err := NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	rows := make([]platformapi.Message, 5012)
 	for i := range rows {
 		rows[i] = platformapi.Message{ID: fmt.Sprintf("m%d", i), CreateTimeUnixMilli: 100 + int64(i), Content: "archived"}
@@ -39,7 +47,7 @@ func TestMessageArchiveRetainsHistoryAndSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer closeArchiveTestResource(t, reopened)
 	n, err = reopened.PersistMessages("a", append(rows[:1:1], platformapi.Message{ID: "late", CreateTimeUnixMilli: 50}), 100)
 	if err != nil || n != 1 || reopened.SyncCursor("a") != 5111 {
 		t.Fatalf("reopen %d: %v", n, err)
@@ -183,7 +191,7 @@ func TestMessageArchivePromotionResumesFromSavedRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer s.Close()
+		defer closeArchiveTestResource(t, s)
 		if !s.HasMessages(sub.ID) || s.SyncCursor(sub.ID) != 987 {
 			t.Fatalf("interrupted binding lost messages, saved=%t", saved)
 		}
@@ -246,7 +254,7 @@ func TestMessageArchiveLegacyConflictingBindingsBlockPublication(t *testing.T) {
 	writeLegacyArchive(t, dir, sub.ID, legacyArchive())
 	writeLegacyArchive(t, dir, alias.ID, legacyArchive())
 	if s, err := NewStoreWithSubscriptionCleanup(dir, cfg); err == nil {
-		s.Close()
+		closeArchiveTestResource(t, s)
 		t.Fatal("independent legacy sequence spaces silently combined")
 	}
 }
@@ -272,7 +280,7 @@ func TestMessageArchiveCutoffFollowsStreamAcrossNewSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer closeArchiveTestResource(t, reopened)
 	if reopened.SubscriptionCleanupAllowsMessage("new-binding", msg) {
 		t.Fatal("new binding lifted the deletion watermark")
 	}
@@ -292,7 +300,7 @@ func TestMessageArchiveUnresolvedDirectCannotInheritAnotherRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeArchiveTestResource(t, s)
 	for _, sub := range cfg.Subscriptions {
 		if n, err := s.PersistMessages(sub.ID, []platformapi.Message{{ID: "id", Content: sub.ID, CreateTimeUnixMilli: 100}}, 100); err != nil || n != 1 {
 			t.Fatal(n, err)
@@ -314,7 +322,7 @@ func TestMessageArchiveUnresolvedDirectCannotInheritAnotherRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer closeArchiveTestResource(t, reopened)
 	if reopened.HasMessages("a") || !reopened.HasMessages("b") {
 		t.Fatal("unverified route inherited another account's history")
 	}

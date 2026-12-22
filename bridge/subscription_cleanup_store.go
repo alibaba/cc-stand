@@ -1207,7 +1207,7 @@ func (s *Store) cleanImportedBackups(root *os.Root, ref archiveRef) []string {
 	if err != nil {
 		return []string{"升级前备份归属校验失败，已保留"}
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var warnings []string
 	for rows.Next() {
 		var name, digest string
@@ -1230,7 +1230,7 @@ func removeImportedBackup(root *os.Root, path, digest string) error {
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }()
 	info, err := parent.Lstat(name)
 	if err != nil {
 		return err
@@ -1244,13 +1244,14 @@ func removeImportedBackup(root *os.Root, path, digest string) error {
 	}
 	actual, err := statUniqueSQLiteFile(file)
 	if err != nil || !os.SameFile(info, actual) {
-		file.Close()
-		return errors.New("unsafe legacy backup")
+		return errors.Join(errors.New("unsafe legacy backup"), file.Close())
 	}
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
-	file.Close()
-	if err != nil || hex.EncodeToString(hash.Sum(nil)) != digest {
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != digest {
 		return errors.New("legacy backup has changed")
 	}
 	current, err := parent.Lstat(name)
