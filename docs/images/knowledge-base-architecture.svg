@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 726" width="1040" height="726" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">cc-stand 4.0 知识库架构设计</title>
+  <desc id="description">Stand 按授权整理原始资料，通过修改提案或直接编辑更新 Markdown。普通模式保存即生效，发布模式使用本人发布的快照。引用资料时按权限逐层查看，订阅变更时通过事件收件箱和派发器启动 Stand 轮次。正文、业务记录和可重建索引分别管理。</desc>
+  <defs>
+    <style>
+      text { font-family: 'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif; }
+      .title { font-size: 26px; font-weight: 700; fill: #11253e; }
+      .heading { font-size: 19px; font-weight: 650; fill: #11253e; }
+      .label { font-size: 15px; font-weight: 600; fill: #526480; }
+      .white { fill: #fff; }
+      .rule { fill: none; stroke: #cbd6e3; stroke-width: 1.25; }
+      .flow { fill: none; stroke: #576c87; stroke-width: 2; stroke-linejoin: round; }
+      .read { fill: #05695f; }
+      .task { fill: #354ca1; }
+      .icon { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+
+  <rect width="1040" height="726" rx="16" fill="#fff"/>
+  <g fill="#364963" font-size="16">
+  <text x="32" y="50" class="title">知识库架构设计</text>
+  <text x="1008" y="48" class="label" text-anchor="end">cc-stand 4.0</text>
+
+  <g aria-label="从工作资料到生效正文">
+    <rect x="32" y="78" width="250" height="166" rx="12" fill="#f6f9fc" stroke="#cbd6e3"/>
+    <text x="52" y="114" class="heading">工作资料</text>
+    <text x="52" y="151">对话、会议与处理记录</text>
+    <text x="52" y="182">本地文档与外部资料</text>
+    <text x="52" y="216" class="label">按来源授权取证</text>
+    <path d="M282 161H319" class="flow"/>
+
+    <rect x="324" y="78" width="292" height="166" rx="12" fill="#f6f9fc" stroke="#cbd6e3"/>
+    <text x="344" y="114" class="heading">Stand 整理与维护</text>
+    <text x="344" y="151">查找已有主题，核对出处</text>
+    <text x="344" y="182">可建议 · 本人审核后应用</text>
+    <text x="344" y="213">可编辑 · 局部修订（超限转提案）</text>
+    <path d="M616 161H653" class="flow"/>
+
+    <rect x="658" y="78" width="350" height="166" rx="12" fill="#183654"/>
+    <path d="M680 98H694L700 104V120H680ZM693 98V105H700M685 110H695M685 115H692" class="icon" color="#a9dcfa"/>
+    <text x="714" y="115" class="heading" style="fill:#fff">Workspace 中的 Markdown</text>
+    <text x="680" y="151" class="white">本人编辑或 Stand 写入</text>
+    <path d="M680 165H986" stroke="#49637e"/>
+    <text x="680" y="192" class="white">普通模式 · 保存即生效</text>
+    <text x="680" y="220" class="white">发布模式 · 本人发布后切换快照</text>
+  </g>
+
+  <path d="M833 244V276H60Q48 276 48 288V476H83" class="flow"/>
+  <path d="M48 356H83" class="flow"/>
+  <circle cx="48" cy="356" r="4.5" fill="#576c87"/>
+  <rect x="374" y="258" width="276" height="36" rx="18" fill="#e7eef6"/>
+  <text x="512" y="282" text-anchor="middle" class="label">按当前权限解析生效版本</text>
+
+  <g aria-label="资料引用与按需查阅">
+    <rect x="88" y="304" width="920" height="104" rx="12" fill="#edfaf6" stroke="#a6ddcf"/>
+    <circle cx="119" cy="339" r="8" class="icon" color="#05695f"/>
+    <path d="M125 345L132 352" class="icon" color="#05695f"/>
+    <text x="146" y="346" class="heading read">只作资料</text>
+    <text x="110" y="380">Stand 按需查阅</text>
+    <path d="M285 325V387" stroke="#a6ddcf"/>
+    <text x="403" y="346" text-anchor="middle" class="heading read">L0 · 简介</text>
+    <text x="403" y="380" text-anchor="middle">选择获准资料</text>
+    <path d="M503 356H539" class="flow"/>
+    <text x="646" y="346" text-anchor="middle" class="heading read">L1 · 概览</text>
+    <text x="646" y="380" text-anchor="middle">按权限检索章节与片段</text>
+    <path d="M748 356H784" class="flow"/>
+    <text x="892" y="346" text-anchor="middle" class="heading read">L2 · 原文</text>
+    <text x="892" y="380" text-anchor="middle">核实结论并引用</text>
+  </g>
+
+  <g aria-label="文档变化触发处理轮次">
+    <rect x="88" y="424" width="920" height="104" rx="12" fill="#f0f3ff" stroke="#bfcdf6"/>
+    <path d="M109 450H125L119 459H130L114 474L118 463H109Z" class="icon" color="#354ca1"/>
+    <text x="146" y="466" class="heading task">变化时处理</text>
+    <text x="110" y="500">命中文档 CC</text>
+    <path d="M285 445V507" stroke="#bfcdf6"/>
+    <text x="403" y="466" text-anchor="middle" class="heading task">事件收件箱</text>
+    <text x="403" y="500" text-anchor="middle">稳定合并后落库去重</text>
+    <path d="M503 476H539" class="flow"/>
+    <text x="646" y="466" text-anchor="middle" class="heading task">派发器与队列</text>
+    <text x="646" y="500" text-anchor="middle">按独立通道排队</text>
+    <path d="M748 476H784" class="flow"/>
+    <text x="892" y="466" text-anchor="middle" class="heading task">Stand 轮次</text>
+    <text x="892" y="500" text-anchor="middle">复核权限与命中版本</text>
+  </g>
+
+  <g aria-label="存储与数据归属">
+    <text x="32" y="576" class="heading">数据归属</text>
+    <path d="M130 570H1008" class="rule"/>
+    <text x="32" y="613" class="heading">文件系统</text>
+    <text x="32" y="645">工作树保存可编辑正文</text>
+    <text x="32" y="674">已发布快照存于工作树外</text>
+    <path d="M328 594V682" class="rule"/>
+    <text x="358" y="613" class="heading">SQLite · state.db</text>
+    <text x="358" y="645">文档身份、出处、修订与授权</text>
+    <text x="358" y="674">提案、文档 CC、事件与处理记录</text>
+    <path d="M690 594V682" class="rule"/>
+    <text x="720" y="613" class="heading">可重建索引与缓存</text>
+    <text x="720" y="645">FTS5 全文索引与系统概览</text>
+    <text x="720" y="674">随可见范围或版本变化失效</text>
+  </g>
+  <path fill="#576c87" d="M309 155l12 6-12 6Z M643 155l12 6-12 6Z
+    M73 350l12 6-12 6Z M529 350l12 6-12 6Z M774 350l12 6-12 6Z
+    M73 470l12 6-12 6Z M529 470l12 6-12 6Z M774 470l12 6-12 6Z"/>
+  </g>
+</svg>
