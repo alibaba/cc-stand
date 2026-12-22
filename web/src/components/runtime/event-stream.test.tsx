@@ -1,9 +1,27 @@
 import { cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it } from "vitest"
 import { AgentWindow } from "./event-stream"
 import { groupEventsIntoBlocks } from "@/lib/sessions"
 
 afterEach(cleanup)
+
+it("copies incoming Markdown and its code separately from the execution result", async () => {
+  const user = userEvent.setup()
+  const content = "请执行\n\n```sh\necho ok\n```"
+  const blocks = groupEventsIntoBlocks([
+    { kind: "narrative", key: "a", role: "message_received", type: "narrative", content, sourceItemId: "round", at: 1, done: true },
+    { kind: "agent", key: "b", role: "execution", type: "result", content: "执行完成", sourceItemId: "round", at: 2, done: true },
+  ])
+  render(<AgentWindow blocks={blocks} />)
+  const [message, result] = screen.getAllByRole("button", { name: "复制消息" })
+  await user.click(message)
+  expect(await navigator.clipboard.readText()).toBe(content)
+  await user.click(screen.getByRole("button", { name: "复制代码块" }))
+  expect(await navigator.clipboard.readText()).toBe("echo ok")
+  await user.click(result)
+  expect(await navigator.clipboard.readText()).toBe("执行完成")
+})
 
 it("preserves each output round when rendering runtime images", () => {
   const blocks = groupEventsIntoBlocks([

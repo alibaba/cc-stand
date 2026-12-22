@@ -1,8 +1,32 @@
 import * as React from "react"
-import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react"
+import { ChevronDown, ChevronRight } from "lucide-react"
+import type { Components } from "react-markdown"
 import { cn } from "@/lib/utils"
-import { copyToClipboard } from "@/lib/clipboard"
+import { CopyButton } from "@/components/ui/copy-button"
 import { ErrorCopyButton } from "@/components/ui/copyable-error"
+
+/** 只替换 Markdown 的 pre，行内 code 保持原样。 */
+export const MarkdownCodeBlock: Components["pre"] = ({ children }) => {
+  if (
+    !React.isValidElement<React.ComponentProps<"code">>(children) ||
+    children.type !== "code" ||
+    typeof children.props.children !== "string"
+  ) {
+    return <pre>{children}</pre>
+  }
+  // mdast 转成 HTML 时会在代码末尾补一个换行，保留原文中的其余空白。
+  const text = children.props.children.replace(/\n$/, "")
+  const language = children.props.className?.replace(/^language-/, "")
+  return (
+    <div className="not-prose my-3 min-w-0 max-w-full overflow-hidden rounded-md bg-surface-muted">
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-border-strong/50 pl-3 pr-1.5">
+        <span className="truncate font-mono text-[11px] text-text-muted">{language || "text"}</span>
+        <CopyButton text={text} label="复制代码块" showLabel className="hover:bg-background/70" />
+      </div>
+      <pre className="overflow-x-auto px-3 py-2.5 font-mono text-[0.875em] leading-relaxed text-text-primary">{children}</pre>
+    </div>
+  )
+}
 
 interface CodeBlockProps {
   title?: string
@@ -24,17 +48,6 @@ export function CodeBlock({
   const lines = React.useMemo(() => text.split("\n"), [text])
   const collapsible = lines.length > collapseAt
   const [expanded, setExpanded] = React.useState(!collapsible)
-  const [copied, setCopied] = React.useState(false)
-
-  const copy = async () => {
-    // copyToClipboard 内部已经带 fallback + toast,无需重复处理错误。
-    // 只根据结果控制"Copy → Check"图标切换。
-    const result = await copyToClipboard(text)
-    if (result.ok) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    }
-  }
 
   const shown = expanded ? text : lines.slice(0, collapseAt).join("\n")
 
@@ -52,18 +65,7 @@ export function CodeBlock({
         {error ? (
           <ErrorCopyButton copyText={text} className="h-6 w-6" />
         ) : (
-          <button
-            type="button"
-            onClick={copy}
-            aria-label="复制内容"
-            className="cursor-pointer rounded p-1 text-text-muted transition-colors hover:bg-surface-muted hover:text-text-primary"
-          >
-            {copied ? (
-              <Check className="h-3 w-3 text-success" />
-            ) : (
-              <Copy className="h-3 w-3" />
-            )}
-          </button>
+          <CopyButton text={text} label="复制内容" />
         )}
       </div>
       <pre className="max-w-full whitespace-pre-wrap break-words p-2.5 font-mono text-xs leading-relaxed text-text-secondary">

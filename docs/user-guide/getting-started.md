@@ -6,7 +6,7 @@
 ## 准备环境
 
 - 在 macOS、Linux 或 Windows 上安装 [Node.js](https://nodejs.org/)（含 npm 和 npx）。
-- 安装并登录一个受支持的 **AI Agent**，例如 Claude Code 或 Codex。确认它能独立回答一个简单问题。
+- 安装并登录一个受支持的 **AI Agent**，例如 Claude Code 或 Codex。确认它能独立回答一个简单问题。Antigravity 的 ACP 版本检查和登录方式见[配置指南](./configuration.md#antigravity)。
 - 准备好**个人钉钉账号**。cc-stand 通过钉钉官方命令行工具 DWS 收发消息，启动后可按提示安装、登录。
 
 ## 最快启动
@@ -109,6 +109,10 @@ Agent 返回的 Markdown 图片和 PNG/JPEG/GIF/WebP 文件链接会在「对你
 本地图片每张不超过 20 MiB，相对路径以订阅 Proxy 的工作目录解析，Execution 的图片建议
 返回绝对路径。编辑消息时仍显示完整 Markdown 原文。图片被删除或无法加载时，可点击
 “重新加载图片”；查看图片本身不会发送钉钉消息。
+
+在订阅时间线中，点击消息时间旁的复制图标可复制正文。Agent 回复下方的“复制消息”会保留
+Markdown 原文，包含所有代码块。只需要一段代码时，点击该代码块右上角的“复制代码块”，
+即可保留缩进和空行，去掉首尾的 Markdown 围栏。复制不会发送消息或批准草稿。
 
 在输入框点击“给 Agent”或按 Enter，空闲时直接显示准备/处理过程，不显示待发栏；
 已有任务执行时，消息集中显示在输入框上方的待发栏，按顺序等待处理；正文点击后可展开，

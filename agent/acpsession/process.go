@@ -62,6 +62,9 @@ type Config struct {
 	SessionMode   string
 	SessionMeta   map[string]any
 	PromptMeta    map[string]any
+	// InlinePromptError recognizes a provider-specific failure returned as a
+	// successful prompt. Its error must be safe to log.
+	InlinePromptError func(string) error
 	// ClientMeta is sent as clientCapabilities._meta in initialize. Cursor's
 	// session/set_model is gated on parameterizedModelPicker=true.
 	ClientMeta map[string]any

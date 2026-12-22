@@ -409,14 +409,18 @@ func (s *Session) runPrompt(turn *promptTurn, blocks []acp.ContentBlock) {
 	event := agentruntime.Event{Type: agentruntime.EventResult, Content: content, SessionID: s.CurrentSessionID(), Done: true,
 		Metadata: map[string]any{"stop_reason": string(response.StopReason)}}
 	if err == nil && response.StopReason == acp.StopReasonCancelled {
-		err = errors.New("acp: turn cancelled")
+		err = context.Canceled
+	}
+	var inlineErr error
+	if err == nil && s.cfg.InlinePromptError != nil {
+		inlineErr = s.cfg.InlinePromptError(content)
 	}
 	if err == nil && s.unrestoredRefusal(response.StopReason, content, produced) {
 		// Do not pass this through safeRequestError: that type drops the
 		// stop reason and the missing-resume sentinel.
 		event = agentruntime.Event{Type: agentruntime.EventError, Error: fmt.Errorf("acp: prompt: resumed session was not restored (stop_reason=%s): %w", response.StopReason, ErrSessionNotRestored), SessionID: s.CurrentSessionID()}
-	} else if err == nil && inlineProviderFailure(content) {
-		event = agentruntime.Event{Type: agentruntime.EventError, Error: fmt.Errorf("acp prompt: %s", strings.TrimSpace(content)), SessionID: s.CurrentSessionID()}
+	} else if inlineErr != nil {
+		event = agentruntime.Event{Type: agentruntime.EventError, Error: inlineErr, SessionID: s.CurrentSessionID()}
 	} else if err != nil {
 		event = agentruntime.Event{Type: agentruntime.EventError, Error: fmt.Errorf("acp prompt: %w", safeRequestError("session/prompt", err, s.ctx, s.process.conn)), SessionID: s.CurrentSessionID()}
 	} else if response.Usage != nil {
