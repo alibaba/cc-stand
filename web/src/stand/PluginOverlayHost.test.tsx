@@ -85,12 +85,17 @@ describe("PluginOverlayHost", () => {
       enabled: false,
       status: "available",
       granted_permissions: [],
+      run_commands: ["node ./sync.mjs"],
+      request_urls: ["https://api.example.com/hook"],
     }
     const postSpy = vi.spyOn(api, "post").mockResolvedValue(htmlPlugin)
     usePluginOverlayStore.setState({ confirmPluginId: "ding-approvals" })
     mountOverlay([pendingLocal])
 
     expect(await screen.findByText(/非官方插件/)).toBeInTheDocument()
+    expect(screen.getByText(/在这台电脑上运行程序/)).toBeInTheDocument()
+    expect(screen.getByText("node ./sync.mjs")).toBeInTheDocument()
+    expect(screen.getByText("https://api.example.com/hook")).toBeInTheDocument()
     expect(screen.getByText("读取个人钉钉审批列表")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "同意并安装" }))

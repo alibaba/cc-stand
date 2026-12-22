@@ -204,7 +204,7 @@ stateDiagram-v2
 
 ### 安装、重审与硬门禁规则
 
-- 安装前二次核对：控制台点击「同意并安装」时，请求体携带页面展示给用户看的 `granted_permissions` 快照；后端在加锁后重新解析磁盘上的 `plugin.yaml`，校验两者覆盖关系，防止展示后到点击前文件被篡改。
+- 安装前二次核对：授权弹窗列出权限、会在本机执行的命令（`run_commands`）和会请求的地址（`request_urls`）；重新确认权限时用同一个弹窗。控制台点击「同意并安装」时，请求体携带页面展示给用户看的 `granted_permissions` 快照；后端在加锁后重新解析磁盘上的 `plugin.yaml`，校验两者覆盖关系，防止展示后到点击前文件被篡改。
 - 权限膨胀自动暂停：文件监听或列表刷新发现 `plugin.yaml` 声明了不在 `granted_permissions` 里的权限时，立即将插件置为 `pending_reapproval`、停止触发器与动作执行、从导航移除入口，并在插件页提示重新确认。
 - 后端硬拒绝 Agent 写操作：`POST /api/plugins/{id}/install`、`PUT /api/plugins/{id}`、`DELETE /api/plugins/{id}` 统一走人工控制鉴权，拒绝来自 Proxy / Execution / Stand 对话等 Agent 轮次的直接调用（返回 403）。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
 - 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。`plugins` 表里保留一行 `installed=0`，用来区分「本人卸载了」和「从没装过」（见「存量待办动作归口」）。
@@ -231,7 +231,7 @@ stateDiagram-v2
 - `/plugins` 管理页分栏：页面拆为「发现」与「已安装」两个主视图（有待确认项时自动切入「已安装」并置顶），紧接顶栏提供智能识别的单行输入条（输入 `github:owner/repo` / 本机路径直接「导入校验」或「让 Stand 审计」，输入自然语言「交给 Stand」编写）；「已安装」采用紧凑行列表（点击整行弹居中详情窗含 Stand 白名单、「从源更新」与骨架屏直出的 `RECIPE.md`），「发现」在统一视图下按插件 `category` 分组展示紧凑卡片，并支持来源筛选、关键词搜索与 Star/更新排序。
 - 后台目录热感知：`Server` 在生命周期内周期计算 `<data_dir>/plugins/<id>/plugin.yaml` 轻量指纹，检测到磁盘热新增、编辑扩权或删除时主动广播 SSE `plugins_changed`，让导航栏与待安装/待重审提醒无需手动刷新即可同步。
 - 内置页面载体（`kind: builtin`）：待办（`/plugins/todos`）与日历（`/plugins/calendar`）由主控制台提供原生页面以保证交互质量（同时兼容 `/todos`、`/calendar` 重定向）；后端业务接口在每次请求入口先校验对应插件处于 `active`，未启用时返回 403。
-- 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`sandbox allow-scripts; connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`；其中 `sandbox` 指令保证在标签页里直接打开页面地址时，脚本也拿不到控制台的同源身份）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:host-init` 透传主题色 / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。
+- 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`sandbox allow-scripts; connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`；其中 `sandbox` 指令保证在标签页里直接打开页面地址时，脚本也拿不到控制台的同源身份）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:host-init` 透传主题色 / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。对外写入的动作由宿主弹窗、本人确认后才执行，因为页面加载时就能发消息，不能只凭页面请求；等确认期间再来的请求直接拒绝。
 - 禁止修改主页面 DOM：功能型插件不允许修改主控制台的既有页面结构、审批弹窗或权限确认界面，避免伪造授权交互或随前端升级崩溃。
 - 后续评估项：页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
 
@@ -248,6 +248,7 @@ stateDiagram-v2
   - 官方日历、待办按插件合成一次检查，共用一次平台查询；脚本触发器每条 CC 各跑一次。
   - 每次心跳现查生效中的 Watch，CC 暂停、插件停用或撤销授权后不再检查，不需要单独撤销登记。
   - 先写事件收件箱，收下之后才在 `plugin_trigger_runs` 记「已触发」。两步之间退出时，下次检查会再提交一次，由收件箱的去重键挡住；收件箱没收下的，下次检查重试。
+  - 避免一次开出一堆轮次：`todos:overdue` 只管 CC 建立之后才逾期、且逾期不超过 24 小时的待办；脚本没返回 `occurrence_time` 时，同一对象只触发一次。单次触发数量的通用上限由 #93 设计。
   - 按插件声明检查间隔、连续失败降频，以及常驻事件源的契约，由 [#93](https://github.com/alibaba/cc-stand/issues/93) 设计。
 
 ```mermaid
@@ -284,7 +285,7 @@ sequenceDiagram
     - 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致，没填的按当前轮次补上；凭证对不上正在跑的轮次时返回 403。Agent 不能借用另一条自动发送的 CC 绕过批准。
     - 批准后的执行不跟着请求走：刷新或关闭页面不会取消动作（总时限 1 分钟）。请求已经发出、但证明不了有没有生效的，一律记 `unknown`：超时、连接中断、HTTP 5xx、脚本被信号结束，以及平台没有明确拒绝的错误。脚本自己以非零码退出、HTTP 4xx、请求没发出去，记 `failed`。执行期间服务退出的，下次启动转为 `unknown`。
   - `Engine.SetPluginManager` 装配后，Stand 提示词上下文会自动按当前 Stand 与 CC 边界注入允许调用的插件动作说明及 `skills/` 文档（只读且防目录逃逸）。
-  - 当前已支持 `runtime.kind: builtin`（在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力）、`runtime.kind: cli`（独立子进程执行 `actions[].command`，自动创建并注入 `CC_STAND_PLUGIN_DATA_DIR`、最小白名单环境变量不透传宿主凭据、JSON stdin/stdout、单次超时上限 30s、输出 64 KiB 上限；超时结束整个进程组，脚本退出后留下的子进程一并结束，不允许常驻）和 `runtime.kind: http`（通过 `actions[].endpoint` / `runtime.endpoint` 发起受限 HTTP JSON 请求，自定义 `DialContext` 与静态校验双重拒绝回环及链路本地地址防自我 SSRF、禁止自动跟随重定向、超时上限 30s、响应 64 KiB 上限）。
+  - 当前已支持 `runtime.kind: builtin`（在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力）、`runtime.kind: cli`（独立子进程执行 `actions[].command`，自动创建并注入 `CC_STAND_PLUGIN_DATA_DIR`、最小白名单环境变量不透传宿主凭据、JSON stdin/stdout、单次超时上限 30s、输出 64 KiB 上限；超时结束整个进程组，脚本退出后留下的子进程一并结束，不允许常驻）和 `runtime.kind: http`（通过 `actions[].endpoint` / `runtime.endpoint` 发起受限 HTTP JSON 请求，自定义 `DialContext` 与静态校验双重拒绝回环、链路本地与云元数据地址（含 `100.100.100.200`）防自我 SSRF；内网网段有意放行，因为公司内的插件多半要访问内网服务，代价是插件能请求内网，所以授权弹窗会列出请求地址；禁止自动跟随重定向、超时上限 30s、响应 64 KiB 上限）。
   - 触发器统一通过 `ResolveActivePluginWatches` 解析当前生效的 `PluginWatch` 列表（可通过 `GET /api/plugins/watches` 自省），同时支持内置动态对账与自定义脚本探测型触发器（`triggers[].command`）：命中项按 `plugin_trigger_runs` 去重后通过 `submitPluginTrigger` 写入 `bridge/eventinbox`（`plugin/proactive`），重放时再次校验 CC 未暂停且插件仍激活；Stand 管理页的「CC 给它的事」同步展示这些插件 CC 规则。
   - 后续按同一动作与权限协议继续平滑扩展 `mcp`（`bridge` 作为客户端托管 MCP Server，按 `stand_ids` 过滤暴露工具、写工具过审批、外部凭据走 OS Keychain）。
 - 产物登记：`artifacts` 声明插件产出类型（如 `todo`、`calendar_event`），供动态流归类与后续知识库出处关联。
@@ -301,7 +302,7 @@ sequenceDiagram
 - 定时扫描、Pages 托管与客户端缓存
   - `.github/workflows/pages.yml`（随站点构建及每 6 小时定时执行）与 `.github/workflows/plugin-gallery.yml` 调用 `scripts/build-plugin-gallery.mjs` 扫描 `topic:cc-stand-plugin` 公开仓库，输出静态索引到 GitHub Pages `plugin-gallery/index.json`（若单次扫描限流则回退为空索引，不阻塞主站发布）。
   - 扫描脚本对每个候选目录解析完整元数据（`category`、`tags`、`permissions`、`triggers`、`actions`、`artifacts`、`page`），过滤非法 `plugin.yaml` 与冒用官方保留 ID（`todos`/`calendar`）的仓库，重复 ID 按高 Star 去重，并采集原仓库的 `stargazers_count`、`pushed_at`、`owner` 头像、`repo_url`、`RECIPE.md`（或 `README.md` 回退）与可选 `preview_url`。
-  - 服务端 `PluginManager` 默认从 `https://alibaba.github.io/cc-stand/plugin-gallery/index.json` 拉取索引（可通过环境变量 `CC_STAND_PLUGIN_GALLERY_URL` 或 `/api/plugins/source` 覆盖，设为 `off`/`none` 关闭；单测下默认关闭以避免外部网络依赖）。成功拉取后缓存 10 分钟并落盘到 `<data_dir>/plugins/.gallery-index.json`；拉取失败时先回退磁盘缓存并短退避 2 分钟，避免阻塞 `/api/plugins`。
+  - 服务端 `PluginManager` 默认从 `https://alibaba.github.io/cc-stand/plugin-gallery/index.json` 拉取索引（可通过环境变量 `CC_STAND_PLUGIN_GALLERY_URL` 或 `/api/plugins/source` 覆盖，设为 `off`/`none` 关闭；单测下默认关闭以避免外部网络依赖）。成功拉取后缓存 10 分钟并落盘到 `<data_dir>/plugins/.gallery-index.json`；读取时立即返回手上的缓存，过期由后台刷新，不占用插件列表和动作鉴权共用的锁，刷新到新内容后广播 `plugins_changed`；拉取失败时短退避 2 分钟。
 - 社区发现与贡献者 Credit
   - 本地控制台 `/plugins`「发现」页在统一视图下按插件 `category` 分区展示紧凑卡片，提供来源筛选（全部 / cc-stand 官方 / 社区 / 本机 / 未安装）、关键词搜索及 **按 Star 排序** / **按最近更新** 排序。
   - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或「源码」链接直达原 GitHub 仓库，不维护封闭点赞库。

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -100,6 +101,38 @@ func resolvePluginGalleryURL(envVal string, inTest bool) string {
 	return DefaultPluginGalleryURL
 }
 
+// refreshGallery 拉取远程索引并更新缓存。网络请求期间不持有 m.mu：
+// 插件列表和动作鉴权共用这把锁，索引访问不了时不能让它们一起等。
+func (m *PluginManager) refreshGallery(url string) {
+	fetched, ok := fetchGalleryIndex(url)
+	m.mu.Lock()
+	m.galleryRefreshing = false
+	if m.galleryURL != url {
+		// 拉取期间换了索引源：丢弃结果，下次读取时按新地址再拉。
+		m.mu.Unlock()
+		return
+	}
+	changed := false
+	m.galleryAt = time.Now()
+	if ok {
+		changed = !reflect.DeepEqual(m.galleryCache, fetched)
+		m.galleryCache = fetched
+		m.galleryTTL = gallerySuccessCacheTTL
+		m.writeGalleryDiskCacheBestEffort(fetched)
+	} else {
+		if m.galleryCache == nil {
+			m.galleryCache = []GalleryEntry{}
+		}
+		m.galleryTTL = galleryFailureBackoffTTL
+	}
+	notify := m.onGalleryChanged
+	m.mu.Unlock()
+	if changed && notify != nil {
+		notify()
+	}
+}
+
+// loadGalleryLocked 立即返回手上的索引（内存或落盘缓存）；过期时在后台刷新，不等网络。
 func (m *PluginManager) loadGalleryLocked() []GalleryEntry {
 	ttl := m.galleryTTL
 	if ttl <= 0 {
@@ -109,24 +142,14 @@ func (m *PluginManager) loadGalleryLocked() []GalleryEntry {
 		return m.galleryCache
 	}
 	if m.galleryURL != "" {
-		if fetched, ok := fetchGalleryIndex(m.galleryURL); ok {
-			m.galleryCache = fetched
-			m.galleryAt = time.Now()
-			m.galleryTTL = gallerySuccessCacheTTL
-			m.writeGalleryDiskCacheBestEffort(fetched)
-			return m.galleryCache
+		if m.galleryCache == nil {
+			m.galleryCache = m.readGalleryDiskCache()
 		}
-		// 远程索引不可达或返回非 200 时短退避，避免每次 /api/plugins 同步阻塞。
-		if cached := m.readGalleryDiskCache(); len(cached) > 0 {
-			m.galleryCache = cached
-			m.galleryAt = time.Now()
-			m.galleryTTL = galleryFailureBackoffTTL
-			return m.galleryCache
+		if !m.galleryRefreshing {
+			m.galleryRefreshing = true
+			go m.refreshGallery(m.galleryURL)
 		}
-		m.galleryCache = []GalleryEntry{}
-		m.galleryAt = time.Now()
-		m.galleryTTL = galleryFailureBackoffTTL
-		return nil
+		return m.galleryCache
 	}
 	if cached := m.readGalleryDiskCache(); len(cached) > 0 {
 		m.galleryCache = cached

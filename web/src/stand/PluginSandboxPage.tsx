@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useParams } from "@tanstack/react-router"
 import { ArrowLeft, Pin, PinOff, RefreshCw, ShieldAlert } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { useAppStore } from "@/stores/app-store"
 import { usePlugins } from "./api"
 import { pageBody } from "./layout"
@@ -112,10 +113,20 @@ export function PluginSandboxFrame({
     [plugin.actions],
   )
 
+  const [confirming, setConfirming] = useState<{ name: string; params: Record<string, unknown> } | null>(null)
+  const confirmRef = useRef<((approved: boolean) => void) | null>(null)
+  const settleConfirm = useCallback((approved: boolean) => {
+    confirmRef.current?.(approved)
+    confirmRef.current = null
+    setConfirming(null)
+  }, [])
+
   useEffect(() => {
     originStateRef.current = createSandboxOriginState()
     onBridgeError?.(null)
-  }, [plugin.id, reloadNonce, onBridgeError])
+    // 换插件、重载或关闭页面时，还没确认的动作按取消处理。
+    return () => settleConfirm(false)
+  }, [plugin.id, reloadNonce, onBridgeError, settleConfirm])
 
   useEffect(() => {
     const sendHostInit = () => {
@@ -188,6 +199,22 @@ export function PluginSandboxFrame({
           return
         }
         const params = isPlainObject(msg.params) ? msg.params : {}
+        const action = plugin.actions?.find((a) => a.id === actionId)
+        if (action?.side_effect === "external_write") {
+          // 页面加载时就能发消息，所以对外写入必须由本人在宿主这边点确认，不能只凭页面请求。
+          if (confirmRef.current) {
+            reply(false, { error: "已有一个动作在等本人确认" })
+            return
+          }
+          const approved = await new Promise<boolean>((resolve) => {
+            confirmRef.current = resolve
+            setConfirming({ name: action.name || actionId, params })
+          })
+          if (!approved) {
+            reply(false, { error: "本人取消了这个动作" })
+            return
+          }
+        }
         try {
           const result = await api.post<unknown>(
             `/api/plugins/${encodeURIComponent(plugin.id)}/actions/${encodeURIComponent(actionId)}`,
@@ -210,16 +237,37 @@ export function PluginSandboxFrame({
   const iframeSrc = `/api/plugin-pages/${encodeURIComponent(plugin.id)}?v=${reloadNonce}`
 
   return (
-    <iframe
-      key={`${plugin.id}-${reloadNonce}`}
-      ref={iframeRef}
-      title={plugin.name}
-      src={iframeSrc}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      allow="camera 'none'; geolocation 'none'; microphone 'none'"
-      className={className}
-    />
+    <>
+      <iframe
+        key={`${plugin.id}-${reloadNonce}`}
+        ref={iframeRef}
+        title={plugin.name}
+        src={iframeSrc}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        allow="camera 'none'; geolocation 'none'; microphone 'none'"
+        className={className}
+      />
+      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open) settleConfirm(false) }}>
+        {confirming && (
+          <DialogContent className="max-w-md">
+            <DialogTitle className="text-base">执行「{confirming.name}」？</DialogTitle>
+            <DialogDescription className="mt-1">
+              插件「{plugin.name}」的页面请求执行这个动作，会写入外部系统。
+            </DialogDescription>
+            {Object.keys(confirming.params).length > 0 && (
+              <pre className="mt-3 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-muted/60 px-3 py-2 font-mono text-[11px] text-text-secondary">
+                {JSON.stringify(confirming.params, null, 2)}
+              </pre>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => settleConfirm(false)}>取消</Button>
+              <Button type="button" onClick={() => settleConfirm(true)}>确认执行</Button>
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
   )
 }
 

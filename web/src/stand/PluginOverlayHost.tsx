@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { cn } from "@/lib/utils"
 import { useInstallPlugin, usePlugins, useUpdatePlugin } from "./api"
 import { permissionRiskLabel } from "./plugins"
+import { PluginExternalCalls } from "./PluginExternalCalls"
 import { PluginSandboxFrame, isActiveHtmlPlugin } from "./PluginSandboxPage"
 import {
   isPluginPendingReapproval,
@@ -232,6 +233,8 @@ function PluginPermissionModal() {
               </div>
             </div>
           )}
+
+          <PluginExternalCalls plugin={plugin} />
 
           <div className="space-y-2">
             <div className="text-xs font-medium text-text-secondary">

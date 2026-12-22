@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,7 +398,7 @@ func TestCalendarAfterEventAndTodosOverdueTriggers(t *testing.T) {
 		State:   CCStateActive,
 		Source:  CCSource{Kind: CCSourcePlugin, Ref: "todos:overdue"},
 		When:    CCWhen{PluginParams: map[string]any{"grace_minutes": 10}},
-	}, time.Now()); err != nil {
+	}, time.Date(2026, 12, 19, 9, 0, 0, 0, time.FixedZone("CST", 8*3600))); err != nil {
 		t.Fatalf("PutCC todo overdue: %v", err)
 	}
 
@@ -808,31 +809,39 @@ func TestResolvePluginGalleryURLAndBackoff(t *testing.T) {
 		t.Fatalf("explicit override = %q", got)
 	}
 
-	// 1. 远端失败时进入短退避，不反复同步阻塞 List()
-	var failHits int
+	// 1. 远端失败时进入短退避，不反复请求
+	var failHits atomic.Int32
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		failHits++
+		failHits.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer failSrv.Close()
 
+	refreshed := func(pm *PluginManager) {
+		t.Helper()
+		if _, err := pm.List("stars"); err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		waitFor(t, 5*time.Second, func() bool {
+			pm.mu.Lock()
+			defer pm.mu.Unlock()
+			return !pm.galleryRefreshing
+		}, "gallery refresh")
+	}
+
 	dir := t.TempDir()
 	pm := NewPluginManager(dir, nil)
 	pm.galleryURL = failSrv.URL
-	if _, err := pm.List("stars"); err != nil {
-		t.Fatalf("first List with failing gallery: %v", err)
-	}
-	if _, err := pm.List("stars"); err != nil {
-		t.Fatalf("second List with backoff: %v", err)
-	}
-	if failHits != 1 {
-		t.Fatalf("expected 1 remote attempt under failure backoff, got %d", failHits)
+	refreshed(pm)
+	refreshed(pm)
+	if got := failHits.Load(); got != 1 {
+		t.Fatalf("expected 1 remote attempt under failure backoff, got %d", got)
 	}
 
 	// 2. 远端成功时写磁盘缓存；后续远端失败时自动回退磁盘缓存
-	var serveErr bool
+	var serveErr atomic.Bool
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveErr {
+		if serveErr.Load() {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -849,6 +858,7 @@ func TestResolvePluginGalleryURLAndBackoff(t *testing.T) {
 
 	pm2 := NewPluginManager(t.TempDir(), nil)
 	pm2.galleryURL = okSrv.URL
+	refreshed(pm2)
 	list, err := pm2.List("stars")
 	if err != nil {
 		t.Fatalf("List with live gallery: %v", err)
@@ -863,9 +873,11 @@ func TestResolvePluginGalleryURLAndBackoff(t *testing.T) {
 		t.Fatalf("expected star-sorted community order [beta-plug,alpha-plug], got %v", communityOrder)
 	}
 
-	// 模拟缓存过期且远端宕机，应回退到刚落盘的 .gallery-index.json
-	serveErr = true
-	pm2.galleryAt = time.Now().Add(-20 * time.Minute)
+	// 重启后远端宕机，应回退到落盘的 .gallery-index.json
+	serveErr.Store(true)
+	pm2 = NewPluginManager(pm2.dataDir, nil)
+	pm2.galleryURL = okSrv.URL
+	refreshed(pm2)
 	fallbackList, err := pm2.List("stars")
 	if err != nil {
 		t.Fatalf("List with disk cache fallback: %v", err)
@@ -1133,6 +1145,7 @@ func TestHTTPPluginExecutorAndSSRFGuard(t *testing.T) {
 		"http://127.0.0.1:8420/api/plugins/foo/install",
 		"http://localhost:8420/api/status",
 		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
 		"http://0.0.0.0:8080/hook",
 	} {
 		if _, _, err := validatePluginHTTPTarget(bad, "", "POST"); err == nil {

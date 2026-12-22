@@ -226,7 +226,7 @@ func (m *PluginManager) ImportPluginFromSource(ctx context.Context, rawSource st
 		if err != nil {
 			return PluginEntry{}, err
 		}
-		return m.importFromGitHub(ctx, ref)
+		return m.importFromGitHub(ctx, ref, false, "")
 	}
 
 	if strings.HasPrefix(strings.ToLower(source), "http://") || strings.HasPrefix(strings.ToLower(source), "https://") {
@@ -236,7 +236,60 @@ func (m *PluginManager) ImportPluginFromSource(ctx context.Context, rawSource st
 	return m.importFromLocalDir(source)
 }
 
-func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef) (PluginEntry, error) {
+func formatGitHubSourceURL(ref githubRepoRef) string {
+	base := fmt.Sprintf("https://github.com/%s/%s", ref.Owner, ref.Repo)
+	if ref.Subdir != "" {
+		branch := ref.Branch
+		if branch == "" {
+			branch = "HEAD" // 没指定分支时跟随仓库的默认分支，不假定它叫 main
+		}
+		return fmt.Sprintf("%s/tree/%s/%s", base, branch, ref.Subdir)
+	}
+	if ref.Branch != "" {
+		return fmt.Sprintf("%s/tree/%s", base, ref.Branch)
+	}
+	return base
+}
+
+// UpdateInstalledPluginFromSource 按已记录的 GitHub 来源或显式提供的源地址重新拉取并替换插件代码目录。
+// 严格校验插件 ID 一致，保留 plugin-data/<id>/ 与已有授权记录；若新版声明了未授权限，将自动进入 pending_reapproval 暂停运行。
+func (m *PluginManager) UpdateInstalledPluginFromSource(ctx context.Context, id, overrideSource string) (PluginEntry, error) {
+	id = strings.TrimSpace(id)
+	if !pluginIDPattern.MatchString(id) {
+		return PluginEntry{}, fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
+	}
+	if _, official := m.catalog[id]; official {
+		return PluginEntry{}, fmt.Errorf("%w: 官方内置插件随 cc-stand 版本更新，无需从外部源拉取", ErrPluginInvalid)
+	}
+	m.mu.Lock()
+	st, ok, err := m.getStateLocked(id)
+	m.mu.Unlock()
+	if err != nil {
+		return PluginEntry{}, err
+	}
+	if !ok || !st.Installed {
+		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 尚未安装", ErrPluginNotFound, id)
+	}
+	source := strings.TrimSpace(overrideSource)
+	if source == "" {
+		source = strings.TrimSpace(st.SourceURL)
+	}
+	if source == "" {
+		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 未记录可更新的来源地址，请在导入栏输入新的 GitHub 仓库或本机目录", ErrPluginInvalid, id)
+	}
+	if ref, isGH, err := parseGitHubPluginSource(source); isGH {
+		if err != nil {
+			return PluginEntry{}, err
+		}
+		return m.importFromGitHub(ctx, ref, true, id)
+	}
+	if strings.HasPrefix(strings.ToLower(source), "http://") || strings.HasPrefix(strings.ToLower(source), "https://") {
+		return PluginEntry{}, fmt.Errorf("%w: 仅支持从 GitHub 仓库或本机目录更新插件", ErrPluginInvalid)
+	}
+	return m.importFromLocalDirWithOptions(source, true, id)
+}
+
+func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
 	base := strings.TrimRight(m.githubArchiveBaseURL, "/")
 	if base == "" {
 		base = "https://api.github.com"
@@ -287,131 +340,6 @@ func (m *PluginManager) importFromGitHub(ctx context.Context, ref githubRepoRef)
 		candidateDir = resolved
 	} else {
 		// 根目录无 plugin.yaml 时，如果仓库下恰好只有一个包含 plugin.yaml 的子目录则自动定位；多个时提示指定子目录
-		if _, err := os.Stat(filepath.Join(repoRoot, pluginManifestFile)); err != nil {
-			found := findPluginDirsInTree(repoRoot, 3)
-			switch len(found) {
-			case 1:
-				candidateDir = found[0]
-			case 0:
-				return PluginEntry{}, fmt.Errorf("%w: 仓库中未找到 %s", ErrPluginInvalid, pluginManifestFile)
-			default:
-				rels := make([]string, 0, len(found))
-				for _, f := range found {
-					if rel, rErr := filepath.Rel(repoRoot, f); rErr == nil {
-						rels = append(rels, filepath.ToSlash(rel))
-					}
-				}
-				return PluginEntry{}, fmt.Errorf("%w: 仓库包含多个插件目录（%s），请使用 github:%s/%s/<子目录> 指定", ErrPluginInvalid, strings.Join(rels, "、"), ref.Owner, ref.Repo)
-			}
-		}
-	}
-
-	return m.stageValidatedPluginDir(candidateDir, formatGitHubSourceURL(ref), false, "")
-}
-
-func formatGitHubSourceURL(ref githubRepoRef) string {
-	base := fmt.Sprintf("https://github.com/%s/%s", ref.Owner, ref.Repo)
-	if ref.Subdir != "" {
-		branch := ref.Branch
-		if branch == "" {
-			branch = "main"
-		}
-		return fmt.Sprintf("%s/tree/%s/%s", base, branch, ref.Subdir)
-	}
-	if ref.Branch != "" {
-		return fmt.Sprintf("%s/tree/%s", base, ref.Branch)
-	}
-	return base
-}
-
-// UpdateInstalledPluginFromSource 按已记录的 GitHub 来源或显式提供的源地址重新拉取并替换插件代码目录。
-// 严格校验插件 ID 一致，保留 plugin-data/<id>/ 与已有授权记录；若新版声明了未授权限，将自动进入 pending_reapproval 暂停运行。
-func (m *PluginManager) UpdateInstalledPluginFromSource(ctx context.Context, id, overrideSource string) (PluginEntry, error) {
-	id = strings.TrimSpace(id)
-	if !pluginIDPattern.MatchString(id) {
-		return PluginEntry{}, fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
-	}
-	if _, official := m.catalog[id]; official {
-		return PluginEntry{}, fmt.Errorf("%w: 官方内置插件随 cc-stand 版本更新，无需从外部源拉取", ErrPluginInvalid)
-	}
-	m.mu.Lock()
-	st, ok, err := m.getStateLocked(id)
-	m.mu.Unlock()
-	if err != nil {
-		return PluginEntry{}, err
-	}
-	if !ok || !st.Installed {
-		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 尚未安装", ErrPluginNotFound, id)
-	}
-	source := strings.TrimSpace(overrideSource)
-	if source == "" {
-		source = strings.TrimSpace(st.SourceURL)
-	}
-	if source == "" {
-		return PluginEntry{}, fmt.Errorf("%w: 插件 %q 未记录可更新的来源地址，请在导入栏输入新的 GitHub 仓库或本机目录", ErrPluginInvalid, id)
-	}
-	if ref, isGH, err := parseGitHubPluginSource(source); isGH {
-		if err != nil {
-			return PluginEntry{}, err
-		}
-		return m.importFromGitHubWithOptions(ctx, ref, true, id)
-	}
-	if strings.HasPrefix(strings.ToLower(source), "http://") || strings.HasPrefix(strings.ToLower(source), "https://") {
-		return PluginEntry{}, fmt.Errorf("%w: 仅支持从 GitHub 仓库或本机目录更新插件", ErrPluginInvalid)
-	}
-	return m.importFromLocalDirWithOptions(source, true, id)
-}
-
-func (m *PluginManager) importFromGitHubWithOptions(ctx context.Context, ref githubRepoRef, allowReplaceInstalled bool, expectedID string) (PluginEntry, error) {
-	base := strings.TrimRight(m.githubArchiveBaseURL, "/")
-	if base == "" {
-		base = "https://api.github.com"
-	}
-	tarURL := fmt.Sprintf("%s/repos/%s/%s/tarball", base, url.PathEscape(ref.Owner), url.PathEscape(ref.Repo))
-	if ref.Branch != "" {
-		tarURL += "/" + url.PathEscape(ref.Branch)
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, tarURL, nil)
-	if err != nil {
-		return PluginEntry{}, fmt.Errorf("build github download request: %w", err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "cc-stand-plugin-importer")
-	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" && base == "https://api.github.com" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		return PluginEntry{}, fmt.Errorf("下载 GitHub 仓库失败：%w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return PluginEntry{}, fmt.Errorf("%w: 下载 GitHub 仓库失败（HTTP %d），请检查仓库是否公开以及路径是否正确", ErrPluginInvalid, resp.StatusCode)
-	}
-
-	tmpDir, err := os.MkdirTemp("", "cc-stand-plugin-import-*")
-	if err != nil {
-		return PluginEntry{}, fmt.Errorf("create temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	repoRoot, err := extractSafeTarGz(io.LimitReader(resp.Body, maxPluginArchiveBytes+1), tmpDir)
-	if err != nil {
-		return PluginEntry{}, err
-	}
-
-	candidateDir := repoRoot
-	if ref.Subdir != "" {
-		resolved, err := resolveSafeSubdir(repoRoot, ref.Subdir)
-		if err != nil {
-			return PluginEntry{}, fmt.Errorf("%w: 子目录 %q 不存在或非法", ErrPluginInvalid, ref.Subdir)
-		}
-		candidateDir = resolved
-	} else {
 		if _, err := os.Stat(filepath.Join(repoRoot, pluginManifestFile)); err != nil {
 			found := findPluginDirsInTree(repoRoot, 3)
 			switch len(found) {

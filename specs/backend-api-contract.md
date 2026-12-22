@@ -605,7 +605,7 @@ Response:
 
 ### GET `/api/plugins`
 
-返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。
+返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。社区列表来自缓存，过期后在后台刷新，刷新到新内容时广播 `plugins_changed`。`run_commands`、`request_urls` 列出插件会在本机执行的命令和会请求的地址，授权前展示给本人；没有时省略。
 
 Response:
 
@@ -665,7 +665,7 @@ Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"tit
 
 ### GET `/api/plugins/approvals` & POST `/api/plugins/approvals/{id}/approve|reject|resolve`
 
-- `GET /api/plugins/approvals?status=pending|all`：列出插件对外写入审批单。
+- `GET /api/plugins/approvals?status=pending|all`：列出插件对外写入审批单。没了结的（`pending`、`executing`、`unknown`）全部返回，`limit`（默认 50，最大 200）只限制已了结的历史。
 - `POST /api/plugins/approvals/{id}/approve|reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作；客户端断开不会取消执行。结果不明（超时、连接中断、5xx、执行期间服务退出等）时状态转为 `unknown`（请求仍在时返回 HTTP 504），需人工核对外部平台后处理。
 - `POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：将处于 `unknown` 状态的审批单人工确认为 `{"outcome": "executed" | "failed", "note": "..."}`，广播 `plugin_approvals_changed`。
 

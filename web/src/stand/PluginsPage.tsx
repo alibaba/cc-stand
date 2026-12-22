@@ -33,6 +33,7 @@ import { newCCId, useDeleteCC, usePutCC, type CCRule } from "@/api/stands"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
 import { permissionRiskLabel, type PluginEntry } from "./plugins"
+import { PluginExternalCalls } from "./PluginExternalCalls"
 import {
   isPluginAwaitingAttention,
   isPluginPendingInstall,
@@ -595,6 +596,7 @@ export function PluginsPage() {
                   </div>
                 </div>
               )}
+              <PluginExternalCalls plugin={confirming} />
               <div className="rounded-lg bg-surface-muted/55 p-3">
                 <div className="mb-1.5 text-xs font-medium text-text-secondary">需要授权</div>
                 {(confirming.permissions ?? []).length > 0 ? (
@@ -948,18 +950,11 @@ function InstalledPluginRow({
   const pinOverrides = usePluginPinStore((s) => s.overrides)
   const isPinned = usePluginPinStore((s) => s.isPinned)
   const togglePin = usePluginPinStore((s) => s.togglePin)
+  const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
   const Icon = resolvePluginIcon(plugin)
   const pinned = plugin.id in pinOverrides ? pinOverrides[plugin.id] : isPinned(plugin)
   const isActive = plugin.enabled && (!plugin.status || plugin.status === "active")
   const needsReapproval = plugin.status === "pending_reapproval"
-
-  const handleReapprove = () => {
-    const perms = (plugin.permissions ?? []).map(({ id }) => id)
-    update.mutate(
-      { id: plugin.id, grantedPermissions: perms },
-      { onSuccess: () => toast.success(`已重新确认「${plugin.name}」授权`) },
-    )
-  }
 
   return (
     <article
@@ -1012,7 +1007,7 @@ function InstalledPluginRow({
 
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         {needsReapproval && (
-          <Button type="button" size="sm" disabled={update.isPending} onClick={handleReapprove}>
+          <Button type="button" size="sm" onClick={() => openPermissionModal(plugin.id)}>
             <ShieldAlert className="mr-1 size-3.5" aria-hidden />
             重新确认授权
           </Button>

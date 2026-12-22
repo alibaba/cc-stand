@@ -147,6 +147,8 @@ type PluginEntry struct {
 	Stars              int                `json:"stars,omitempty"`
 	UpdatedAt          string             `json:"updated_at,omitempty"`
 	RuntimeKind        string             `json:"runtime_kind,omitempty"`
+	RunCommands        []string           `json:"run_commands,omitempty"` // 会在本机执行的命令
+	RequestURLs        []string           `json:"request_urls,omitempty"` // 会发请求过去的地址
 	Page               string             `json:"page,omitempty"`
 	PageKind           string             `json:"page_kind,omitempty"`
 	NavIcon            string             `json:"nav_icon,omitempty"`
@@ -199,6 +201,8 @@ type PluginManager struct {
 	galleryCache         []GalleryEntry
 	galleryAt            time.Time
 	galleryTTL           time.Duration
+	galleryRefreshing    bool
+	onGalleryChanged     func() // 后台刷新拿到新索引后调用；创建后、使用前设置
 	githubArchiveBaseURL string
 	recipeCache          map[string]string
 	memStates            map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
@@ -596,6 +600,7 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
 - 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束
 - CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db
+- 触发器脚本返回的每个事件要带 entity_id；同一对象可能多次触发时必须带 occurrence_time（这次发生的时间），不带则同一对象只触发一次
 - 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），可选 page.nav_icon（approvals | contacts | database | file | globe | terminal | workflow | bell | sparkles），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init，含 plugin 元数据、theme 与 palette 配色），收到 host-init 后应自动拉取首屏数据并以结构化列表/卡片呈现（避免裸露原始 JSON）；界面使用紧凑 13px 字号并消费 host-init.palette 的主色与边框色（避免硬编码大号标题或未自定义 appearance 的原生下拉框），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
 `
 
@@ -830,7 +835,7 @@ func (m *PluginManager) Install(id string, grantedPermissions []string, sourceUR
 		Enabled:            true,
 		GrantedPermissions: granted,
 		StandIDs:           prev.StandIDs,
-		SourceURL:          firstNonEmpty(strings.TrimSpace(sourceURL), prev.SourceURL, def.Homepage),
+		SourceURL:          firstNonEmpty(prev.SourceURL, strings.TrimSpace(sourceURL), def.Homepage), // 以导入时记下的来源为准，展示链接不能覆盖它
 		UpdatedAt:          time.Now(),
 	}
 	if err := m.putStateLocked(rec); err != nil {
@@ -1368,6 +1373,32 @@ func (m *PluginManager) enrichOfficialBuiltinManifest(id string, manifest Plugin
 	return manifest
 }
 
+// pluginExternalCalls 列出插件会在本机执行的命令和会请求的地址，供本人授权前核对。
+func pluginExternalCalls(manifest PluginManifest) (commands, urls []string) {
+	add := func(list []string, item string) []string {
+		if item == "" || slices.Contains(list, item) {
+			return list
+		}
+		return append(list, item)
+	}
+	// 触发器的探测命令和 runtime.kind 无关，声明了就会执行。
+	for _, t := range manifest.Triggers {
+		commands = add(commands, strings.Join(t.Command, " "))
+	}
+	kind := strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind))
+	for _, a := range manifest.Actions {
+		switch kind {
+		case "cli":
+			commands = add(commands, strings.Join(a.Command, " "))
+		case "http":
+			if target, err := resolvePluginHTTPEndpoint(manifest.Runtime.Endpoint, a.Endpoint); err == nil {
+				urls = add(urls, target)
+			}
+		}
+	}
+	return commands, urls
+}
+
 func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onDisk bool, state PluginStateRecord) PluginEntry {
 	_, isOfficial := m.catalog[id]
 	entry := PluginEntry{
@@ -1393,6 +1424,7 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		StandIDs:           cloneStringSlicePtr(state.StandIDs),
 		DataDir:            filepath.ToSlash(filepath.Join("plugin-data", id)),
 	}
+	entry.RunCommands, entry.RequestURLs = pluginExternalCalls(manifest)
 	if manifest.Page != nil {
 		entry.PageKind = firstNonEmpty(strings.ToLower(strings.TrimSpace(manifest.Page.Kind)), "builtin")
 		route := strings.TrimSpace(manifest.Page.Route)

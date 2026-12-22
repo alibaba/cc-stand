@@ -99,6 +99,28 @@ func (s *Server) handlePluginWatches(_ *http.Request) (any, error) {
 	return map[string]any{"watches": watches}, nil
 }
 
+const (
+	// afterEventGrace：到了「结束后 N 分钟」之后，多久之内还补触发。
+	afterEventGrace = 2 * time.Hour
+	// overdueMaxAge：逾期超过这么久的待办不再触发。
+	overdueMaxAge = 24 * time.Hour
+	// calendarEventSpan 是查询窗口为日程本身时长留的余量。
+	calendarEventSpan = 4 * time.Hour
+)
+
+// calendarLookback 是这组 Watch 查日程时要往前看多久：盖住最大的「结束后」延迟、补触发时间和日程时长。
+func calendarLookback(watches []PluginWatch) time.Duration {
+	lookback := calendarEventSpan
+	for _, w := range watches {
+		if w.cc.Source.Ref != "calendar:after_event" {
+			continue
+		}
+		delay := time.Duration(extractIntParam(w.cc.When.PluginParams, "delay_minutes", 5, 0, 240)) * time.Minute
+		lookback = max(lookback, delay+afterEventGrace+calendarEventSpan)
+	}
+	return lookback
+}
+
 // matchPluginWatches 检查一组 Watch，返回还没触发过的命中项。这里只读 plugin_trigger_runs：
 // 事件写进收件箱之后才记「已触发」（见 dispatchPluginTriggerMatches），中途退出不会丢掉这次触发。
 func matchPluginWatches(
@@ -128,7 +150,7 @@ func matchPluginWatches(
 				continue
 			}
 			if !eventsLoaded {
-				windowStart := now.Add(-4 * time.Hour).Format(time.RFC3339)
+				windowStart := now.Add(-calendarLookback(watches)).Format(time.RFC3339)
 				windowEnd := now.Add(25 * time.Hour).Format(time.RFC3339)
 				evs, err := deps.ListCalendarEvents(ctx, windowStart, windowEnd)
 				if err != nil {
@@ -179,7 +201,7 @@ func matchPluginWatches(
 				continue
 			}
 			if !eventsLoaded {
-				windowStart := now.Add(-4 * time.Hour).Format(time.RFC3339)
+				windowStart := now.Add(-calendarLookback(watches)).Format(time.RFC3339)
 				windowEnd := now.Add(25 * time.Hour).Format(time.RFC3339)
 				evs, err := deps.ListCalendarEvents(ctx, windowStart, windowEnd)
 				if err != nil {
@@ -204,7 +226,7 @@ func matchPluginWatches(
 				elapsed := now.Sub(endTime)
 				minElapsed := time.Duration(delay) * time.Minute
 				// 在结束后 delay ~ delay+2h 窗口内触发一次；若会议改期则 occ 变化自动重算
-				if elapsed < minElapsed || elapsed > minElapsed+2*time.Hour {
+				if elapsed < minElapsed || elapsed > minElapsed+afterEventGrace {
 					continue
 				}
 				occ := endTime.UTC().Format(time.RFC3339)
@@ -290,7 +312,10 @@ func matchPluginWatches(
 				if err != nil {
 					continue
 				}
-				if now.Sub(dueTime) < time.Duration(grace)*time.Minute {
+				// 只管这条 CC 建立之后才逾期的，且逾期不超过一天：第一次启用或长时间停机后，
+				// 不为积压的历史待办各开一轮。
+				overdueAt := dueTime.Add(time.Duration(grace) * time.Minute)
+				if overdue := now.Sub(overdueAt); overdue < 0 || overdue > overdueMaxAge || overdueAt.UnixMilli() < rule.CreatedAt {
 					continue
 				}
 				occ := dueTime.UTC().Format(time.RFC3339)
@@ -329,10 +354,8 @@ func matchPluginWatches(
 				if entityID == "" {
 					continue
 				}
+				// 脚本没给发生时间时留空：同一个对象只触发一次。用当前时间代替会让每次检查都算新的一次。
 				occ := strings.TrimSpace(ev.OccurrenceTime)
-				if occ == "" {
-					occ = now.UTC().Format(time.RFC3339)
-				}
 				dedupKey := fmt.Sprintf("%s|%s:%s|%s|%s", rule.ID, pluginID, triggerID, entityID, occ)
 				if fired, err := store.HasPluginTriggerFired(dedupKey); err != nil || fired {
 					continue

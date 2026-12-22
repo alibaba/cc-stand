@@ -391,6 +391,8 @@ func (s *Store) GetPluginActionApproval(id string) (PluginActionApproval, bool, 
 	return rec, err == nil, err
 }
 
+// ListPluginActionApprovals 按状态列审批单，新的在前。还没了结的（待批准、执行中、待核对）全部返回，
+// limit 只限制已了结的历史：否则较早的待批准单会被挤出「待你处理」。
 func (s *Store) ListPluginActionApprovals(status string, limit int) ([]PluginActionApproval, error) {
 	db, unlock, err := s.lockDB()
 	if err != nil {
@@ -401,18 +403,17 @@ func (s *Store) ListPluginActionApprovals(status string, limit int) ([]PluginAct
 		limit = 50
 	}
 	status = strings.TrimSpace(strings.ToLower(status))
-	var rows *sql.Rows
-	if status != "" && status != "all" {
-		rows, err = db.db.Query(`SELECT
- id,plugin_id,plugin_name,action_id,action_title,stand_id,cc_id,item_id,subscription_id,
- params_json,summary,status,result_json,error,created_at,updated_at
- FROM plugin_action_approvals WHERE status=? ORDER BY created_at DESC LIMIT ?`, status, limit)
-	} else {
-		rows, err = db.db.Query(`SELECT
- id,plugin_id,plugin_name,action_id,action_title,stand_id,cc_id,item_id,subscription_id,
- params_json,summary,status,result_json,error,created_at,updated_at
- FROM plugin_action_approvals ORDER BY created_at DESC LIMIT ?`, limit)
+	if status == "all" {
+		status = ""
 	}
+	const open = `status IN ('pending','executing','unknown')`
+	rows, err := db.db.Query(`SELECT
+ id,plugin_id,plugin_name,action_id,action_title,stand_id,cc_id,item_id,subscription_id,
+ params_json,summary,status,result_json,error,created_at,updated_at
+ FROM plugin_action_approvals
+ WHERE (?='' OR status=?) AND (`+open+` OR id IN (
+  SELECT id FROM plugin_action_approvals WHERE (?='' OR status=?) AND NOT `+open+` ORDER BY created_at DESC LIMIT ?
+ )) ORDER BY created_at DESC`, status, status, status, status, limit)
 	if err != nil {
 		return nil, err
 	}

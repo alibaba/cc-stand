@@ -86,10 +86,18 @@ func rejectForbiddenPluginHTTPHost(host string) error {
 	return nil
 }
 
+// alibabaCloudMetadataAddr 是阿里云的元数据地址，不在链路本地网段里，要单独拦。
+var alibabaCloudMetadataAddr = netip.MustParseAddr("100.100.100.200")
+
+// rejectForbiddenPluginHTTPAddr 拦下本机、链路本地和云元数据地址。内网网段有意放行：公司内的插件
+// 多半要访问内网服务；会请求哪些地址在授权弹窗里列给本人看。
 func rejectForbiddenPluginHTTPAddr(addr netip.Addr) error {
 	addr = addr.Unmap()
 	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
 		return fmt.Errorf("安全策略禁止 HTTP 插件连接回环或链路本地地址 %s", addr.String())
+	}
+	if addr == alibabaCloudMetadataAddr {
+		return fmt.Errorf("安全策略禁止 HTTP 插件连接云服务器元数据地址 %s", addr.String())
 	}
 	return nil
 }

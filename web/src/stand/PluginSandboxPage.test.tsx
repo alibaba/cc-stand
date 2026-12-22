@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import scaffoldSource from "../../../bridge/plugins_scaffold.go?raw"
@@ -140,6 +140,37 @@ describe("PluginSandboxPage", () => {
     page.getElementById("ping-btn")!.click()
     await waitFor(() => expect(page.getElementById("out")!.textContent).toContain('"pong": 1'))
     document.documentElement.removeAttribute("style")
+  })
+
+  it("asks the owner before running an external_write action the page requested", async () => {
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({ ok: true })
+    renderSandbox([{ ...activeHtmlPlugin, actions: [{ id: "push", name: "推送到 CRM", side_effect: "external_write" }] }])
+    const iframe = await screen.findByTitle("人际图谱") as HTMLIFrameElement
+    const childPost = vi.fn()
+    const child = { postMessage: childPost } as unknown as Window
+    Object.defineProperty(iframe, "contentWindow", { value: child, configurable: true })
+    const call = (request_id: string) => window.dispatchEvent(new MessageEvent("message", {
+      source: child, origin: "null",
+      data: { type: "cc-stand:plugin-call", request_id, action: "push", params: { name: "张三" } },
+    }))
+
+    call("r1")
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("推送到 CRM")
+    expect(dialog).toHaveTextContent("张三")
+    expect(postSpy).not.toHaveBeenCalled()
+    // 等确认时再来的请求直接拒绝，不排队弹窗
+    call("r2")
+    expect(childPost).toHaveBeenCalledWith(expect.objectContaining({ request_id: "r2", ok: false }), "*")
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    await waitFor(() => expect(childPost).toHaveBeenCalledWith(expect.objectContaining({ request_id: "r1", ok: false }), "*"))
+    expect(postSpy).not.toHaveBeenCalled()
+
+    call("r3")
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }))
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith("/api/plugins/people-graph/actions/push", { params: { name: "张三" } }))
+    await waitFor(() => expect(childPost).toHaveBeenCalledWith(expect.objectContaining({ request_id: "r3", ok: true }), "*"))
   })
 
   it("shows a fallback gate when the plugin is disabled or pending reapproval", async () => {

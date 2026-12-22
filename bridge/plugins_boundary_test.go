@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
 )
 
@@ -181,6 +182,169 @@ func TestPluginTriggerRunnerIsolatesAStuckCheck(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("runner did not stop")
+	}
+}
+
+// 索引访问不了时，插件列表和动作鉴权不跟着等。
+func TestSlowGalleryDoesNotBlockThePluginManager(t *testing.T) {
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_ = json.NewEncoder(w).Encode(GalleryIndexPayload{Plugins: []GalleryEntry{{ID: "alpha", Name: "Alpha"}}})
+	}))
+	defer slow.Close()
+	pm := NewPluginManager(t.TempDir(), nil)
+	pm.galleryURL = slow.URL
+	changed := make(chan struct{}, 1)
+	pm.onGalleryChanged = func() { changed <- struct{}{} }
+
+	start := time.Now()
+	if _, err := pm.List("stars"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _ = pm.AuthorizeAction("todos", "todo_list", "")
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("list and authorize waited %s for the gallery", took)
+	}
+	close(release)
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification after the gallery was refreshed")
+	}
+	if entry, ok, err := pm.Get("alpha"); err != nil || !ok || entry.Name != "Alpha" {
+		t.Fatalf("refreshed entry = %+v ok=%v err=%v", entry, ok, err)
+	}
+}
+
+// 逾期触发只管 CC 建立之后、一天之内到点的待办；脚本没给时间时同一对象只触发一次。
+func TestPluginTriggersDoNotFloodOnHistoryOrMissingTime(t *testing.T) {
+	now := time.Now()
+	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	overdue := PluginWatch{PluginID: "todos", TriggerID: "overdue", cc: CCRule{
+		ID: "cc-overdue", StandID: "root", CreatedAt: now.Add(-48 * time.Hour).UnixMilli(),
+		Source: CCSource{Kind: CCSourcePlugin, Ref: "todos:overdue"},
+	}}
+	deps := PluginTriggerDependencies{ListTodos: func(context.Context) ([]platformapi.TodoTask, error) {
+		return []platformapi.TodoTask{
+			{ID: "before-cc", Title: "a", DueAt: at(-72 * time.Hour)},
+			{ID: "too-old", Title: "b", DueAt: at(-30 * time.Hour)},
+			{ID: "recent", Title: "c", DueAt: at(-time.Hour)},
+		}, nil
+	}}
+	matches, err := matchPluginWatches(context.Background(), store, nil, deps, []PluginWatch{overdue}, now)
+	if err != nil || len(matches) != 1 || matches[0].EntityID != "recent" {
+		t.Fatalf("overdue matches = %+v, %v", matches, err)
+	}
+	overdue.cc.CreatedAt = now.Add(-30 * time.Minute).UnixMilli()
+	if matches, _ := matchPluginWatches(context.Background(), store, nil, deps, []PluginWatch{overdue}, now); len(matches) != 0 {
+		t.Fatalf("todos overdue before the CC existed still fired: %+v", matches)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	pm := NewPluginManager(t.TempDir(), store)
+	writeTestPlugin(t, filepath.Join(pm.rootDir, "my-plug"), boundaryPluginManifest, `echo '{"events":[{"entity_id":"e1","title":"x"}]}'`+"\n")
+	probe := PluginWatch{PluginID: "my-plug", TriggerID: "t", trigger: PluginTrigger{ID: "t", Command: []string{"./act.sh"}},
+		manifest: PluginManifest{ID: "my-plug"}, cc: CCRule{ID: "cc-probe", Source: CCSource{Kind: CCSourcePlugin, Ref: "my-plug:t"}}}
+	keys := map[string]bool{}
+	for i := range 2 {
+		matches, err := matchPluginWatches(context.Background(), store, pm, PluginTriggerDependencies{}, []PluginWatch{probe}, now.Add(time.Duration(i)*time.Minute))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("probe = %+v, %v", matches, err)
+		}
+		keys[matches[0].DedupKey] = true
+	}
+	if len(keys) != 1 {
+		t.Fatalf("a probe without occurrence_time produced %d dedup keys", len(keys))
+	}
+}
+
+// 「结束后 N 分钟」取最大值时，查询窗口也要盖得住。
+func TestAfterEventLookbackCoversTheLongestDelay(t *testing.T) {
+	watch := func(minutes int) PluginWatch {
+		return PluginWatch{cc: CCRule{Source: CCSource{Kind: CCSourcePlugin, Ref: "calendar:after_event"},
+			When: dingconfig.CCWhen{PluginParams: map[string]any{"delay_minutes": minutes}}}}
+	}
+	if got := calendarLookback([]PluginWatch{watch(5), watch(240)}); got < 8*time.Hour {
+		t.Fatalf("lookback = %s, a 4-hour meeting with a 240-minute delay would be missed", got)
+	}
+	if got := calendarLookback(nil); got != calendarEventSpan {
+		t.Fatalf("lookback without after_event = %s", got)
+	}
+}
+
+// 没了结的审批单不受条数限制，较早的待批准单不会被历史记录挤掉。
+func TestOpenApprovalsAreNeverTruncated(t *testing.T) {
+	f := newApprovalFixture(t)
+	base := time.Now().Add(-time.Hour)
+	add := func(status string, n int, offset time.Duration) {
+		for i := range n {
+			if _, err := f.store.CreatePluginActionApproval(PluginActionApproval{
+				PluginID: "p", ActionID: "a", Status: status, CreatedAt: base.Add(offset + time.Duration(i)*time.Millisecond),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("pending", 60, 0)
+	add("unknown", 1, 0)
+	add("executed", 70, time.Minute)
+	count := func(status string) map[string]int {
+		list, err := f.store.ListPluginActionApprovals(status, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, rec := range list {
+			got[rec.Status]++
+		}
+		return got
+	}
+	if got := count("all"); got["pending"] != 60 || got["unknown"] != 1 || got["executed"] != 50 {
+		t.Fatalf("all = %v", got)
+	}
+	if got := count("pending"); got["pending"] != 60 || len(got) != 1 {
+		t.Fatalf("pending = %v", got)
+	}
+}
+
+// 来源地址：没指定分支时跟随默认分支；安装请求里的展示链接不覆盖导入来源；授权前能看到命令和地址。
+func TestPluginSourceAndExternalCallsAreRecorded(t *testing.T) {
+	url := formatGitHubSourceURL(githubRepoRef{Owner: "alice", Repo: "plugs", Subdir: "my-plug"})
+	ref, ok, err := parseGitHubPluginSource(url)
+	if err != nil || !ok || ref.Branch != "HEAD" || ref.Subdir != "my-plug" {
+		t.Fatalf("round trip of %q = %+v ok=%v err=%v", url, ref, ok, err)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	pm := NewPluginManager(t.TempDir(), store)
+	src := filepath.Join(t.TempDir(), "anywhere")
+	writeTestPlugin(t, src, boundaryPluginManifest, "")
+	entry, err := pm.ImportPluginFromSource(context.Background(), src)
+	if err != nil || len(entry.RunCommands) != 1 || entry.RunCommands[0] != "./act.sh" || len(entry.RequestURLs) != 0 {
+		t.Fatalf("import = %+v, %v", entry, err)
+	}
+	if _, err := pm.Install("my-plug", []string{"ext", "look"}, "https://example.com/homepage"); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(src)
+	if st, _, _ := store.GetPluginState("my-plug"); st.SourceURL != real {
+		t.Fatalf("source = %q, want the import path %q", st.SourceURL, real)
+	}
+	_, urls := pluginExternalCalls(PluginManifest{Runtime: PluginRuntime{Kind: "http", Endpoint: "https://api.example.com/hook"}, Actions: []PluginAction{{ID: "send"}}})
+	if len(urls) != 1 || urls[0] != "https://api.example.com/hook" {
+		t.Fatalf("request urls = %v", urls)
 	}
 }
 

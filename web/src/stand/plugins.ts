@@ -59,6 +59,10 @@ export type PluginEntry = {
   stars?: number
   updated_at?: string
   runtime_kind?: string
+  /** 会在本机执行的命令 */
+  run_commands?: string[]
+  /** 会发请求过去的地址 */
+  request_urls?: string[]
   /** 有页面的插件在导航里占一个入口 */
   page?: string
   page_kind?: string
