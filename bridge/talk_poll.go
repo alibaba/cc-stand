@@ -207,11 +207,11 @@ func registerTalkMessages(t *TalkRecord, messages []platformapi.Message, echo ou
 	return count
 }
 
-// persistProfileMessages preserves the normal history route while transferring
+// withMessageLease preserves the normal history route while transferring
 // App inputs to the active source lease before callers may mark them seen. The
 // returned ownership also fences ordinary dispatch if the App accepts its input
 // and closes the lease before the caller finishes the rest of ingestion.
-func (e *Engine) persistProfileMessages(ctx context.Context, sub dingconfig.SubscriptionConfig, archive, messages []platformapi.Message, syncCursor int64) (int, bool, error) {
+func (e *Engine) withMessageLease(ctx context.Context, sub dingconfig.SubscriptionConfig, archive, messages []platformapi.Message, commit func(bool) (int, error)) (int, bool, error) {
 	for {
 		e.pollMu.RLock()
 		var owner *TalkRecord
@@ -222,7 +222,7 @@ func (e *Engine) persistProfileMessages(ctx context.Context, sub dingconfig.Subs
 			}
 		}
 		if owner == nil {
-			added, err := e.store.PersistMessages(sub.ID, archive, syncCursor)
+			added, err := commit(false)
 			e.pollMu.RUnlock()
 			return added, false, err
 		}
@@ -257,8 +257,8 @@ func (e *Engine) persistProfileMessages(ctx context.Context, sub dingconfig.Subs
 				return nil
 			})
 		}
-		if err == nil && syncCursor > 0 {
-			_, err = e.store.PersistMessages(sub.ID, nil, syncCursor)
+		if err == nil {
+			_, err = commit(true)
 		}
 		e.pollMu.RUnlock()
 		return added, true, err

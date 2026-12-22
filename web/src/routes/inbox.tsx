@@ -22,6 +22,7 @@ import { ConversationSidePanel, type ConversationSideTab } from "@/stand/Convers
 import { ConversationActivity } from "@/stand/ConversationActivity"
 import type { ActivityKind } from "@/stand/activity"
 import { useBubbleIdentity } from "@/stand/bubble-identity"
+import { ConversationArchive } from "@/stand/ConversationArchive"
 
 /** ChatOps Inbox：Sidebar + Conversation Timeline + Subscription Inspector */
 export function InboxPage() {
@@ -162,7 +163,10 @@ function ConversationHeader({
       />
       {subscription.external_org && <ExternalOrgBadge />}
       {subscription.enabled === false && <span className="text-xs text-warning">暂停</span>}
-      {actions && <div className="ml-auto shrink-0">{actions}</div>}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <ConversationArchive key={subscription.id} id={subscription.id} />
+        {actions}
+      </div>
     </div>
   )
 }

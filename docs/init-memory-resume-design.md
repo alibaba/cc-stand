@@ -42,10 +42,9 @@
 `Engine.InitMemory` 不再一次性 `adapter.History`，而是通过
 `FetchHistoryPages` 逐页处理：
 
-- 每页立即 `AppendMessagesPersisted` 落盘（Store 按 message ID 去重，
-  跨页边界重叠不会重复入库），然后推进 init 断点游标。
-- 游标 `MemoryInitCursor{Since, NextSince}` 持久化在 Store 消息文件
-  （`messages/<sub>.json` 的 `init_cursor` 字段），与消息同文件原子落盘。
+- 每页由 `Store.persistInitPage` 在同一笔 SQLite 事务中写入消息和断点，按流内消息 ID 去重。
+  断点写入失败会回滚本页原文。初始化不产生受理回执，也不更新实时轮询进度。
+- 游标 `MemoryInitCursor{Since, NextSince}` 保存在 `state.db` 的 `message_bindings.init_cursor`。
   `Since` 记录本次初始化的原始窗口起点，`NextSince` 是已拉到的最新消息时间。
 - 总预算到期（`context.DeadlineExceeded`）时不再报错作废：已拉进度已落盘，
   以 `partial` 状态正常返回。单次轮数上限耗尽同样返回 `partial`。
@@ -60,7 +59,7 @@
 - 单轮超时/重试：`platform/dingtalkdws`（Adapter 字段
   `HistoryRoundTimeout` / `HistoryRoundRetries` / `HistoryRetryBackoff`，
   测试可覆写）。
-- 断点游标：Store 消息文件，bridge 单写者；不存在内存态游标。
+- 断点游标由 bridge 单写者持有，见[消息归档设计](message-archive-design.md)。
 - completed/partial 裁决：bridge。CLI、HTTP API、Web 控制台只展示。
 
 ### 结果状态

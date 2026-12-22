@@ -6,8 +6,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-
-	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 func copyTalkRecord(record *TalkRecord) (*TalkRecord, error) {
@@ -54,36 +52,6 @@ func (s *Store) Talks() []*TalkRecord {
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out
-}
-
-// Pending App inputs outlive normal history trimming. The incoming page is
-// temporarily pinned too: its references commit immediately after the archive.
-// This helper is called only under Store.mu, with no additional lock or I/O.
-func (s *Store) talkMessagePinsLocked(historyID string, incoming []platformapi.Message) map[string]bool {
-	pins := map[string]bool{}
-	live := false
-	for _, talk := range s.state.Talks {
-		if talk.HistorySubscriptionID != historyID {
-			continue
-		}
-		if talk.Active() {
-			live = true
-		}
-		for _, ref := range talk.Pending {
-			pins[ref.ID] = true
-		}
-		if talk.Active() {
-			for _, ref := range talk.Buffered {
-				pins[ref.ID] = true
-			}
-		}
-	}
-	if live {
-		for _, msg := range incoming {
-			pins[msg.ID] = true
-		}
-	}
-	return pins
 }
 
 // CreateTalk records the route, request identity and initial outbound items in

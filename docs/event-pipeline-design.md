@@ -85,6 +85,18 @@ pending ──▶ held ──▶ done
 
 事件的内容（例如消息正文）只为重新交付而留：一行结束时内容被清掉，只剩来源、范围、状态、结果引用这些元数据。
 
+## 轮询与恢复的提交顺序
+
+版本 12 的普通实时 IM 先由 Store 组装短事务，调用 `eventinbox.PutTx` 保存待交付事件。
+原文按平台对话去重，`im_receipts` 按绑定、消息 ID 和原因受理。普通重试不覆盖 pending 或 held 行。
+可信提及有独立的来源键。旧的直接提交入口仍允许按明确的补充证据走 `PutAgain`。
+`history` 补入的原文没有处理回执，首次实时到达仍能触发。
+
+提交成功后才调用 `Dispatcher.DispatchStored`。派发器按 ID 占用并重读持久状态，实时路径只交付
+pending，恢复路径也交付 held。前一条消息可能使同一轮次的其余消息全部结束，不能继续使用恢复列表
+里的旧状态。订阅改名会在迁移事务内更新未完成事件的范围与负载，保留事件 ID 和最初接收时间。
+详见[消息归档设计](message-archive-design.md)。
+
 ## 不变量
 
 1. **事件源不直接开轮次。** 开新轮次的函数（`acceptMessage`、`openConsoleRound`、`openStandChatRound`、`openProactiveRound`、`startStackedCCRound`）只从 `bridge/events.go` 的处理方可达；`scripts/check-cc-stand-boundary.sh` 检查调用点。
@@ -138,7 +150,7 @@ Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 
 `RecoverEvents`：
 
 1. 把接收时间早于 `eventReplayWindow`（6 小时，和轮询补历史的上限一致）的未结束事件记为过期。
-2. 其余 `pending`、`held` 事件按接收顺序重新交付。消息事件按**当前**的对话配置处理；对话已删除或停用的直接结束。
+2. 其余 `pending`、`held` 事件按接收顺序重新交付。消息事件核对当前对话配置、原平台流与绑定。对话已删除、停用或换绑时直接结束。
 3. 删掉结束超过 `eventRetention`（7 天）的事件行。
 
 daemon 周期任务里的 `PruneEvents` 做同样的过期和删除。运行中的进程里，过期的 `held` 行对应的消息仍在内存上下文里，过期只影响「下次启动还重不重放」。

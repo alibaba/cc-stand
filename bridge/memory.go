@@ -3,11 +3,11 @@ package bridge
 import (
 	"bufio"
 	"bytes"
-	platformapi "github.com/alibaba/cc-stand/platform"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformapi "github.com/alibaba/cc-stand/platform"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -248,7 +248,16 @@ func (e *Engine) fetchInitHistoryPages(
 		for i := range page {
 			page[i].Platform = sub.Platform
 		}
-		added, err := e.store.AppendMessagesPersisted(sub.ID, page)
+		var cursor *MemoryInitCursor
+		if !latest.IsZero() {
+			cursor = &MemoryInitCursor{Since: sinceKey, NextSince: latest.Format(time.RFC3339)}
+		}
+		var added int
+		err := e.withCurrentArchive(sub, func() error {
+			var writeErr error
+			added, writeErr = e.store.persistInitPage(ctx, sub.ID, page, cursor)
+			return writeErr
+		})
 		if err != nil {
 			return fmt.Errorf("persist history page: %w", err)
 		}
@@ -259,11 +268,6 @@ func (e *Engine) fetchInitHistoryPages(
 				"subscription_id": sub.ID,
 				"count":           added,
 			})
-		}
-		if !latest.IsZero() {
-			if err := e.store.SetInitCursor(sub.ID, &MemoryInitCursor{Since: sinceKey, NextSince: latest.Format(time.RFC3339)}); err != nil {
-				return fmt.Errorf("persist init cursor: %w", err)
-			}
 		}
 		e.recordMemoryRunText(trace, fmt.Sprintf("已落盘 %d 条历史消息（本次新增 %d 条），进度至 %s", len(progress.messages), added, latest.Format("2006-01-02 15:04:05")))
 		return nil

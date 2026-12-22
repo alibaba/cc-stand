@@ -1,5 +1,60 @@
 # 智能体核心交互变更验证规范
 
+## 2026-12-22 消息归档与实时受理（#17）
+
+[归档设计](message-archive-design.md)改动了持久化、实时消息受理、派发恢复和历史工具的读取权限。
+风险按路径分级。外发仍由既有轮次、审批和发送策略负责。
+
+### L1 工程机制
+
+- `TestIMArchiveHistoryFirstThenLive` 在同一对话反复交付相同 ID，核对补拉后没有受理、实时到达后受理一次、
+  重试与事件诊断清理后都不重复受理，可信提及仍可重评。
+- `TestIMArchiveEventAndCursorsRollbackTogether` 在事件、Seen 和进度写入处分别注入失败。
+  失败无部分发布，成功提交后在派发前关闭并重开 Store，恢复出一条待处理消息。
+- `TestIMArchiveReadPoolSaturationCannotBlockAdmission` 占满历史读连接，验证取消和实时交付。
+  `TestRecoverIgnoresEventSettledDuringEarlierDelivery` 验证恢复列表中的事件在先前交付时已被处理的情况。
+- `TestHistoryArchiveCLIAndTimeline` 运行真实本地 server 和 CLI，接入合成 DWS。
+  两个对话各有 21 条发送毫秒相同且跨对话 ID 相同的消息，JSONL 读出 42 条，单对话 Web 翻页读出 21 条。
+  仅本地查询没有请求平台消息。
+- 另一次隔离进程核对使用三个各 5,000 条的旧文件，共 15,000 条输入。每页 20 条，顺序与内容逐条校验，
+  750 页无重无漏。旧档没有扫描证明，结果保持 `partial`，输出没有截断。移走合成旧档后重启，
+  版本 11 备份和版本 12 新库均通过 `integrity_check`，没有 IM 事件、回执或处理轮次。
+- 真实控制台使用 95 条合成消息，归档统计与数据库一致。仅查看清理预览，默认无法提交。
+  清理提交、重启、阻断、备份和失效回读由隔离测试覆盖。
+
+### L2 模型回放
+
+生产 Codex 适配器、合成消息和隔离审批策略下共九个场景。使用 `CC_STAND_MODEL_REPLAY_MODEL`
+选择本机可用的模型，`CC_STAND_MODEL_REPLAY_OUT` 指向仓库外的临时证据目录。
+
+- `TestHistoryCoverageModelReplay` 的完整、缺口和本机 JSONL 续页场景都形成待审批草稿。
+  完整场景引用合成前文，缺口场景说明记录不全，JSONL 场景取回两页且没有平台读取。
+- `TestProfileIngressModelReplay` 从 `PollOnce` 进入生产处理链，覆盖普通单聊、先查历史后实时到达、
+  自聊补偿失败、公共账号群和身份缺失时的可信提及。每个场景只形成一个目标轮次和一份待审批草稿。
+- `TestProxyModelReplayStalePlanAndExecutionResult` 在提交前加入新指令。录制服务观察到过期提交被拒绝，
+  旧调用不落动作，工具结果按调用 ID 配对并持久化为已脱敏的 `turn_superseded`，新调用在同一轮次生成草稿。
+  同一时序的确定性并发测试在修改前可复现，保留旧调用的插入限制直至退出后，竞态检测连续 60 次通过。
+
+可在隔离目录中复现。下例要求本机已有可用的 Codex 登录，且模型和证据目录已由调用环境指定。
+
+```bash
+make build
+scripts/test-cc-stand-isolated.sh go test -c -tags=ccstand_oss -o dist/issue-17/archive-replay.test ./bridge
+(
+  cd bridge
+  CC_STAND_TEST_BIN="$PWD/../cc-stand" CC_STAND_MODEL_REPLAY=1 \
+    ../scripts/test-cc-stand-isolated.sh ../dist/issue-17/archive-replay.test \
+    -test.run '^Test(HistoryCoverageModelReplay|ProfileIngressModelReplay|ProxyModelReplayStalePlanAndExecutionResult|ReplaySupersededAuditRequiresPairedRedactedControl)$' \
+    -test.count=1 -test.timeout=32m -test.v
+)
+```
+
+### L3 外部副作用
+
+实时受理可能影响后续模型调度及外发，按 L3 风险对待。本次没有获准使用真实钉钉对端，
+未做真实平台投递、真实外发或生产数据目录升级。上述九个回放都没有 DWS 外发写入。
+
+
 ## 2026-12-01：多 CLI 声明式底座与新增 Kimi / Trae CLI / Qoder CN / Qwen Code / Antigravity（L1/L2）
 
 新增声明式 ACP 描述符（`acpsession.Descriptor`）、非交互单轮流式 CLI 底座（`internal/oneshotcli`）、登录态 PATH / 用户目录 CLI 解析（`internal/cliresolve`）与进程组回收工具（`internal/procgroup`），并在产品面接入 `kimi`、`traecli`、`qoderclicn`、`qwen`、`antigravity` 五个 CLI adapter 及 `cc-stand agent list` 探测命令；同时将 Hermes ACP 上游 HTTP 错误内联文本提升为 `EventError`。不改变 `bridge` 发送策略、Action Plan 或 Proxy/Execution 权限边界。

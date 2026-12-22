@@ -776,13 +776,13 @@ item，而不是在旧 item 下挂子草稿。`pending_reply` 仍然是面向订
 |------|------|------|
 | 1 | 排他锁 + Save("") 报错 + data_dir 出 /tmp + /healthz | 本次 |
 | 1.5 | 持久化层从 `state.json` 全量覆写迁移到 SQLite 按行写入（`state.db`）；单次状态变更不再随历史总量线性放大。见 `docs/sqlite-persistence-design.md` | 已交付 |
-| 2 | messages/*.json + inbox 合并为分段事件日志；message_sent 一等事件；删除前端回显去重启发式 | 待做 |
+| 2 | [消息归档和事件受理](message-archive-design.md)共用 state.db，原文与处理证据独立保存。外发事件化与前端回显去重另行评估 | 消息归档已实现 |
 | 3 | 远端隧道头（daemon 出站长连，server 路由 UI 请求；心跳带 seq 新鲜度） | 分离架构启动时 |
 | 4 | 优雅接管（锁竞争 → 信号 → 在途轮次移交） | 按需 |
 
 ## 订阅 ID 启动迁移事务
 
-当前订阅 ID 迁移把 config、当前 schema 的 State、messages 文件、subscription workdir，以及
+当前订阅 ID 迁移把 config、当前 schema 的 State、消息绑定与未完成 IM 事件、subscription workdir，以及
 `Sessions`/`SessionAgents`/`PromptHashes`/`SessionConfigHashes` 四张 session map
 视为一个启动事务。MR2 前曾通过
 quarantine 隔离旧回复计划依赖；该兼容分支已删除，旧 Response Plan 状态和配置不再解码、迁移或
@@ -797,7 +797,7 @@ quarantine 隔离旧回复计划依赖；该兼容分支已删除，旧 Response
 - config 使用同目录临时文件、fsync 和 atomic replace。即使 saver 部分覆盖后返回错误，也恢复原文件
   字节；rollback 本身失败会并入启动错误，重复启动继续 fail-closed。
 
-target 冲突（目标 session key、messages 文件或 workdir 已被占据）不再让整次启动 fail-closed，
+target 冲突（目标 session key、消息绑定或 workdir 已被占据）不再让整次启动 fail-closed，
 而是按订阅隔离降级：两条订阅派生出同一确定性 ID 时（典型是路由身份近似、仅 profile 不同的重复
 订阅），后迁移的一条跳过迁移、保留旧 ID，其 inbox、session 和资源原地不动；Server 记录包含双方
 订阅名、ID 和处置指引的 Warn 日志，其余订阅照常迁移。取舍：被跳过的订阅每次启动都会重复告警，

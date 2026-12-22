@@ -867,3 +867,10 @@ ActionPlan/ActionAttempts 必须保持 action/attempt 一一对应并校验状�
 hash 或持久模型，也不向 Agent 显示；它只防止旧 epoch helper 在同一 Round 已启动新 epoch 后重新
 绑定。stale CAS 与 marker 在 worker 临界区内连续完成，marker 失败或 capability 不匹配时不得写
 ActionPlan、attempt、cursor 或调用 DWS。
+
+### 新消息在旧轮次退出期间到达
+
+发生 revision 冲突后，旧轮次收到的工具结果先持久化为审计记录，再取消本次模型调用。
+此时仍保留按 item 和 epoch 绑定的 stale 标记，直至 `endTurn` 清理。若在申请取消前就清空标记，
+并发抵达的消息可能被插入即将取消的旧调用，造成它和重入的新调用都推进输入进度。
+`TestStaleCASPublishesFenceBeforeSteerCanAdvanceCursor` 验证后到消息只交给新调用一次。

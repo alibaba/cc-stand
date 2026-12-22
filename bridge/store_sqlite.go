@@ -37,7 +37,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "11"
+	sqliteSchemaVersion         = "12"
+	sqliteV11SchemaVersion      = "11"
 	sqliteV10SchemaVersion      = "10"
 	sqliteV9SchemaVersion       = "9"
 	sqliteV8SchemaVersion       = "8"
@@ -553,10 +554,9 @@ func createMissionSchemaTx(tx *sql.Tx) error {
 	return createMissionRecordSchema(tx)
 }
 
-// initializeFreshSchema atomically creates every current-version object and
-// publishes the authority metadata. A crash can leave either an unversioned v1
-// skeleton (safe to retry) or a complete current-version database, never a
-// version marker without its tables.
+// initializeFreshSchema publishes the v11 state and event inbox atomically.
+// The same restartable archive migration then runs on fresh and existing
+// installations before Store can accept a caller.
 func (b *sqliteBackend) initializeFreshSchema() error {
 	tx, err := b.beginTx()
 	if err != nil {
@@ -586,7 +586,7 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",
-		migrationMarkerFresh, metaSchemaVersion, sqliteSchemaVersion,
+		migrationMarkerFresh, metaSchemaVersion, sqliteV11SchemaVersion,
 	); err != nil {
 		return err
 	}
@@ -958,6 +958,24 @@ func readSubscriptionMigrationSnapshotTx(tx *sql.Tx, snapshot *subscriptionMigra
 }
 
 func (b *sqliteBackend) restoreSubscriptionMigrationSnapshotTx(tx *sql.Tx, snapshot *subscriptionMigrationState, st *State) error {
+	current, err := snapshotBindings(tx)
+	if err != nil {
+		return err
+	}
+	for id, sid := range snapshot.archiveBindings {
+		if current[id] == sid {
+			continue
+		}
+		if current[id] == "" {
+			return errors.New("missing archive binding during subscription rollback")
+		}
+		if err := moveIMEventsTx(tx, current[id], sid, messageProgress{}, messageProgress{}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE message_bindings SET subscription_id=? WHERE binding_id=?", sid, id); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec("DELETE FROM meta WHERE key GLOB 'subscription_cleanup_cutoff:*' OR key GLOB 'subscription_cleanup_item:*'"); err != nil {
 		return err
 	}
@@ -1042,9 +1060,8 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 	if err := createMissionSchemaTx(tx); err != nil {
 		return err
 	}
-	// This function publishes the current schema version below, so it must also
-	// create every current-version object. The JSON-import path reaches a
-	// current-version marker through here without running the v5→v6 migration.
+	// JSON import goes through here before the message migration. Normal saves
+	// must never recreate, truncate or change ownership of the archive.
 	if err := createUsageSchemaTx(tx); err != nil {
 		return err
 	}
@@ -1148,8 +1165,8 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 			return err
 		}
 	}
-	_, err := tx.Exec("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", sqliteSchemaVersion)
-	return err
+	// Only initialization and the migration coordinator publish schema versions.
+	return nil
 }
 
 // migrateStateJSON imports state.json into SQLite under the exclusive
@@ -1211,7 +1228,7 @@ func migrateStateJSON(dataDir string, backend *sqliteBackend) (retErr error) {
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?) "+
 			"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		migrationMarkerComplete, metaSchemaVersion, sqliteSchemaVersion); err != nil {
+		migrationMarkerComplete, metaSchemaVersion, sqliteV11SchemaVersion); err != nil {
 		return err
 	}
 	// A commit error can be ambiguous: preserve the backup as authority evidence

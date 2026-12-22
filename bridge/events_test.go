@@ -268,6 +268,7 @@ func TestEventInboxSchemaMigrationFromBothV10Lineages(t *testing.T) {
 			if lineage == "events" {
 				drop = "DROP TABLE plugins; DROP TABLE plugin_trigger_runs;"
 			}
+			removeV12ArchiveForLegacyFixture(t, s)
 			if _, err := s.db.db.Exec(drop + " UPDATE meta SET value='10' WHERE key='schema_version'"); err != nil {
 				t.Fatal(err)
 			}
@@ -299,6 +300,7 @@ func TestEventInboxSchemaMigration(t *testing.T) {
 	if _, _, err := s.EventInbox().Put(eventinbox.Event{Source: "console", Kind: "instruction", Scope: "sub_a"}, eventinbox.PutOnce); err != nil {
 		t.Fatalf("fresh store has no usable event inbox: %v", err)
 	}
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP TABLE events; UPDATE meta SET value='9' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
