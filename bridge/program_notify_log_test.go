@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -17,7 +16,7 @@ import (
 // 批次 E4：一次成功、一次待审批、一次超时不可确认，各一条结构化日志，且不含正文。
 func TestProgramNotifyOutboundLogIsStructuredAndRedacted(t *testing.T) {
 	const probe = "E4-LOG-PROBE-9f3c1a7e-正文标题tok-webhook"
-	var buf bytes.Buffer
+	var buf lockedLogBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(previous) })

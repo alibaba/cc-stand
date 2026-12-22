@@ -286,7 +286,7 @@ func beyondEchoGuardWindow(now time.Time) time.Time {
 // subscription (measured: three calls, three drops, cursor still 0).
 func TestSuppressedEchoIsLoggedOnceAtInfo(t *testing.T) {
 	engine, sub, store, calls := suppressedEchoFixture(t)
-	var buf bytes.Buffer
+	var buf lockedLogBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prev)
@@ -369,7 +369,7 @@ func TestSuppressedEchoIsLoggedOnceAtInfo(t *testing.T) {
 // attribute a drop seen by both ingestion paths to whichever fired first.
 func TestSuppressedEchoLogKeySeparatesMessagesAndPaths(t *testing.T) {
 	engine, _, _, _ := suppressedEchoFixture(t)
-	var buf bytes.Buffer
+	var buf lockedLogBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prev)
@@ -409,7 +409,7 @@ func TestSuppressedEchoLogKeySeparatesMessagesAndPaths(t *testing.T) {
 // at most one extra line per message.
 func TestSuppressedEchoLogDedupeIsBounded(t *testing.T) {
 	engine, _, _, _ := suppressedEchoFixture(t)
-	var buf bytes.Buffer
+	var buf lockedLogBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	defer slog.SetDefault(prev)
