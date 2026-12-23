@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/eventinbox"
 	"github.com/alibaba/cc-stand/bridge/heartbeat"
 )
@@ -481,7 +482,7 @@ type hitResult int
 
 const (
 	hitDelivered hitResult = iota // 已经交给处理方，并记了「已触发」
-	hitWaiting                    // 事件还没有结果，下次检查再看
+	hitWaiting                    // 事件还没有结果，或者遇到暂时性故障，下次检查再看，不计次数
 	hitStale                      // CC 变了、撤了授权或已经停止，不受理
 	hitNotStored                  // 没能入箱，下次检查重试，不计次数
 	hitFailed                     // 入箱了，处理方报错
@@ -518,6 +519,8 @@ func (t *triggerScheduler) acceptHit(ctx context.Context, a activeTrigger, h Tri
 		return hitStale, nil
 	case err != nil && status == "":
 		return hitNotStored, err
+	case status == eventinbox.StatusPending:
+		return hitWaiting, err
 	case err != nil:
 		return hitFailed, err
 	case status != eventinbox.StatusDone:
@@ -549,10 +552,7 @@ func (t *triggerScheduler) deliver(ctx context.Context, a activeTrigger, ev even
 	dispatchCtx := context.WithoutCancel(ctx)
 	if created {
 		outcome, err := dispatcher.DispatchStored(dispatchCtx, stored.ID)
-		if err != nil {
-			return eventinbox.StatusFailed, "", err
-		}
-		return outcome.Status, outcome.Ref, nil
+		return triggerDelivery(outcome, err)
 	}
 	if triggerEventSettled(stored) {
 		return stored.Status, stored.Outcome, nil
@@ -572,10 +572,18 @@ func (t *triggerScheduler) deliver(ctx context.Context, a activeTrigger, ev even
 	switch {
 	case updateErr != nil:
 		return "", "", updateErr
-	case err != nil:
-		return eventinbox.StatusFailed, "", err
-	case opened != "":
+	case err == nil && opened != "":
 		return eventinbox.StatusDone, opened, nil
+	}
+	return triggerDelivery(outcome, err)
+}
+
+func triggerDelivery(outcome dispatch.Outcome, err error) (eventinbox.Status, string, error) {
+	if errors.Is(err, dispatch.ErrDeferred) {
+		return eventinbox.StatusPending, "", err // 暂时性故障，事件原样留着
+	}
+	if err != nil {
+		return eventinbox.StatusFailed, "", err
 	}
 	return outcome.Status, outcome.Ref, nil
 }

@@ -626,6 +626,27 @@ func TestFailedDeliveryIsRetriedThenReported(t *testing.T) {
 	}
 }
 
+// 暂时性故障不是交付失败：不算次数，恢复后照常交付。
+func TestDeferredDeliveryDoesNotUseUpAttempts(t *testing.T) {
+	f := newTriggerFixture(t)
+	f.putCC("cc-1", "demo:a")
+	f.reconcile()
+	f.source.respond(hitsFor("cc-1", 1), nil)
+	f.handle = func(eventinbox.Event) error { return dispatch.ErrDeferred }
+	for range maxHitAttempts + 2 {
+		if err := f.checkOnce("demo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := f.status("cc-1"); st.FailedHits != 0 || f.deliveredCount() != 0 {
+		t.Fatalf("status = %+v delivered=%d", st, f.deliveredCount())
+	}
+	f.handle = nil
+	if err := f.checkOnce("demo"); err != nil || f.deliveredCount() != 1 {
+		t.Fatalf("after recovery: err=%v delivered=%d", err, f.deliveredCount())
+	}
+}
+
 func TestReportedFailureFollowsTheSourceButKeepsCounting(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")

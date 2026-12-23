@@ -237,7 +237,7 @@ type TriggerStatus struct {
 |---|---|
 | `done`，已开轮次 | 记「已触发」 |
 | `done`，但处理方丢弃了（结果以 `dropped:` 开头） | 不记。下次检查重新交付，否则插件恢复后也不会再处理 |
-| `pending` | 立即交付。如果启动重放正在交付它，不改动也不记，下次检查再看 |
+| `pending` | 立即交付。如果启动重放正在交付它，不改动也不记，下次检查再看。处理方报告暂时性故障（`dispatch.ErrDeferred`）时也留在这个状态，不计次数 |
 | `failed` | 不记。下次检查重新交付 |
 
 重新交付沿用原来那一行，事件 ID 不变，处理方按它查找已有轮次，不会开出第二轮。交付前先用 `Dispatcher.DispatchUpdated` 占住那一行，再换成现在的内容：CC 可能已经改交给别的 Stand。占住期间启动重放不会同时处理它。如果轮次其实已经开出，只是没来得及记结果，就保持原来的归属和内容，直接记「已触发」。
@@ -301,6 +301,7 @@ runtime:
 |---|---|---|
 | 定时 CC（[#29](https://github.com/alibaba/cc-stand/issues/29)） | 每条 CC 一个条目，增加 Once、Cron 两种 `Schedule`。到点直接提交事件，不经过 `TriggerSource`。错过多久就不再执行，由 #29 决定 | 不改 |
 | Agent 临时脚本 CC | 每条 CC 一个条目，复用脚本来源 | 不改 |
+| Stand 一次性自唤醒（[接力设计](stand-continuation-design.md)） | 整个机制两个条目：每秒领取到期的等待，每 5 秒重试暂时失败的接力。每个等待不单独登记，到期时间、取消和去重仍由事件收件箱负责。接入时同时移除 daemon 里现有的计时循环 | 不改 |
 | 钉钉（[#94](https://github.com/alibaba/cc-stand/issues/94)） | 拉取注册为条目。常驻监听收到消息后只调用 `Wake`，拉取、游标和入箱仍由拉取一侧负责 | 不改 |
 
 钉钉监听目前就是[只写提示，由 `PollOnce` 统一拉取](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/message_events.go#L46)，`Wake` 延续这个做法。消息先入箱再匹配 CC，因此不使用 `TriggerSource`。
