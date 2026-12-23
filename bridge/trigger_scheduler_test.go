@@ -158,14 +158,12 @@ func (f *triggerFixture) putCC(id, ref string, edit ...func(*CCRule)) CCRule {
 func (f *triggerFixture) checkOnce(key string) error {
 	f.t.Helper()
 	pluginID, ccID, _ := strings.Cut(key, "/")
-	return f.sched.check(context.Background(), context.Background(), key, func(plugin, cc string) bool {
-		return plugin == pluginID && (ccID == "" || cc == ccID)
-	})
+	return f.sched.check(context.Background(), key, checkScope{pluginID, ccID})
 }
 
 func (f *triggerFixture) reconcile() {
 	f.t.Helper()
-	if err := f.sched.reconcile(context.Background()); err != nil {
+	if err := f.sched.reconcile(); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -258,7 +256,7 @@ func TestTriggerReconcileKeepsEntriesWhenStateIsUnreadable(t *testing.T) {
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.sched.reconcile(context.Background()); err == nil {
+	if err := f.sched.reconcile(); err == nil {
 		t.Fatal("reconcile succeeded without a store")
 	}
 	if got := f.entryKeys(); !slices.Equal(got, []string{"demo"}) {
@@ -378,7 +376,7 @@ func TestTriggerHitSurvivesACrashBeforeItIsRecorded(t *testing.T) {
 func TestTriggerHitLeftPendingIsDelivered(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")
-	payload, err := encodeEventPayload(proactiveEventPayload{Content: "上个进程写入的"})
+	payload, err := encodeEventPayload(proactiveEventPayload{Content: "上个进程写入的", SubscriptionID: "standchat_old", PluginTrigger: &PluginTriggerSource{StandID: "stand_old"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,6 +394,10 @@ func TestTriggerHitLeftPendingIsDelivered(t *testing.T) {
 	}
 	if f.engine.RecoverEvents(context.Background()); f.deliveredCount() != 1 {
 		t.Fatalf("delivered %d times, want once", f.deliveredCount())
+	}
+	// 旧事件是 CC 交给别的 Stand 时写的：交付的必须是这次的内容和目标。
+	if got := f.delivered[0]; got.Content != "外部内容" || got.PluginTrigger.StandID != f.stand.ID || got.SubscriptionID != standChatScopeID(f.stand.ID) {
+		t.Fatalf("delivered the outdated event: %+v / %+v", got, got.PluginTrigger)
 	}
 }
 
@@ -504,21 +506,29 @@ func TestFailedDeliveryIsRetriedThenReported(t *testing.T) {
 	}
 }
 
-func TestReportedFailureClearsWhenTheSourceStopsReportingIt(t *testing.T) {
+func TestReportedFailureFollowsTheSourceButKeepsCounting(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")
 	f.reconcile()
-	f.handle = func(eventinbox.Event) error { return errors.New("no") }
-	f.source.respond(hitsFor("cc-1", 1), nil)
-	for range maxHitAttempts {
-		_ = f.checkOnce("demo")
+	attempts := 0
+	f.handle = func(eventinbox.Event) error { attempts++; return errors.New("开不了轮次") }
+	report := func(hits []TriggerHit) TriggerStatus {
+		t.Helper()
+		f.source.respond(hits, nil)
+		if err := f.checkOnce("demo"); err != nil {
+			t.Fatal(err)
+		}
+		return f.status("cc-1")
 	}
-	f.source.respond(nil, nil)
-	if err := f.checkOnce("demo"); err != nil {
-		t.Fatal(err)
+	// 来源时有时无地报告同一条命中：不报告时不显示，但次数不能重新算。
+	for range 4 {
+		report(hitsFor("cc-1", 1))
+		if st := report(nil); st.FailedHits != 0 || st.LastHitError != "" {
+			t.Fatalf("status while it is not reported = %+v", st)
+		}
 	}
-	if st := f.status("cc-1"); st.FailedHits != 0 || st.LastHitError != "" {
-		t.Fatalf("status = %+v", st)
+	if st := report(hitsFor("cc-1", 1)); attempts != maxHitAttempts || st.FailedHits != 1 || st.LastHitError != "开不了轮次" {
+		t.Fatalf("attempts=%d status=%+v", attempts, st)
 	}
 }
 
@@ -567,30 +577,34 @@ func TestHitsAreDroppedWhenTheCCChangesDuringTheCheck(t *testing.T) {
 func TestPartialAndCanceledChecks(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")
-	all := func(string, string) bool { return true }
+	scope := checkScope{pluginID: "demo"}
 
-	// 停止或撤销之后才返回的命中作废，即使时限先到。
-	stopped, stop := context.WithCancel(context.Background())
-	expired, cancel := context.WithDeadline(stopped, time.Now().Add(-time.Second))
-	defer cancel()
-	f.source.check = func(context.Context, []TriggerWatch) ([]TriggerHit, error) { stop(); return hitsFor("cc-1", 1), nil }
-	if err := f.sched.check(stopped, expired, "demo", all); !errors.Is(err, context.Canceled) || f.deliveredCount() != 0 {
+	// 停止或撤销之后才返回的命中作废。
+	ctx, cancel := context.WithCancel(context.Background())
+	f.source.check = func(context.Context, []TriggerWatch) ([]TriggerHit, error) { cancel(); return hitsFor("cc-1", 1), nil }
+	if err := f.sched.check(ctx, "demo", scope); !errors.Is(err, context.Canceled) || f.deliveredCount() != 0 {
 		t.Fatalf("err=%v delivered=%d", err, f.deliveredCount())
 	}
-	removed, remove := context.WithCancel(context.Background())
-	f.source.check = func(context.Context, []TriggerWatch) ([]TriggerHit, error) {
-		remove()
+
+	short := f.binding["demo:a"]
+	short.Timeout = 10 * time.Millisecond
+	f.binding["demo:a"], f.binding["demo:b"] = short, short
+	// 先超时、再撤销，也要作废。
+	ctx, cancel = context.WithCancel(context.Background())
+	f.source.check = func(checkCtx context.Context, _ []TriggerWatch) ([]TriggerHit, error) {
+		<-checkCtx.Done()
+		cancel()
+		return hitsFor("cc-1", 1), checkCtx.Err()
+	}
+	if err := f.sched.check(ctx, "demo", scope); !errors.Is(err, context.Canceled) || f.deliveredCount() != 0 {
+		t.Fatalf("revoked after the timeout: err=%v delivered=%d", err, f.deliveredCount())
+	}
+	// 超时但已经返回了一部分：命中照常受理；来源没报错也仍算超时。
+	f.source.check = func(checkCtx context.Context, _ []TriggerWatch) ([]TriggerHit, error) {
+		<-checkCtx.Done()
 		return hitsFor("cc-1", 1), nil
 	}
-	if err := f.sched.check(context.Background(), removed, "demo", all); !errors.Is(err, context.Canceled) || f.deliveredCount() != 0 {
-		t.Fatalf("err=%v delivered=%d", err, f.deliveredCount())
-	}
-
-	// 超时但已经返回了一部分：命中照常受理，检查仍算失败。
-	f.source.respond(hitsFor("cc-1", 1), context.DeadlineExceeded)
-	expired, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	if err := f.sched.check(context.Background(), expired, "demo", all); err == nil || err.Error() != "检查超时" || f.deliveredCount() != 1 {
+	if err := f.checkOnce("demo"); err == nil || err.Error() != "检查超时" || f.deliveredCount() != 1 {
 		t.Fatalf("err=%v delivered=%d", err, f.deliveredCount())
 	}
 
@@ -602,6 +616,98 @@ func TestPartialAndCanceledChecks(t *testing.T) {
 	f.source.respond(nil, fmt.Errorf("wrapped: %w", &TriggerError{Message: "脚本输出过长", Err: errors.New("token=abc")}))
 	if err := f.checkOnce("demo"); err == nil || err.Error() != "脚本输出过长" {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// 复核授权可能卡住（插件目录、状态库）。卡住期间 CC 改了或者调度停了，都不能再写入事件。
+func TestChangesWhileAuthorizingAHitWin(t *testing.T) {
+	cases := map[string]func(*triggerFixture, context.CancelFunc){
+		"paused": func(f *triggerFixture, _ context.CancelFunc) {
+			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStatePaused })
+		},
+		"stand": func(f *triggerFixture, _ context.CancelFunc) {
+			f.putCC("cc-1", "", func(r *CCRule) { r.StandID = "stand_other" })
+		},
+		// 暂停后又恢复：内容和检查前一样，但中间撤销过。
+		"paused and resumed": func(f *triggerFixture, _ context.CancelFunc) {
+			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStatePaused })
+			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStateActive })
+		},
+		"stopped": func(_ *triggerFixture, stop context.CancelFunc) { stop() },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newTriggerFixture(t)
+			f.putCC("cc-1", "demo:a")
+			returned := make(chan struct{})
+			f.source.check = func(context.Context, []TriggerWatch) ([]TriggerHit, error) {
+				f.pm.mu.Lock()
+				close(returned)
+				return hitsFor("cc-1", 1), nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { defer close(done); _ = f.sched.check(ctx, "demo", checkScope{pluginID: "demo"}) }()
+			<-returned
+			time.Sleep(50 * time.Millisecond) // 让它走到授权检查并卡住
+			change(f, cancel)
+			f.pm.mu.Unlock()
+			<-done
+			events, err := f.engine.eventDispatcher().Inbox().Unfinished()
+			if err != nil || len(events) != 0 || f.deliveredCount() != 0 {
+				t.Fatalf("events=%+v delivered=%d err=%v", events, f.deliveredCount(), err)
+			}
+		})
+	}
+}
+
+func TestStopDoesNotWaitForABlockedReconcile(t *testing.T) {
+	f := newTriggerFixture(t)
+	f.putCC("cc-1", "demo:a")
+	f.sched.stopTimeout = 50 * time.Millisecond
+	f.pm.mu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); f.sched.Run(ctx) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		f.pm.mu.Unlock()
+		t.Fatal("stop waited for a reconcile blocked on plugin authorization")
+	}
+	f.pm.mu.Unlock()
+}
+
+func TestDedupKeysOfDifferentHitsNeverCollide(t *testing.T) {
+	f := newTriggerFixture(t)
+	f.putCC("cc-1", "demo:a")
+	hits := []TriggerHit{
+		{CCID: "cc-1", EntityID: "a|b", Occurrence: "c"}, {CCID: "cc-1", EntityID: "a", Occurrence: "b|c"},
+		{CCID: "cc-1", EntityID: `a\`, Occurrence: "b"}, {CCID: "cc-1", EntityID: `a\|b`},
+	}
+	f.source.respond(hits, nil)
+	for range 2 {
+		if err := f.checkOnce("demo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.deliveredCount() != len(hits) {
+		t.Fatalf("delivered %d hits, want %d", f.deliveredCount(), len(hits))
+	}
+}
+
+func TestSourceCannotChangeTheCCItWasGiven(t *testing.T) {
+	f := newTriggerFixture(t)
+	f.putCC("cc-1", "demo:a")
+	f.source.check = func(_ context.Context, watches []TriggerWatch) ([]TriggerHit, error) {
+		watches[0].Params["name"] = "changed by the source"
+		return hitsFor("cc-1", 1), nil
+	}
+	if err := f.checkOnce("demo"); err != nil || f.deliveredCount() != 1 {
+		t.Fatalf("err=%v delivered=%d", err, f.deliveredCount())
 	}
 }
 

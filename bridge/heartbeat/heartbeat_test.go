@@ -1,9 +1,12 @@
 package heartbeat
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -79,7 +82,7 @@ func TestStuckRunDoesNotDelayOthersOrReenter(t *testing.T) {
 		began := time.Now().Round(0)
 		s.Sync("p", []Entry{
 			{Key: "ok", Schedule: Every(time.Minute), RunAtStart: true, Run: ok.run(nil)},
-			{Key: "stuck", Schedule: Every(time.Minute), RunAtStart: true, Timeout: time.Second, Run: func(_ context.Context, due time.Time) error {
+			{Key: "stuck", Schedule: Every(time.Minute), RunAtStart: true, Run: func(_ context.Context, due time.Time) error {
 				stuck.add(due)
 				<-release // 不响应取消
 				return nil
@@ -171,24 +174,20 @@ func TestEditDuringAFailingRunRetriesAtOnce(t *testing.T) {
 	})
 }
 
-func TestTimeoutStartsAfterGettingASlot(t *testing.T) {
+func TestGroupLimitsConcurrentRuns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(map[string]int{"script": 1})
 		var running, peak atomic.Int32
-		var left sync.Map
-		run := func(key string) func(context.Context, time.Time) error {
-			return func(ctx context.Context, _ time.Time) error {
-				peak.Store(max(peak.Load(), running.Add(1)))
-				defer running.Add(-1)
-				deadline, _ := ctx.Deadline()
-				left.Store(key, time.Until(deadline))
-				<-ctx.Done()
-				return ctx.Err()
-			}
-		}
+		log := newRunLog()
 		var entries []Entry
 		for _, key := range []string{"a", "b", "c"} {
-			entries = append(entries, Entry{Key: key, Schedule: Every(time.Hour), RunAtStart: true, Timeout: 30 * time.Second, Group: "script", Run: run(key)})
+			entries = append(entries, Entry{Key: key, Schedule: Every(time.Hour), RunAtStart: true, Group: "script", Run: func(_ context.Context, due time.Time) error {
+				log.add(due)
+				peak.Store(max(peak.Load(), running.Add(1)))
+				defer running.Add(-1)
+				time.Sleep(time.Minute)
+				return nil
+			}})
 		}
 		builtin := newRunLog()
 		entries = append(entries, Entry{Key: "builtin", Schedule: Every(time.Minute), RunAtStart: true, Run: builtin.run(nil)})
@@ -205,16 +204,46 @@ func TestTimeoutStartsAfterGettingASlot(t *testing.T) {
 		if waiting != 2 {
 			t.Fatalf("%d entries wait for a slot, want 2: %+v", waiting, s.Status())
 		}
-		settle(2 * time.Minute)
-		for _, key := range []string{"a", "b", "c"} {
-			if got, _ := left.Load(key); got != 30*time.Second {
-				t.Fatalf("%s had %v left when it started, want the full 30s", key, got)
-			}
-		}
+		settle(3 * time.Minute)
+		// 拿到名额后才调用 Run，等待的时间不会算进 Run 自己的时限。
+		log.want(t, 0, 1, 2)
 		if peak.Load() != 1 {
 			t.Fatalf("%d runs at once, want 1", peak.Load())
 		}
-		builtin.want(t, 0, 1, 2)
+		builtin.want(t, 0, 1, 2, 3)
+	})
+}
+
+func TestChangesWhileWaitingForASlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(map[string]int{"g": 1})
+		began := time.Now().Round(0)
+		s.Sync("block", []Entry{{Key: "hold", Schedule: Every(time.Hour), RunAtStart: true, Group: "g", Run: func(context.Context, time.Time) error {
+			time.Sleep(10 * time.Minute)
+			return nil
+		}}})
+		stop := startScheduler(t, s)
+		defer stop()
+		settle(0)
+		moved, edited := newRunLog(), newRunLog()
+		old := func(context.Context, time.Time) error { t.Error("ran the outdated entry"); return nil }
+		s.Sync("cc", []Entry{
+			{Key: "moved", Schedule: at(began.Add(time.Minute)), Group: "g", Run: old},
+			{Key: "edited", Schedule: at(began.Add(time.Minute)), Group: "g", Run: old},
+		})
+		settle(2 * time.Minute)
+		// 计划从第 1 分钟改到第 30 分钟：旧的那一次不能在拿到名额后补跑。内容变了则用新内容执行。
+		s.Sync("cc", []Entry{
+			{Key: "moved", Schedule: at(began.Add(30 * time.Minute)), Group: "g", Run: moved.run(nil)},
+			{Key: "edited", Rev: "2", Schedule: at(began.Add(time.Minute)), Group: "g", Run: edited.run(nil)},
+		})
+		settle(40 * time.Minute)
+		if len(moved.due) != 1 || !moved.due[0].Equal(began.Add(30*time.Minute)) {
+			t.Fatalf("moved entry ran for %v, want only the new plan", moved.due)
+		}
+		if len(edited.due) != 1 || !edited.due[0].Equal(began.Add(time.Minute)) {
+			t.Fatalf("edited entry ran for %v, want its unchanged plan once", edited.due)
+		}
 	})
 }
 
@@ -381,6 +410,10 @@ func TestSystemClockJumps(t *testing.T) {
 }
 
 func TestPanicAndUnknownGroupAreFailures(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
 	synctest.Test(t, func(t *testing.T) {
 		s := New(nil)
 		s.Sync("p", []Entry{
@@ -388,7 +421,6 @@ func TestPanicAndUnknownGroupAreFailures(t *testing.T) {
 			{Key: "group", Schedule: Every(time.Minute), RunAtStart: true, Group: "nope", Run: func(context.Context, time.Time) error { return nil }},
 		})
 		stop := startScheduler(t, s)
-		defer stop()
 		settle(0)
 		if st := statusOf(t, s, "panic"); st.LastError != "heartbeat: run panicked" || !st.StartedAt.IsZero() {
 			t.Fatalf("panic status = %+v", st)
@@ -396,5 +428,9 @@ func TestPanicAndUnknownGroupAreFailures(t *testing.T) {
 		if st := statusOf(t, s, "group"); st.Failures != 1 {
 			t.Fatalf("unknown group status = %+v", st)
 		}
+		stop()
 	})
+	if out := logs.String(); !strings.Contains(out, "run panicked") || strings.Contains(out, "secret detail") {
+		t.Fatalf("log must mention the panic but not its content:\n%s", out)
+	}
 }

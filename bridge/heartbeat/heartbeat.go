@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -51,13 +52,13 @@ type Entry struct {
 	Schedule Schedule
 	// RunAtStart：新条目立即执行一次，否则等到首次到期。
 	RunAtStart bool
-	// Timeout 是一次执行的时限，从拿到名额开始算；0 表示不限。
-	Timeout time.Duration
 	// MaxBackoff 是连续失败后最多间隔几个周期；0 表示不降频。
 	MaxBackoff int
 	// Group 是限流分组，空表示不限。
 	Group string
-	// Run 执行一次；due 是计划时刻，不是实际执行时刻。返回错误表示这次执行失败。
+	// Run 执行一次，拿到名额后才调用；due 是计划时刻，不是实际执行时刻。返回错误表示这次执行失败。
+	// ctx 只在条目被撤销或调度停止时取消。执行时限由 Run 自己加：时限放在这里的话，
+	// 超时之后再撤销，Run 就分不清了。
 	Run func(ctx context.Context, due time.Time) error
 }
 
@@ -181,6 +182,10 @@ func (s *Scheduler) Sync(owner string, entries []Entry) {
 		case old.Schedule.String() != entry.Schedule.String():
 			it.failures = 0
 			it.due = entry.Schedule.Next(now)
+			if it.busy && it.startedAt.IsZero() {
+				// 还在等名额：旧计划的这一次作废，退出后按新计划算。
+				it.cancel()
+			}
 		case old.Rev != entry.Rev && it.failures > 0:
 			it.failures = 0
 			it.due = now
@@ -301,43 +306,59 @@ func (s *Scheduler) tick(ctx context.Context) time.Duration {
 func (s *Scheduler) start(parent context.Context, id entryID, it *item) {
 	ctx, cancel := context.WithCancel(parent)
 	it.busy, it.cancel = true, cancel
-	entry, due := it.entry, it.due
+	group, due := it.entry.Group, it.due
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		err := s.execute(ctx, id, it, entry, due)
+		entry, release, err := s.begin(ctx, it, group)
+		if err == nil {
+			err = run(ctx, id, entry, due)
+			release()
+		}
 		s.finish(id, it, entry, ctx.Err() != nil, err)
 	}()
 }
 
-func (s *Scheduler) execute(ctx context.Context, id entryID, it *item, entry Entry, due time.Time) (err error) {
-	if entry.Group != "" {
-		slots, ok := s.groups[entry.Group]
+// begin 等到名额后标记开始，返回此刻的条目内容：等待期间可能已经被 Sync 换过。
+func (s *Scheduler) begin(ctx context.Context, it *item, group string) (entry Entry, release func(), err error) {
+	release = func() {}
+	if group != "" {
+		slots, ok := s.groups[group]
 		if !ok {
-			return fmt.Errorf("heartbeat: unknown group %q", entry.Group)
+			err = fmt.Errorf("heartbeat: unknown group %q", group)
+		} else {
+			select {
+			case slots <- struct{}{}:
+				release = func() { <-slots }
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
 		}
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	s.mu.Lock()
-	it.startedAt = s.now()
-	s.mu.Unlock()
-	if entry.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, entry.Timeout)
-		defer cancel()
+	defer s.mu.Unlock()
+	if err == nil {
+		// 和 Sync 用同一把锁：要么这里看到取消，要么 Sync 看到已经开始。
+		err = ctx.Err()
 	}
+	if err != nil {
+		release()
+		return it.entry, nil, err
+	}
+	it.startedAt = s.now()
+	return it.entry, release, nil
+}
+
+func run(ctx context.Context, id entryID, entry Entry, due time.Time) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("heartbeat: run panicked", "owner", id.owner, "key", id.key, "panic", r, "stack", string(debug.Stack()))
+			// panic 的内容可能带着外部数据，只记运行时错误的原文，其余记类型。
+			cause := fmt.Sprintf("%T", r)
+			if re, ok := r.(runtime.Error); ok {
+				cause = re.Error()
+			}
+			slog.Error("heartbeat: run panicked", "owner", id.owner, "key", id.key, "panic", cause, "stack", string(debug.Stack()))
 			err = errors.New("heartbeat: run panicked")
 		}
 	}()
@@ -359,7 +380,7 @@ func (s *Scheduler) finish(id entryID, it *item, entry Entry, canceled bool, err
 	it.again = false
 	switch {
 	case canceled:
-		// 被撤销后又登记，或者调度器在停止：不算成功也不算失败。
+		// 被撤销后又登记、等名额时换了计划，或者调度器在停止：不算成功也不算失败。
 	case err == nil:
 		it.failures, it.lastError, it.lastSuccess = 0, "", now
 	case entry.Rev != it.entry.Rev:
