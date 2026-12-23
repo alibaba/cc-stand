@@ -153,7 +153,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
 - `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC，以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
-- `docs/knowledge-base-design.md`：4.0 知识库设计（#36/#37/#38/#41）——单一 workspace 树与按需文档身份、资料路径判断、默认权限与「所有对话可用」、「仅供内部参考」的强制审批约束、发送状态与按 CC 恢复、调用主体核权与保护边界、Stand 改知识默认走提案、从改稿与提问中沉淀、FTS5 中文检索与审批时的查阅依据、文档变更 CC 独立通道，以及 M5 的团队共享、直接修改与撤销、定期整理等默认关闭的能力。
+- `docs/knowledge-base-design.md`：4.0 知识库设计（#36/#37/#38/#41）——以 Workspace 本地 Git 仓库承载 Markdown 正文、版本历史、隔离三方合并、路径隔离提交与 `.gitignore` 排除，SQLite 记录资料引用、实际查阅版本与修改建议；Stand 按 Agentic Search 自主查阅并在草稿展示工具查阅记录，修改走规范 Git Patch 提案（含手动从改稿触发），单篇文档变化接入 #93/#97 `TriggerSource`（文件级有效修订 SHA + `Wake`）并沿用 #82 独立通道；权限归口 #74，调优另开 Issue 走可插拔插件。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
 - `docs/shared-acp-design.md`：四个 ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
 - `docs/agent-adapter-integration.md`：当前十五个 Agent 的 transport/session 能力清单、
