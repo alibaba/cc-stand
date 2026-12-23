@@ -164,6 +164,7 @@ type ProxyTurnContext struct {
 	ItemID     string `json:"item_id"`
 	Revision   int64  `json:"revision"`
 	Capability string `json:"turn_capability"`
+	Listening  bool   `json:"listening,omitempty"` // 多听轮次；CLI 自己连外部的命令据此拒绝
 }
 
 const (
@@ -1433,7 +1434,7 @@ func newEngineWithPlatforms(cfg *dingconfig.Config, store *Store, configPath str
 		agentTurnIdleTimerFactory:    newAgentTurnIdleTimer,
 		batchWindow:                  batchWindowForListenInterval(cfg.Runtime.ListenInterval),
 		defaultSubscriptionNow:       time.Now,
-		pollNow:                      time.Now,
+		pollNow:                      prototypeClock(),
 		profilePollBackoffs:          map[string]profilePollBackoff{},
 		profileCollectorLastRun:      map[string]time.Time{},
 		unreadConversationState:      map[string]unreadConversationSnapshot{},
@@ -5671,7 +5672,8 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			return nil
 		}
 		interruptedBeforeActivation := false
-		_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+		// 往下都用翻成 processing 的那一份：排队期间并进多听轮次的消息，要么两处都算上，要么都不算。
+		item, err = e.store.MutateItem(itemID, func(i *InboxItem) {
 			if i.UserInterrupted {
 				interruptedBeforeActivation = true
 				return
@@ -7046,7 +7048,7 @@ func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted || item.CCStacked {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || item.fixedInput() {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -7258,6 +7260,9 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 
 	if item.LegacyMissionRetired || item.MissionLink != nil {
 		return "", fmt.Errorf("旧版事项已停止，请新建请求")
+	}
+	if err := e.listenRefusal(itemID); err != nil {
+		return "", err
 	}
 
 	sub, ok := e.subscriptionForItem(item)
@@ -7485,6 +7490,9 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 
 	if item.LegacyMissionRetired || item.MissionLink != nil {
 		return nil, fmt.Errorf("旧版事项已停止，请新建请求")
+	}
+	if err := e.listenRefusal(itemID); err != nil {
+		return nil, err
 	}
 
 	sub, ok := e.subscriptionForItem(item)
@@ -7774,7 +7782,7 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	}
 	capability := rt.turnCapability
 	rt.turnMu.Unlock()
-	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability}, nil
+	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability, Listening: item.Listen != nil}, nil
 }
 
 func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability string) bool {
@@ -8858,8 +8866,8 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
-	if item := e.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
-		recent = nil // 叠加 CC 只看命中它的那条消息，不带对话里的其他消息
+	if item := e.store.ItemSnapshot(itemID); item.fixedInput() {
+		recent = nil // 叠加 CC 的轮次和多听轮次只看开它的消息，不带对话里的其他消息
 	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }

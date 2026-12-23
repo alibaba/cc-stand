@@ -357,6 +357,10 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 	sub := deriveCCSub(base, b)
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
 	sub.Lane = itemLane(item)
+	if item.Listen != nil {
+		// 自动发送是本人对「命中触发条件的消息」的委托；多听轮次处理的是没命中的，一律等批准。
+		sub.SendPolicy = dingconfig.SendPolicyApproval
+	}
 	return sub, true
 }
 
@@ -663,18 +667,18 @@ const (
 	ccRoundBlocked                     // 属于一条 CC 但用不了：停下
 )
 
-// beginCCRound 在轮次开始时决定它归谁：叠加 CC 的轮次归它自己的 CC；其余看对话此刻有没有接管 CC，
+// beginCCRound 在轮次开始时决定它归谁：叠加 CC 的轮次和多听轮次归它自己的 CC；其余看对话此刻有没有接管 CC，
 // 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
 func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
 	item := e.store.ItemSnapshot(itemID)
-	stacked := item != nil && item.CCStacked
+	fixed := item.fixedInput()
 	ws := e.ccWorkspace()
 	if e.store == nil {
 		return ccBinding{}, ccRoundLegacy, ""
 	}
 	if ws == nil {
 		// 树不可用时，只有确认这个对话没有接管 CC 才能走旧体系。
-		if stacked {
+		if fixed {
 			return ccBinding{}, ccRoundBlocked, "workspace unavailable"
 		}
 		if _, found, err := e.store.TakeoverCC(subID); err != nil || found {
@@ -687,7 +691,7 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		e.ccs.reloadMu.Lock()
 		defer e.ccs.reloadMu.Unlock()
 		var rule CCRule
-		if stacked {
+		if fixed {
 			rule, found, err = e.store.GetCC(item.CCID)
 		} else {
 			rule, found, err = e.store.TakeoverCC(subID)
@@ -704,7 +708,7 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		return b, found, err
 	}
 	b, found, err := lookup()
-	if err == nil && !stacked && (!found || b.standMissing) {
+	if err == nil && !fixed && (!found || b.standMissing) {
 		// 对话还没有接管 CC（别的入口刚建的），或它指向的 Stand 没了：补齐再开始，不走旧体系。
 		if sub, ok := e.rawSubscription(subID); ok {
 			if _, ensureErr := e.ensureConversationCC(sub, ccSeedSubscription); ensureErr != nil {
@@ -717,14 +721,14 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 	case err != nil:
 		// 读不到 CC 时不知道该谁处理：停下，不当成「没有 CC」。
 		return ccBinding{}, ccRoundBlocked, "load cc: " + err.Error()
-	case !found && stacked:
+	case !found && fixed:
 		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
 		return ccBinding{}, ccRoundLegacy, ""
 	case b.broken != "":
 		return b, ccRoundBlocked, b.broken
 	}
-	if !stacked {
+	if !fixed {
 		if _, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 			i.StandID, i.CCID = b.rule.StandID, b.rule.ID
 		}); err != nil {

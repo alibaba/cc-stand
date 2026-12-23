@@ -14,6 +14,7 @@ type implicitProxyTurnContext struct {
 	ItemID     string `json:"item_id"`
 	Revision   int64  `json:"revision"`
 	Capability string `json:"turn_capability"`
+	Listening  bool   `json:"listening,omitempty"`
 }
 
 var implicitTurnCapability struct {

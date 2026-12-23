@@ -722,19 +722,20 @@ check_action_platform_boundary() {
 check_event_pipeline_boundary() {
 	hits="$TMP_ROOT/event-pipeline-openers"
 	status=0
-	git grep --untracked -n -E '\.(acceptMessage|openConsoleRound|openStandChatRound|openProactiveRound|startStackedCCRound)\(' -- \
+	git grep --untracked -n -E '\.(acceptMessage|openConsoleRound|openStandChatRound|openProactiveRound|startStackedCCRound|startMissionListenRound)\(' -- \
 		'bridge/*.go' ':!bridge/*_test.go' >"$hits" || status=$?
 	if [ "$status" -gt 1 ]; then
 		fail "cannot inspect round-opening call sites"
 		return
 	fi
-	# Allowed: the handlers in events.go, and the two openers that delegate to
-	# another opener (a stand chat opens a console round; an accepted message
-	# opens its stacked CC rounds).
+	# Allowed: the handlers in events.go, and the openers that an allowed opener
+	# delegates to (a stand chat opens a console round; an accepted message opens
+	# its stacked CC rounds and its mission listening rounds).
 	offenders="$TMP_ROOT/event-pipeline-offenders"
 	grep -v -E '^bridge/events\.go:' "$hits" |
 		grep -v -E '^bridge/stand_chat\.go:[0-9]+:.*\.openConsoleRound\(' |
-		grep -v -E '^bridge/(worker|cc_engine)\.go:[0-9]+:.*\.(dispatchStackedCCs|startStackedCCRound)\(' >"$offenders" || true
+		grep -v -E '^bridge/(worker|cc_engine)\.go:[0-9]+:.*\.(dispatchStackedCCs|startStackedCCRound)\(' |
+		grep -v -E '^bridge/mission_listen\.go:[0-9]+:.*\.startMissionListenRound\(' >"$offenders" || true
 	if [ -s "$offenders" ]; then
 		fail "event sources must submit to the event inbox instead of opening rounds directly"
 		print_indented "$offenders"

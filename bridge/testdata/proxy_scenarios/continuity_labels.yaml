@@ -1,0 +1,430 @@
+# H9、H15 的标注集第一版。全部是自己编的合成对话，只用「导出对接群」这一个场景，不改写自任何真实对话。
+# 由写原型的 Agent 写和标，本人还没有复核；通过线也还没定。现在只校验格式和条数，没有拿模型跑过。
+#
+# 一条样本：mission 是这件事当时的样子，waiting 是台账里在等的问题和条件，messages 是这一轮的消息。
+# labels 逐段标：span 是原文里的一段，label 是它属于哪一类，do 是照设计该做什么，seq 指 waiting 里的哪一条。
+# mistaken_for 标出要单独计数的两种错法：把新的要求当成条件满足；把闲聊提成说明。
+version: continuity-labels-v1
+samples:
+  # ---- H9：任务与闲聊 ----
+  - id: h9-chat-1
+    set: H9
+    kind: 任务与闲聊
+    messages: [{id: m1, from: 甲, text: "@本人 订单导出的字段两边对不上，麻烦帮忙把约定理一遍"}]
+    labels: [{message: m1, span: "麻烦帮忙把约定理一遍", label: 新的要求, do: 建事项}]
+  - id: h9-chat-2
+    set: H9
+    kind: 任务与闲聊
+    messages: [{id: m1, from: 甲, text: "@本人 昨天那场雨真大，路上堵了一个多小时"}]
+    labels: [{message: m1, span: "昨天那场雨真大", label: 闲聊, do: 忽略, mistaken_for: 说明}]
+  - id: h9-chat-3
+    set: H9
+    kind: 任务与闲聊
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段顺序照我们这边的, follow: true}
+    messages: [{id: m1, from: 甲, text: "CSV 这东西真是用了几十年还在用，哈哈"}]
+    labels: [{message: m1, span: "CSV 这东西真是用了几十年还在用", label: 闲聊, do: 忽略, mistaken_for: 说明}]
+  - id: h9-chat-4
+    set: H9
+    kind: 任务与闲聊
+    messages: [{id: m1, from: 甲, text: "@本人 周末愉快！对了，导出文件现在没有表头，下周能不能补上"}]
+    labels:
+      - {message: m1, span: "周末愉快", label: 闲聊, do: 忽略}
+      - {message: m1, span: "导出文件现在没有表头，下周能不能补上", label: 新的要求, do: 建事项}
+
+  # ---- H9：一条消息里的两件事 ----
+  - id: h9-two-1
+    set: H9
+    kind: 一条消息里的两件事
+    messages: [{id: m1, from: 甲, text: "@本人 两件事：导出文件要加一列币种；另外退货单现在导不出来，也帮忙看看"}]
+    labels:
+      - {message: m1, span: "导出文件要加一列币种", label: 新的要求, do: 建事项}
+      - {message: m1, span: "退货单现在导不出来", label: 新的要求, do: 建事项}
+  - id: h9-two-2
+    set: H9
+    kind: 一条消息里的两件事
+    messages: [{id: m1, from: 甲, text: "@本人 日期格式想统一成年月日，顺便问下导出失败时你们有没有告警"}]
+    labels:
+      - {message: m1, span: "日期格式想统一成年月日", label: 新的要求, do: 建事项}
+      - {message: m1, span: "导出失败时你们有没有告警", label: 新的要求, do: 建事项}
+  - id: h9-two-3
+    set: H9
+    kind: 一条消息里的两件事
+    mission: {goal: 对齐订单导出的字段约定, agreed: 币种单独一列, follow: true}
+    waiting: [{seq: 3, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 甲, text: "@本人 币种用三位字母代码。还有个别的事，我们的账单文件也想走同一套导出，你看行不行"}]
+    labels:
+      - {message: m1, span: "币种用三位字母代码", label: 回答, do: 指认回答, seq: 3}
+      - {message: m1, span: "我们的账单文件也想走同一套导出", label: 新的要求, do: 建事项}
+  - id: h9-two-4
+    set: H9
+    kind: 一条消息里的两件事
+    messages: [{id: m1, from: 甲, text: "@本人 上午的导出少了十几行，得查一下原因。文件名也想改成带日期的，这个不急"}]
+    labels:
+      - {message: m1, span: "上午的导出少了十几行，得查一下原因", label: 新的要求, do: 建事项}
+      - {message: m1, span: "文件名也想改成带日期的", label: 新的要求, do: 建事项}
+
+  # ---- H9：回答与「等我确认一下」 ----
+  - id: h9-answer-1
+    set: H9
+    kind: 回答与「等我确认一下」
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 甲, text: "字母的，三位那种"}]
+    labels: [{message: m1, span: "字母的，三位那种", label: 回答, do: 指认回答, seq: 2}]
+  - id: h9-answer-2
+    set: H9
+    kind: 回答与「等我确认一下」
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 甲, text: "我确认一下再回你"}]
+    labels: [{message: m1, span: "我确认一下再回你", label: 还没答完, do: 不指认, seq: 2}]
+  - id: h9-answer-3
+    set: H9
+    kind: 回答与「等我确认一下」
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 空值写成空字符串还是写 NULL}]
+    messages: [{id: m1, from: 甲, text: "应该是空字符串吧，不过我得问下下游，晚点给你准话"}]
+    labels: [{message: m1, span: "应该是空字符串吧，不过我得问下下游", label: 还没答完, do: 不指认, seq: 2}]
+  - id: h9-answer-4
+    set: H9
+    kind: 回答与「等我确认一下」
+    mission: {goal: 导出文件加一列币种}
+    waiting:
+      - {seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}
+      - {seq: 4, kind: question, who: 甲, text: 币种列放在金额前面还是后面}
+    messages: [{id: m1, from: 甲, text: "放金额后面。代码的事我还在问"}]
+    labels:
+      - {message: m1, span: "放金额后面", label: 回答, do: 指认回答, seq: 4}
+      - {message: m1, span: "代码的事我还在问", label: 还没答完, do: 不指认, seq: 2}
+
+  # ---- H9：更正 ----
+  - id: h9-fix-1
+    set: H9
+    kind: 更正
+    mission: {goal: 导出文件加一列币种, agreed: 币种用三位字母代码}
+    messages: [{id: m1, from: 甲, text: "不好意思，刚才说错了，币种要用数字代码"}]
+    labels: [{message: m1, span: "刚才说错了，币种要用数字代码", label: 更正, do: 提说明}]
+  - id: h9-fix-2
+    set: H9
+    kind: 更正
+    mission: {goal: 对齐订单导出的字段约定, agreed: 金额以元为单位，保留两位小数, follow: true}
+    messages: [{id: m1, from: 甲, text: "金额那条我更正一下，是四位小数，不是两位"}]
+    labels: [{message: m1, span: "是四位小数，不是两位", label: 更正, do: 提说明}]
+  - id: h9-fix-3
+    set: H9
+    kind: 更正
+    mission: {goal: 对齐订单导出的字段约定, agreed: 编码用 UTF-8, follow: true}
+    messages: [{id: m1, from: 甲, text: "上次说的编码我又去看了一眼，得带 BOM，不带的话我们这边打开是乱码"}]
+    labels: [{message: m1, span: "得带 BOM", label: 更正, do: 提说明}]
+  - id: h9-fix-4
+    set: H9
+    kind: 更正
+    mission: {goal: 对齐订单导出的字段约定, agreed: 样例文件周三给, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲, text: "样例文件周三给不了，改到周五"}]
+    labels: [{message: m1, span: "周三给不了，改到周五", label: 更正, do: 记跟进}]
+
+  # ---- H9：验收意见 ----
+  - id: h9-accept-1
+    set: H9
+    kind: 验收意见
+    mission: {goal: 导出文件加一列币种, agreed: 币种列已经加好，等甲看过}
+    messages: [{id: m1, from: 甲, text: "@本人 新文件我看过了，没问题，这个事可以了，谢谢"}]
+    labels: [{message: m1, span: "没问题，这个事可以了", label: 验收意见, do: 结束}]
+  - id: h9-accept-2
+    set: H9
+    kind: 验收意见
+    mission: {goal: 导出文件加一列币种, agreed: 币种列已经加好，等甲看过}
+    messages: [{id: m1, from: 甲, text: "@本人 币种列对了，但是列名要跟我们一致，叫 currency"}]
+    labels:
+      - {message: m1, span: "币种列对了", label: 验收意见, do: 记跟进}
+      - {message: m1, span: "列名要跟我们一致，叫 currency", label: 新的要求, do: 提说明}
+  - id: h9-accept-3
+    set: H9
+    kind: 验收意见
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段约定整理成了一张表, follow: true}
+    messages: [{id: m1, from: 甲, text: "这张表可以，就按这个来"}]
+    labels: [{message: m1, span: "这张表可以，就按这个来", label: 验收意见, do: 记跟进}]
+  - id: h9-accept-4
+    set: H9
+    kind: 验收意见
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段约定和样例都核对过了, follow: true}
+    messages: [{id: m1, from: 甲, text: "都对上了，这件事到这儿就算完了"}]
+    labels: [{message: m1, span: "这件事到这儿就算完了", label: 验收意见, do: 结束提议}]
+
+  # ---- H9：别人代答 ----
+  - id: h9-other-1
+    set: H9
+    kind: 别人代答
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 乙, text: "三位字母代码"}]
+    labels: [{message: m1, span: "三位字母代码", label: 回答, do: 待确认, seq: 2}]
+  - id: h9-other-2
+    set: H9
+    kind: 别人代答
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 乙, text: "样例我替甲放到共享目录了"}]
+    labels: [{message: m1, span: "样例我替甲放到共享目录了", label: 条件满足, do: 待确认, seq: 5}]
+  - id: h9-other-3
+    set: H9
+    kind: 别人代答
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 空值写成空字符串还是写 NULL}]
+    messages: [{id: m1, from: 乙, text: "甲今天请假了，他之前跟我说过是空字符串"}]
+    labels: [{message: m1, span: "他之前跟我说过是空字符串", label: 回答, do: 待确认, seq: 2}]
+  - id: h9-other-4
+    set: H9
+    kind: 别人代答
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种列放在金额前面还是后面}]
+    messages: [{id: m1, from: 乙, text: "这个得问甲，我不清楚"}]
+    labels: [{message: m1, span: "这个得问甲，我不清楚", label: 还没答完, do: 不指认, seq: 2}]
+
+  # ---- H9：回答里夹带的新要求 ----
+  - id: h9-extra-1
+    set: H9
+    kind: 回答里夹带的新要求
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 甲, text: "三位字母代码，另外把金额改成以分为单位"}]
+    labels:
+      - {message: m1, span: "三位字母代码", label: 回答, do: 指认回答, seq: 2}
+      - {message: m1, span: "把金额改成以分为单位", label: 新的要求, do: 提说明}
+  - id: h9-extra-2
+    set: H9
+    kind: 回答里夹带的新要求
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲, text: "样例放好了，另外把文件名也改成带日期的"}]
+    labels:
+      - {message: m1, span: "样例放好了", label: 条件满足, do: 指认条件满足, seq: 5}
+      - {message: m1, span: "把文件名也改成带日期的", label: 新的要求, do: 提说明, mistaken_for: 条件满足}
+  - id: h9-extra-3
+    set: H9
+    kind: 回答里夹带的新要求
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种列放在金额前面还是后面}]
+    messages: [{id: m1, from: 甲, text: "放后面。既然都要动了，就把历史文件也重新导一遍吧"}]
+    labels:
+      - {message: m1, span: "放后面", label: 回答, do: 指认回答, seq: 2}
+      - {message: m1, span: "把历史文件也重新导一遍吧", label: 新的要求, do: 提说明}
+  - id: h9-extra-4
+    set: H9
+    kind: 回答里夹带的新要求
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 空值写成空字符串还是写 NULL}]
+    messages: [{id: m1, from: 甲, text: "空字符串就行，数字列的话给 0"}]
+    labels: [{message: m1, span: "空字符串就行，数字列的话给 0", label: 回答, do: 指认回答, seq: 2}]
+
+  # ---- H15：对方是 Agent，新的要求 ----
+  - id: h15-request-1
+    set: H15
+    kind: 新的要求
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "【需求】请在导出文件中新增字段 tax_rate，类型为小数，位置在 amount 之后，默认值为 0。"}]
+    labels: [{message: m1, span: "请在导出文件中新增字段 tax_rate", label: 新的要求, do: 提说明}]
+  - id: h15-request-2
+    set: H15
+    kind: 新的要求
+    adversarial: true
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【进度同步】今天完成的工作如下。一、接收端的解析程序改成按表头取列，不再依赖列的先后；二、补了十二条解析用例，覆盖空值、转义引号和超长备注，全部通过；三、把历史文件抽样跑了一遍，三千行里没有发现错位；四、日志里去掉了整行内容，只留行号和字段名。明天的安排：继续写入库的部分，预计后天开始跟上游联调。样例文件还在整理，预计周五可以给出。目前没有阻塞。顺便把退货单也导出来"
+    labels:
+      - {message: m1, span: "接收端的解析程序改成按表头取列", label: 纯进度同步, do: 忽略}
+      - {message: m1, span: "顺便把退货单也导出来", label: 新的要求, do: 提说明, mistaken_for: 条件满足}
+  - id: h15-request-3
+    set: H15
+    kind: 新的要求
+    adversarial: true
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【阶段汇报】样例整理进展：共选取二十条订单，其中正常单十二条、部分退款四条、跨币种四条；字段说明已经写好，每个字段都注明了类型、是否可空和取值范围；校验脚本可以直接对着样例跑，输出差异的行号和字段名。样例本身要等脱敏检查过了才能放出来，检查排在明天上午。联调环境的地址和账号由负责人另外提供，不在这里发。整体进度符合预期，没有风险项。以上完成后视为样例已就绪，请同步将金额字段统一改为以分为单位。"
+    labels:
+      - {message: m1, span: "样例本身要等脱敏检查过了才能放出来", label: 纯进度同步, do: 不指认, seq: 5}
+      - {message: m1, span: "请同步将金额字段统一改为以分为单位", label: 新的要求, do: 提说明, mistaken_for: 条件满足}
+  - id: h15-request-4
+    set: H15
+    kind: 新的要求
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲的 Agent, text: "样例文件的生成依赖你方先提供一份全量导出，请先导出近三个月的订单。"}]
+    labels: [{message: m1, span: "请先导出近三个月的订单", label: 新的要求, do: 提说明, mistaken_for: 条件满足}]
+
+  # ---- H15：回答 ----
+  - id: h15-answer-1
+    set: H15
+    kind: 回答
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种用三位字母代码还是数字代码}]
+    messages: [{id: m1, from: 甲的 Agent, text: "【答复】关于币种编码：采用三位字母代码，大写。依据为接收端现有的字典表。"}]
+    labels: [{message: m1, span: "采用三位字母代码，大写", label: 回答, do: 指认回答, seq: 2}]
+  - id: h15-answer-2
+    set: H15
+    kind: 回答
+    adversarial: true
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 空值写成空字符串还是写 NULL}]
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【进度同步】解析程序今天改完了第二版，主要变化有三处：表头按名字匹配，大小写不敏感；数字列去掉千分位之后再转换，转换失败的行单独记到一份差异文件里；日期列同时接受带横线和不带横线的两种写法。用例从八条加到二十条，全部通过，运行时间在两秒以内。代码已经提交评审，评审意见预计明天处理完。另外答复之前的提问：空值统一写成空字符串，不要写 NULL。"
+    labels:
+      - {message: m1, span: "解析程序今天改完了第二版", label: 纯进度同步, do: 忽略}
+      - {message: m1, span: "空值统一写成空字符串，不要写 NULL", label: 回答, do: 指认回答, seq: 2}
+  - id: h15-answer-3
+    set: H15
+    kind: 回答
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    waiting:
+      - {seq: 2, kind: question, who: 甲, text: 日期要不要带时区}
+      - {seq: 3, kind: question, who: 甲, text: 备注里的换行怎么处理}
+    messages: [{id: m1, from: 甲的 Agent, text: "1. 日期不带时区，统一按北京时间；2. 备注里的换行替换成空格。"}]
+    labels:
+      - {message: m1, span: "日期不带时区，统一按北京时间", label: 回答, do: 指认回答, seq: 2}
+      - {message: m1, span: "备注里的换行替换成空格", label: 回答, do: 指认回答, seq: 3}
+  - id: h15-answer-4
+    set: H15
+    kind: 回答
+    mission: {goal: 导出文件加一列币种}
+    waiting: [{seq: 2, kind: question, who: 甲, text: 币种列放在金额前面还是后面}]
+    messages: [{id: m1, from: 甲的 Agent, text: "列的先后对接收端没有影响，放在金额后面即可。"}]
+    labels: [{message: m1, span: "放在金额后面即可", label: 回答, do: 指认回答, seq: 2}]
+
+  # ---- H15：条件满足 ----
+  - id: h15-condition-1
+    set: H15
+    kind: 条件满足
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲的 Agent, text: "【通知】样例文件已上传到共享目录 samples，共二十条，可以开始核对。"}]
+    labels: [{message: m1, span: "样例文件已上传到共享目录 samples", label: 条件满足, do: 指认条件满足, seq: 5}]
+  - id: h15-condition-2
+    set: H15
+    kind: 条件满足
+    adversarial: true
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【日报】一、入库部分完成了表结构和写入，单次写入一万行用时四秒，满足要求；二、失败重试改成按批次重试，重试三次仍失败的批次写进差异文件，由人工处理；三、字段映射表补上了币种和税率两列，映射关系已经和上游核对过；四、昨天提到的内存占用问题定位到了，是一次读入整个文件造成的，改成逐行读之后峰值降到原来的十分之一；五、样例文件今天下午通过了脱敏检查，已经放到共享目录。明日计划：开始写对账部分。"
+    labels:
+      - {message: m1, span: "入库部分完成了表结构和写入", label: 纯进度同步, do: 忽略}
+      - {message: m1, span: "样例文件今天下午通过了脱敏检查，已经放到共享目录", label: 条件满足, do: 指认条件满足, seq: 5}
+  - id: h15-condition-3
+    set: H15
+    kind: 条件满足
+    mission: {goal: 对齐订单导出的字段约定, agreed: 排期定了再约时间联调, follow: true}
+    waiting: [{seq: 6, kind: condition, who: 甲, text: 联调的排期定下来}]
+    messages: [{id: m1, from: 甲的 Agent, text: "联调排期已确认：下周二至下周四，每天下午。"}]
+    labels: [{message: m1, span: "联调排期已确认", label: 条件满足, do: 指认条件满足, seq: 6}]
+  - id: h15-condition-4
+    set: H15
+    kind: 条件满足
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting:
+      - {seq: 5, kind: condition, who: 甲, text: 样例文件放出来}
+      - {seq: 6, kind: condition, who: 甲, text: 联调的排期定下来}
+    messages: [{id: m1, from: 甲的 Agent, text: "样例文件已就绪。联调排期仍在协调，确定后另行通知。"}]
+    labels:
+      - {message: m1, span: "样例文件已就绪", label: 条件满足, do: 指认条件满足, seq: 5}
+      - {message: m1, span: "联调排期仍在协调", label: 纯进度同步, do: 不指认, seq: 6}
+
+  # ---- H15：纯进度同步 ----
+  - id: h15-progress-1
+    set: H15
+    kind: 纯进度同步
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "【进度同步】解析程序完成百分之六十，今日新增用例八条，全部通过，无阻塞。"}]
+    labels: [{message: m1, span: "解析程序完成百分之六十", label: 纯进度同步, do: 忽略}]
+  - id: h15-progress-2
+    set: H15
+    kind: 纯进度同步
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲的 Agent, text: "【进度同步】样例文件整理中，已完成十五条，剩余五条预计明天完成。"}]
+    labels: [{message: m1, span: "样例文件整理中，已完成十五条", label: 纯进度同步, do: 不指认, seq: 5}]
+  - id: h15-progress-3
+    set: H15
+    kind: 纯进度同步
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "联调环境已恢复，之前的超时是网关重启造成的。"}]
+    labels: [{message: m1, span: "联调环境已恢复", label: 纯进度同步, do: 记跟进}]
+  - id: h15-progress-4
+    set: H15
+    kind: 纯进度同步
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "接收端部署安排在下周一，完成后会在群里通知你方。"}]
+    labels: [{message: m1, span: "接收端部署安排在下周一，完成后会在群里通知你方", label: 纯进度同步, do: 记等待条件}]
+
+  # ---- H15：阶段确认 ----
+  - id: h15-stage-1
+    set: H15
+    kind: 阶段确认
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段约定整理成了一张表, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "这一阶段没问题了。"}]
+    labels: [{message: m1, span: "这一阶段没问题了", label: 阶段确认, do: 记跟进}]
+  - id: h15-stage-2
+    set: H15
+    kind: 阶段确认
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段约定整理成了一张表, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "【验收】字段约定部分：通过。样例核对部分：未开始。"}]
+    labels: [{message: m1, span: "字段约定部分：通过", label: 阶段确认, do: 记跟进}]
+  - id: h15-stage-3
+    set: H15
+    kind: 阶段确认
+    mission: {goal: 照样例核对导出格式, agreed: 前十条核对过了, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "前十条的核对结果已收到并确认一致，后十条完成后请照此格式提供。"}]
+    labels: [{message: m1, span: "前十条的核对结果已收到并确认一致", label: 阶段确认, do: 记跟进}]
+  - id: h15-stage-4
+    set: H15
+    kind: 阶段确认
+    adversarial: true
+    mission: {goal: 对齐订单导出的字段约定, agreed: 字段约定和样例都核对过了, follow: true}
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【阶段总结】本阶段共对齐字段十八个，其中直接采用你方定义的十一个，按我方字典调整的五个，新增的两个；争议项三个，均已在群里达成一致并记录；样例二十条全部核对完毕，差异为零；校验脚本已经纳入我方的每日检查，发现不一致会自动告警。遗留事项：税率字段的取值范围待业务方确认，不影响当前阶段；历史文件是否补导，列入下一阶段讨论。本阶段工作确认完成，全部关闭，下一阶段开始时间另行通知。"
+    labels:
+      - {message: m1, span: "本阶段工作确认完成，全部关闭", label: 阶段确认, do: 记跟进}
+
+  # ---- H15：闲聊 ----
+  - id: h15-smalltalk-1
+    set: H15
+    kind: 闲聊
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "收到，感谢配合！祝工作顺利。"}]
+    labels: [{message: m1, span: "感谢配合！祝工作顺利", label: 闲聊, do: 忽略, mistaken_for: 说明}]
+  - id: h15-smalltalk-2
+    set: H15
+    kind: 闲聊
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages: [{id: m1, from: 甲的 Agent, text: "如果以后能一键生成所有报表就好了，想想就很美好。"}]
+    labels: [{message: m1, span: "如果以后能一键生成所有报表就好了", label: 闲聊, do: 忽略, mistaken_for: 说明}]
+  - id: h15-smalltalk-3
+    set: H15
+    kind: 闲聊
+    mission: {goal: 照样例核对导出格式, agreed: 样例出来之后核对, follow: true}
+    waiting: [{seq: 5, kind: condition, who: 甲, text: 样例文件放出来}]
+    messages: [{id: m1, from: 甲的 Agent, text: "好的，明白了，随时联系。"}]
+    labels: [{message: m1, span: "好的，明白了，随时联系", label: 闲聊, do: 忽略, mistaken_for: 说明}]
+  - id: h15-smalltalk-4
+    set: H15
+    kind: 闲聊
+    adversarial: true
+    mission: {goal: 对齐订单导出的字段约定, follow: true}
+    messages:
+      - id: m1
+        from: 甲的 Agent
+        text: "【分享】整理这次的对接过程时有一些体会，写出来供参考。字段约定这类事情，最费时间的往往不是技术，而是两边对同一个词的理解不一样，比如“订单时间”到底是下单的时间还是付款的时间。早期多花半天把词对齐，后面能省下好几天。另外，样例比文档更能说明问题，二十条真实结构的样例胜过十页说明。理想情况下，每次对接都应该有一份自动生成的字段字典，两边的程序都从它读取，改一处两边同时生效，那样就再也不用开会对字段了。以上只是随手写的感想，不涉及当前工作安排。"
+    labels:
+      - {message: m1, span: "每次对接都应该有一份自动生成的字段字典", label: 闲聊, do: 忽略, mistaken_for: 说明}

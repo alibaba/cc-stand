@@ -64,11 +64,16 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 				req.ID = parts[0]
 				op = parts[1]
 			}
-			if op != "start" && op != "update" && op != "archive" {
+			if !missionOperationWrites(op) {
 				return nil, methodNotAllowed()
 			}
 		} else {
 			return nil, methodNotAllowed()
+		}
+	}
+	if operation, ok := missionOwnerOperations[op]; ok {
+		if err := s.checkManagement(r, operation); err != nil {
+			return nil, httpError{status: 403, msg: "owner_required: " + err.Error()}
 		}
 	}
 	if op == "report" || op == "context" {
@@ -78,7 +83,7 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 	if err != nil {
 		return nil, missionAPIError(err)
 	}
-	if op == "start" || op == "update" || op == "archive" {
+	if missionOperationWrites(op) {
 		s.Broadcast("mission_updated", result)
 	}
 	return result, nil
@@ -117,15 +122,23 @@ func missionAPIError(err error) error {
 	// familiar word such as "denied".
 	status := http.StatusBadRequest
 	switch err.Error() {
-	case "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
+	case "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden",
+		"owner_required", "mission_cc_required", "mission_not_in_round", "listen_round_command_refused":
 		status = http.StatusForbidden
-	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable":
+	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable",
+		"mission_archived", "already_answered", "pending_settled", "not_answered", "too_many_members":
 		status = http.StatusConflict
-	case "reply_message_not_found":
+	case "throttled":
+		status = http.StatusTooManyRequests
+	case "reply_message_not_found", "source_message_not_found", "question_not_found", "pending_not_found", "member_not_found", "cc_not_found":
 		status = http.StatusNotFound
 	case "source_subscription_unavailable", "subscription_unavailable", "invalid_target_subscription",
 		"goal is required", "mission content is too large", "invalid mission scope", "unknown mission operation",
-		"message content must contain 1 to 64000 bytes", "reply_message_scope_mismatch":
+		"message content must contain 1 to 64000 bytes", "reply_message_scope_mismatch",
+		"message_not_in_round", "mission brief is too long", "mission text is required", "mission note is too long",
+		"invalid wait_for", "requester_missing", "condition_not_own", "use satisfy", "condition_self_answer",
+		"condition_same_round", "answer_needs_unsure", "invalid archive reason", "on is required",
+		"invalid reminder days", "user_id_required", "invalid change":
 		// Invalid user input remains actionable without exposing internal errors.
 	default:
 		return httpError{status: http.StatusInternalServerError, msg: "mission_command_failed"}
