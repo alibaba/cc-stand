@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 import * as React from "react"
 import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
@@ -155,6 +156,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   replyContext?: { itemId: string; destination: string; author?: string }
 }) {
   const messagesQuery = useSubscriptionMessages(subscription.id)
+  const refreshMessages = messagesQuery.refetch
   const inboxQuery = useSubscriptionInbox(subscription.id)
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -163,8 +165,15 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const [olderMessages, setOlderMessages] = React.useState<DingMessage[]>([])
   const historyGeneration = React.useRef(0)
   const [loadingMore, setLoadingMore] = React.useState(false)
-  const [hasMore, setHasMore] = React.useState(true)
-  const [nextBefore, setNextBefore] = React.useState<string | undefined>()
+  // The first render that exposes the rows must also expose their exact cursor.
+  // Only older responses own a separate position. An empty tail is valid until
+  // the next refresh, while a loaded tail keeps its own snapshot across SSEs.
+  const [tail, setTail] = React.useState<{ before?: string; more: boolean; headAt: number }>()
+  const headAt = messagesQuery.dataUpdatedAt
+  const head = messagesQuery.data
+  const page = tail && (olderMessages.length > 0 || tail.headAt === headAt) ? tail : undefined
+  const hasMore = !!head && (page?.more ?? head.has_more ?? true)
+  const nextBefore = page ? page.before : head?.next_cursor || head?.next_before
   const [olderSyncError, setOlderSyncError] = React.useState<DWSAvailabilityIssue | null>(null)
   const [olderLoadError, setOlderLoadError] = React.useState<string | null>(null)
   const [showScrollBottom, setShowScrollBottom] = React.useState(false)
@@ -204,18 +213,11 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   React.useEffect(() => {
     setOlderMessages([])
     setLoadingMore(false)
-    setHasMore(true)
-    setNextBefore(undefined)
+    setTail(undefined)
     setOlderSyncError(null)
     setOlderLoadError(null)
     return () => { historyGeneration.current += 1 }
   }, [subscription.id, messagesQuery.cleanupVersion])
-
-  React.useEffect(() => {
-    if (!messagesQuery.data || olderMessages.length > 0) return
-    setHasMore(messagesQuery.data.has_more ?? true)
-    setNextBefore(messagesQuery.data.next_before || undefined)
-  }, [messagesQuery.data, olderMessages.length])
 
   const allMessages = React.useMemo(() => {
     const current = messagesQuery.data?.messages ?? []
@@ -251,8 +253,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       const data = await fetchOlderMessages(subscription.id, beforeTime)
       if (generation !== historyGeneration.current) return
       setOlderSyncError(data.sync_error ?? null)
-      setHasMore(data.has_more ?? true)
-      setNextBefore(data.next_before || undefined)
+      setTail({ more: data.has_more ?? true, before: data.next_cursor || data.next_before, headAt })
       if (data.messages?.length) {
         setOlderMessages((prev) => [...data.messages, ...prev])
         requestAnimationFrame(() => {
@@ -260,25 +261,41 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
         })
       }
     } catch (err) {
-      if (generation === historyGeneration.current) {
+      if (generation !== historyGeneration.current) return
+      if (err instanceof ApiError && err.status === 409 && beforeTime.startsWith("page:")) {
+        // A timestamp fallback could skip messages from the same millisecond.
+        // Start a fresh snapshot and drop the invalidated pages together.
+        setOlderMessages([])
+        setTail(undefined)
+        setOlderSyncError(null)
+        const fresh = await refreshMessages()
+        if (generation !== historyGeneration.current) return
+        if (fresh.isSuccess && fresh.data.next_cursor !== beforeTime) {
+          setOlderLoadError("历史页已过期，已刷新时间线。上滑可继续查看。")
+        } else {
+          setTail({ more: false, headAt: fresh.dataUpdatedAt })
+          setOlderLoadError("历史页已过期，请刷新对话。")
+        }
+      } else {
         setOlderLoadError(err instanceof Error ? err.message : "更早消息加载失败")
       }
     } finally {
       if (generation === historyGeneration.current) setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, allMessages, nextBefore, subscription.id])
+  }, [loadingMore, hasMore, allMessages, nextBefore, headAt, subscription.id, refreshMessages])
 
   // 滚动到顶部时自动加载更多
   React.useEffect(() => {
     const sentinel = sentinelRef.current
-    if (!sentinel) return
+    if (!sentinel || !hasMore || loadingMore) return
+    let active = true
     const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) void loadMore() },
+      ([entry]) => { if (active && entry.isIntersecting) void loadMore() },
       { root: scrollRef.current, rootMargin: "200px 0px 0px 0px" },
     )
     observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [loadMore])
+    return () => { active = false; observer.disconnect() }
+  }, [loadMore, hasMore, loadingMore])
 
   const { entries, activeItem, queuedMessages } = React.useMemo(() => {
     const history = allMessages

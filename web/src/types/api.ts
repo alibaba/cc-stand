@@ -500,6 +500,8 @@ export interface SubscriptionMessages {
   pending: InboxItem[]
   has_more?: boolean
   next_before?: string
+  next_cursor?: string
+  archive?: { count: number; payload_bytes: number; warning: boolean }
   sync_error?: DWSAvailabilityIssue
 }
 

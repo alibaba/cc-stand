@@ -108,12 +108,46 @@ func (d *Dispatcher) Submit(ctx context.Context, ev eventinbox.Event, mode event
 	return d.dispatch(ctx, stored)
 }
 
+// DispatchStored delivers an event committed with an IM batch. Fetch the
+// durable row again, so a rolled-back receipt or already settled row cannot
+// be delivered through this entry point.
+func (d *Dispatcher) DispatchStored(ctx context.Context, id int64) (Outcome, error) {
+	return d.dispatchStored(ctx, id, false)
+}
+
+func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool) (Outcome, error) {
+	if d.inbox == nil || id <= 0 {
+		return Outcome{}, errors.New("dispatch: missing committed event")
+	}
+	// Claim before fetching. Recovery or another delivery may have settled
+	// the row since the caller obtained its ID.
+	if !d.claim(id) {
+		return Outcome{Duplicate: true}, nil
+	}
+	defer d.release(id)
+	ev, found, err := d.inbox.Get(id)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !found {
+		return Outcome{}, errors.New("dispatch: committed event not found")
+	}
+	if ev.Status == eventinbox.StatusPending || (replay && ev.Status == eventinbox.StatusHeld) {
+		return d.dispatchClaimed(ctx, ev)
+	}
+	return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
+}
+
 // dispatch 交付一行已落库的事件并记下结果。
 func (d *Dispatcher) dispatch(ctx context.Context, ev eventinbox.Event) (Outcome, error) {
 	if !d.claim(ev.ID) {
 		return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
 	}
 	defer d.release(ev.ID)
+	return d.dispatchClaimed(ctx, ev)
+}
+
+func (d *Dispatcher) dispatchClaimed(ctx context.Context, ev eventinbox.Event) (Outcome, error) {
 	outcome, err := d.deliver(ctx, ev)
 	if err != nil {
 		if _, markErr := d.inbox.Mark(ev.ID, eventinbox.StatusFailed, "", err.Error()); markErr != nil {
@@ -157,7 +191,7 @@ func (d *Dispatcher) Recover(ctx context.Context, notBefore time.Time) (int, err
 		if err := ctx.Err(); err != nil {
 			return delivered, err
 		}
-		outcome, err := d.dispatch(ctx, ev)
+		outcome, err := d.dispatchStored(ctx, ev.ID, true)
 		if err != nil {
 			slog.Warn("dispatch: redeliver event failed", "event", ev.ID, "source", ev.Source, "kind", ev.Kind, "error", err)
 			continue

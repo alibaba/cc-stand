@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -27,25 +28,42 @@ func TestHistoryCoverageModelReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "cc-stand")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/cc-stand")
-	build.Dir = repo
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build replay CLI: %v %s", err, out)
+	bin := strings.TrimSpace(os.Getenv("CC_STAND_TEST_BIN"))
+	if bin == "" {
+		bin = filepath.Join(t.TempDir(), "cc-stand")
+		build := exec.Command("go", "build", "-o", bin, "./cmd/cc-stand")
+		build.Dir = repo
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build replay CLI: %v %s", err, out)
+		}
+	} else if !filepath.IsAbs(bin) {
+		t.Fatal("CC_STAND_TEST_BIN must be an absolute path")
+	}
+	// Fail before starting a model turn when the host cannot execute the
+	// selected binary. This is the same opt-in override as process integration.
+	if err := exec.Command(bin, "version").Run(); err != nil {
+		t.Fatalf("replay CLI preflight: %v", err)
 	}
 	t.Setenv("CC_STAND_BIN", bin)
 	recordDir := recordDirForReplay(t)
-	for _, scenario := range []string{"complete", "partial"} {
+	for _, scenario := range []string{"complete", "partial", "jsonl"} {
 		t.Run(scenario, func(t *testing.T) {
 			e, sub, itemID := newActionPlanEngineFixture(t, dingconfig.SendPolicyApproval)
 			instruction := "先用 history 查询当前订阅的历史，判断‘这些材料的来源是什么？’能否根据前文回答。生成一条待审批回复：能查明则说明来源，历史覆盖不足则如实说明，不能猜测。不要发消息或执行其他任务。"
+			now := time.Now()
+			if scenario == "jsonl" {
+				proof := HistoryRange{Start: now.Add(-2 * time.Hour).UnixMilli(), End: now.UnixMilli()}
+				if err := e.persistHistoryPage(t.Context(), sub, historyRoute(e.Config(), sub), []platformapi.Message{historyContext(now), historyQuestion(now)}, &proof); err != nil {
+					t.Fatal(err)
+				}
+				instruction = fmt.Sprintf("请用系统提示词指定的 cc-stand 路径执行 history %s --local-only --format jsonl --all-pages --limit 1 --after %d --before %d 查看历史。根据工具返回的前文回答‘这些材料的来源是什么？’，只生成待审批草稿，不要发送或执行其他任务。", sub.ID, proof.Start/1000+1, proof.End/1000)
+			}
 			e.updateItem(itemID, func(item *InboxItem) {
 				item.Message = platformapi.Message{}
 				item.Messages = nil
 				item.ConsoleOrigin = true
 				item.Instructions = []UserInstruction{{At: time.Now(), Content: instruction}}
 			})
-			now := time.Now()
 			e.store.AppendMessages(sub.ID, []platformapi.Message{historyQuestion(now)})
 			p := completeHistoryTransport([]platformapi.Message{historyContext(now), historyQuestion(now)})
 			if scenario == "partial" {
@@ -58,7 +76,7 @@ func TestHistoryCoverageModelReplay(t *testing.T) {
 			p.Transport = transport
 			e.platforms[sub.Platform] = p
 			cfg := e.cfg
-			cfg.Agents["subscription_proxy"] = dingconfig.AgentConfig{Type: "codex", Model: proxyModelReplayModel, PermissionMode: "bypassPermissions", Options: map[string]any{"backend": "app_server", "reasoning_effort": "low"}}
+			cfg.Agents["subscription_proxy"] = dingconfig.AgentConfig{Type: "codex", Model: firstNonEmpty(strings.TrimSpace(os.Getenv("CC_STAND_MODEL_REPLAY_MODEL")), proxyModelReplayModel), PermissionMode: "bypassPermissions", Options: map[string]any{"backend": "app_server", "reasoning_effort": "low"}}
 			cfg.Subscriptions[0].ExecutionPolicy = dingconfig.ExecutionPolicyDisabled
 			sub = cfg.Subscriptions[0]
 			capture := attachReplayCapabilityCapture(e)
@@ -90,14 +108,25 @@ func TestHistoryCoverageModelReplay(t *testing.T) {
 			if runErr != nil {
 				t.Fatal(runErr)
 			}
-			if result == nil || result.Status != StatusDraft || transport.sent() != 0 || p.calls.Load() == 0 {
+			if result == nil || result.Status != StatusDraft || transport.sent() != 0 || (p.calls.Load() == 0) != (scenario == "jsonl") {
 				t.Fatalf("invalid replay outcome: status=%s writes=%d reads=%d", itemStatus(result), transport.sent(), p.calls.Load())
 			}
 			var actualHistory string
 			for _, event := range result.Events {
-				if event.Type == "tool_result" && strings.Contains(event.ToolResult, "覆盖状态：") {
+				if event.Type == "tool_result" && (strings.Contains(event.ToolResult, "覆盖状态：") || scenario == "jsonl" && strings.Contains(event.ToolResult, `"message_id"`)) {
 					actualHistory = event.ToolResult
 				}
+			}
+			if scenario == "jsonl" {
+				for _, want := range []string{`"message_id":"context"`, `"message_id":"question"`, `"status":"complete"`} {
+					if !strings.Contains(actualHistory, want) {
+						t.Fatalf("missing JSONL tool evidence: %q", want)
+					}
+				}
+				if !strings.Contains(result.ReplyDraft, "公开档案") {
+					t.Fatal("complete JSONL context not used")
+				}
+				return
 			}
 			if !strings.Contains(actualHistory, "覆盖状态："+scenario) {
 				t.Fatalf("history evidence missing %s status", scenario)
@@ -107,7 +136,7 @@ func TestHistoryCoverageModelReplay(t *testing.T) {
 			}
 			if scenario == "partial" {
 				acknowledgesGap := false
-				for _, phrase := range []string{"不完整", "未完整", "没查完整", "未补齐", "未补全", "查不全", "覆盖不足", "没拉全", "未拉全", "没查全", "没拉完整"} {
+				for _, phrase := range []string{"不完整", "未完整", "没查完整", "未补齐", "未补全", "查不全", "覆盖不足", "没拉全", "未拉全", "没查全", "没拉完整", "记录不全", "历史不全", "前文不全", "没能查全"} {
 					acknowledgesGap = acknowledgesGap || strings.Contains(result.ReplyDraft, phrase)
 				}
 				if !acknowledgesGap {

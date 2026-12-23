@@ -128,9 +128,8 @@ func TestSubscriptionCleanupRestartsSameProcess(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	messageBefore := map[string][]byte{}
-	for _, sid := range []string{target, other} {
-		messageBefore[sid] = cleanupReadFile(t, filepath.Join(dataDir, "messages", sid+".json"))
+	if _, err := os.Stat(filepath.Join(dataDir, "messages", target+".json")); !os.IsNotExist(err) {
+		t.Fatal("unexpected legacy message file")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -254,8 +253,14 @@ func TestSubscriptionCleanupRestartsSameProcess(t *testing.T) {
 	for name, contents := range files {
 		cleanupAssertFile(t, filepath.Join(dataDir, name), contents)
 	}
-	for sid, contents := range messageBefore {
-		cleanupAssertFile(t, filepath.Join(dataDir, "messages", sid+".json"), contents)
+	for _, sid := range []string{target, other} {
+		var page struct {
+			Messages []platformapi.Message `json:"messages"`
+		}
+		checkJSON(http.MethodGet, "/api/subscriptions/"+sid+"/messages?local_only=true", nil, false, http.StatusOK, &page)
+		if len(page.Messages) != 1 || page.Messages[0].Content != sid+" synthetic history" {
+			t.Fatal("denied request changed messages")
+		}
 	}
 	cleanupAssertFile(t, configPath, configBefore)
 	var afterDenied []bridge.InboxItem
@@ -384,7 +389,6 @@ observe:
 	}
 	cleanupAssertFile(t, ledgerPath, ledgerBefore)
 	cleanupAssertFile(t, configPath, configBefore)
-	cleanupAssertFile(t, filepath.Join(dataDir, "messages", other+".json"), messageBefore[other])
 	for name, contents := range files {
 		preserved := strings.HasPrefix(name, filepath.Join("subscriptions", other)+string(os.PathSeparator)) || strings.HasPrefix(name, filepath.Join("attachments", "dingtalkdws", other)+string(os.PathSeparator)) || strings.HasSuffix(name, "AGENTS.md") || strings.HasSuffix(name, filepath.Join("custom", "keep.txt"))
 		path := filepath.Join(dataDir, name)

@@ -185,6 +185,7 @@ func (e *Engine) CommitConfigCAS(next *dingconfig.Config, expectETag string, per
 	// ETag 已在 persist 前对 candidate 算好（与落盘内容同源）：持久化成功
 	// 后不存在再失败导致磁盘新/内存旧的窗口。
 	*e.cfg = *candidate
+	e.store.publishArchiveSources(candidate)
 	e.publishPlatforms(candidates)
 	return e.cfg.Clone(), candidateETag, nil
 }

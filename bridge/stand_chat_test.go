@@ -860,6 +860,7 @@ func TestStandChatStore(t *testing.T) {
 	}
 
 	// 退回第 8 版：去掉这张表和索引，重开后自动升上来，CC 还在
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP INDEX idx_inbox_chat_session; DROP TABLE stand_chats; UPDATE meta SET value='8' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}

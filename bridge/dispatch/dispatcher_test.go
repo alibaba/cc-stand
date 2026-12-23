@@ -237,3 +237,64 @@ func TestProcessingKeyRoundTrip(t *testing.T) {
 		t.Fatal("lane helpers disagree")
 	}
 }
+
+func TestDispatchStoredRechecksAfterClaimAndDoesNotReplayHeld(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	if _, err := d.DispatchStored(t.Context(), 38); err == nil {
+		t.Fatal("delivered missing event")
+	}
+	stored, _, err := in.Put(eventinbox.Event{Source: "im", Scope: "s", Kind: "message", SourceKey: "s-m1"}, eventinbox.PutOnce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	calls := 0
+	d.Handle("im", "message", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return Outcome{Status: eventinbox.StatusHeld}, nil
+	})
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if _, err := d.DispatchStored(t.Context(), stored.ID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if calls != 1 {
+		t.Fatalf("event reached %d handlers", calls)
+	}
+	if outcome, err := d.DispatchStored(t.Context(), stored.ID); err != nil || !outcome.Duplicate || outcome.Status != eventinbox.StatusHeld {
+		t.Fatalf("held row re-admitted: %+v %v", outcome, err)
+	}
+	if _, err := in.Mark(stored.ID, eventinbox.StatusDone, "saved", ""); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := d.DispatchStored(t.Context(), stored.ID); err != nil || !outcome.Duplicate || outcome.Ref != "saved" || calls != 1 {
+		t.Fatalf("settled row dispatched: %v %v", outcome, err)
+	}
+}
+
+func TestRecoverIgnoresEventSettledDuringEarlierDelivery(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	for _, key := range []string{"first", "second"} {
+		if _, _, err := in.Put(eventinbox.Event{Source: "im", Scope: "s", Kind: "message", SourceKey: key}, eventinbox.PutOnce); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Handle("im", "message", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		if ev.SourceKey != "first" {
+			t.Fatal("redelivered a message already adopted by the first round")
+		}
+		_, err := in.Settle("im", []string{"second"}, "same-round")
+		return Outcome{Ref: "same-round"}, err
+	})
+	if n, err := d.Recover(t.Context(), time.Time{}); err != nil || n != 1 {
+		t.Fatalf("delivered %d: %v", n, err)
+	}
+}

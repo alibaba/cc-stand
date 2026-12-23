@@ -30,6 +30,7 @@ func TestCCSchemaOnFreshAndMigratedStore(t *testing.T) {
 		t.Fatalf("fresh store should have cc table: %v", err)
 	}
 	// 退回第 7 版：去掉 CC 表，版本号改回 7，重开后应自动升到第 8 版。
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP TABLE cc; DROP TABLE cc_sessions; UPDATE meta SET value='7' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
