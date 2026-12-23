@@ -186,6 +186,23 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
+	// 受托轮次的限制取自真实的 Turn，不能从 body 另选一条可写 CC。
+	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
+		turn, err := s.engine.ResolveProxyTurnContext(r.Header.Get(ProxySubscriptionHeader))
+		if err != nil || turn.Capability != r.Header.Get(ProxyTurnCapabilityHeader) {
+			return nil, httpError{status: http.StatusForbidden, msg: "stale_turn"}
+		}
+		item := s.engine.store.ItemSnapshot(turn.ItemID)
+		if item == nil || item.continuationInternalOnly() {
+			return nil, httpError{status: http.StatusForbidden, msg: "受托 Stand 只能进行内部回传"}
+		}
+		if item.Continuation != nil {
+			if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID {
+				return nil, httpError{status: http.StatusForbidden, msg: "接力目标不匹配"}
+			}
+			ccID, standID = item.CCID, item.StandID
+		}
+	}
 	if ccID == "" && strings.TrimSpace(body.ItemID) != "" && s.engine != nil && s.engine.Store() != nil {
 		if item := s.engine.Store().ItemSnapshot(strings.TrimSpace(body.ItemID)); item != nil {
 			ccID = strings.TrimSpace(item.CCID)

@@ -27,6 +27,8 @@ Pi 的安装、RPC 会话、权限边界和终端恢复见 [Pi](pi.md)。
 
 ## 场景问答
 
+- [如何把任务交给另一个 Stand，或让它稍后再检查？](./configuration.md#stand-接力与一次性唤醒)
+
 - [不加群机器人，怎么让 Claude Code 或 Codex 帮我回钉钉？](./dingtalk-personal-assistant.md)
 - [怎样让 AI 只在指定钉钉群有人 @ 我时起草回复？](./group-mentions.md)
 - [钉钉 DWS 已登录，为什么群里 @ 我却没有回复草稿？](./dws-diagnostics.md)

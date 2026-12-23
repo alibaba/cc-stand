@@ -248,10 +248,19 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 				"bridge: state.db 缺少 schema_version，本进程无法确认其格式，拒绝启动；" +
 					"请保留现有文件，并使用能够识别该数据库的版本或从可验证备份恢复")
 		}
+		if version != sqliteSchemaVersion {
+			// 必须在旧库迁移和归档备份前检查，以免改写不受支持的工作流。
+			if err := checkUnsupportedWorkflow(s.db.db); err != nil {
+				return err
+			}
+		}
 		switch version {
 		case sqliteSchemaVersion:
-			// Current schema.
-		case sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+			// Do not open a sibling development schema with the same version number.
+			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0"); err != nil {
+				return fmt.Errorf("bridge: state schema incompatible with this build: %w", err)
+			}
+		case sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -310,7 +319,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 				"bridge: state.db schema_version=%q 不被当前构建支持（需要 %q），拒绝启动；"+
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
-		if version != sqliteSchemaVersion && version != sqliteV11SchemaVersion {
+		if version != sqliteSchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 			if version != sqliteV10SchemaVersion {
 				if version != sqliteV9SchemaVersion {
 					if version != sqliteV8SchemaVersion {
@@ -369,9 +378,6 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 	if err := ensureSQLiteAuthorityFence(s.dataDir); err != nil {
 		return err
 	}
-	if err := s.db.retireLegacyMissions(); err != nil {
-		return err
-	}
 	cutoff := time.Time{}
 	if retention > 0 {
 		cutoff = time.Now().Add(-retention)
@@ -393,6 +399,14 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 	if err := s.openMessageArchive(cfg, hasMarker); err != nil {
 		return fmt.Errorf("bridge: open message archive: %w", err)
 	}
+	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付。
+	if version, _, err := s.db.metaGet(metaSchemaVersion); err != nil {
+		return err
+	} else if version != sqliteSchemaVersion {
+		if err := s.db.migrateSQLiteV12ToV13(); err != nil {
+			return err
+		}
+	}
 	if s.readStats != nil {
 		s.readStats.startupRowsLoaded = int64(len(st.Inbox) + len(summaries))
 	}
@@ -401,7 +415,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 		"inbox_rows", len(st.Inbox)+len(summaries),
 		"inbox_resident", len(st.Inbox),
 		"inbox_summaries", len(summaries),
-		"missions", len(st.Missions),
+		"mission_records", len(st.MissionRecords),
 		"sessions", len(st.Sessions))
 	return nil
 }
@@ -1495,6 +1509,10 @@ func (s *Store) Item(id string) *InboxItem {
 		return nil
 	}
 	cp := *item
+	if item.Continuation != nil {
+		link := *item.Continuation
+		cp.Continuation = &link
+	}
 	if item.SubscriptionMessage != nil {
 		m := *item.SubscriptionMessage
 		cp.SubscriptionMessage = &m
@@ -1528,13 +1546,17 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		return nil
 	}
 	cp := *item
+	if item.Continuation != nil {
+		link := *item.Continuation
+		cp.Continuation = &link
+	}
+	if item.SubscriptionMessage != nil {
+		m := *item.SubscriptionMessage
+		cp.SubscriptionMessage = &m
+	}
 	if item.OwnerCommand != nil {
 		command := *item.OwnerCommand
 		cp.OwnerCommand = &command
-	}
-	if item.MissionLink != nil {
-		link := *item.MissionLink
-		cp.MissionLink = &link
 	}
 	if cp.Message.QuotedMessage != nil {
 		quote := *cp.Message.QuotedMessage
@@ -1555,7 +1577,6 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		}
 	}
 	cp.TriggeredMessageIDs = append([]string(nil), item.TriggeredMessageIDs...)
-	cp.MissionProjectedAssignmentRefs = append([]string(nil), item.MissionProjectedAssignmentRefs...)
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {
@@ -1631,6 +1652,16 @@ func cloneAnyMap(src map[string]any) map[string]any {
 }
 
 func (s *Store) MutateItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
+	return s.mutateItem(id, nil, fn)
+}
+
+// mutateActionItem 在同一把 Store 锁内验证接力通道和提交动作，防止并发改绑
+// 落在权限检查与实际认领之间。普通轮次不需要额外查询。
+func (s *Store) mutateActionItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
+	return s.mutateItem(id, s.checkContinuationActionLocked, fn)
+}
+
+func (s *Store) mutateItem(id string, guard func(*InboxItem) error, fn func(*InboxItem)) (*InboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, err := s.rehydrateItemLocked(id)
@@ -1639,6 +1670,11 @@ func (s *Store) MutateItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
 	}
 	if item == nil {
 		return nil, os.ErrNotExist
+	}
+	if guard != nil {
+		if err := guard(item); err != nil {
+			return nil, err
+		}
 	}
 	candidate := cloneInboxItem(item)
 	fn(candidate)
@@ -1821,29 +1857,6 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 			stateChanged = true
 		}
 	}
-	for _, aggregate := range candidate.Missions {
-		if aggregate == nil {
-			continue
-		}
-		if aggregate.Mission.OriginSubscriptionID == oldID {
-			aggregate.Mission.OriginSubscriptionID = newID
-			aggregate.Mission.BeginIntentKey = migrateSubscriptionIntentKey(aggregate.Mission.BeginIntentKey, oldID, newID)
-			stateChanged = true
-		}
-		for index := range aggregate.Steps {
-			if aggregate.Steps[index].TargetSubscriptionID == oldID {
-				aggregate.Steps[index].TargetSubscriptionID = newID
-				stateChanged = true
-			}
-		}
-		for index := range aggregate.Observations {
-			if aggregate.Observations[index].TargetSubscriptionID == oldID {
-				aggregate.Observations[index].TargetSubscriptionID = newID
-				aggregate.Observations[index].IntentKey = migrateSubscriptionIntentKey(aggregate.Observations[index].IntentKey, oldID, newID)
-				stateChanged = true
-			}
-		}
-	}
 	if cursor, ok := candidate.Cursors[oldID]; ok {
 		candidate.Cursors[newID] = cursor
 		delete(candidate.Cursors, oldID)
@@ -1972,19 +1985,6 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 	return stats, nil
 }
 
-// migrateSubscriptionIntentKey updates only the structured subscription
-// component at the beginning of Mission Begin/Observation intent keys. The
-// remaining item/revision or assignment suffix is immutable idempotency input;
-// a broad string replacement could corrupt it when an unrelated identifier
-// happens to contain the old subscription ID.
-func migrateSubscriptionIntentKey(key, oldID, newID string) string {
-	prefix := oldID + ":"
-	if strings.HasPrefix(key, prefix) {
-		return newID + key[len(oldID):]
-	}
-	return key
-}
-
 func migrateSessionMetadataRecordLocked(s *Store, from, to string) bool {
 	src := s.cloneSessionMetadataLocked(from)
 	if !src.hasSession && !src.hasAgent && !src.hasPrompt && !src.hasConfig {
@@ -2007,7 +2007,7 @@ var errSubscriptionMergeCleanupProtected = errors.New("subscription merge blocke
 
 // MergeSubscriptionState 把被删除的重复合订状态并入保留订阅（SVIP-5）。
 // 与 MigrateSubscriptionID 的整体改名不同，这里允许双方都持有状态：inbox、
-// missions、seen 游标、verified mentions 做重键/并集，poll/scan 游标取更
+// mission_records、seen 游标、verified mentions 做重键/并集，poll/scan 游标取更
 // 新者，session 元数据冲突时 keeper 优先。原文按平台对话共享，已有两份独立序号
 // 或不同初始化断点时拒绝合并，避免跳过 Dream 尚未处理的消息。
 func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
@@ -2050,29 +2050,6 @@ func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
 		dup.SubscriptionID = keeperID
 		candidate.Inbox[id] = &dup
 		changed = true
-	}
-	for _, aggregate := range candidate.Missions {
-		if aggregate == nil {
-			continue
-		}
-		if aggregate.Mission.OriginSubscriptionID == loserID {
-			aggregate.Mission.OriginSubscriptionID = keeperID
-			aggregate.Mission.BeginIntentKey = migrateSubscriptionIntentKey(aggregate.Mission.BeginIntentKey, loserID, keeperID)
-			changed = true
-		}
-		for index := range aggregate.Steps {
-			if aggregate.Steps[index].TargetSubscriptionID == loserID {
-				aggregate.Steps[index].TargetSubscriptionID = keeperID
-				changed = true
-			}
-		}
-		for index := range aggregate.Observations {
-			if aggregate.Observations[index].TargetSubscriptionID == loserID {
-				aggregate.Observations[index].TargetSubscriptionID = keeperID
-				aggregate.Observations[index].IntentKey = migrateSubscriptionIntentKey(aggregate.Observations[index].IntentKey, loserID, keeperID)
-				changed = true
-			}
-		}
 	}
 	if seen := candidate.Cursors[loserID]; len(seen) > 0 {
 		existing := candidate.Cursors[keeperID]

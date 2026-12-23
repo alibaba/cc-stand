@@ -44,6 +44,16 @@ func isolatedMissionReplayCodexOptions(t *testing.T, root, fakeDWS, ccStandBin, 
 	allowedExecutables := []string{codex, resolvedCodex, "/bin/zsh", "/bin/bash", "/bin/sh", "/bin/cat", ccStandBin, resolvedCCStand}
 	var policy strings.Builder
 	policy.WriteString("(version 1)\n(allow default)\n(deny process-exec)\n")
+	// App-server invokes Codex's packaged tool host for shell tools. Authorize
+	// only its exact executable, including the CodexCLI.app bundle layout.
+	binDir := filepath.Dir(resolvedCodex)
+	if filepath.Base(binDir) == "MacOS" && filepath.Base(filepath.Dir(filepath.Dir(binDir))) == "CodexCLI.app" {
+		binDir = filepath.Join(binDir, "..", "..", "..", "bin")
+	}
+	host := filepath.Join(binDir, "codex-code-mode-host")
+	if info, err := os.Stat(host); err == nil && info.Mode().IsRegular() {
+		allowedExecutables = append(allowedExecutables, host)
+	}
 	for _, executable := range allowedExecutables {
 		fmt.Fprintf(&policy, "(allow process-exec (literal %q))\n", executable)
 	}
@@ -52,7 +62,7 @@ func isolatedMissionReplayCodexOptions(t *testing.T, root, fakeDWS, ccStandBin, 
 		t.Fatal(err)
 	}
 	wrapper := filepath.Join(root, "codex-mission-l2")
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = exec ]; then shift; exec %q -f %q %q exec --ignore-user-config --ignore-rules --disable plugins --disable apps --disable enable_mcp_apps --disable hooks --disable multi_agent \"$@\"; fi\nexec %q -f %q %q \"$@\"\n", sandbox, profile, codex, sandbox, profile, codex)
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = exec ]; then shift; exec %q -f %q %q exec --ignore-user-config --ignore-rules --disable plugins --disable apps --disable enable_mcp_apps --disable hooks --disable multi_agent \"$@\"; fi\nexec %q -f %q %q --disable plugins --disable apps --disable enable_mcp_apps --disable hooks --disable multi_agent -c 'mcp_servers={}' \"$@\"\n", sandbox, profile, codex, sandbox, profile, codex)
 	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

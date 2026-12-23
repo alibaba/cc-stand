@@ -85,8 +85,6 @@ func roundHasPendingReactionCleanup(item *InboxItem) bool {
 //   - non-terminal rounds (routing, recovery and blocked-view readers);
 //   - terminal rounds with unsettled delivery attempts or pending reaction
 //     cleanup (delivery reconciliation and startup reaction retry);
-//   - Mission-linked rounds (MissionLink idempotency scans the resident set
-//     until the L2 mission_link index exists);
 //   - terminal rounds inside the retention window (echo / owner-reply guards
 //     and prompt context read recent sent rounds).
 //
@@ -98,7 +96,7 @@ func residencyWanted(item *InboxItem, cutoff time.Time) bool {
 	if !isTerminalStatus(item.Status) {
 		return true
 	}
-	if roundHasUnsettledAttempts(item) || roundHasPendingReactionCleanup(item) || item.MissionLink != nil {
+	if roundHasUnsettledAttempts(item) || roundHasPendingReactionCleanup(item) {
 		return true
 	}
 	if cutoff.IsZero() {

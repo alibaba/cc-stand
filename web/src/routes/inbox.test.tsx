@@ -82,6 +82,15 @@ afterEach(() => {
 })
 
 describe("InboxPage", () => {
+  it("keeps the panel open when continuation activity links to a Mission", () => {
+    useSearch.mockReturnValue({ side: "activity" })
+    const view = renderInbox()
+    expect(screen.getByText("动态列表")).toBeVisible()
+    useSearch.mockReturnValue({ mission: "linked" })
+    view.rerender(<InboxPage />)
+    expect(screen.getByText("事项详情")).toBeVisible()
+  })
+
   it("shows the conversation with only the CC capsule in its title row", () => {
     renderInbox()
     const title = screen.getByRole("heading", { name: "测试群", level: 1 })
