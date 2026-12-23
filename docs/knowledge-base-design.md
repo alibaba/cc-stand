@@ -6,9 +6,9 @@ cc-stand 4.0 已具备多 Stand 工作树、SQLite 消息归档（[消息归档�
 
 本设计遵循「**本地 Git 为底座、先打通主链路、后按需调优**」的原则，定义首版知识库的长期架构、状态归属、不变量与接口边界：
 
-- **引入 Git 并充分利用原生能力**：将 Workspace 初始化为本地 Git 仓库，版本历史、修改审计、Diff、三方合并、撤销、变动检查与后续远端同步直接复用 Git，同时严格隔离自动提交范围与预合并环境，避免污染用户暂存区和正式工作树。
+- **引入 Git 并充分利用原生能力**：将 Workspace 初始化为本地 Git 仓库，版本历史、修改审计、文本搜索、Diff、修改建议、三方合并、撤销与变动检查直接复用 Git，同时严格限定自动提交的范围，预合并不接触用户暂存区和正式工作树。
 - **宿主 Agent 自主查阅（Agentic Search）**：不引入固定拼接上下文的 RAG 流水线，内核仅提供薄工具原语，由宿主 Agent 自主结合知识文档、历史消息与已有记忆核实信息，无需额外检索服务。
-- **用户控制知识变更**：本人直接编辑；Stand 的新增与修改统一提交修改建议（`KnowledgeProposal`），经隔离预合并校验与本人确认 Diff 后写入并提交。
+- **用户控制知识变更**：本人直接编辑；Stand 的新增与修改统一提交修改建议（`KnowledgeProposal`），经预合并校验与本人确认 Diff 后写入并提交。
 - **复用已有底座**：文档变化接入统一调度框架（[Issue #93](https://github.com/alibaba/cc-stand/issues/93)，设计见已合入的 #97 `TriggerSource` + `Wake`），沿用 #82 的每条 CC 独立通道，不另建调度、监听与重试体系。
 - **权限与调优解耦**：统一权限模型归口 [Issue #74](https://github.com/alibaba/cc-stand/issues/74)；检索与记忆效果调优另开独立 Issue，不预设形态，通过可插拔插件演进。
 
@@ -24,11 +24,12 @@ cc-stand 4.0 已具备多 Stand 工作树、SQLite 消息归档（[消息归档�
 | --- | --- | --- |
 | 正文与目录树 | Workspace 本地 Markdown 文件树 | 本人可用控制台、VS Code、Obsidian 直接编辑 |
 | 版本历史、审计与撤销 | Git commit（`commit_sha` / author / trailer）、`git log --follow`、恢复前复核并发修改 | 省去自建修订表与历史快照目录 |
-| 查阅版本溯源 | 已提交版本记 `commit_sha + rel_path`；未提交正文补记实际摘要与交付片段（或可追溯 Git 对象） | 保证草稿依据与 Stand 当时实际读到的内容一致 |
-| 修改建议的 Diff 与合并 | 服务端基于基础版本生成规范 Git Patch；确认时在隔离环境预合并，无冲突再写入并 commit | 冲突绝不向主工作树写入冲突标记，也不破坏用户暂存区 |
+| 查阅版本溯源 | 查阅前先提交目标文件的未提交修改，再从该提交读出正文，记录 `commit_sha + rel_path` | 草稿依据就是 Stand 当时读到的内容，不另存快照 |
+| 文本搜索 | `git grep --untracked` | 不建索引；直接搜当前正文，`.gitignore` 命中的文件自动不参与 |
+| 修改建议的保存、Diff 与合并 | 每条建议是一个 Git 提交，由 `refs/cc-stand/proposals/<id>` 引用；`git diff` 生成 Patch，`git merge-tree` 预合并 | 预合并不接触工作树和暂存区，冲突标记不会写进正文；不另存 Patch 文件 |
 | 改名追踪与运行态排除 | 应用内 `git mv` 同步更新引用；`.gitignore` + 代码层双重排除运行态文件 | 外部移动或路径复用时显式标为待确认重绑 |
-| 变动发现与远端协作 | 路径限定 `git status` / 有效正文修订 SHA；后续直接复用 `git remote` / `pull` / `push` | 无需 `fsnotify`；团队共享与多机同步零迁移成本 |
-| 轻量业务状态 | SQLite `state.db`（基于 `dev/4.0` schema v12 顺延） | 存资料引用、查阅记录、提案与必要恢复状态，不把表数量写死为架构约束 |
+| 变动发现与远端协作 | 路径限定 `git status` / 有效正文修订 SHA；后续可复用 `git remote` / `pull` / `push` | 无需 `fsnotify`；远端只同步知识正文和历史，不含 `AGENTS.md`、`.stand/` 与 SQLite 中的资料引用 |
+| 轻量业务状态 | SQLite `state.db`（基于 `dev/4.0` schema v12 顺延） | 存资料引用、查阅记录与修改建议状态，不把表数量写死为架构约束 |
 
 ### 2.2 技术架构流程图
 
@@ -70,8 +71,8 @@ flowchart TB
         direction TB
         TOOLS["知识查阅工具（list / search / read）"]
         REFS["Stand 资料引用（应用内改名同步更新 · 目录动态包含 · 排除运行态）"]
-        DB[("SQLite · state.db（资料引用 / 查阅记录 / 修改建议与恢复状态）")]
-        GIT["Workspace · 本地 Git 仓库（Markdown · 历史与撤销 · 隔离合并 · 路径隔离提交）"]
+        DB[("SQLite · state.db（资料引用 / 查阅记录 / 修改建议状态）")]
+        GIT["Workspace · 本地 Git 仓库（Markdown · 搜索 · 历史与撤销 · 修改建议 · 预合并 · 路径隔离提交）"]
 
         TOOLS --> REFS --> GIT
         TOOLS --> DB
@@ -86,8 +87,8 @@ flowchart TB
     subgraph REVIEW["4. 本人审批与知识维护"]
         direction TB
         SEND["Bridge 审批与发送策略（展示实际查阅版本与片段）"]
-        PROPOSE["KnowledgeProposal（服务端生成规范 Git Patch）"]
-        APPROVE["隔离环境预合并 · 本人确认 Diff"]
+        PROPOSE["KnowledgeProposal（存为 Git 提交 · 展示 Patch）"]
+        APPROVE["merge-tree 预合并 · 本人确认 Diff"]
         OWNER_EDIT["本人直接编辑 / 导入（控制台 · VS Code · Obsidian）"]
 
         SEND -.->|本人手动点同时更新知识| PROPOSE
@@ -135,14 +136,16 @@ flowchart TB
     公共排查/登录失败.md          共享知识文档
     项目组/.stand/stand.yaml     子 Stand 身份
     项目组/当前进展.md            项目文档
-  state.db                       轻量业务与恢复状态（v12 顺延）
+  state.db                       轻量业务状态（v12 顺延）
 ```
 
-- **系统 Git 依赖**：调用本机 `git` CLI（三方合并与历史能力最成熟），由 `cc-stand doctor` 与启动诊断检查；未安装时在控制台给出安装引导，无需额外检索服务。
-- **路径隔离提交（保护用户暂存区）**：用户与其他本地工具可能同时操作 Workspace 的 Git 暂存区。cc-stand 发起的每次自动提交**不得使用全量暂存区**，必须限定在本次操作涉及的合法知识文件路径，采用独立临时索引（`GIT_INDEX_FILE`）或等价的路径隔离提交方式，完整保留用户已暂存的其他修改。仓库级互斥锁用于串行化 cc-stand 自身发起的 Git 写操作，避免进程内 `.git/index.lock` 竞争。
+- **系统 Git 依赖**：调用本机 `git` CLI，最低版本 2.38（`git merge-tree --write-tree` 从该版本起提供）。由 `cc-stand doctor` 与启动诊断检查；未安装或版本过低时在控制台给出安装引导。
+- **路径隔离提交（保护用户暂存区）**：用户与其他本地工具可能同时操作 Workspace 的 Git 暂存区。cc-stand 的每次自动提交都用 `git commit --only -- <路径>`，只包含本次操作涉及的合法知识文件，用户已暂存的其他文件保持原样；未跟踪的新文件先执行 `git add -N -- <路径>`。同一文件若被用户部分暂存，按磁盘上的完整正文提交。
+- **不用临时索引提交**：用 `GIT_INDEX_FILE` 提交后推进 `HEAD`，主暂存区仍是该文件的旧内容，用户下一次 `git commit` 会把刚写入的正文改回去。临时索引只用于生成修改建议（第 4.3 节），不推进 `HEAD`。
+- **串行化**：仓库级互斥锁串行化 cc-stand 自身发起的 Git 写操作，避免进程内 `.git/index.lock` 竞争。
 - **已有仓库与已跟踪运行态文件**：`.gitignore` 不会自动停止跟踪此前已被 Git 纳入历史的文件。初始化已有 Git 仓库时须检查是否存在已跟踪的运行态文件（如 `MEMORY.md`、`AGENTS.md`、`.stand/` 等），在控制台提示处理方案（例如 `git rm --cached` 解除跟踪并保留磁盘文件），并在提交前再次按排除规则过滤路径。
-- **提交失败与恢复**：Git 提交失败时保留用户磁盘正文不丢失，在 SQLite 记录待恢复操作标识；服务重启后对照操作标识与 Git 提交记录（commit trailer 中的 `CC-Stand-Op` / `CC-Stand-Proposal`）完成业务状态恢复。
-- **普通文档的外部版本记录与 CC 订阅解耦**：不把外部编辑快照绑定在「是否配置了文档 CC」上。对工作区内所有符合资料规则的 Markdown 文件，定期（或在应用打开/查阅前检测到静默外部修改时）按路径隔离提交外部编辑快照，使未订阅 CC 的普通知识文档同样拥有完整版本历史。
+- **提交失败与恢复**：用户正在合并或变基、提交钩子拒绝、`index.lock` 被占用时，自动提交会失败。此时磁盘正文保持不变，控制台显示「尚未记录版本」和原因，不跳过用户的钩子，也不结束用户的合并。未提交的修改由 `git status` 就能查出，下一次提交时补上，不另记待恢复操作。修改建议的恢复见第 4.3 节。
+- **外部编辑的版本记录与 CC 订阅解耦**：对工作区内所有符合资料规则的 Markdown 文件，定期以及在应用打开、知识工具查阅之前，按路径隔离提交外部编辑。没有订阅 CC 的普通文档同样有完整版本历史。
 - **导入与嵌套仓库**：导入本地 Markdown 文件夹时跳过源目录的 `.git/`，保留相对路径并生成导入 commit；若后续把某共享子目录挂为独立团队仓库，将其加入根 `.gitignore` 并对该子目录单独操作，不做 Git Submodule。
 
 ### 3.2 软链容错与运行态文件排除
@@ -180,31 +183,37 @@ flowchart TB
 | 工具 | 职责 | 约束 |
 | --- | --- | --- |
 | `knowledge.list` | 列出交给当前 Stand 的资料目录与文件 | 限定当前 Stand 引用范围，排除运行态文件 |
-| `knowledge.search` | 在当前 Stand 资料范围内搜索文本 | 首版采用轻量本地文本匹配（多词匹配 + 标题优先），直接读最新正文；底层实现通过接口解耦，后续可替换或走插件 |
-| `knowledge.read` | 读取指定文档章节或完整正文 | 返回前记录实际查阅版本与交付片段 |
-| `knowledge.propose` | 提交新建或候选修改建议 | 模型提交候选内容与理由，服务端基于准确基础版本生成规范 Git Patch，不直接改主工作树 |
+| `knowledge.search` | 在当前 Stand 资料范围内搜索文本 | 用 `git grep --untracked` 按固定字符串搜当前正文，多词用 `--all-match` 要求同一文件全部命中，服务端把标题命中的排在前面；搜索范围由资料引用换算成路径传入，路径按字面匹配，返回前再按排除规则过滤一次。底层实现通过接口解耦，后续可替换或走插件 |
+| `knowledge.read` | 读取指定文档章节或完整正文 | 先提交该文件的未提交修改，再从该提交读出正文；返回前记录版本与交付片段，`commit_sha` 一并返回给 Agent |
+| `knowledge.propose` | 提交新建或候选修改建议 | 模型提交候选内容、理由与所依据的 `commit_sha`，服务端在该版本上生成建议提交，不直接改主工作树 |
 
 ### 4.2 查阅记录的精确追溯原则
 
-草稿审批展示的依据必须与 Stand 当时真正获得的内容一致，不能把未提交的工作区正文错指回旧 `HEAD`：
+草稿审批展示的依据必须与 Stand 当时真正获得的内容一致。做法是**先提交，再从提交里读**：`search` 命中的文件和 `read` 的目标文件有未提交修改时，先按第 3.1 节提交，再用 `git show <commit_sha>:<rel_path>` 取正文返回给 Agent。这样记录的版本与返回的内容必然相同，读取期间文件再被修改也不影响。
 
-| 查阅时正文状态 | 记录方式与回看行为 |
+| 情况 | 记录方式与回看行为 |
 | --- | --- |
-| 与 Git 已提交版本一致 | 记录 `commit_sha + rel_path + locator`，随时通过 `git show <commit_sha>:<rel_path>` 精确回看 |
-| 存在未提交修改或新建未提交 | 记录实际正文摘要、本次返回的证据片段，或通过 Git 对象（如 `git hash-object -w` 写入只读 blob 快照）保存可追溯版本依据 |
-| 历史完整快照无法恢复 | 控制台直接展示当时返回的证据片段，并明确提示完整历史版本无法回看 |
+| 正常查阅 | 记录 `commit_sha + rel_path + locator` 与返回的片段，用 `git show` 精确回看 |
+| 查阅前提交失败 | 查阅照常进行，读磁盘正文；`commit_sha` 留空，只记返回的片段，界面提示「完整版本无法回看」 |
+| 用户改写历史后该提交已不存在 | 展示当时返回的片段，同样提示「完整版本无法回看」 |
 | 本轮无工具查阅记录 | 界面显示 **「没有通过知识工具查阅的记录」**（不写「本轮没有查阅知识库」），避免本人因 Agent 直接读盘而误判 |
+
+不用 `git hash-object -w` 保存未提交的正文：没有引用指向的对象会被 `git gc` 清理（默认约两周），届时无法回看。代价是查阅可能把本人写到一半的内容记成一个版本，历史会更细，正文不受影响。
 
 若起草后文档已有更新提交，审批卡片同步提示本人核对最新正文。
 
-### 4.3 本人编辑、隔离预合并提案与手动改稿沉淀
+### 4.3 本人编辑、修改建议与手动改稿沉淀
 
 - **本人编辑与历史恢复**：控制台、VS Code 或 Obsidian 保存后，Stand 下次查阅即时生效；控制台保存校验 ETag 后写入并通过路径隔离 commit 提交，同时调用 #93/#97 的 `Scheduler.Wake`。恢复历史版本（`revert`）同样须先校验当前正文是否存在并发修改或未提交改动，确认后再写入并生成新 commit。
-- **修改建议的隔离预合并（绝不污染主工作树）**：
-  - Stand 提交候选修改（或新建内容，按 create-only 校验）后，由服务端基于当前准确基础版本生成带基础 blob 标识的规范 Git Patch，存入 `<data_dir>/knowledge/proposals/<id>.patch`。
-  - 本人点击确认时，**不在主工作区直接执行 `git apply --3way`**（冲突时会把 `<<<<<<<` 冲突标记写进正式 Markdown 并让主索引进入 `UU` 状态）。服务端先在隔离临时工作区或内存中对目标文件执行三方预合并：
-    - 若预合并冲突：正式正文与主索引保持原状，返回 `409` 及冲突细节供本人解决或重新生成建议。
-    - 若预合并成功：持写锁复核目标文件当前版本未再变化，原子替换写入 Markdown（沿用 [文件原子替换](../dingconfig/config.go)），执行路径隔离 `git commit` 并更新提案状态。
+- **修改建议存为 Git 提交**：Stand 提交候选修改时须带上所依据的 `commit_sha`（来自 `read` 的返回值）。服务端以该提交为父提交，用临时索引生成一个只改目标文件的提交，由 `refs/cc-stand/proposals/<id>` 引用；新建内容以 `HEAD` 为父提交，按 create-only 校验。
+  - 父提交必须是 Stand 查阅的版本，不能换成提交建议时的 `HEAD`：否则本人在此期间的修改会被三方合并当作「建议要删除的内容」而丢失。没有可用版本时（查阅前提交失败、历史已被改写）拒绝生成建议，要求重新查阅。
+  - 建议提交不在任何分支上，不改变 `HEAD`、工作树和主暂存区；有引用指向，所以不会被 `git gc` 清理。`git push` 默认不带上它，但 `git log --all` 和部分图形工具会显示。展示给本人的 Patch 由 `git diff` 现算。
+- **确认时用 `git merge-tree` 预合并（绝不污染主工作树）**：不在主工作区执行 `git apply --3way`，它冲突时会把 `<<<<<<<` 标记写进正式 Markdown，并让主暂存区进入 `UU` 状态。确认按以下顺序进行，全程持写锁：
+  1. 提交目标文件的未提交修改；提交失败则不继续，返回原因。
+  2. 执行 `git merge-tree --write-tree HEAD refs/cc-stand/proposals/<id>`。有冲突、目标文件已改名或删除、新建路径已被占用时，返回 `409` 及细节，正文与暂存区保持原状，由本人解决或重新生成建议。
+  3. 从合并结果取出目标文件，复核磁盘正文仍与 `HEAD` 一致后原子替换（沿用 [文件原子替换](../dingconfig/config.go)），再做路径隔离提交，trailer 写入 `CC-Stand-Proposal: <id>`。
+  4. 更新建议状态并删除该引用。拒绝建议时同样删除引用。
+- **中断恢复**：重启后仍为 `pending` 的建议，若历史中已有对应 trailer 的提交，补记为 `applied`；否则保持 `pending`。若写入正文后、提交前退出，本人再次确认时合并结果与 `HEAD` 相同，直接记为 `applied`，不会重复写入。没有对应记录的建议引用在启动时清理。
 - **手动从改稿沉淀知识**：本人修改回复草稿后，草稿操作栏提供一个安静的手动入口（「同时更新知识」）；点击后复用同一 `KnowledgeProposal` 流程，由 Stand 基于改稿差异生成修改建议供本人确认，不点击不调用模型（自动分析每次改稿是否值得沉淀留待后续 Issue）。
 
 ---
@@ -216,8 +225,8 @@ flowchart TB
 | 表名 | 关键字段 | 用途 |
 | --- | --- | --- |
 | `knowledge_refs` | `ref_id, subject_kind, stand_id, target_kind, rel_path, last_blob_hash, include_new, status, policy_rev` | Stand 单篇/目录引用及「所有对话可用」；支持外部移动失联检测与重绑 |
-| `knowledge_reads` | `round_id, cc_id, stand_id, rel_path, commit_sha, snapshot_blob, content_digest, excerpt, locator, delivered_at` | 返回工具内容前落库，保证已提交与未提交正文的依据均准确可核对 |
-| `knowledge_proposals` | `id, target_path, is_create, base_commit, base_blob, patch_path, op_id, status, reason, origin_round_id, applied_commit, created_at` | 修改建议状态机（`pending` / `conflict` / `applied` / `rejected`）及提交失败恢复 |
+| `knowledge_reads` | `round_id, cc_id, stand_id, rel_path, commit_sha, excerpt, locator, delivered_at` | 返回工具内容前落库；`commit_sha` 为空表示查阅前提交失败 |
+| `knowledge_proposals` | `id, target_path, is_create, proposal_commit, status, reason, origin_round_id, applied_commit, created_at` | 修改建议状态机（`pending` / `conflict` / `applied` / `rejected`）；基础版本就是 `proposal_commit` 的父提交，不重复存 |
 
 正文、检索词与私有来源不写入运行日志（`slog` 仅记录操作 ID、状态、耗时与计数）。
 
@@ -225,14 +234,26 @@ flowchart TB
 
 ## 6. 文档变化触发 CC（Git + #93 统一调度 + #82 独立通道）
 
-PR #97 已合入统一调度框架设计，文档变化 CC 的运行时实施依赖 [Issue #93](https://github.com/alibaba/cc-stand/issues/93) 调度框架代码落地。接入后作为其中一个内置 `TriggerSource`，由 Engine 统一负责周期检查、去重、入箱与失败降频，不另建 `fsnotify` 监听或独立重试表。[事件架构](event-pipeline-design.md) · [通道与处理键](../bridge/lane.go) · [CC 校验](../bridge/cc.go) · [派发器](../bridge/dispatch/dispatcher.go)
+文档变化接入[统一调度框架](plugin-heartbeat-design.md)，运行时实施依赖 [Issue #93](https://github.com/alibaba/cc-stand/issues/93) 的代码落地。周期检查、去重、入箱与失败降频由框架负责，不另建 `fsnotify` 监听或独立重试表。[事件架构](event-pipeline-design.md) · [通道与处理键](../bridge/lane.go) · [CC 校验](../bridge/cc.go) · [派发器](../bridge/dispatch/dispatcher.go)
+
+文档 CC 不是插件：没有插件清单和插件授权，插件一侧的对账不会读到它。因此它与插件**共用调度内核和受理命中的流程，登记与授权各走各的**：
+
+| 环节 | 文档 CC 的做法 |
+| --- | --- |
+| 登记 | 单独使用 `owner = "document"`。对账时读取启用的文档 CC，整组 `Sync` 为一个条目，一次检查匹配全部文档 CC；对账时机与插件相同（启动、CC 变化、每分钟） |
+| 检查 | 实现 `TriggerSource`。`TriggerWatch` 的 `PluginID` 为空，`TriggerID` 为 `changed`，`Params` 带 `ref_id` |
+| 受理 | 复用去重、`PutOnce` / `PutAgain`、按事件状态记「已触发」和单次最多 10 条的规则。去重键为 `CC ID \| document:changed \| EntityID \| Occurrence` |
+| 再次授权 | 不调用 `AuthorizeTrigger`，改为确认 CC 仍启用、资料引用仍有效且未失联、文档仍在该 Stand 的资料范围内 |
+| 事件与轮次 | 以 `document` 为事件来源提交，不冒用 `plugin/proactive`；文档内容标为外部内容，不当作本人指令 |
+
+为此，框架受理命中的部分需要支持非插件来源：再次授权由来源一侧提供，去重记录和事件来源不限定为插件。调度内核不用改。
 
 - **CC 来源**：新增 `CCSourceDoc`（`source.kind=document`、`source.ref=<ref_id 或 rel_path>`），仅允许叠加规则，目标 `folder` 限本 Stand；首版仅支持单篇文件（对目录返回 `400`）。`normalizeCC` 放行 `document` 并禁止接管；`loadCCs` 载入文档 CC；文档 CC 仅通过资料绑定接口管理，`/api/cc` 拒绝写入或修改 `document` 来源。
 - **文件级有效修订语义与去重键**：
   - `EntityID` 为目标文档标识，`Occurrence` 为**目标文档最近一次有效正文变化的 Commit SHA**（而非仓库全局 `HEAD`）：其他文档提交不触发本文档 CC；纯改名默认不触发正文变化 CC。
-  - 同一文档发生 A → B → A 两次独立稳定提交，各自生成新的文件级有效修订 SHA，均具备触发资格；防抖静默窗口内 A → B → A 净变化为空，不产生新修订，跳过。
-  - 首次绑定已有文档时建立初始内容基线（若绑定时存在未提交正文，先纳入基线），避免首次建 CC 立即触发；停机期间同一文档产生多个提交，首版合并处理为最新有效修订。
-- **及时唤醒与独立通道**：应用内保存或确认修改建议提交后调用 #93 调度器的 `Wake` 提前请求检查，周期检查负责最终发现变化；直接沿用 #82 每条 CC 独立处理通道，与本人控制台对话互不阻塞。实施前与 #93 责任人确认 `TriggerWatch` 的 CC 创建时间或基线字段已就绪。
+  - 文档静默一段时间后才报告命中，连续保存合并为最新的有效修订。同一文档先后两次稳定修改 A → B → A，各自触发。静默窗口内改回原文且中间没有产生提交的，不触发；中间因查阅等原因已提交过的，按最新修订触发一次。
+  - 基线使用 `TriggerWatch.CreatedAt`：绑定时先提交目标文档的未提交修改，再创建 CC，提交时间不晚于 `CreatedAt` 的修订不算命中，避免刚建 CC 就触发。停机期间同一文档产生多个提交，合并为最新有效修订。
+- **及时唤醒与独立通道**：应用内保存或确认修改建议并提交后，调用调度内核的 `Wake("document", <条目键>)` 提前检查一次，周期检查负责最终发现变化；沿用 #82 每条 CC 独立处理通道，与本人控制台对话互不阻塞。
 
 ---
 
@@ -248,8 +269,8 @@ PR #97 已合入统一调度框架设计，文档变化 CC 的运行时实施依
 | `POST /api/knowledge/search` | 在当前 Stand 资料范围内执行本地文本匹配，返回可定位片段 |
 | `PUT /api/knowledge/bindings` | 配置 Stand 资料引用与单篇文档变化 CC（写入文档 CC 唯一入口）；返回目标 Stand 是否含自动发送 CC 的提示标记 |
 | `GET /api/knowledge/rounds/{round_id}/reads` | 返回本轮通过知识工具查阅过的实际版本、片段与文档更新状态 |
-| `POST /api/knowledge/proposals` | Stand 或本人手动从改稿提交新建或候选修改建议（服务端生成规范 Git Patch） |
-| `POST /api/knowledge/proposals/{id}/decision` | 隔离预合并并确认写入提交，或拒绝建议（操作 ID 防重） |
+| `POST /api/knowledge/proposals` | Stand 或本人手动从改稿提交新建或候选修改建议（存为建议提交，返回 Patch） |
+| `POST /api/knowledge/proposals/{id}/decision` | 预合并并确认写入提交，或拒绝建议；对已处理的建议重复请求返回原结果 |
 
 错误码：`400` 参数或路径非法、`403` 超出当前 Stand 资料范围或操作主体不符、`404` 资源不存在、`409` 预合并冲突、ETag 并发冲突、失联待重绑或新建路径已存在。
 
@@ -259,4 +280,4 @@ PR #97 已合入统一调度框架设计，文档变化 CC 的运行时实施依
 
 - **统一权限模型（[Issue #74](https://github.com/alibaba/cc-stand/issues/74)）**：轮次权限统一裁决、权限分级、敏感资料约束与事前工具硬隔离。
 - **检索与记忆效果调优（独立 Issue，可插拔形态）**：不预设范式，基于主链路真实使用效果通过可插拔插件评估与引入增强能力（如 FTS5、分级读取、语义/混合检索、专业记忆服务、外部知识源）。
-- **协作与沉淀扩展（各自独立 Issue）**：利用 Git 远端实现团队共享与多端同步、自动改稿学习、缺资料提问并记住、按批准结果统计资料效果、定期整理、目录级变化 CC、归档与发布模式。
+- **协作与沉淀扩展（各自独立 Issue）**：利用 Git 远端同步知识正文（Stand 身份、`AGENTS.md` 与资料引用的同步需另行设计）、自动改稿学习、缺资料提问并记住、按批准结果统计资料效果、定期整理、目录级变化 CC、归档与发布模式。
