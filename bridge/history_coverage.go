@@ -3,10 +3,12 @@ package bridge
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -95,62 +97,34 @@ func historyRoute(cfg *dingconfig.Config, sub dingconfig.SubscriptionConfig) str
 	return hex.EncodeToString(sum[:])
 }
 
-// Authenticate the exact lane, then limit history to its platform conversation.
-// A Stand chat can share a platform account without owning any of its history.
-func (e *Engine) proxyHistoryAllowed(binding, capability, requested string) bool {
-	if capability == "" || binding == "" {
-		return false
-	}
-	turn, err := e.ResolveProxyTurnContext(binding)
-	if err != nil || turn.Capability != capability {
-		return false
-	}
-	scope := proxyBindingScope(binding)
-	if _, chat := standChatScopeStand(scope); chat || (requested != scope && requested != binding) {
-		return false
-	}
-	item := e.store.ItemSnapshot(turn.ItemID)
-	if item == nil || item.ChatSession != "" || item.Status != StatusProcessing || item.UserInterrupted {
-		return false
-	}
-	sub, ok := e.rawSubscription(scope)
-	if !ok || !sub.IsEnabled() || e.cleanupPending.Load() || e.talkOwnsSource(sub) {
-		return false
-	}
-	if item.CCID == "" {
-		return binding == scope
-	}
-	rule, found, err := e.store.GetCC(item.CCID)
-	if err != nil || !found || !compatibleTarget(item, rule) || rule.StandID != item.StandID || rule.Takeover == item.CCStacked {
-		return false
-	}
-	_, live := e.liveCandidate(semanticRule{ID: rule.ID, Version: ccVersion(rule)}, scope)
-	return live
-}
-
 // historySnapshot is deliberately strict: unreadable archives are errors, not empty history.
 func (s *Store) historySnapshot(ctx context.Context, subID, route string, request HistoryRange, limit int) ([]platformapi.Message, []HistoryRange, bool, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, nil, false, err
-	}
-	defer s.mu.Unlock()
-	mf, err := s.loadMsgFile(subID)
+	var page []archiveRow
+	var covered []HistoryRange
+	err := s.archiveRead(ctx, []string{subID}, func(tx *sql.Tx, refs []archiveRef) error {
+		p, err := readProgress(ctx, tx, refs[0])
+		if err != nil {
+			return err
+		}
+		if p.route == route {
+			covered = p.coverage
+		}
+		if limit == 0 {
+			return nil
+		} // evidence only, JSONL fetches its own page of keys
+		page, err = timelinePage(ctx, tx, p, request, math.MaxInt64, limit+1)
+		return err
+	})
 	if err != nil {
 		return nil, nil, false, err
 	}
-	var messages []platformapi.Message
-	for _, m := range mf.Messages {
-		if m.CreateTimeUnixMilli >= request.Start && m.CreateTimeUnixMilli <= request.End {
-			messages = append(messages, m)
-		}
-	}
-	truncated := len(messages) > limit
+	truncated := len(page) > limit
 	if truncated {
-		messages = messages[len(messages)-limit:]
+		page = page[1:]
 	}
-	var covered []HistoryRange
-	if mf.HistoryRoute == route {
-		covered = mf.HistoryCoverage
+	messages, err := decodeTimeline(ctx, page)
+	if err != nil {
+		return nil, nil, false, err
 	}
 	return messages, missingHistoryRanges(request, covered), truncated, nil
 }
@@ -176,7 +150,10 @@ func (e *Engine) persistHistoryPage(ctx context.Context, sub dingconfig.Subscrip
 		return err
 	}
 	defer e.store.mu.Unlock()
-	if _, err := e.store.persistMessagesLocked(sub.ID, messages, 0, route, covered); err != nil {
+	if _, err := e.store.persistMessagesLocked(ctx, sub.ID, messages, 0, route, covered); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return ctx.Err()
+		}
 		return fmt.Errorf("%w: %w", errHistoryStorage, err)
 	}
 	return nil
@@ -187,13 +164,9 @@ func (e *Engine) QueryHistory(ctx context.Context, subID string, after, before i
 	return e.queryHistory(ctx, subID, after, before, limit, time.Now(), historyBackfillTimeout)
 }
 
-func (e *Engine) queryHistory(ctx context.Context, subID string, after, before int64, limit int, now time.Time, budget time.Duration) (HistoryQueryResult, error) {
-	var result HistoryQueryResult
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
+func historyWindow(after, before int64, now time.Time) (HistoryRange, error) {
 	if after < 0 || before < 0 || after >= now.UnixMilli() {
-		return result, errHistoryInvalidRange
+		return HistoryRange{}, errHistoryInvalidRange
 	}
 	end := now.UnixMilli()
 	if before > 0 && before <= end {
@@ -204,12 +177,29 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 		start = after + 1
 	}
 	if after < 0 || before < 0 || start > end || end-start >= historyMaxWindow.Milliseconds() {
-		return result, errHistoryInvalidRange
+		return HistoryRange{}, errHistoryInvalidRange
+	}
+	return HistoryRange{start, end}, nil
+}
+
+func (e *Engine) queryHistory(ctx context.Context, subID string, after, before int64, limit int, now time.Time, budget time.Duration) (HistoryQueryResult, error) {
+	req, err := historyWindow(after, before, now)
+	if err != nil {
+		return HistoryQueryResult{}, err
+	}
+	pages := 0
+	return e.historyForWindow(ctx, subID, req, limit, now, budget, &pages, false)
+}
+
+// Multiple requested conversations share one remote-read page and time budget.
+func (e *Engine) historyForWindow(ctx context.Context, subID string, req HistoryRange, limit int, now time.Time, budget time.Duration, pages *int, keysOnly bool) (HistoryQueryResult, error) {
+	result := HistoryQueryResult{RequestedRange: req}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	result.RequestedRange = HistoryRange{start, end}
 	if _, ok := subscriptionByID(e.Config().Subscriptions, subID); !ok {
 		return result, errHistorySubscriptionMissing
 	}
@@ -230,13 +220,22 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 	if route == "" {
 		return result, errHistoryRouteChanged
 	}
+	if keysOnly {
+		limit = 0
+	}
 	messages, missing, truncated, err := e.store.historySnapshot(ctx, subID, route, result.RequestedRange, limit)
 	if err != nil {
 		return result, err
 	}
 	reason := ""
-	if len(missing) > 0 {
-		if lockErr != nil {
+	// Keep the original request and its full gaps in the response. Only
+	// fetch the portion of a gap that can legally return to the archive.
+	cutoff := e.store.SubscriptionCleanupCutoff(subID)
+	gaps := trimCoverage(append([]HistoryRange(nil), missing...), cutoff)
+	if len(gaps) > 0 {
+		if *pages >= historyBackfillMaxPages {
+			reason = "page_budget"
+		} else if lockErr != nil || budget <= 0 {
 			reason = "timeout"
 		} else {
 			adapter := e.platformFor(sub.Platform)
@@ -244,16 +243,15 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 				reason = "platform_unavailable"
 			} else {
 				result.BackfillAttempted = true
-				pages := 0
 				// Compute echo evidence once; do not bind deliveries or trigger old rounds.
 				echo := e.outboundEchoFilterFor(sub, dingconfig.EchoGuardWindow, true, e.runtimeConfigSnapshot())
-				for _, gap := range missing {
+				for _, gap := range gaps {
 					from := gap.Start
 					complete, readErr := readPlatformHistory(deadline, adapter, sub.Source, time.UnixMilli(gap.Start), time.UnixMilli(gap.End), func(page []platformapi.Message, through time.Time) error {
-						if pages >= historyBackfillMaxPages {
+						if *pages >= historyBackfillMaxPages {
 							return errHistoryPageBudget
 						}
-						pages++
+						(*pages)++
 						filtered := make([]platformapi.Message, 0, len(page))
 						for _, m := range page {
 							if m.CreateTimeUnixMilli < gap.Start || m.CreateTimeUnixMilli > gap.End {
@@ -269,7 +267,7 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 						e.markSelfMessages(filtered)
 						var coverage *HistoryRange
 						if !through.IsZero() && through.UnixMilli() >= from {
-							coverage = &HistoryRange{from, through.UnixMilli()}
+							coverage = &HistoryRange{from, min(through.UnixMilli(), gap.End)}
 						}
 						if err := e.persistHistoryPage(deadline, sub, route, filtered, coverage); err != nil {
 							return err
@@ -277,7 +275,7 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 						if coverage != nil {
 							from = coverage.End + 1
 						}
-						if pages >= historyBackfillMaxPages && from <= gap.End {
+						if *pages >= historyBackfillMaxPages && from <= gap.End {
 							return errHistoryPageBudget
 						}
 						return nil
@@ -307,7 +305,7 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 						}
 						return result, err
 					}
-					if pages >= historyBackfillMaxPages {
+					if *pages >= historyBackfillMaxPages {
 						reason = "page_budget"
 						break
 					}
@@ -338,9 +336,22 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 		reason = ""
 	}
 	if reason == "" && !result.CoverageComplete {
-		reason = "retention_limit"
+		if !cutoff.IsZero() && req.Start <= cutoff.UnixMilli() {
+			reason = "cleanup_cutoff"
+		} else {
+			reason = "retention_limit"
+		}
 	}
 	result.BackfillReason = reason
+	if keysOnly {
+		return result, nil
+	}
+	return e.renderHistoryResult(subID, result, messages), nil
+}
+
+func (e *Engine) renderHistoryResult(subID string, result HistoryQueryResult, messages []platformapi.Message) HistoryQueryResult {
+	start, end := result.RequestedRange.Start, result.RequestedRange.End
+	reason, missing, truncated := result.BackfillReason, result.MissingRanges, result.Truncated
 	var text strings.Builder
 	fmt.Fprintf(&text, "历史查询范围：%s 至 %s；本地返回 %d 条。\n", time.UnixMilli(start).Format(time.RFC3339), time.UnixMilli(end).Format(time.RFC3339), len(messages))
 	if result.CoverageComplete {
@@ -352,11 +363,11 @@ func (e *Engine) queryHistory(ctx context.Context, subID string, after, before i
 		}
 	}
 	if truncated {
-		fmt.Fprintf(&text, "展示已截断：仅列出查询范围内最近 %d 条，可用 --before 继续查询。\n", limit)
+		fmt.Fprintf(&text, "展示已截断：仅列出查询范围内最近 %d 条，可用 --before 继续查询。\n", len(messages))
 	}
 	text.WriteString(e.formatHistoryMessages(subID, messages))
 	result.Content = text.String()
-	return result, nil
+	return result
 }
 
 func historyBackfillReasonText(reason string) string {
@@ -371,6 +382,12 @@ func historyBackfillReasonText(reason string) string {
 		return "消息平台不可用"
 	case "platform_read_failed":
 		return "平台历史读取失败"
+	case "local_only":
+		return "仅查询本地记录"
+	case "restricted":
+		return "仅限本轮获准的消息"
+	case "cleanup_cutoff":
+		return "清理截止时间之前的历史不再补回"
 	case "retention_limit":
 		return "本地保留范围不足"
 	default:

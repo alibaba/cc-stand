@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,21 +25,19 @@ import (
 type Store struct {
 	usageWriter    *usageWriter
 	dataDir        string
-	path           string // retained for message-file paths (messages/<sub>.json)
+	path           string // legacy state.json path
 	lock           *os.File
 	mu             contextMutex
 	healthSnapshot atomic.Pointer[InboxResidencyStats]
 	state          *State
 	db             *sqliteBackend
-	// msgLastTime caches the newest message timestamp per subscription.
-	// The daemon is the data-dir single writer, and every message-file write
-	// goes through saveMsgFile while Store.mu is held, so successful writes can
-	// refresh this cache at the same serialization point. A cold read lazily
-	// populates the entry; failed writes and failed ID migrations leave the
-	// previous cache ownership unchanged.
-	msgLastTime map[string]time.Time
+	// Routing keys are a projection of live config. The archive itself never
+	// enters State, even when loading or saving a full snapshot.
+	messageSources map[string]string
+	archiveEpoch   atomic.Uint64
 	// Durable cleanup admission watermarks; rebuilt from SQLite meta at startup.
 	cleanupCutoffs map[string]time.Time
+	streamCutoffs  map[string]time.Time
 	// Residency observability (docs/inbox-residency-audit-20260820.md):
 	// read-path classification counters plus a running estimate of the
 	// resident inbox footprint. Observation-only; maintained under mu.
@@ -129,19 +128,24 @@ func newStore(dataDir string, cleanupConfig *dingconfig.Config, loadRetention ..
 		path:                    filepath.Join(dataDir, "state.json"),
 		lock:                    lock,
 		db:                      backend,
-		msgLastTime:             map[string]time.Time{},
+		messageSources:          archiveSources(cleanupConfig),
 		readStats:               newInboxReadStats(),
 		residentSizes:           map[string]int{},
 		inboxSummaries:          map[string]inboxSummary{},
 		proxyProviderSessionIDs: map[string]struct{}{},
 	}
-	if err := s.load(retention); err != nil {
-		backend.close()
+	if err := s.loadConfigured(retention, cleanupConfig); err != nil {
+		err = errors.Join(err, backend.close())
+		releaseDirLock(lock)
+		return nil, err
+	}
+	if err := s.bindArchiveSources(cleanupConfig); err != nil {
+		err = errors.Join(err, backend.close())
 		releaseDirLock(lock)
 		return nil, err
 	}
 	if err := s.startupSubscriptionCleanup(cleanupConfig, retention); err != nil {
-		backend.close()
+		err = errors.Join(err, backend.close())
 		releaseDirLock(lock)
 		return nil, err
 	}
@@ -216,13 +220,15 @@ func releaseDirLock(f *os.File) {
 	_ = f.Close()
 }
 
-func (s *Store) load(retention time.Duration) error {
+func (s *Store) load(retention time.Duration) error { return s.loadConfigured(retention, nil) }
+
+func (s *Store) loadConfigured(retention time.Duration, cfg *dingconfig.Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.loadLocked(retention)
+	return s.loadLocked(retention, cfg)
 }
 
-func (s *Store) loadLocked(retention time.Duration) error {
+func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) error {
 	marker, hasMarker, err := s.db.metaGet("migrated")
 	if err != nil {
 		return err
@@ -242,10 +248,22 @@ func (s *Store) loadLocked(retention time.Duration) error {
 				"bridge: state.db 缺少 schema_version，本进程无法确认其格式，拒绝启动；" +
 					"请保留现有文件，并使用能够识别该数据库的版本或从可验证备份恢复")
 		}
+		if version != sqliteSchemaVersion {
+			// 必须在旧库迁移和归档备份前检查，以免改写不受支持的工作流。
+			if err := checkUnsupportedWorkflow(s.db.db); err != nil {
+				return err
+			}
+			if err := s.db.checkPrototypeRoutes(); err != nil {
+				return err
+			}
+		}
 		switch version {
 		case sqliteSchemaVersion:
-			// Current schema.
-		case sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+			// Do not open a sibling development schema with the same version number.
+			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT seq FROM cc_routes LIMIT 0"); err != nil {
+				return fmt.Errorf("bridge: state schema incompatible with this build: %w", err)
+			}
+		case sqliteV13SchemaVersion, sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -304,12 +322,7 @@ func (s *Store) loadLocked(retention time.Duration) error {
 				"bridge: state.db schema_version=%q 不被当前构建支持（需要 %q），拒绝启动；"+
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
-		if version == sqliteV9SchemaVersion || version == sqliteV10SchemaVersion || version == sqliteV11SchemaVersion {
-			if err := s.db.checkPrototypeRoutes(); err != nil {
-				return err
-			}
-		}
-		if version != sqliteSchemaVersion && version != sqliteV11SchemaVersion {
+		if version != sqliteSchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 			if version != sqliteV10SchemaVersion {
 				if version != sqliteV9SchemaVersion {
 					if version != sqliteV8SchemaVersion {
@@ -331,11 +344,6 @@ func (s *Store) loadLocked(retention time.Duration) error {
 				}
 			}
 			if err := s.db.migrateSQLiteV10ToV11(); err != nil {
-				return err
-			}
-		}
-		if version != sqliteSchemaVersion {
-			if err := s.db.migrateSQLiteV11ToV12(); err != nil {
 				return err
 			}
 		}
@@ -373,9 +381,6 @@ func (s *Store) loadLocked(retention time.Duration) error {
 	if err := ensureSQLiteAuthorityFence(s.dataDir); err != nil {
 		return err
 	}
-	if err := s.db.retireLegacyMissions(); err != nil {
-		return err
-	}
 	cutoff := time.Time{}
 	if retention > 0 {
 		cutoff = time.Now().Add(-retention)
@@ -394,6 +399,25 @@ func (s *Store) loadLocked(retention time.Duration) error {
 	if err := s.loadCleanupMetadataLocked(); err != nil {
 		return err
 	}
+	if err := s.openMessageArchive(cfg, hasMarker); err != nil {
+		return fmt.Errorf("bridge: open message archive: %w", err)
+	}
+	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付，最后建语义匹配记录。
+	version, _, err := s.db.metaGet(metaSchemaVersion)
+	if err != nil {
+		return err
+	}
+	if version == sqliteV12SchemaVersion {
+		if err := s.db.migrateSQLiteV12ToV13(); err != nil {
+			return err
+		}
+		version = sqliteV13SchemaVersion
+	}
+	if version != sqliteSchemaVersion {
+		if err := s.db.migrateSQLiteV13ToV14(); err != nil {
+			return err
+		}
+	}
 	if s.readStats != nil {
 		s.readStats.startupRowsLoaded = int64(len(st.Inbox) + len(summaries))
 	}
@@ -402,7 +426,7 @@ func (s *Store) loadLocked(retention time.Duration) error {
 		"inbox_rows", len(st.Inbox)+len(summaries),
 		"inbox_resident", len(st.Inbox),
 		"inbox_summaries", len(summaries),
-		"missions", len(st.Missions),
+		"mission_records", len(st.MissionRecords),
 		"sessions", len(st.Sessions))
 	return nil
 }
@@ -1496,6 +1520,10 @@ func (s *Store) Item(id string) *InboxItem {
 		return nil
 	}
 	cp := *item
+	if item.Continuation != nil {
+		link := *item.Continuation
+		cp.Continuation = &link
+	}
 	if item.SubscriptionMessage != nil {
 		m := *item.SubscriptionMessage
 		cp.SubscriptionMessage = &m
@@ -1532,13 +1560,17 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 	cp.ConsoleContext = append([]string(nil), item.ConsoleContext...)
 	cp.RoutedContext = append([]routeBackground(nil), item.RoutedContext...)
 	cp.RouteIDs = append([]string(nil), item.RouteIDs...)
+	if item.Continuation != nil {
+		link := *item.Continuation
+		cp.Continuation = &link
+	}
+	if item.SubscriptionMessage != nil {
+		m := *item.SubscriptionMessage
+		cp.SubscriptionMessage = &m
+	}
 	if item.OwnerCommand != nil {
 		command := *item.OwnerCommand
 		cp.OwnerCommand = &command
-	}
-	if item.MissionLink != nil {
-		link := *item.MissionLink
-		cp.MissionLink = &link
 	}
 	if cp.Message.QuotedMessage != nil {
 		quote := *cp.Message.QuotedMessage
@@ -1559,7 +1591,6 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		}
 	}
 	cp.TriggeredMessageIDs = append([]string(nil), item.TriggeredMessageIDs...)
-	cp.MissionProjectedAssignmentRefs = append([]string(nil), item.MissionProjectedAssignmentRefs...)
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {
@@ -1636,6 +1667,16 @@ func cloneAnyMap(src map[string]any) map[string]any {
 }
 
 func (s *Store) MutateItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
+	return s.mutateItem(id, nil, fn)
+}
+
+// mutateActionItem 在同一把 Store 锁内验证接力通道和提交动作，防止并发改绑
+// 落在权限检查与实际认领之间。普通轮次不需要额外查询。
+func (s *Store) mutateActionItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
+	return s.mutateItem(id, s.checkContinuationActionLocked, fn)
+}
+
+func (s *Store) mutateItem(id string, guard func(*InboxItem) error, fn func(*InboxItem)) (*InboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, err := s.rehydrateItemLocked(id)
@@ -1644,6 +1685,11 @@ func (s *Store) MutateItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
 	}
 	if item == nil {
 		return nil, os.ErrNotExist
+	}
+	if guard != nil {
+		if err := guard(item); err != nil {
+			return nil, err
+		}
 	}
 	candidate := cloneInboxItem(item)
 	fn(candidate)
@@ -1680,6 +1726,8 @@ type SubscriptionMigrationStats struct {
 }
 
 type subscriptionMigrationState struct {
+	archiveBindings      map[int64]string
+	archiveSources       map[string]string
 	state                *State
 	cleanupMetadata      map[string]string
 	roundMessageIDs      []subscriptionMigrationMessageID
@@ -1714,6 +1762,8 @@ func (s *Store) subscriptionMigrationSnapshot() *subscriptionMigrationState {
 		snapshot.err = err
 		return snapshot
 	}
+	snapshot.archiveBindings, snapshot.err = snapshotBindings(tx)
+	snapshot.archiveSources = maps.Clone(s.messageSources)
 	snapshot.state = cloneState(s.state)
 	snapshot.cleanupCutoffs = make(map[string]time.Time, len(s.cleanupCutoffs))
 	for sid, cutoff := range s.cleanupCutoffs {
@@ -1749,43 +1799,30 @@ func (s *Store) restoreSubscriptionMigrationSnapshot(snapshot *subscriptionMigra
 		s.cleanupCutoffs[sid] = cutoff
 	}
 	s.syncResidentSizesLocked()
-	// Resource rollback moves files back, so timestamps must be derived again.
-	s.msgLastTime = map[string]time.Time{}
+	s.messageSources = maps.Clone(snapshot.archiveSources)
+	s.archiveEpoch.Add(1)
 	return nil
 }
 
-func (s *Store) rollbackSubscriptionResources(oldID, newID string, messagesMoved, workdirMoved bool) error {
-	dir := filepath.Dir(s.path)
-	var result error
-	for _, entry := range []struct {
-		paths [2]string
-		moved bool
-	}{
-		{[2]string{filepath.Join(dir, "messages", oldID+".json"), filepath.Join(dir, "messages", newID+".json")}, messagesMoved},
-		{[2]string{filepath.Join(dir, "subscriptions", oldID), filepath.Join(dir, "subscriptions", newID)}, workdirMoved},
-	} {
-		if !entry.moved {
-			continue
-		}
-		paths := entry.paths
-		if _, err := os.Stat(paths[1]); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			result = errors.Join(result, err)
-			continue
-		}
-		if _, err := os.Stat(paths[0]); err == nil {
-			result = errors.Join(result, fmt.Errorf("rollback subscription resource %q: source already exists", paths[0]))
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			result = errors.Join(result, err)
-			continue
-		}
-		if err := os.Rename(paths[1], paths[0]); err != nil {
-			result = errors.Join(result, err)
-		}
+// The message binding is restored by the SQLite snapshot. Only the
+// subscription workspace crosses the filesystem transaction boundary.
+func (s *Store) rollbackSubscriptionWorkdir(oldID, newID string, moved bool) error {
+	if !moved {
+		return nil
 	}
-	return result
+	base := filepath.Join(s.dataDir, "subscriptions")
+	oldPath, newPath := filepath.Join(base, oldID), filepath.Join(base, newID)
+	if _, err := os.Lstat(newPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(oldPath); err == nil {
+		return fmt.Errorf("rollback subscription workdir %q: source already exists", oldPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(newPath, oldPath)
 }
 
 // errSubscriptionMigrationTargetConflict 表示迁移目标 key/资源已被别的订阅数据占据。
@@ -1796,7 +1833,7 @@ const cleanupIdentityBoundPrefix = "subscription_cleanup_identity_bound:"
 
 var errSubscriptionMigrationIdentityBound = errors.New("subscription migration blocked by identity-bound cleanup tombstones")
 
-// MigrateSubscriptionID 将 inbox items 和消息文件中的旧 subscription ID 替换为新 ID。
+// MigrateSubscriptionID 同事务改名订阅、消息绑定及未完成 IM 事件，原文和序号不动。
 // 在启动时调用，用于从随机 ID 迁移到确定性 ID。
 func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingconfig.SourceConfig) string) (SubscriptionMigrationStats, error) {
 	s.mu.Lock()
@@ -1833,29 +1870,6 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 			item.SubscriptionID = newID
 			stats.Migrated++
 			stateChanged = true
-		}
-	}
-	for _, aggregate := range candidate.Missions {
-		if aggregate == nil {
-			continue
-		}
-		if aggregate.Mission.OriginSubscriptionID == oldID {
-			aggregate.Mission.OriginSubscriptionID = newID
-			aggregate.Mission.BeginIntentKey = migrateSubscriptionIntentKey(aggregate.Mission.BeginIntentKey, oldID, newID)
-			stateChanged = true
-		}
-		for index := range aggregate.Steps {
-			if aggregate.Steps[index].TargetSubscriptionID == oldID {
-				aggregate.Steps[index].TargetSubscriptionID = newID
-				stateChanged = true
-			}
-		}
-		for index := range aggregate.Observations {
-			if aggregate.Observations[index].TargetSubscriptionID == oldID {
-				aggregate.Observations[index].TargetSubscriptionID = newID
-				aggregate.Observations[index].IntentKey = migrateSubscriptionIntentKey(aggregate.Observations[index].IntentKey, oldID, newID)
-				stateChanged = true
-			}
 		}
 	}
 	if cursor, ok := candidate.Cursors[oldID]; ok {
@@ -1910,53 +1924,29 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 			stateChanged = true
 		}
 	}
-	dir := filepath.Dir(s.path)
-	renames := []struct{ kind, oldPath, newPath string }{
-		{"messages", filepath.Join(dir, "messages", oldID+".json"), filepath.Join(dir, "messages", newID+".json")},
-		{"workdir", filepath.Join(dir, "subscriptions", oldID), filepath.Join(dir, "subscriptions", newID)},
-	}
-	completed := make([]struct{ kind, oldPath, newPath string }, 0, len(renames))
-	rollback := func() error {
-		var rollbackErr error
-		for index := len(completed) - 1; index >= 0; index-- {
-			rename := completed[index]
-			if err := os.Rename(rename.newPath, rename.oldPath); err != nil {
-				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("rollback %s rename: %w", rename.kind, err))
-			}
-		}
-		return rollbackErr
-	}
-	for _, rename := range renames {
-		if _, err := os.Stat(rename.oldPath); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
+	base := filepath.Join(s.dataDir, "subscriptions")
+	oldPath, newPath := filepath.Join(base, oldID), filepath.Join(base, newID)
+	if _, err := os.Lstat(oldPath); err == nil {
+		if _, err := os.Lstat(newPath); err == nil {
 			stats.Errors++
-			return stats, errors.Join(fmt.Errorf("stat legacy subscription %s: %w", rename.kind, err), rollback())
-		}
-		if _, err := os.Stat(rename.newPath); err == nil {
-			stats.Errors++
-			if rename.kind == "messages" {
-				return stats, errors.Join(fmt.Errorf("rename message file: target already exists"), errSubscriptionMigrationTargetConflict, rollback())
-			}
-			return stats, errors.Join(fmt.Errorf("rename subscription directory: target already exists"), errSubscriptionMigrationTargetConflict, rollback())
+			return stats, fmt.Errorf("rename subscription directory: target already exists: %w", errSubscriptionMigrationTargetConflict)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			stats.Errors++
-			return stats, errors.Join(fmt.Errorf("stat target subscription %s: %w", rename.kind, err), rollback())
+			return stats, fmt.Errorf("stat target subscription workdir: %w", err)
 		}
-		renameFn := os.Rename
 		if s.migrationRename != nil {
-			renameFn = func(oldPath, newPath string) error { return s.migrationRename(rename.kind, oldPath, newPath) }
+			err = s.migrationRename("workdir", oldPath, newPath)
+		} else {
+			err = os.Rename(oldPath, newPath)
 		}
-		if err := renameFn(rename.oldPath, rename.newPath); err != nil {
+		if err != nil {
 			stats.Errors++
-			return stats, errors.Join(fmt.Errorf("migrate subscription %s: %w", rename.kind, err), rollback())
+			return stats, fmt.Errorf("migrate subscription workdir: %w", err)
 		}
-		completed = append(completed, rename)
-		if rename.kind == "messages" {
-			stats.MessagesMoved = true
-		} else if rename.kind == "workdir" {
-			stats.WorkdirMoved = true
-		}
+		stats.WorkdirMoved = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		stats.Errors++
+		return stats, fmt.Errorf("stat legacy subscription workdir: %w", err)
 	}
 	// Cleanup fences and message-ID tombstones must migrate even without resident state changes.
 	cutoff, err := func() (time.Time, error) {
@@ -1965,6 +1955,10 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 			return time.Time{}, err
 		}
 		defer tx.Rollback()
+		moved, err := moveMessageBinding(tx, oldID, newID)
+		if err != nil {
+			return time.Time{}, err
+		}
 		cutoff, err := s.db.writeSubscriptionMigrationTx(tx, candidate, oldID, newID)
 		if err != nil {
 			return time.Time{}, err
@@ -1978,11 +1972,12 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 		if err := tx.Commit(); err != nil {
 			return time.Time{}, err
 		}
+		stats.MessagesMoved = moved
 		return cutoff, nil
 	}()
 	if err != nil {
 		stats.Errors++
-		return stats, errors.Join(fmt.Errorf("persist subscription migration: %w", err), rollback())
+		return stats, errors.Join(fmt.Errorf("persist subscription migration: %w", err), s.rollbackSubscriptionWorkdir(oldID, newID, stats.WorkdirMoved))
 	}
 	if !cutoff.IsZero() {
 		if s.cleanupCutoffs == nil {
@@ -1997,31 +1992,12 @@ func (s *Store) MigrateSubscriptionID(oldID, newID string, derive ...func(dingco
 		s.state = candidate
 		s.syncResidentSizesLocked()
 	}
-	if stats.MessagesMoved {
-		if cached, ok := s.msgLastTime[oldID]; ok {
-			s.msgLastTime[newID] = cached
-		} else {
-			// A pre-existing newID entry may describe a file that the migration
-			// just replaced. Force the next read to derive the timestamp from
-			// the migrated file instead of returning stale data.
-			delete(s.msgLastTime, newID)
-		}
-		delete(s.msgLastTime, oldID)
+	if key, ok := s.messageSources[oldID]; ok {
+		s.messageSources[newID] = key
+		delete(s.messageSources, oldID)
 	}
+	s.archiveEpoch.Add(1)
 	return stats, nil
-}
-
-// migrateSubscriptionIntentKey updates only the structured subscription
-// component at the beginning of Mission Begin/Observation intent keys. The
-// remaining item/revision or assignment suffix is immutable idempotency input;
-// a broad string replacement could corrupt it when an unrelated identifier
-// happens to contain the old subscription ID.
-func migrateSubscriptionIntentKey(key, oldID, newID string) string {
-	prefix := oldID + ":"
-	if strings.HasPrefix(key, prefix) {
-		return newID + key[len(oldID):]
-	}
-	return key
 }
 
 func migrateSessionMetadataRecordLocked(s *Store, from, to string) bool {
@@ -2046,10 +2022,9 @@ var errSubscriptionMergeCleanupProtected = errors.New("subscription merge blocke
 
 // MergeSubscriptionState 把被删除的重复合订状态并入保留订阅（SVIP-5）。
 // 与 MigrateSubscriptionID 的整体改名不同，这里允许双方都持有状态：inbox、
-// missions、seen 游标、verified mentions 做重键/并集，poll/scan 游标取更
-// 新者，session 元数据与消息文件冲突时 keeper 优先（loser 的冲突资源放弃，
-// 不覆盖 keeper 的活跃会话与历史）。消息文件在双方都存在时按消息 ID 去重
-// 合并，sync cursor 取较大值，防止合并后重放旧消息。
+// mission_records、seen 游标、verified mentions 做重键/并集，poll/scan 游标取更
+// 新者，session 元数据冲突时 keeper 优先。原文按平台对话共享，已有两份独立序号
+// 或不同初始化断点时拒绝合并，避免跳过 Dream 尚未处理的消息。
 func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
 	if loserID == "" || keeperID == "" || loserID == keeperID {
 		return nil
@@ -2090,29 +2065,6 @@ func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
 		dup.SubscriptionID = keeperID
 		candidate.Inbox[id] = &dup
 		changed = true
-	}
-	for _, aggregate := range candidate.Missions {
-		if aggregate == nil {
-			continue
-		}
-		if aggregate.Mission.OriginSubscriptionID == loserID {
-			aggregate.Mission.OriginSubscriptionID = keeperID
-			aggregate.Mission.BeginIntentKey = migrateSubscriptionIntentKey(aggregate.Mission.BeginIntentKey, loserID, keeperID)
-			changed = true
-		}
-		for index := range aggregate.Steps {
-			if aggregate.Steps[index].TargetSubscriptionID == loserID {
-				aggregate.Steps[index].TargetSubscriptionID = keeperID
-				changed = true
-			}
-		}
-		for index := range aggregate.Observations {
-			if aggregate.Observations[index].TargetSubscriptionID == loserID {
-				aggregate.Observations[index].TargetSubscriptionID = keeperID
-				aggregate.Observations[index].IntentKey = migrateSubscriptionIntentKey(aggregate.Observations[index].IntentKey, loserID, keeperID)
-				changed = true
-			}
-		}
 	}
 	if seen := candidate.Cursors[loserID]; len(seen) > 0 {
 		existing := candidate.Cursors[keeperID]
@@ -2203,99 +2155,33 @@ func (s *Store) MergeSubscriptionState(loserID, keeperID string) error {
 		}
 	}
 
+	tx, err := s.beginPersistTxLocked()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.mergeArchiveTx(tx, loserID, keeperID); err != nil {
+		return fmt.Errorf("merge message archive: %w", err)
+	}
 	if changed {
-		if err := s.saveStateLocked(candidate); err != nil {
+		if err := s.db.writeFullStateTx(tx, candidate); err != nil {
 			return fmt.Errorf("persist duplicate subscription merge: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if changed {
 		s.state = candidate
 		s.syncResidentSizesLocked()
+		for _, item := range candidate.Inbox {
+			rememberProxyProviderSessionIDs(s.proxyProviderSessionIDs, item)
+		}
 	}
-
-	if err := s.mergeMessageFilesLocked(loserID, keeperID); err != nil {
-		return fmt.Errorf("merge subscription message files: %w", err)
-	}
+	s.archiveEpoch.Add(1)
 	if err := s.mergeSubscriptionWorkdirLocked(loserID, keeperID); err != nil {
 		return fmt.Errorf("merge subscription workdir: %w", err)
 	}
-	return nil
-}
-
-// mergeMessageFilesLocked 合并双方的消息文件。keeper 不存在时直接改名接管；
-// 双方都存在时按消息 ID 去重合并并按时间排序，sync cursor 取较大值。调用方
-// 持有 Store.mu。
-func (s *Store) mergeMessageFilesLocked(loserID, keeperID string) error {
-	loserPath := s.msgPath(loserID)
-	keeperPath := s.msgPath(keeperID)
-	if _, err := os.Stat(loserPath); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if _, err := os.Stat(keeperPath); errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(loserPath, keeperPath); err != nil {
-			return err
-		}
-		if cached, ok := s.msgLastTime[loserID]; ok {
-			s.msgLastTime[keeperID] = cached
-		}
-		delete(s.msgLastTime, loserID)
-		return nil
-	} else if err != nil {
-		return err
-	}
-	loserFile, err := s.loadMsgFile(loserID)
-	if err != nil {
-		return err
-	}
-	keeperFile, err := s.loadMsgFile(keeperID)
-	if err != nil {
-		return err
-	}
-	have := make(map[string]bool, len(keeperFile.Messages))
-	for _, msg := range keeperFile.Messages {
-		if msg.ID != "" {
-			have[msg.ID] = true
-		}
-	}
-	for _, msg := range loserFile.Messages {
-		if msg.ID != "" && have[msg.ID] {
-			continue
-		}
-		keeperFile.Messages = append(keeperFile.Messages, msg)
-		if msg.ID != "" {
-			have[msg.ID] = true
-		}
-	}
-	sort.SliceStable(keeperFile.Messages, func(i, j int) bool {
-		return keeperFile.Messages[i].CreateTimeUnixMilli < keeperFile.Messages[j].CreateTimeUnixMilli
-	})
-	if len(keeperFile.Messages) > maxStoredMessages {
-		keeperFile.Messages = keeperFile.Messages[len(keeperFile.Messages)-maxStoredMessages:]
-	}
-	if loserFile.SyncCursor > keeperFile.SyncCursor {
-		keeperFile.SyncCursor = loserFile.SyncCursor
-	}
-	if keeperFile.NextSequence < loserFile.NextSequence {
-		keeperFile.NextSequence = loserFile.NextSequence
-	}
-	for id, seq := range loserFile.MessageSequence {
-		if keeperFile.MessageSequence == nil {
-			keeperFile.MessageSequence = map[string]uint64{}
-		}
-		if seq > keeperFile.MessageSequence[id] {
-			keeperFile.MessageSequence[id] = seq
-		}
-	}
-	if keeperFile.InitCursor == nil {
-		keeperFile.InitCursor = loserFile.InitCursor
-	}
-	if err := s.saveMsgFile(keeperID, keeperFile); err != nil {
-		return err
-	}
-	if err := os.Remove(loserPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	delete(s.msgLastTime, loserID)
 	return nil
 }
 
@@ -2546,22 +2432,6 @@ func (s *Store) Snapshot() State {
 	return *cloneState(s.state)
 }
 
-// ── Message Store ──────────────────────────────────────────────────────
-// 每个 subscription 一个独立 JSON 文件，持久化拉到的消息，
-// 避免每次页面查看都重新从 DWS CLI 拉取。
-
-const maxStoredMessages = 5000
-
-type messageFile struct {
-	HistoryRoute    string                `json:"history_route,omitempty"`
-	HistoryCoverage []HistoryRange        `json:"history_coverage,omitempty"`
-	SyncCursor      int64                 `json:"sync_cursor"`
-	InitCursor      *MemoryInitCursor     `json:"init_cursor,omitempty"`
-	NextSequence    uint64                `json:"next_sequence,omitempty"`
-	MessageSequence map[string]uint64     `json:"message_sequence,omitempty"`
-	Messages        []platformapi.Message `json:"messages"`
-}
-
 // MemoryInitCursor 记录 init-memory 历史回填的断点：NextSince 是下次续拉的
 // 起点（已拉到的最新消息时间），Since 是本轮 init 的原始窗口起点，用于判断
 // 续拉请求是否仍是同一次初始化。
@@ -2575,307 +2445,6 @@ type sequencedMessage struct {
 	Message  platformapi.Message
 }
 
-func (s *Store) msgPath(subID string) string {
-	return filepath.Join(filepath.Dir(s.path), "messages", subID+".json")
-}
-
-func (s *Store) loadMsgFile(subID string) (*messageFile, error) {
-	data, err := os.ReadFile(s.msgPath(subID))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &messageFile{}, nil
-		}
-		return &messageFile{}, fmt.Errorf("read message store: %w", err)
-	}
-	var mf messageFile
-	if err := json.Unmarshal(data, &mf); err != nil {
-		return &messageFile{}, fmt.Errorf("decode message store: %w", err)
-	}
-	return &mf, nil
-}
-
-func (s *Store) saveMsgFile(subID string, mf *messageFile) error {
-	// At capacity, conservatively invalidate coverage older than retained messages.
-	if len(mf.Messages) >= maxStoredMessages {
-		oldest := mf.Messages[0].CreateTimeUnixMilli
-		var ranges []HistoryRange
-		for _, r := range mf.HistoryCoverage {
-			if r.Start <= oldest {
-				r.Start = oldest + 1
-			}
-			if oldest > 0 && r.Start <= r.End {
-				ranges = append(ranges, r)
-			}
-		}
-		mf.HistoryCoverage = ranges
-	}
-	p := s.msgPath(subID)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	data, err := json.Marshal(mf)
-	if err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		return err
-	}
-	s.msgLastTime[subID] = computeLastMessageTime(mf)
-	return nil
-}
-
-// computeLastMessageTime returns the newest usable timestamp in a message
-// file. Callers hold Store.mu.
-func computeLastMessageTime(mf *messageFile) time.Time {
-	for i := len(mf.Messages) - 1; i >= 0; i-- {
-		msg := mf.Messages[i]
-		if msg.CreateTimeUnixMilli > 0 {
-			return time.UnixMilli(msg.CreateTimeUnixMilli)
-		}
-		if raw := strings.TrimSpace(msg.CreateTime); raw != "" {
-			if t, err := time.ParseInLocation("2006-01-02 15:04:05", raw, time.Local); err == nil {
-				return t
-			}
-			if t, err := time.Parse(time.RFC3339, raw); err == nil {
-				return t
-			}
-		}
-	}
-	return time.Time{}
-}
-
-// SyncCursor 返回指定订阅已同步到的最新消息时间戳（unix milli）。
-func (s *Store) SyncCursor(subID string) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	return mf.SyncCursor
-}
-
-// SetSyncCursor 更新同步游标。
-func (s *Store) SetSyncCursor(subID string, ts int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	mf.SyncCursor = ts
-	return s.saveMsgFile(subID, mf)
-}
-
-// InitCursor 返回 init-memory 历史回填断点；没有进行中的回填时为 nil。
-func (s *Store) InitCursor(subID string) *MemoryInitCursor {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	if mf.InitCursor == nil {
-		return nil
-	}
-	cursor := *mf.InitCursor
-	return &cursor
-}
-
-// SetInitCursor 持久化或清除（cursor == nil）init-memory 回填断点。
-func (s *Store) SetInitCursor(subID string, cursor *MemoryInitCursor) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	if cursor == nil {
-		if mf.InitCursor == nil {
-			return nil
-		}
-		mf.InitCursor = nil
-	} else {
-		clone := *cursor
-		mf.InitCursor = &clone
-	}
-	return s.saveMsgFile(subID, mf)
-}
-
-// HasMessages 检查本地是否已有该订阅的消息缓存。
-func (s *Store) HasMessages(subID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	return len(mf.Messages) > 0
-}
-
-// LastMessageTime 返回本地消息仓库中该订阅最新消息时间。缓存命中时不再读取
-// 和反序列化整个消息文件；缓存未命中时从文件派生并保存结果。
-func (s *Store) LastMessageTime(subID string) time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cached, ok := s.msgLastTime[subID]; ok {
-		return cached
-	}
-	mf, _ := s.loadMsgFile(subID)
-	last := computeLastMessageTime(mf)
-	s.msgLastTime[subID] = last
-	return last
-}
-
-// PersistMessages atomically appends messages and advances the local sync
-// cursor. It is used by the profile collector so the profile ingest cursor is
-// never advanced before the routed subscription batch is durable.
-func (s *Store) PersistMessages(subID string, msgs []platformapi.Message, syncCursor int64) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.persistMessagesLocked(subID, msgs, syncCursor, "", nil)
-}
-
-func (s *Store) persistMessagesLocked(subID string, msgs []platformapi.Message, syncCursor int64, route string, coverage *HistoryRange) (int, error) {
-	mf, err := s.loadMsgFile(subID)
-	if err != nil {
-		return 0, err
-	}
-	coverageChanged := route != ""
-	if coverageChanged {
-		if mf.HistoryRoute != route {
-			mf.HistoryCoverage = nil
-			mf.HistoryRoute = route
-		}
-		if coverage != nil {
-			mf.HistoryCoverage = mergeHistoryRanges(append(mf.HistoryCoverage, *coverage))
-		}
-	}
-	sequenceChanged := ensureMessageSequences(mf)
-
-	existing := make(map[string]bool, len(mf.Messages))
-	for _, m := range mf.Messages {
-		existing[m.ID] = true
-	}
-	added := 0
-	for _, m := range msgs {
-		if !cleanupMessageAllowed(s.cleanupCutoffs[subID], m) {
-			continue
-		}
-		if m.ID == "" || existing[m.ID] {
-			continue
-		}
-		existing[m.ID] = true
-		mf.NextSequence++
-		mf.MessageSequence[m.ID] = mf.NextSequence
-		mf.Messages = append(mf.Messages, m)
-		added++
-	}
-	cursorChanged := syncCursor > mf.SyncCursor
-	if cursorChanged {
-		mf.SyncCursor = syncCursor
-	}
-	if added == 0 && !cursorChanged && !sequenceChanged && !coverageChanged {
-		return 0, nil
-	}
-	sort.Slice(mf.Messages, func(i, j int) bool {
-		return mf.Messages[i].CreateTimeUnixMilli < mf.Messages[j].CreateTimeUnixMilli
-	})
-	if len(mf.Messages) > maxStoredMessages {
-		pinned := s.talkMessagePinsLocked(subID, msgs)
-		cutoff := len(mf.Messages) - maxStoredMessages
-		kept := make([]platformapi.Message, 0, maxStoredMessages+len(pinned))
-		for i, msg := range mf.Messages {
-			if i >= cutoff || pinned[msg.ID] {
-				kept = append(kept, msg)
-			}
-		}
-		mf.Messages = kept
-	}
-	pruneMessageSequences(mf)
-	if err := s.saveMsgFile(subID, mf); err != nil {
-		return 0, err
-	}
-	return added, nil
-}
-
-// LoadMessagesAfterSequence returns the oldest locally retained messages whose
-// ingest sequence is greater than after. The sequence is assigned when a
-// message is first persisted, independently of its business timestamp, so a
-// late message with an old timestamp remains visible to Dream.
-func (s *Store) LoadMessagesAfterSequence(subID string, after uint64, limit int) ([]sequencedMessage, uint64, error) {
-	if limit <= 0 {
-		return nil, after, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	if ensureMessageSequences(mf) {
-		if err := s.saveMsgFile(subID, mf); err != nil {
-			return nil, after, err
-		}
-	}
-	if after > mf.NextSequence {
-		return nil, mf.NextSequence, fmt.Errorf("dream message cursor ahead of store: committed sequence %d, latest retained sequence %d", after, mf.NextSequence)
-	}
-	if len(mf.Messages) == 0 {
-		if after < mf.NextSequence {
-			return nil, mf.NextSequence, fmt.Errorf("dream message cursor gap: committed sequence %d, no messages retained through sequence %d", after, mf.NextSequence)
-		}
-		return nil, mf.NextSequence, nil
-	}
-
-	out := make([]sequencedMessage, 0, len(mf.Messages))
-	for _, msg := range mf.Messages {
-		seq := mf.MessageSequence[msg.ID]
-		if seq == 0 {
-			continue
-		}
-		if seq > after {
-			out = append(out, sequencedMessage{Sequence: seq, Message: msg})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Sequence < out[j].Sequence })
-	nextRetained := uint64(0)
-	if len(out) > 0 {
-		nextRetained = out[0].Sequence
-	}
-	if after < mf.NextSequence && nextRetained != after+1 {
-		return nil, mf.NextSequence, fmt.Errorf("dream message cursor gap: committed sequence %d, next retained sequence %d", after, nextRetained)
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, mf.NextSequence, nil
-}
-
-func ensureMessageSequences(mf *messageFile) bool {
-	changed := false
-	if mf.MessageSequence == nil {
-		mf.MessageSequence = map[string]uint64{}
-		changed = true
-	}
-	for _, seq := range mf.MessageSequence {
-		if seq > mf.NextSequence {
-			mf.NextSequence = seq
-			changed = true
-		}
-	}
-	for _, msg := range mf.Messages {
-		if msg.ID == "" || mf.MessageSequence[msg.ID] != 0 {
-			continue
-		}
-		mf.NextSequence++
-		mf.MessageSequence[msg.ID] = mf.NextSequence
-		changed = true
-	}
-	return changed
-}
-
-func pruneMessageSequences(mf *messageFile) {
-	retained := make(map[string]struct{}, len(mf.Messages))
-	for _, msg := range mf.Messages {
-		if msg.ID != "" {
-			retained[msg.ID] = struct{}{}
-		}
-	}
-	for id := range mf.MessageSequence {
-		if _, ok := retained[id]; !ok {
-			delete(mf.MessageSequence, id)
-		}
-	}
-}
-
-// AppendMessagesPersisted 追加消息到本地仓库，只有落盘成功才返回新增条数。
 func (s *Store) AppendMessagesPersisted(subID string, msgs []platformapi.Message) (int, error) {
 	if len(msgs) == 0 {
 		return 0, nil
@@ -2889,41 +2458,6 @@ func (s *Store) AppendMessages(subID string, msgs []platformapi.Message) int {
 	return added
 }
 
-func (s *Store) UpdateMessages(subID string, msgs []platformapi.Message) error {
-	if len(msgs) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	byID := make(map[string]platformapi.Message, len(msgs))
-	for _, msg := range msgs {
-		if msg.ID != "" && cleanupMessageAllowed(s.cleanupCutoffs[subID], msg) {
-			byID[msg.ID] = msg
-		}
-	}
-	changed := false
-	for i, msg := range mf.Messages {
-		updated, ok := byID[msg.ID]
-		if !ok {
-			continue
-		}
-		// Skip messages that are semantically identical so a read-path refresh
-		// with unchanged content does not rewrite the whole file (and bump its
-		// mtime). json.Marshal is deterministic (map keys sorted), so equal
-		// content yields equal bytes; any real field/attachment change differs.
-		if messageJSONEqual(msg, updated) {
-			continue
-		}
-		mf.Messages[i] = updated
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return s.saveMsgFile(subID, mf)
-}
-
 func messageJSONEqual(a, b platformapi.Message) bool {
 	ab, err := json.Marshal(a)
 	if err != nil {
@@ -2934,73 +2468,4 @@ func messageJSONEqual(a, b platformapi.Message) bool {
 		return false
 	}
 	return string(ab) == string(bb)
-}
-
-// StoredMessages 返回本地仓库里已持久化的那些消息副本，按消息 ID 索引。
-// 重新 ingest 的路径拿到的是平台原始报文，需要用它回填附件等
-// 只存在于本地副本上的元数据。
-//
-// 这里刻意做成批量入口：loadMsgFile 没有缓存，每次调用都是整文件读取加
-// 全量 JSON 解析（上限 maxStoredMessages 条），而且发生在 s.mu 之下。
-// 逐条查询会把这个成本乘上批次大小并串行化整个 store，与同一段 ingest
-// 里 MessagesInInbox 的批量口径保持一致。
-func (s *Store) StoredMessages(subID string, msgIDs []string) map[string]platformapi.Message {
-	wanted := make(map[string]struct{}, len(msgIDs))
-	for _, id := range msgIDs {
-		if id != "" {
-			wanted[id] = struct{}{}
-		}
-	}
-	if len(wanted) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	out := make(map[string]platformapi.Message, len(wanted))
-	for _, msg := range mf.Messages {
-		if _, ok := wanted[msg.ID]; !ok {
-			continue
-		}
-		if _, seen := out[msg.ID]; seen {
-			continue
-		}
-		out[msg.ID] = msg
-		if len(out) == len(wanted) {
-			break
-		}
-	}
-	return out
-}
-
-// LoadMessages 从本地仓库读取消息。
-// before > 0 时只返回时间戳 < before 的消息（向上翻页）；
-// after > 0 时只返回时间戳 > after 的消息；
-// before == 0 && after == 0 时返回最新的 limit 条。
-func (s *Store) LoadMessages(subID string, before, after int64, limit int) []platformapi.Message {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mf, _ := s.loadMsgFile(subID)
-	if len(mf.Messages) == 0 {
-		return nil
-	}
-	msgs := mf.Messages
-	if after > 0 {
-		start := sort.Search(len(msgs), func(i int) bool {
-			return msgs[i].CreateTimeUnixMilli > after
-		})
-		msgs = msgs[start:]
-	}
-	if before > 0 {
-		end := sort.Search(len(msgs), func(i int) bool {
-			return msgs[i].CreateTimeUnixMilli >= before
-		})
-		msgs = msgs[:end]
-	}
-	if len(msgs) > limit {
-		msgs = msgs[len(msgs)-limit:]
-	}
-	out := make([]platformapi.Message, len(msgs))
-	copy(out, msgs)
-	return out
 }

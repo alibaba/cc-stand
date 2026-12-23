@@ -39,6 +39,49 @@ func newTestInbox(t *testing.T) *eventinbox.Inbox {
 	})
 }
 
+func TestDelayedEventRequiresClaimAndDeferredDeliveryKeepsPayload(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	calls := 0
+	d.Handle("source", "wake", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		calls++
+		if string(ev.Payload) != `{"value":1}` {
+			t.Fatal("deferred payload lost")
+		}
+		if calls == 1 {
+			return Outcome{}, ErrDeferred
+		}
+		return Outcome{Ref: "round"}, nil
+	})
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+	out, err := d.Submit(ctx, eventinbox.Event{Source: "source", Kind: "wake", SourceKey: "request", NotBeforeMS: at.UnixMilli(),
+		Payload: []byte(`{"value":1}`)}, eventinbox.PutOnce)
+	if err != nil || out.Status != eventinbox.StatusScheduled || calls != 0 {
+		t.Fatalf("premature delivery: %s %v", out.Status, err)
+	}
+	ev, ok, err := in.ByKey("source", "request")
+	if err != nil || !ok {
+		t.Fatal("scheduled event missing")
+	}
+	if _, err := d.DispatchStored(ctx, ev.ID); err != nil || calls != 0 {
+		t.Fatal("call bypassed due time")
+	}
+	ids, err := in.ReleaseDue(at, time.Hour, 2)
+	if err != nil || len(ids) != 1 {
+		t.Fatal("claim failed")
+	}
+	if _, err := d.DispatchStored(ctx, ids[0]); !errors.Is(err, ErrDeferred) {
+		t.Fatalf("got %v", err)
+	}
+	if n, err := d.Recover(ctx, time.Time{}); err != nil || n != 1 {
+		t.Fatalf("recovery: %d %v", n, err)
+	}
+	if got, err := d.DispatchStored(ctx, ev.ID); err != nil || !got.Duplicate || got.Status != eventinbox.StatusDone || got.Ref != "round" || calls != 2 {
+		t.Fatal("completed event ran twice")
+	}
+}
+
 func TestSubmitPersistsThenDeliversAndRecordsTheOutcome(t *testing.T) {
 	inbox := newTestInbox(t)
 	d := New(inbox)
@@ -261,5 +304,66 @@ func TestProcessingKeyRoundTrip(t *testing.T) {
 	}
 	if CCLane("") != "" || LaneCC("") != "" || LaneCC(CCLane("cc_9")) != "cc_9" || LaneCC("other") != "" {
 		t.Fatal("lane helpers disagree")
+	}
+}
+
+func TestDispatchStoredRechecksAfterClaimAndDoesNotReplayHeld(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	if _, err := d.DispatchStored(t.Context(), 38); err == nil {
+		t.Fatal("delivered missing event")
+	}
+	stored, _, err := in.Put(eventinbox.Event{Source: "im", Scope: "s", Kind: "message", SourceKey: "s-m1"}, eventinbox.PutOnce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	calls := 0
+	d.Handle("im", "message", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return Outcome{Status: eventinbox.StatusHeld}, nil
+	})
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if _, err := d.DispatchStored(t.Context(), stored.ID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if calls != 1 {
+		t.Fatalf("event reached %d handlers", calls)
+	}
+	if outcome, err := d.DispatchStored(t.Context(), stored.ID); err != nil || !outcome.Duplicate || outcome.Status != eventinbox.StatusHeld {
+		t.Fatalf("held row re-admitted: %+v %v", outcome, err)
+	}
+	if _, err := in.Mark(stored.ID, eventinbox.StatusDone, "saved", ""); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := d.DispatchStored(t.Context(), stored.ID); err != nil || !outcome.Duplicate || outcome.Ref != "saved" || calls != 1 {
+		t.Fatalf("settled row dispatched: %v %v", outcome, err)
+	}
+}
+
+func TestRecoverIgnoresEventSettledDuringEarlierDelivery(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	for _, key := range []string{"first", "second"} {
+		if _, _, err := in.Put(eventinbox.Event{Source: "im", Scope: "s", Kind: "message", SourceKey: key}, eventinbox.PutOnce); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Handle("im", "message", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		if ev.SourceKey != "first" {
+			t.Fatal("redelivered a message already adopted by the first round")
+		}
+		_, err := in.Settle("im", []string{"second"}, "same-round")
+		return Outcome{Ref: "same-round"}, err
+	})
+	if n, err := d.Recover(t.Context(), time.Time{}); err != nil || n != 1 {
+		t.Fatalf("delivered %d: %v", n, err)
 	}
 }

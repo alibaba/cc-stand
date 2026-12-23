@@ -667,54 +667,6 @@ func runNotify(args []string) {
 	fmt.Println(resp)
 }
 
-func runHistory(args []string) {
-	fs := flag.NewFlagSet("history", flag.ExitOnError)
-	configPath := fs.String("config", dingconfig.DefaultPath(), "config path")
-	limit := fs.Int("limit", 20, "max messages to return")
-	after := fs.Int64("after", 0, "only return messages after this unix timestamp (seconds)")
-	before := fs.Int64("before", 0, "only return messages before this unix timestamp (seconds)")
-	mustParseCLIArgs(fs, args)
-
-	// Exactly one positional: `history <sub> --limit 50` used to stop parsing at
-	// the subscription id, silently returning the default 20 rows while the usage
-	// string right below advertised the flag-after-id form. Extra positionals are
-	// therefore an error, not something to ignore.
-	positional := fs.Args()
-	if len(positional) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: cc-stand history <subscription_id> [--limit N] [--after TIMESTAMP] [--before TIMESTAMP]")
-		os.Exit(2)
-	}
-	subID := positional[0]
-
-	// Convert seconds to milliseconds for the API
-	afterMilli := *after * 1000
-	beforeMilli := *before * 1000
-
-	body := map[string]any{
-		"subscription_id": subID,
-		"limit":           *limit,
-	}
-	if afterMilli > 0 {
-		body["after_milli"] = afterMilli
-	}
-	if beforeMilli > 0 {
-		body["before_milli"] = beforeMilli
-	}
-
-	// Keep the full Proxy lane and its active turn capability together. An
-	// incomplete binding must never turn into an ordinary local CLI query.
-	if hasImplicitProxyContext() != (currentTurnCapability() != "") {
-		log.Fatal("Proxy 轮次绑定不完整，无法查询历史")
-	}
-	var result struct {
-		Content string `json:"content"`
-	}
-	if err := apiRequest(*configPath, http.MethodPost, "/api/internal/history", body, &result); err != nil {
-		log.Fatalf("query history: %v", err)
-	}
-	fmt.Print(result.Content)
-}
-
 func runRich(args []string) {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand rich <list|read|search> ...")
@@ -1078,6 +1030,7 @@ func callInternal(configPath, path string, body any) string {
 }
 
 type executeStartResponse struct {
+	HistoryCapability      string                 `json:"history_capability"`
 	ItemID                 string                 `json:"item_id"`
 	ExecID                 string                 `json:"exec_id"`
 	SessionID              string                 `json:"session_id"`
@@ -1228,6 +1181,7 @@ func executeForeground(ctx context.Context, configPath, itemID, task string, out
 			"CC_STAND_BIN=" + bin,
 			bridge.ExecItemEnv + "=" + itemID,
 			bridge.ExecIDEnv + "=" + execID,
+			bridge.ExecHistoryCapabilityEnv + "=" + start.HistoryCapability,
 			bridge.ExecSessionEnv + "=" + strings.TrimSpace(start.SessionID),
 			// Dispatch context: subscription, source kind and the stable
 			// (subscription-scoped, non-reversible) sender handle. All three are

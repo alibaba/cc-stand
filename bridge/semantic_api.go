@@ -221,7 +221,7 @@ func (m apiMatcher) post(ctx context.Context, endpoint string, body, result any)
 		}
 		return &matchFailure{kind: "network"}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return routerResponseFailure(resp)
 	}

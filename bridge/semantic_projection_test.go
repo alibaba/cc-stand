@@ -89,7 +89,9 @@ func TestSemanticRetryAfterHistoryPlatformRepair(t *testing.T) {
 	_, profile := e.routeProfile()
 	r := routeRecord{ID: "prior", Group: "g", SubID: sub.ID, Source: subscriptionRoutingIdentity(sub), MessageID: msg.ID, Profile: profile,
 		Rule: semanticRule{side.ID, ccVersion(side)}, Created: now, MessageAt: now, Started: now, Finished: now + 5, Attempt: 1, Stage: "failed", Error: "stale"}
-	e.freezeContext(&r, msg, sub)
+	if err := e.freezeContext(&r, msg, sub); err != nil {
+		t.Fatal(err)
+	}
 	stored := msg
 	stored.Platform = ""
 	e.store.AppendMessages(sub.ID, []platformapi.Message{stored})
@@ -233,15 +235,18 @@ func TestRouteQuoteIsScopedAndFrozen(t *testing.T) {
 			case "mismatch":
 				original.Content = "different"
 			}
-			if scenario == "missing" {
+			switch scenario {
+			case "missing":
 				e.store.AppendMessages(sub.ID, []platformapi.Message{current})
-			} else if scenario == "newer" {
+			case "newer":
 				e.store.AppendMessages(sub.ID, []platformapi.Message{current, original})
-			} else {
+			default:
 				e.store.AppendMessages(sub.ID, []platformapi.Message{original, current})
 			}
 			r := routeRecord{SubID: sub.ID, MessageID: current.ID, Stage: "evaluating"}
-			e.freezeContext(&r, current, sub)
+			if err := e.freezeContext(&r, current, sub); err != nil {
+				t.Fatal(err)
+			}
 			msg, event, ok := e.routeInput(r)
 			if !ok || event.Quote != want || len(event.Context) != 0 || len([]rune(event.Text+event.Quote)) > routeTextLimit {
 				t.Fatalf("invalid quote projection: ok=%v quote=%q context=%v", ok, event.Quote, event.Context)

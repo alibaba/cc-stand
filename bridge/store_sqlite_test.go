@@ -6,6 +6,7 @@ package bridge
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -293,7 +294,34 @@ func TestValidSQLiteMetaBackfillsAuthorityFence(t *testing.T) {
 	}
 }
 
-func TestCurrentSQLiteMetaWithoutMissionTableFailsClosed(t *testing.T) {
+func TestUnsupportedWorkflowIsNotReplayedOnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.db.Exec(`INSERT INTO inbox(id,data) VALUES('stale','{"id":"stale","mission_link":{},"status":"processing"}');
+UPDATE meta SET value='11' WHERE key='schema_version';`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := NewStore(dir); err == nil {
+		_ = s.Close()
+		t.Fatal("unsupported work would become a live round")
+	}
+	db, err := openSQLiteBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.close() }()
+	if v, _, err := db.metaGet(metaSchemaVersion); err != nil || v != "11" {
+		t.Fatal("rejected database was upgraded")
+	}
+}
+
+func TestCurrentSQLiteMetaWithoutMissionRecordsFailsClosed(t *testing.T) {
 	dataDir := t.TempDir()
 	backend, err := openSQLiteBackend(dataDir)
 	if err != nil {
@@ -308,8 +336,8 @@ func TestCurrentSQLiteMetaWithoutMissionTableFailsClosed(t *testing.T) {
 	if err := backend.close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewStore(dataDir); err == nil || !strings.Contains(err.Error(), "missions") {
-		t.Fatalf("NewStore accepted schema v2 without missions table: %v", err)
+	if _, err := NewStore(dataDir); err == nil || !strings.Contains(err.Error(), "mission_records") {
+		t.Fatalf("NewStore accepted current schema without mission_records: %v", err)
 	}
 }
 
@@ -344,11 +372,11 @@ END;
 		t.Fatalf("failed migration changed schema version: %q, %v, %v", version, ok, err)
 	}
 	var tableCount int
-	if err := backend.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='missions'").Scan(&tableCount); err != nil {
+	if err := backend.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='mission_records'").Scan(&tableCount); err != nil {
 		t.Fatal(err)
 	}
 	if tableCount != 0 {
-		t.Fatal("failed migration committed missions DDL without the version fence")
+		t.Fatal("failed migration committed mission_records DDL without the version fence")
 	}
 }
 
@@ -1289,7 +1317,7 @@ func TestSessionMutationDoesNotTouchInbox(t *testing.T) {
 	}
 }
 
-func TestUpdateMessagesNoOpDoesNotRewriteFile(t *testing.T) {
+func TestUpdateMessagesOnlyWritesChangedRow(t *testing.T) {
 	dataDir := t.TempDir()
 	store, err := NewStore(dataDir)
 	if err != nil {
@@ -1313,50 +1341,26 @@ func TestUpdateMessagesNoOpDoesNotRewriteFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path := store.msgPath(subID)
-	before, err := os.Stat(path)
-	if err != nil {
+	if _, err := store.db.db.Exec(`CREATE TEMP TABLE changes_archive(id TEXT);
+CREATE TEMP TRIGGER archive_update AFTER UPDATE ON messages BEGIN INSERT INTO changes_archive VALUES(NEW.message_id); END;`); err != nil {
 		t.Fatal(err)
 	}
-	beforeBytes, err := os.ReadFile(path)
-	if err != nil {
+	if err := store.UpdateMessages(subID, msgs); err != nil {
 		t.Fatal(err)
 	}
-
-	// Semantically identical refresh (as the read path performs) must not write.
-	identical := append([]platformapi.Message(nil), msgs...)
-	if err := store.UpdateMessages(subID, identical); err != nil {
-		t.Fatal(err)
+	var writes int
+	if err := store.db.db.QueryRow("SELECT COUNT(*) FROM changes_archive").Scan(&writes); err != nil || writes != 0 {
+		t.Fatalf("no-op refresh wrote %d rows: %v", writes, err)
 	}
-	afterNoop, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !afterNoop.ModTime().Equal(before.ModTime()) {
-		t.Fatalf("no-op UpdateMessages rewrote the file: mtime %v -> %v", before.ModTime(), afterNoop.ModTime())
-	}
-	afterBytes, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(afterBytes) != string(beforeBytes) {
-		t.Fatal("no-op UpdateMessages changed file bytes")
-	}
-
-	// A real change must still be persisted atomically and survive reopen.
-	time.Sleep(20 * time.Millisecond) // ensure a distinguishable mtime on write
 	updated := append([]platformapi.Message(nil), msgs...)
 	updated[7].Content = "changed content"
 	updated[7].Attachments = []platformapi.Attachment{{Kind: "image", LocalPath: "/tmp/img.png", MimeType: "image/png"}}
 	if err := store.UpdateMessages(subID, updated); err != nil {
 		t.Fatal(err)
 	}
-	afterChange, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !afterChange.ModTime().After(before.ModTime()) {
-		t.Fatalf("real change did not rewrite the file: mtime %v -> %v", before.ModTime(), afterChange.ModTime())
+	var changedID string
+	if err := store.db.db.QueryRow("SELECT count(*),min(id) FROM changes_archive").Scan(&writes, &changedID); err != nil || writes != 1 || changedID != "m-7" {
+		t.Fatalf("real update touched %d rows, first=%q err=%v", writes, changedID, err)
 	}
 	store.Close()
 	store2, err := NewStore(dataDir)
@@ -1419,73 +1423,38 @@ func TestLastMessageTimeCacheConsistentWithWritesAndReopen(t *testing.T) {
 	}
 }
 
-func TestMigrateSubscriptionIDInvalidatesStaleMessageTimeCache(t *testing.T) {
+func TestMessageStreamMigrationRejectsOccupiedBindingAndRollsBack(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-
-	oldTime := time.Date(2025, 6, 1, 13, 0, 0, 0, time.UTC)
-	staleNewTime := oldTime.Add(-time.Hour)
-	if _, err := store.PersistMessages("old", []platformapi.Message{{
-		ID: "old-message", CreateTimeUnixMilli: oldTime.UnixMilli(),
-	}}, oldTime.UnixMilli()); err != nil {
+	for _, sub := range []string{"old", "new"} {
+		if _, err := store.PersistMessages(sub, []platformapi.Message{{ID: sub, CreateTimeUnixMilli: 100}}, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = store.MigrateSubscriptionID("old", "new"); !errors.Is(err, errSubscriptionMigrationTargetConflict) {
 		t.Fatal(err)
 	}
-	if _, err := store.PersistMessages("new", []platformapi.Message{{
-		ID: "new-message", CreateTimeUnixMilli: staleNewTime.UnixMilli(),
-	}}, staleNewTime.UnixMilli()); err != nil {
+	if _, err = store.db.db.Exec("CREATE TRIGGER disallow_rekey BEFORE UPDATE OF subscription_id ON message_bindings BEGIN SELECT RAISE(ABORT,'test'); END"); err != nil {
 		t.Fatal(err)
 	}
-	// Keep a warm new-ID cache entry but make the destination path available.
-	// Also make the old-ID cache cold, which previously left the warm new entry
-	// stale after a successful rename.
-	if err := os.Remove(store.msgPath("new")); err != nil {
-		t.Fatal(err)
+	if _, err = store.MigrateSubscriptionID("old", "free"); err == nil {
+		t.Fatal("binding failure not returned")
 	}
-	store.mu.Lock()
-	delete(store.msgLastTime, "old")
-	store.mu.Unlock()
-
-	store.MigrateSubscriptionID("old", "new")
-	if got := store.LastMessageTime("new"); !got.Equal(oldTime) {
-		t.Fatalf("last message time after ID migration = %v, want %v", got, oldTime)
+	for _, sub := range []string{"old", "new"} {
+		rows := store.LoadMessages(sub, 0, 0, 2)
+		if len(rows) != 1 || rows[0].ID != sub || store.LastMessageTime(sub).UnixMilli() != 100 {
+			t.Fatalf("binding %q changed", sub)
+		}
+	}
+	if store.HasMessages("free") {
+		t.Fatal("rejected migration exposed rows")
 	}
 }
 
-func TestMigrateSubscriptionIDKeepsCacheOnRenameFailure(t *testing.T) {
-	store, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-
-	oldTime := time.Date(2025, 6, 1, 14, 0, 0, 0, time.UTC)
-	if _, err := store.PersistMessages("old", []platformapi.Message{{
-		ID: "old-message", CreateTimeUnixMilli: oldTime.UnixMilli(),
-	}}, oldTime.UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
-	// An existing directory at the destination makes file rename fail on all
-	// supported platforms. Cache ownership must remain with oldID.
-	if err := os.MkdirAll(store.msgPath("new"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	store.MigrateSubscriptionID("old", "new")
-
-	store.mu.Lock()
-	cached, ok := store.msgLastTime["old"]
-	store.mu.Unlock()
-	if !ok || !cached.Equal(oldTime) {
-		t.Fatalf("old cache after failed rename = %v, present=%v, want %v", cached, ok, oldTime)
-	}
-	if _, err := os.Stat(store.msgPath("old")); err != nil {
-		t.Fatalf("old message file moved despite failed rename: %v", err)
-	}
-}
-
-func TestSubscriptionMigrationRollbackInvalidatesMessageTimeCache(t *testing.T) {
+func TestSubscriptionMigrationRollbackRestoresMessageBinding(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -1507,13 +1476,10 @@ func TestSubscriptionMigrationRollbackInvalidatesMessageTimeCache(t *testing.T) 
 		t.Fatal(err)
 	}
 	if !stats.MessagesMoved {
-		t.Fatal("message file was not migrated")
+		t.Fatal("message binding was not migrated")
 	}
 	if got := store.LastMessageTime("new"); !got.Equal(oldTime) {
 		t.Fatalf("new cache after migration = %v, want %v", got, oldTime)
-	}
-	if err := store.rollbackSubscriptionResources("old", "new", true, false); err != nil {
-		t.Fatal(err)
 	}
 	if err := store.restoreSubscriptionMigrationSnapshot(snapshot); err != nil {
 		t.Fatal(err)
@@ -1526,8 +1492,8 @@ func TestSubscriptionMigrationRollbackInvalidatesMessageTimeCache(t *testing.T) 
 	}
 }
 
-// TestLastMessageTimeCostAcrossSubscriptions measures the cold file-read cost
-// and the steady-state cache cost that subscriptionViews pays.
+// TestLastMessageTimeCostAcrossSubscriptions measures the cold and warm
+// indexed lookups made by subscriptionViews.
 func TestLastMessageTimeCostAcrossSubscriptions(t *testing.T) {
 	dataDir := t.TempDir()
 	store, err := NewStore(dataDir)
@@ -1537,7 +1503,7 @@ func TestLastMessageTimeCostAcrossSubscriptions(t *testing.T) {
 	defer store.Close()
 
 	const subCount = 21
-	const msgCount = 5000 // maxStoredMessages cap
+	const msgCount = 5000
 	base := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
 	for s := 0; s < subCount; s++ {
 		msgs := make([]platformapi.Message, 0, msgCount)
@@ -1555,11 +1521,7 @@ func TestLastMessageTimeCostAcrossSubscriptions(t *testing.T) {
 		}
 	}
 
-	// PersistMessages seeds the cache. Clear it to measure one process-cold pass
-	// (read+deserialize each sharded message file), then measure a cache-hit pass.
-	store.mu.Lock()
-	store.msgLastTime = map[string]time.Time{}
-	store.mu.Unlock()
+	// Two passes over the time index must not decode conversation bodies.
 	coldStart := time.Now()
 	for s := 0; s < subCount; s++ {
 		if got := store.LastMessageTime(fmt.Sprintf("sub-%02d", s)); got.IsZero() {

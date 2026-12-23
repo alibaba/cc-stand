@@ -32,6 +32,7 @@ import (
 
 const (
 	// 事件来源：哪一类插件写入的事件。
+	eventSourceStand   = "stand"   // 工作区内部委托、回传、一次性唤醒
 	eventSourceIM      = "im"      // 消息平台：对话里来了消息
 	eventSourceConsole = "console" // 控制台、CLI、TUI 里本人的操作
 	eventSourceCron    = "cron"    // 定时任务到期
@@ -66,6 +67,9 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 			inbox = e.store.EventInbox()
 		}
 		d := dispatch.New(inbox)
+		for _, kind := range []string{continuationDelegate, continuationResult, continuationWake} {
+			d.Handle(eventSourceStand, kind, e.handleStandContinuationEvent)
+		}
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
@@ -76,6 +80,40 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		e.events.dispatcher = d
 	})
 	return e.events.dispatcher
+}
+
+func decodePendingContinuation(ev eventinbox.Event) (continuationPayload, error) {
+	var p continuationPayload
+	if json.Unmarshal(ev.Payload, &p) != nil || ev.Source != eventSourceStand {
+		return p, errContinuationInvalid
+	}
+	link := p.Continuation
+	if !strings.HasPrefix(link.ID, continuationIDPrefix) || link.ID != ev.SourceKey || link.Kind != ev.Kind || link.To.Scope != ev.Scope ||
+		p.Message.ID != link.ID || p.Message.RequestHash != ev.RequestHash || p.Message.MissionID != link.MissionID ||
+		p.Message.From != link.From.Scope || p.Message.To != link.To.Scope || link.Hops < 1 {
+		return p, errContinuationInvalid
+	}
+	return p, nil
+}
+
+func (e *Engine) handleStandContinuationEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	p, err := decodePendingContinuation(ev)
+	if err != nil {
+		return dispatch.Outcome{}, err
+	}
+	item, created, err := e.openContinuationRound(ctx, ev.ID, p)
+	if err != nil {
+		if !permanentContinuationError(err) {
+			// 接收已提交，保留原事件。响应和日志不携带底层数据库错误或正文。
+			return dispatch.Outcome{}, dispatch.ErrDeferred
+		}
+		return dispatch.Outcome{}, err
+	}
+	if created {
+		e.emit("inbox_created", item)
+	}
+	e.activateSubscriptionMessage(item.ID)
+	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
 }
 
 // RecoverEvents 重新交付上一个进程留下的未结束事件，并清理过期的事件行。
@@ -157,6 +195,8 @@ func (e *Engine) roundForEvent(ev eventinbox.Event) *InboxItem {
 // ───────────────────────────── 对话里的消息 ─────────────────────────────
 
 type messageEventPayload struct {
+	StreamID        int64               `json:"stream_id,omitempty"`
+	BindingID       int64               `json:"binding_id,omitempty"`
 	SubscriptionID  string              `json:"subscription_id"`
 	Message         platformapi.Message `json:"message"`
 	VerifiedMention bool                `json:"verified_mention,omitempty"`
@@ -210,6 +250,15 @@ func (e *Engine) handleMessageEvent(ctx context.Context, ev eventinbox.Event) (d
 	if !ok {
 		return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: conversation is gone or disabled"}, nil
 	}
+	if payload.StreamID != 0 {
+		p, err := e.store.archiveProgress(payload.SubscriptionID)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		if p.id != payload.StreamID || p.binding != payload.BindingID {
+			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
+		}
+	}
 	var held bool
 	err := retryRouteStorage(ctx, func() error {
 		var err error
@@ -217,6 +266,7 @@ func (e *Engine) handleMessageEvent(ctx context.Context, ev eventinbox.Event) (d
 		return err
 	})
 	if err != nil {
+		// 消息已经记为收过，平台不会再给一次；事件留在 pending，由 retryPendingMessages 重新交付。
 		return dispatch.Outcome{}, fmt.Errorf("%w: persist route handoff: %w", dispatch.ErrDeferred, err)
 	}
 	if held && messageHandoffStateKey(payload.Message) != "" {
@@ -243,8 +293,17 @@ func (e *Engine) settleMessageEvents(subID string, msgs []platformapi.Message, i
 	if inbox == nil {
 		return
 	}
-	keys := make([]string, 0, len(msgs)*2)
+	p, err := e.store.archiveProgress(subID)
+	if err != nil {
+		slog.Warn("lookup message stream before event settlement failed", "subscription", subID)
+		return
+	}
+	keys := make([]string, 0, len(msgs)*4)
 	for _, msg := range msgs {
+		if p.binding != 0 && messageHandoffStateKey(msg) != "" {
+			scope := archiveEventScope(p.binding)
+			keys = append(keys, messageEventKey(scope, msg, false), messageEventKey(scope, msg, true))
+		}
 		if key := messageEventKey(subID, msg, false); key != "" {
 			keys = append(keys, key, messageEventKey(subID, msg, true))
 		}
@@ -379,6 +438,8 @@ func (e *Engine) handleStandChatEvent(_ context.Context, ev eventinbox.Event) (d
 // ───────────────────────────── 主动发起 ─────────────────────────────
 
 type proactiveEventPayload struct {
+	StreamID            int64     `json:"stream_id,omitempty"`
+	BindingID           int64     `json:"binding_id,omitempty"`
 	SubscriptionID      string    `json:"subscription_id"`
 	Content             string    `json:"content"`
 	Source              string    `json:"source,omitempty"`
@@ -486,6 +547,15 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	}
 	if !ok {
 		return dispatch.Outcome{}, fmt.Errorf("subscription %q not found", payload.SubscriptionID)
+	}
+	if payload.StreamID != 0 {
+		p, err := e.store.archiveProgress(payload.SubscriptionID)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		if !sub.IsEnabled() || p.id != payload.StreamID || p.binding != payload.BindingID {
+			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
+		}
 	}
 	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
 		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,

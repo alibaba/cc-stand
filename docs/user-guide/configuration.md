@@ -129,6 +129,44 @@ runtime:
 暂停订阅或停止 daemon 后仍可手动拉取；启用订阅的新消息后续仍按原触发规则和发送策略处理。
 如遇权限、登录或限流错误，先按错误提示解决，手动拉取不会绕过 DWS 授权。
 
+## 查询和导出本地消息
+
+在本机服务运行时，把下例中的 `$SUB` 换成当前订阅 ID。第一条按默认文本格式查看，第二条逐页导出本机已有的消息。
+
+```bash
+cc-stand history "$SUB" --limit 20
+cc-stand history "$SUB" --local-only --format jsonl --all-pages
+```
+
+默认查最近 24 小时。`--after`、`--before` 接受 Unix 秒，起止时间都不包含在窗口内，最长 30 天。
+`--limit` 为每页条数，范围 1 到 100，默认 20。`--local-only` 跳过平台读取，仍需连接本机服务。
+联网查询只会补齐能确认的历史缺口，不会为历史消息新开轮次。
+
+JSONL 模式的标准输出每行一条，正文中的换行会转义。标准错误单独给出范围、各对话缺口、
+是否截断和下一页游标。适合将正文和摘要分开处理，例如在本机用 `rg` 搜索。
+
+```bash
+set -o pipefail
+cc-stand history "$SUB" --local-only --format jsonl --all-pages | rg -F '发布窗口'
+```
+
+单查 `cc-stand history` 的 JSONL 退出码，0 表示覆盖完整且输出完毕，3 表示部分覆盖或仍有未展示的记录，
+1 表示请求或读写失败，2 表示参数不合法。管道整体的状态也会受搜索命令影响。搜索无匹配时请先检查
+覆盖摘要，不能根据不完整的输出判断此前没有消息。
+
+不使用 `--all-pages` 时，可以带上相同参数并增加 `--cursor "$CURSOR"` 读取下一页。
+游标过期或服务重启后重新从第一页查询。`--all-pages` 只遍历本次时间窗，输出按时间从新到旧排列。
+导出的文件可能含私人消息，请按敏感数据保管。
+
+本人可重复使用 `--also`，一次最多合并 32 个不同对话。CLI 与本机服务需使用相同的
+`CC_STAND_OWNER_CONTROL_TOKEN`，不要把 owner 凭据传给 Agent。
+
+```bash
+cc-stand history "$SUB" --also "$OTHER_SUB" --local-only --format jsonl --all-pages
+```
+
+普通 Agent 调用只允许当前获准的对话。叠加 CC 只可查看本轮命中的输入。授权与游标在每页重新验证。
+
 ## Dream 增量记忆
 
 `runtime.dream_enabled` 控制后台 Dream 调度，`runtime.dream_time` 是每日最早执行时间；具体订阅还需
@@ -774,8 +812,9 @@ Execution system/task，且 Execution 仍没有钉钉聊天发送权限。Execut
 订阅名称，history 命令使用运行时动态填入并安全转义的订阅 ID。
 
 额外 CC 开启「语义匹配」后，交给 Execution 的聊天内容仅包含命中的消息和选中的背景。
-点名 Stand 时会带上本次交办选定的背景。需要核实前文时，处理消息的 Stand 可以用提示中给出的
-`history` 命令只读查询原对话。查询不会再次唤醒 CC。独立的 Stand 对话没有平台聊天历史。
+点名 Stand 时会带上本次交办选定的消息，没有选时带最近 5 条。额外 CC 查不到对话里的其他消息，
+`history` 命令也只返回本轮消息。前文不够时，可以点名并选中需要的消息，
+或把事情交给对话的接管 Stand，它可以查询整段对话。独立的 Stand 对话没有平台聊天历史。
 
 需要交给 task-intake 的任务，由 Proxy 直接调用 CLI。命令、前置配置和旧规则迁移见
 [外部任务交接](./peer-handoff.md)。
@@ -814,6 +853,39 @@ v2.5 已写入订阅 `prompt_profile.source` 的配置仍按原顺序编译，CL
 
 “cc-stand 草稿审批”和 ACL/OA/采购等业务系统审批不是同一件事。只有前者查询 cc-stand 待发草稿；
 业务审批必须使用对应系统的实际能力。工具缺失时 Agent 会如实说明，不会改查草稿箱或假装完成。
+
+### Stand 接力与一次性唤醒
+
+**接力（Continuation）** 包括委托、回传和定时唤醒。**事项（Mission）** 用来记录共同的目标和进展。同一事项可以发起多次接力，临时交办也可以直接接力。
+
+在同一工作区，你可以请一个 Stand 把任务交给另一个 Stand，或让它过一段时间再检查。比如“请评审 Stand 核实这次发布，十分钟后再检查构建情况，把结果记进发布事项”。受托 Stand 只能在内部回传结果，原发起方需要对外回复时，继续按原 CC 的动作权限和发送策略处理。点名不会修改群的接管关系。
+
+**选择目标。** 用 `cc-stand continuation targets` 查看可用的 Stand 及对话 CC。`--stand` 使用 Stand 自己的独立对话，不带来源群历史。`--cc` 精确指定已有的对话 CC，适用于需要这份委托的工作目录或上下文时。同一个群中的两条 CC 可以互相委托。指定另一个群或单聊的 CC 时，发起方需要具备[跨订阅协作](#跨订阅协作)资格，回传或唤醒自己不要求开启该开关。
+
+**本人在终端使用。** 本机 CLI 和服务需配置相同的 `CC_STAND_OWNER_CONTROL_TOKEN`，至少 32 个字符。仅连接本机回环地址，不把凭证放进命令行参数、工作指南或 Agent 环境。将示例中的 `cc_release`、`stand_review`、`mission_example` 和各个回执 ID 替换为自己的值。发起位置用 `--from-cc` 或 `--from-stand` 指定。
+
+```sh
+cc-stand continuation targets
+printf '%s' '核实构建 42，回传测试证据' | cc-stand continuation send --from-cc cc_release --stand stand_review --request-id review-42 --stdin
+printf '%s' '检查构建 42 的状态，把新证据补入事项' | cc-stand continuation wake --from-cc cc_release --after 10m --mission mission_example --request-id check-42 --stdin
+cc-stand continuation pending
+cc-stand continuation cancel --id cont_example
+```
+
+**Proxy 在当前轮次中使用。** 发起方由 bridge 确认，不能添加 `--from-cc` 或 `--from-stand`。以下每行演示单独的一次操作。`--in-reply-to` 使用本轮 `stand_continuation.return_to` 提供的原委托 ID，不能选择其他收件人。Execution 只向 Proxy 返回执行结果。
+
+```sh
+printf '%s' '请在发布目录核对测试结论' | cc-stand continuation send --cc cc_release_review --request-id review-tests --stdin
+printf '%s' '十分钟后再查测试结果，核实后回传' | cc-stand continuation wake --after 10m --request-id next-check --stdin
+printf '%s' '构建 42 的测试已通过，证据见报告 42' | cc-stand continuation reply --in-reply-to cont_example --stdin
+```
+
+- `--after` 使用 `10m`、`2h` 等时长，至少 1 秒。也可以用带时区的 `--at 2030-01-02T09:00:00+08:00`。两者选一。定时唤醒只触发一次，到点后由 Stand 核实条件，不自动运行任意脚本，也不代表 CI 已通过。
+- `runtime.schedule_enabled` 须开启，daemon 运行时才领取等待。进程重启后，错过不超过 6 小时的唤醒会补交，超出窗口的标为失败。目标已改绑、暂停或删除时不会转交别人。
+- 简单任务可以不建事项。显式附上 `--mission` 会让目标订阅加入该事项，并能查看目标、背景、进展和所有关联的内部往来，包括加入前的消息。不会附带双方的其他聊天记录。受托方登记的等待和最终回传会保留事项关联。
+- 每次等待单独取一个 `--request-id`。同一发起通道、轮次和请求键下，完全相同的重试返回原回执，换正文或时间会报冲突。本人 CLI 没有轮次，想再发起一次相同内容时换用新键。回传使用原委托的唯一标识，只能提交一次最终结果。普通文本不会自动回传。
+- `scheduled` 表示已登记，`pending` 表示已接收待交付，`done` 表示事件已交付，均不能用作业务完成或钉钉送达证明。接力超过 8 跳会停止自动处理。请在「动态 → 接力」核对来源、去向、状态和关联记录。待唤醒项可点击「取消唤醒」，已开始交付的任务需到对应轮次处理。
+- 接力从 SQLite schema 13 开始提供。升级前先停服并备份完整数据目录。现行事项记录继续可用，旧 coordinator 编排数据不支持迁移。遇到此类数据时保留原库，改用独立数据目录。详见[部署指南](./deployment.md#升级到接力-schema-13)。
 
 ### 跨订阅协作
 
@@ -893,7 +965,7 @@ cc-stand mission archive <mission_id>
 归档仅整理列表和默认上下文，不代表执行成功，也不会撤回、中断或递归取消消息。
 停止事项时更新摘要、向必要的参与者明确发送取消说明，再使用现有忽略/中断控制。
 等待联系人回复时释放执行资源；后续真实消息触发后，由模型根据记录继续处理。
-阶段反馈不需要机械确认；提醒仍使用已有显式 schedule 能力。
+阶段反馈不需要机械确认。周期提醒仍使用 `schedule`，原 CC 一次性跟进可用 `continuation wake`。
 
 控制台“事项”页支持按订阅查看“我发起的 / 我参与的”、摘要和内部往来；实际执行操作复用 Inbox。
 账号本人可使用本地 CLI 控制记录，`--subscription <id>` 指定发起订阅。

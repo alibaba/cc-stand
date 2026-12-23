@@ -127,6 +127,8 @@ const (
 	ExecItemEnv = "CC_STAND_EXEC_ITEM_ID"
 	// ExecIDEnv identifies this execution run within the round.
 	ExecIDEnv = "CC_STAND_EXEC_ID"
+	// ExecHistoryCapabilityEnv authorizes read-only history for this lease.
+	ExecHistoryCapabilityEnv = "CC_STAND_EXEC_HISTORY_CAPABILITY"
 	// ExecSessionEnv identifies the bridge-side execution session.
 	ExecSessionEnv = "CC_STAND_EXEC_SESSION_ID"
 	// ExecSubscriptionEnv names the subscription that dispatched the task.
@@ -460,6 +462,7 @@ type ExternalExecuteProcessOptions struct {
 }
 
 type externalExecuteProcess struct {
+	historyCapability  string
 	usageAgentName     string
 	usageSubID         string
 	usageSubName       string
@@ -489,19 +492,6 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		if item.TalkReturnID != "" && item.Status == StatusQueued {
 			if sub, ok := e.subscriptionForItem(item); ok && sub.IsEnabled() {
 				e.queueRecoveredExecutionResult(item.ID, false)
-				n++
-			}
-			continue
-		}
-		// Startup migration normally retires these before Engine recovery. Keep
-		// legacy markers authoritative even on an inconsistent historical record;
-		// a new message envelope must not revive an old workflow or its actions.
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				retireLegacyMissionItem(i, time.Now().UTC())
-			}); err != nil {
-				slog.Error("recover legacy mission retirement failed", "item", item.ID, "error", err)
-			} else {
 				n++
 			}
 			continue
@@ -1372,6 +1362,9 @@ func OpenEngine(cfg *dingconfig.Config, store *Store, configPath string, registr
 	if err != nil {
 		return nil, err
 	}
+	if err := store.bindArchiveSources(cfg); err != nil {
+		return nil, fmt.Errorf("bridge: bind archive routes: %w", err)
+	}
 	engine := newEngineWithPlatforms(cfg, store, configPath, registry, platforms)
 	engine.agentRegistry = selectAgentRegistry(agents)
 	return engine, nil
@@ -1569,8 +1562,10 @@ func (e *Engine) registerExternalExecuteLease(start *ExternalExecuteStart) {
 	if start == nil || strings.TrimSpace(start.ExecID) == "" {
 		return
 	}
+	start.HistoryCapability = rand.Text()
 	proc := &externalExecuteProcess{
-		ItemID: start.ItemID, ExecID: start.ExecID, DeadlineAt: start.DeadlineAt,
+		historyCapability: start.HistoryCapability,
+		ItemID:            start.ItemID, ExecID: start.ExecID, DeadlineAt: start.DeadlineAt,
 		usageAgentName: start.usageAgentName, usageSubID: start.SubscriptionID, usageSubName: start.usageSubName,
 		Complete: ExternalExecuteCompleteOptions{
 			Workspace: start.Workspace, SessionID: start.SessionID, Name: start.Name,
@@ -2049,6 +2044,7 @@ func (e *Engine) UpdateConfig(mutate func(cfg *dingconfig.Config) error, persist
 	// 对 candidate 算好，持久化成功后不再有失败回滚窗口。
 	old := e.cfg.Clone()
 	*e.cfg = *next
+	e.store.publishArchiveSources(next)
 	e.publishPlatforms(candidates)
 	revokeRemovedProxyContextFiles(old, e.cfg)
 	return e.cfg.Clone(), nextETag, nil
@@ -4746,11 +4742,7 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 	echoFilter := e.outboundEchoFilterFor(sub, dingconfig.EchoGuardWindow, true, cycle.cfg.Runtime)
 	pending := make([]profileIngestMessage, 0, len(conversation.Messages))
 	persisted := make([]platformapi.Message, 0, len(conversation.Messages))
-	refreshed := make([]platformapi.Message, 0, len(conversation.Messages))
-	// One batch read of the stored copies for the re-ingest path. A verified
-	// mention is the only way a message reaches the alreadySeen branch below, and
-	// loadMsgFile parses the whole message file per call, so the lookup is hoisted
-	// out of the loop exactly like the MessagesInInbox batch further down.
+	// Use indexed point lookups to preserve previously resolved attachments.
 	var storedByID map[string]platformapi.Message
 	if verifiedMention {
 		ids := make([]string, 0, len(conversation.Messages))
@@ -4759,7 +4751,11 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 				ids = append(ids, raw.ID)
 			}
 		}
-		storedByID = e.store.StoredMessages(sub.ID, ids)
+		var lookupErr error
+		storedByID, lookupErr = e.store.storedMessages(ctx, sub.ID, ids, false)
+		if lookupErr != nil {
+			return 0, fmt.Errorf("read stored mention targets: %w", lookupErr)
+		}
 	}
 	latest := int64(0)
 	cleanupCutoff := e.store.SubscriptionCleanupCutoff(sub.ID)
@@ -4799,107 +4795,18 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 					msg = mergeAttachmentDownloads(msg, stored)
 				}
 				e.prepareMessageAttachmentsOpts(ctx, sub, adapter, &msg, opts)
-				// Write the resolved attachment metadata back so later readers do
-				// not fetch the same media again. Only attachments are updated: the
-				// rest of the stored copy stays authoritative.
-				if found && len(msg.Attachments) > 0 && len(msg.Attachments) == len(stored.Attachments) {
-					stored.Attachments = msg.Attachments
-					refreshed = append(refreshed, stored)
+				// Resolve again inside the transaction. The earlier copy may
+				// have been revised while the media was downloading.
+				if !found || len(msg.Attachments) > 0 {
+					persisted = append(persisted, msg)
 				}
 			}
 		}
 		pending = append(pending, profileIngestMessage{message: msg, echoLeg: echo, verifiedMention: verifiedMention})
 	}
-	inputs := make([]platformapi.Message, 0, len(pending))
-	for _, item := range pending {
-		if item.echoLeg == outboundEchoLegNone {
-			inputs = append(inputs, item.message)
-		}
-	}
-	added, talkOwned, err := e.persistProfileMessages(ctx, sub, persisted, inputs, latest)
-	if err != nil {
-		return 0, fmt.Errorf("persist profile messages for subscription %q: %w", sub.ID, err)
-	}
-	if len(refreshed) > 0 {
-		if err := e.store.UpdateMessages(sub.ID, refreshed); err != nil {
-			slog.Warn("refresh persisted message attachments failed", "subscription", sub.ID, "count", len(refreshed), "error", err)
-		}
-	}
-	if added > 0 {
-		e.emit("messages_synced", map[string]any{"subscription_id": sub.ID, "count": added})
-	}
-	// Dispatch fence: routing used the cycle snapshot, but enqueue/proactive
-	// side effects require the live subscription to still exist, be enabled
-	// and keep its routing identity. Fenced messages stay persisted and seen,
-	// and the cursor still converges so they are never replayed.
-	dispatchOK := !talkOwned && e.dispatchAuthorized(cycle, sub.ID)
-	count := 0
-	var lastHandled PollCursor
-	// One batch dedup query per ingest batch against the durable
-	// round_message_ids index; ingest is serial under Store.mu, so the
-	// precomputed answer stays valid for the whole loop.
-	batchIDs := make([]string, 0, len(pending))
-	for _, item := range pending {
-		batchIDs = append(batchIDs, item.message.ID)
-	}
-	inInbox := e.store.MessagesInInbox(sub.ID, batchIDs)
-	for _, item := range pending {
-		msg := item.message
-		alreadySeen := e.store.Seen(sub.ID, msg.ID)
-		var command string
-		var ownerCommand bool
-		if msg.IsSelf {
-			command, ownerCommand = parseCCStandDingTalkCommand(msg.Content)
-		}
-		consumed := alreadySeen && inInbox[msg.ID]
-		// Late verification can still satisfy another CC's {me} rule or
-		// change the mention fact supplied to its semantic condition.
-		upgrade := consumed && item.verifiedMention && e.hasSemanticCC(sub.ID)
-		if dispatchOK && item.echoLeg == outboundEchoLegNone && (!consumed || upgrade) && !ownerCommand {
-			if err := e.submitMessage(ctx, sub, msg, item.verifiedMention); err != nil {
-				return count, err
-			}
-		}
-		if !alreadySeen {
-			if err := e.store.MarkSeen(sub.ID, msg.ID); err != nil {
-				return count, err
-			}
-		}
-		if item.verifiedMention {
-			if err := e.store.MarkVerifiedMentionSeen(sub.ID, msg.ID); err != nil {
-				return count, err
-			}
-		}
-		if consumed {
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		if item.echoLeg != outboundEchoLegNone {
-			e.logSuppressedEcho(sub.ID, msg, item.echoLeg, "profile_ingest")
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		count++
-		if !dispatchOK {
-			slog.Debug("fenced dispatch for stale subscription snapshot", "subscription", sub.ID, "msg_id", msg.ID)
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		if ownerCommand {
-			// 本人在对话里发的命令：同一条消息只开一轮。
-			if _, err := e.submitProactive(ctx, eventSourceIM, "owner-command\x00"+sub.ID+"\x00"+msg.ID, sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
-				ownerCommand: &OwnerCommand{MessageID: msg.ID, Content: command},
-			}); err != nil {
-				return count, err
-			}
-		}
-		e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
-		lastHandled = pollCursorForMessage(msg)
-	}
-	if err := e.store.SetPollCursor(sub.ID, lastHandled); err != nil {
-		return count, err
-	}
-	return count, nil
+	return e.ingestLivePage(ctx, sub, liveMessagePage{
+		archive: persisted, inputs: pending, sync: latest,
+	})
 }
 
 func (e *Engine) ingestUnreadConversations(ctx context.Context, cycle *pollCycle, platform string, adapter *dingtalkdws.Adapter, conversations []platformapi.ActiveConversation, now time.Time, opts downloadOpts) (int, error) {
@@ -5457,24 +5364,11 @@ func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, cand
 			msg.ConversationID = liveSub.Source.Target
 		}
 		msg = e.markSelfMessage(msg)
-		_, talkOwned, err := e.persistProfileMessages(ctx, liveSub, []platformapi.Message{msg}, []platformapi.Message{msg}, 0)
-		if err != nil {
+		if _, err := e.ingestLivePage(ctx, liveSub, liveMessagePage{
+			archive: []platformapi.Message{msg}, inputs: []profileIngestMessage{{message: msg}}, defaultLast: true,
+		}); err != nil {
 			return fmt.Errorf("persist default message for subscription %q: %w", liveSub.ID, err)
 		}
-		if !talkOwned {
-			if err := e.submitMessage(ctx, liveSub, msg, false); err != nil {
-				return err
-			}
-		}
-		if cursor := pollCursorForMessage(msg); cursor.TimestampUnixMilli > 0 {
-			if err := e.store.SetPollCursor(liveSub.ID, cursor); err != nil {
-				return err
-			}
-		}
-		if err := e.store.MarkSeen(liveSub.ID, msg.ID); err != nil {
-			return err
-		}
-		e.emit("message_received", map[string]any{"subscription_id": liveSub.ID, "message": msg})
 	}
 	return nil
 }
@@ -5610,7 +5504,12 @@ func (e *Engine) syncMessages(ctx context.Context, sub dingconfig.SubscriptionCo
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := e.store.PersistMessages(sub.ID, msgs, latestMessageTime(msgs).UnixMilli())
+	var n int
+	err = e.withCurrentArchive(sub, func() error {
+		var writeErr error
+		n, writeErr = e.store.PersistMessages(sub.ID, msgs, latestMessageTime(msgs).UnixMilli())
+		return writeErr
+	})
 	if err != nil {
 		return 0, fmt.Errorf("persist subscription messages: %w", err)
 	}
@@ -5702,6 +5601,15 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 	e.pollMu.RLock()
 	policyErr := e.subscriptionMessagePolicy(item)
 	e.pollMu.RUnlock()
+	if errors.Is(policyErr, errContinuationClosed) {
+		e.updateItem(itemID, func(i *InboxItem) {
+			if !isTerminalStatus(i.Status) {
+				i.Status, i.UpdatedAt = StatusIgnored, time.Now()
+				i.Decision = &Decision{Action: "ignore", Reasoning: "这次委托已经回传，停止重复处理"}
+			}
+		})
+		return nil
+	}
 	if policyErr != nil {
 		e.updateItem(itemID, func(i *InboxItem) {
 			if !isTerminalStatus(i.Status) {
@@ -7350,10 +7258,6 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 		return "", fmt.Errorf("inbox item %q not found", itemID)
 	}
 
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return "", fmt.Errorf("旧版事项已停止，请新建请求")
-	}
-
 	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return "", fmt.Errorf("subscription %q not found", item.SubscriptionID)
@@ -7512,6 +7416,8 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 }
 
 type ExternalExecuteStart struct {
+	// Passed only in the internal prepared start, never in an InboxItem.
+	HistoryCapability      string `json:"history_capability,omitempty"`
 	usageAgentName         string
 	usageSubName           string
 	ItemID                 string                 `json:"item_id"`
@@ -7573,10 +7479,6 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 	item := e.store.Item(itemID)
 	if item == nil {
 		return nil, fmt.Errorf("inbox item %q not found", itemID)
-	}
-
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return nil, fmt.Errorf("旧版事项已停止，请新建请求")
 	}
 
 	sub, ok := e.subscriptionForItem(item)
@@ -8636,8 +8538,10 @@ func (e *Engine) fulfillDeferredStaleInterrupt(rt *agentRuntime, itemID string, 
 		rt.turnMu.Unlock()
 		return false
 	}
-	rt.staleInterruptItemID = ""
-	rt.staleInterruptEpoch = 0
+	// Keep the stale fence through cancellation and session teardown.
+	// Releasing it here lets a concurrent message steer the old turn after
+	// its audit was committed but before the replacement turn can start.
+	// endTurn (or beginTurn of the next epoch) releases the fence.
 	epoch := rt.turnEpoch
 	rt.turnMu.Unlock()
 	claimed, ok, _ := claimRuntimeInterrupt(rt, itemID, epoch, false)
@@ -9909,7 +9813,7 @@ func injectAgentSessionEnvWithCapability(agent agentruntime.Agent, configPath, p
 	env := make([]string, 0, 4)
 	// Owner authority belongs to the human control process. Explicitly remove it
 	// from every supported Agent subprocess, including Execution.
-	env = append(env, OwnerControlTokenEnv)
+	env = append(env, OwnerControlTokenEnv, ExecHistoryCapabilityEnv)
 	if strings.TrimSpace(configPath) != "" {
 		env = append(env, "CC_STAND_CONFIG="+configPath)
 	}
@@ -9930,7 +9834,7 @@ func injectAgentSessionEnvWithCapability(agent agentruntime.Agent, configPath, p
 		injector.SetSessionEnv(env)
 		return nil
 	}
-	if proxySubscriptionID != "" || strings.TrimSpace(os.Getenv(OwnerControlTokenEnv)) != "" {
+	if proxySubscriptionID != "" || strings.TrimSpace(os.Getenv(OwnerControlTokenEnv)) != "" || strings.TrimSpace(os.Getenv(ExecHistoryCapabilityEnv)) != "" {
 		return fmt.Errorf("agent does not support subscription-bound session environment")
 	}
 	return nil
@@ -10422,9 +10326,6 @@ func (e *Engine) markDeliveredInputThrough(itemID string, startRevision int64, m
 func (e *Engine) ResetDeliveryCursors(itemID string) {
 	e.pollMu.RLock()
 	updated, err := e.store.MutateItem(itemID, func(i *InboxItem) {
-		if i.LegacyMissionRetired || i.MissionLink != nil {
-			return
-		}
 		i.UserInterrupted = false
 		i.DeliveredMsgCount = 0
 		i.DeliveredInstrCount = 0

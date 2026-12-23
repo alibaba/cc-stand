@@ -2,7 +2,7 @@
 
 ## 事件接收顺序
 
-普通平台消息和默认订阅首条消息先持久接收 IM 事件，再确认 Seen 与轮询游标。事件提交失败向调用方返回错误，避免跳过尚未接收的输入。异步语义判断不延后轮询，未完成的判断由 CC 自己的交付记录恢复。同步历史和已过滤的回显不会额外触发语义判断。
+普通平台消息和默认订阅首条消息的原文、IM 事件、Seen 与轮询游标在同一事务提交，见[消息归档设计](message-archive-design.md#提交与恢复)。提交失败向调用方返回错误，游标不动，避免跳过尚未接收的输入。提交成功后的派发失败由保留的事件恢复，不靠游标回退重拉。异步语义判断不延后轮询，未完成的判断由 CC 自己的交付记录恢复。同步历史和已过滤的回显不会额外触发语义判断。
 
 ## DWS 消息事件提示与轮询降级（L1）
 
@@ -277,7 +277,7 @@ profile，并且必须恰好一个成功、其余均为同类跨组织拒绝。�
 失败或多 profile 成功都使结果不确定，保持空 profile。配置原子保存成功后当前消息批次继续按新
 profile 写入；保存失败回滚且本批失败，不推进 cursor。
 
-该修复不派生新 subscription ID，也不移动 `poll_cursor`、`sync_cursor`、消息文件、Inbox、Memory
+该修复不派生新 subscription ID，也不移动 `poll_cursor`、`sync_cursor`、归档原文、Inbox、Memory
 或 Agent Session。后续启动识别“非空 profile + 空 profile 时代的确定性 ID”为已修复旧群，不再
 执行 ID 迁移。普通用户/API 修改 profile 仍由 routing identity 不可变规则拒绝。
 
@@ -292,7 +292,7 @@ profile 写入；保存失败回滚且本批失败，不推进 cursor。
 语义：某个平台/profile 的低频 `list-all` 补偿批次已经完成本地路由和持久化的时间边界。
 
 推进条件：该 profile 查询成功，发现批次中所有已订阅会话都已通过下述
-`conversation_scan_cursor` 补到批次最新消息 ID，并且本批所有可路由消息都已写入对应消息文件、
+`conversation_scan_cursor` 补到批次最新消息 ID，并且本批所有可路由消息都已写入对应对话的消息表、
 完成 Seen/触发处理。空批次也推进，避免反复读取同一冷启动窗口。正常增量批次推进到本轮
 `now`；历史积压先按最多 6 小时切片，仍超过 DWS 单次 20 页预算时，再把时间窗口逐步减半到可完整分页的区间，
 只推进到该区间的 `chunk_end`，并让下一轮立即继续后续区间。查询、路由、配置落盘或消息
@@ -350,7 +350,7 @@ DWS 提供服务端 sequence/resume cursor 才能解决。
 
 ### `sync_cursor`
 
-位置：`messages/<subscription_id>.json`
+版本 12 起保存在 `state.db` 的 `message_bindings.sync_cursor`。同一对话的不同订阅分别推进。
 
 语义：已成功写入本地消息仓库的最新消息时间。
 
@@ -360,16 +360,15 @@ DWS 提供服务端 sequence/resume cursor 才能解决。
 - 订阅消息查看
 - memory 初始化和上下文补齐
 
-控制台向上翻页的 `has_more` / `next_before` API 合约独立记录在
+控制台向上翻页的 `has_more`、`next_cursor` 和 `next_before` 合约独立记录在
 [`history-pagination.md`](./history-pagination.md)。它只决定 Web 时间线如何展示
 本地缓存和按需 DWS backfill 结果，不推进 `poll_cursor`。
 
 推进条件分两条路径：
 
 ```text
-后台：未读会话补拉、list-mentions 或 list-all 批次成功路由，并由 PersistMessages
-      原子写入消息和 sync_cursor
-按需：adapter.History(cursor, now) 成功后写入消息并推进 sync_cursor
+后台实时扫描 → commitLivePage → 原文、受理证据、事件与本批允许推进的位置一同提交
+按需同步 → adapter.History(cursor, now) → PersistMessages 提交原文与 sync_cursor
 ```
 
 `sync_cursor` 不代表消息已经触发 agent，也不代表它之前的服务端区间无缺口。覆盖游标存在时，按需
@@ -695,11 +694,14 @@ mediaDownloadPerFileTimeout 每个文件的独立超时（默认 12s）
 相关代码：`bridge.downloadOpts`、`Engine.prepareMessageAttachmentsOpts`、
 `Engine.prepareMessagesAttachmentsOpts`、`Engine.PollOnce`、`Engine.syncMessages`。
 
-### `MarkSeen` 失败
+### 实时页提交失败
 
-本轮返回错误，不推进该消息的 cursor。下轮会重新拉取。
+`Store.commitLivePage` 在同一事务写原文、Seen、可信提及证据、受理回执、待交付事件和相关游标。
+任何一步失败均回滚，不发布内存游标。补拉命中原文不能跳过第一次普通实时受理。
+临时监听接管时先持久化原文和引用，引用失败时仍从旧位置重读。
+详见[消息归档与实时受理](message-archive-design.md)。
 
-### `EnqueueMessage` 后 agent 失败
+### 提交后 Agent 失败
 
 `poll_cursor` 仍然可以推进。因为 `PollOnce` 的职责是“进入处理队列”，
 不是保证 agent 最终回复成功。agent 失败由 inbox item 状态、重跑和人工处理承接。

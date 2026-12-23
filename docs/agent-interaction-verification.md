@@ -2,11 +2,88 @@
 
 ## 对话点名与语义匹配（L1 / L2 / L3）
 
-本次交付恢复和提及补判的 L1 回归位于 `bridge/semantic_dispatch_test.go`。用隔离 SQLite 故障注入验证结果补写、超时释放、纯规则查询与建轮失败后的幂等恢复。模拟模型覆盖提及确认晚于首次判断、仍在判断、接管已消费以及重复确认。未更改提示词、并发配额、发送或审批策略。真实平台的提及到达时序仍需 L3 验证。
-
 - **L1** 以合成消息、模拟模型和真实事件链验证。覆盖目标任务归属、转交只执行一次、规则优先、背景隔离、同通道顺序、响应校验、超时和重试。用可追加输入与中断重入两类模拟 Agent 验证同轮续接。前端验证排队目标、匹配方式与失败操作。
-- **L2 待验证** 用实际匹配模型和脱敏合成数据回放否定、补充、纠正、同群并行话题和恶意指令。核对命中集合、选中的背景引用、调用次数与时延。模拟 HTTP 不证明真实模型遵守协议。
-- **L3 待验证** 在已授权的隔离会话中，核对点名和自动任务归属、多 CC 同时命中、外发审批、真实收件人和副作用次数。语义匹配命中本身没有外发权限。
+- **交付恢复**的 L1 回归在 `bridge/semantic_dispatch_test.go`。用隔离 SQLite 故障注入验证结果补写、超时释放、纯规则查询与建轮失败后的幂等恢复。模拟模型覆盖提及确认晚于首次判断、仍在判断、接管已消费以及重复确认。
+- **与归档、历史查询和接力的衔接**在 `bridge/semantic_archive_test.go`。覆盖消息已开轮后补判提及、写入失败后不重启的重新交付、从归档取前文的范围、额外 CC 各类轮次及其派生轮次的历史查询范围、提示词与范围一致、接力轮次不并入语义命中和点名、换绑后不改由接管 CC 处理。
+- **L2 待验证** 用实际匹配模型和脱敏合成数据回放否定、补充、纠正、同群并行话题和恶意指令。核对命中集合、选中的背景引用、调用次数与时延。额外 CC 的提示词说明了它只能看到本轮输入和附带的背景，需回放前文不足时是否如实说明缺少什么。模拟 HTTP 不证明真实模型遵守协议。
+- **L3 待验证** 在已授权的隔离会话中，核对点名和自动任务归属、多 CC 同时命中、外发审批、真实收件人和副作用次数，以及平台确认提及的到达时序。语义匹配命中本身没有外发权限。
+
+## 2026-12-22 · Stand 接力（Continuation）与定时自唤醒
+
+[协议设计](stand-continuation-design.md)。最高风险 **L3**。新工具、定时输入和跨通道的回程会影响 Proxy 决策，原发起方收到结果后可能提出真实的外部动作。
+
+- **L1** 用合成消息、真实 SQLite 和 HTTP 覆盖独立 Stand、同群 CC、跨群授权、相同委托回传的去重和冲突、两件事分开等待、丢失会话、改绑、启动重放、到期与取消互斥、写入失败回滚和跳数上限。受托轮即使配置 `always` 也不能提交外部动作，原 CC 按审批策略生成草稿。`TestContinuationOwnerCLISchedulesAndCancels` 覆盖真实二进制与控制台所见的回执、取消和去重。下方的定向竞态检查通过两轮，同时覆盖同轮的 `reply --continue`。
+- **L2** 使用生产 Codex app-server、合成群及独立 Stand、真实 CLI 和内部接口，DWS 用隔离替身。A 创建事项并用 `continuation send` 交办。B 用 `continuation wake` 登记十分钟后唤醒。测试清掉 B 的会话并推进时钟，B 用 `continuation reply` 回传构建证据。A 更新同一事项。回放通过了 4 轮、2 位参与者、1 个原委托、1 次等待、1 个回传和 0 次外部动作的断言。四次 `ignored` 表示 Agent 显式关闭内部处理轮。回放中一次列目录操作被隔离环境拒绝，接力命令均成功。成功和失败记录均保留在本地。
+- **L3 未执行**。未使用真实联系人、群或钉钉发送。真实平台验收需在隔离目标上另行授权，按原 CC 审批后核对外部收件人和动作次数，不将接力回执视为平台送达。
+
+在 macOS 上先构建 CLI，再指定当前账号可用的模型。回放输出为脱敏后的 prompt、模型设置、事件和终态，每轮单独一份文件。
+
+```sh
+scripts/test-cc-stand-isolated.sh go test -tags=ccstand_oss -race \
+  ./bridge ./bridge/dispatch ./bridge/eventinbox ./bridge/checkpoint ./cmd/cc-stand \
+  -run 'StandContinuation|ContinuationCLI|ContinuationAuthority|Scheduled|DelayedEvent|MissionMetadataLeakGate|DirectTurnContinuation|ActionPlanContinuation' \
+  -count=2 -timeout=10m
+
+go build -tags ccstand_oss -o cc-stand ./cmd/cc-stand
+CC_STAND_MODEL_REPLAY=1 CC_STAND_CONTINUATION_REPLAY_MODEL=gpt-6-sol \
+  go test -tags ccstand_oss ./bridge -run '^TestStandContinuationModelReplay$' -count=1 -timeout=12m -v
+```
+
+
+## 2026-12-22 消息归档与实时受理（#17）
+
+[归档设计](message-archive-design.md)改动了持久化、实时消息受理、派发恢复和历史工具的读取权限。
+风险按路径分级。外发仍由既有轮次、审批和发送策略负责。
+
+### L1 工程机制
+
+- `TestIMArchiveHistoryFirstThenLive` 在同一对话反复交付相同 ID，核对补拉后没有受理、实时到达后受理一次、
+  重试与事件诊断清理后都不重复受理，可信提及仍可重评。
+- `TestIMArchiveEventAndCursorsRollbackTogether` 在事件、Seen 和进度写入处分别注入失败。
+  失败无部分发布，成功提交后在派发前关闭并重开 Store，恢复出一条待处理消息。
+- `TestIMArchiveReadPoolSaturationCannotBlockAdmission` 占满历史读连接，验证取消和实时交付。
+  `TestRecoverIgnoresEventSettledDuringEarlierDelivery` 验证恢复列表中的事件在先前交付时已被处理的情况。
+- `TestHistoryArchiveCLIAndTimeline` 运行真实本地 server 和 CLI，接入合成 DWS。
+  两个对话各有 21 条发送毫秒相同且跨对话 ID 相同的消息，JSONL 读出 42 条，单对话 Web 翻页读出 21 条。
+  仅本地查询没有请求平台消息。
+- 另一次隔离进程核对使用三个各 5,000 条的旧文件，共 15,000 条输入。每页 20 条，顺序与内容逐条校验，
+  750 页无重无漏。旧档没有扫描证明，结果保持 `partial`，输出没有截断。移走合成旧档后重启，
+  版本 11 备份和版本 12 新库均通过 `integrity_check`，没有 IM 事件、回执或处理轮次。
+- 真实控制台使用 95 条合成消息，归档统计与数据库一致。仅查看清理预览，默认无法提交。
+  清理提交、重启、阻断、备份和失效回读由隔离测试覆盖。
+
+### L2 模型回放
+
+生产 Codex 适配器、合成消息和隔离审批策略下共九个场景。使用 `CC_STAND_MODEL_REPLAY_MODEL`
+选择本机可用的模型，`CC_STAND_MODEL_REPLAY_OUT` 指向仓库外的临时证据目录。
+
+- `TestHistoryCoverageModelReplay` 的完整、缺口和本机 JSONL 续页场景都形成待审批草稿。
+  完整场景引用合成前文，缺口场景说明记录不全，JSONL 场景取回两页且没有平台读取。
+- `TestProfileIngressModelReplay` 从 `PollOnce` 进入生产处理链，覆盖普通单聊、先查历史后实时到达、
+  自聊补偿失败、公共账号群和身份缺失时的可信提及。每个场景只形成一个目标轮次和一份待审批草稿。
+- `TestProxyModelReplayStalePlanAndExecutionResult` 在提交前加入新指令。录制服务观察到过期提交被拒绝，
+  旧调用不落动作，工具结果按调用 ID 配对并持久化为已脱敏的 `turn_superseded`，新调用在同一轮次生成草稿。
+  同一时序的确定性并发测试在修改前可复现，保留旧调用的插入限制直至退出后，竞态检测连续 60 次通过。
+
+可在隔离目录中复现。下例要求本机已有可用的 Codex 登录，且模型和证据目录已由调用环境指定。
+
+```bash
+make build
+scripts/test-cc-stand-isolated.sh go test -c -tags=ccstand_oss -o dist/issue-17/archive-replay.test ./bridge
+(
+  cd bridge
+  CC_STAND_TEST_BIN="$PWD/../cc-stand" CC_STAND_MODEL_REPLAY=1 \
+    ../scripts/test-cc-stand-isolated.sh ../dist/issue-17/archive-replay.test \
+    -test.run '^Test(HistoryCoverageModelReplay|ProfileIngressModelReplay|ProxyModelReplayStalePlanAndExecutionResult|ReplaySupersededAuditRequiresPairedRedactedControl)$' \
+    -test.count=1 -test.timeout=32m -test.v
+)
+```
+
+### L3 外部副作用
+
+实时受理可能影响后续模型调度及外发，按 L3 风险对待。本次没有获准使用真实钉钉对端，
+未做真实平台投递、真实外发或生产数据目录升级。上述九个回放都没有 DWS 外发写入。
+
 
 ## 2026-12-01：多 CLI 声明式底座与新增 Kimi / Trae CLI / Qoder CN / Qwen Code / Antigravity（L1/L2）
 

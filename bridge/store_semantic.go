@@ -42,16 +42,17 @@ func (b *sqliteBackend) checkPrototypeRoutes() error {
 	}
 	return nil
 }
-func (b *sqliteBackend) migrateSQLiteV11ToV12() error {
+
+func (b *sqliteBackend) migrateSQLiteV13ToV14() error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = createRoutesTx(tx); err != nil {
 		return err
 	}
-	res, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value='11'", sqliteSchemaVersion, metaSchemaVersion)
+	res, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteSchemaVersion, metaSchemaVersion, sqliteV13SchemaVersion)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func readRoutes(db routeRows, where string, args ...any) ([]routeRecord, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var result []routeRecord
 	for rows.Next() {
 		var rec routeRecord
@@ -145,7 +146,7 @@ func (s *Store) registerRoutes(input []routeRecord, upgradeOnly bool) ([]routeRe
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var queued int
 	if err = tx.QueryRow("SELECT count(DISTINCT json_extract(data,'$.Group')) FROM cc_routes WHERE stage IN ('evaluating','retry_wait')").Scan(&queued); err != nil {
 		return nil, err
@@ -252,7 +253,7 @@ func (s *Store) changeRoutes(batch []routeRecord, from string, reserved map[stri
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	for _, r := range batch {
 		if reserved != nil {
 			res, err := tx.Exec("UPDATE cc_routes SET data=json_set(data,'$.Calls',?) WHERE id=? AND stage=? AND round_id='' AND json_extract(data,'$.Calls')=?", r.Calls+1, r.ID, from, r.Calls)
@@ -287,7 +288,7 @@ func (s *Store) replaceFailedRoute(old string, r routeRecord) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	res, err := tx.Exec(`DELETE FROM cc_routes WHERE id=? AND stage='failed' AND round_id=''
  AND NOT EXISTS (SELECT 1 FROM round_message_ids WHERE subscription_id=? AND message_id=? AND ?)`, old, r.SubID, r.MessageID, r.Main)
 	if err != nil {

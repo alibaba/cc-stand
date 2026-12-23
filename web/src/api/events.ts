@@ -163,6 +163,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
       if (name === "agent_event") {
         invalidate({ queryKey: queryKeys.executionSessions }, throttled)
       }
+      if (item.continuation && name !== "agent_event") invalidate({ queryKey: ["continuations"] })
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
       if (item.subscription_id) {
         if (name === "inbox_created" || name === "inbox_updated") {
@@ -173,6 +174,8 @@ export function startEventStream(queryClient: QueryClient): () => void {
       }
     })
   }
+
+  source.addEventListener("continuation_changed", () => invalidate({ queryKey: ["continuations"] }))
 
   source.addEventListener("execution_completed", () => {
     invalidate({ queryKey: queryKeys.inbox })

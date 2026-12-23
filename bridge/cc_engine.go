@@ -361,7 +361,7 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
 	}
 	sub := deriveCCSub(base, b)
-	if item.ConsoleOrigin && item.CCVersion != "" {
+	if item.ConsoleOrigin && item.CCVersion != "" || item.continuationInternalOnly() {
 		sub.AgentRole, sub.OwnerName = dingconfig.AgentRoleStandard, ""
 	}
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
@@ -583,11 +583,15 @@ func buildCCMemorySnapshot(conversationDir, workDir string) string {
 // ccActionAllowed 检查 CC 轮次的对外动作是否在这条 CC 的边界内。
 // 轮次属于某条 CC 但这条 CC 已经查不到时，一律拒绝，不按旧订阅放行。
 func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
+	if item.continuationInternalOnly() {
+		return errContinuationInternal
+	}
 	if item == nil || item.CCID == "" {
 		return nil
 	}
 	rule, ok := CCRule{}, false
-	if b, found := e.ccBinding(item.CCID); item.CCVersion == "" && found && b.rule.Source.Ref != "" {
+	// 点名、语义匹配和接力的轮次都固定了目标，要读最新的 CC 核对，不用缓存。
+	if b, found := e.ccBinding(item.CCID); item.CCVersion == "" && item.Continuation == nil && found && b.rule.Source.Ref != "" {
 		rule, ok = b.rule, true
 	}
 	if !ok {
@@ -602,6 +606,9 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	}
 	if !compatibleTarget(item, rule) {
 		return fmt.Errorf("cc binding changed")
+	}
+	if item.Continuation != nil && !item.Continuation.To.matches(rule) {
+		return errContinuationChanged
 	}
 	for _, a := range actions {
 		if !rule.allows(a) {
@@ -735,14 +742,15 @@ const (
 // 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
 func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
 	item := e.store.ItemSnapshot(itemID)
-	stacked := item != nil && item.CCStacked
+	// fixed：轮次已经指定了 CC（叠加、点名、语义匹配或接力），不改由当前的接管 CC 处理。
+	fixed := item != nil && (item.CCStacked || item.CCVersion != "" || item.Continuation != nil)
 	ws := e.ccWorkspace()
 	if e.store == nil {
 		return ccBinding{}, ccRoundLegacy, ""
 	}
 	if ws == nil {
 		// 树不可用时，只有确认这个对话没有接管 CC 才能走旧体系。
-		if stacked || item != nil && item.CCVersion != "" {
+		if fixed {
 			return ccBinding{}, ccRoundBlocked, "workspace unavailable"
 		}
 		if _, found, err := e.store.TakeoverCC(subID); err != nil || found {
@@ -755,7 +763,7 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		e.ccs.reloadMu.Lock()
 		defer e.ccs.reloadMu.Unlock()
 		var rule CCRule
-		if stacked {
+		if fixed {
 			rule, found, err = e.store.GetCC(item.CCID)
 		} else {
 			rule, found, err = e.store.TakeoverCC(subID)
@@ -772,7 +780,7 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		return b, found, err
 	}
 	b, found, err := lookup()
-	if err == nil && !stacked && (!found || b.standMissing) {
+	if err == nil && !fixed && (!found || b.standMissing) {
 		// 对话还没有接管 CC（别的入口刚建的），或它指向的 Stand 没了：补齐再开始，不走旧体系。
 		if sub, ok := e.rawSubscription(subID); ok {
 			if _, ensureErr := e.ensureConversationCC(sub, ccSeedSubscription); ensureErr != nil {
@@ -785,16 +793,18 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 	case err != nil:
 		// 读不到 CC 时不知道该谁处理：停下，不当成「没有 CC」。
 		return ccBinding{}, ccRoundBlocked, "load cc: " + err.Error()
-	case !found && (stacked || item != nil && item.CCVersion != ""):
+	case !found && fixed:
 		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
 		return ccBinding{}, ccRoundLegacy, ""
 	case item != nil && !compatibleTarget(item, b.rule):
 		return b, ccRoundBlocked, "CC 已变化，请重新选择"
+	case item != nil && item.Continuation != nil && !item.Continuation.To.matches(b.rule):
+		return b, ccRoundBlocked, "原接力通道已变更"
 	case b.broken != "":
 		return b, ccRoundBlocked, b.broken
 	}
-	if !stacked {
+	if !fixed {
 		if _, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 			i.StandID, i.CCID = b.rule.StandID, b.rule.ID
 		}); err != nil {
@@ -856,6 +866,17 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 }
 
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
+	if item.Continuation != nil {
+		// 接力包含其他 Stand 的工作资料，不把它写成本人指令，也不将交接正文复制到每日日志。
+		label := "内部委托"
+		switch item.Continuation.Kind {
+		case continuationResult:
+			label = "接力回传"
+		case continuationWake:
+			label = "定时唤醒"
+		}
+		return fmt.Sprintf("- %s %s → %s\n", now.Format("15:04"), label, item.Status)
+	}
 	name := firstNonEmpty(sub.Name, sub.ID)
 	line := fmt.Sprintf("- %s 「%s」%d 条消息 → %s", now.Format("15:04"), name, len(item.AllMessages()), item.Status)
 	if item.ChatSession != "" {

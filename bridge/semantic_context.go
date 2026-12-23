@@ -2,8 +2,11 @@ package bridge
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -100,45 +103,104 @@ func routeQuoteMatches(current, original platformapi.Message) bool {
 
 // Use the sequence assigned at ingestion as a tie-breaker. A later message
 // with an earlier server timestamp is not history for the event being judged.
-func (s *Store) routingHistory(sub dingconfig.SubscriptionConfig, current platformapi.Message, active []string, includeHistory bool) ([]platformapi.Message, platformapi.Message) {
-	subID := sub.ID
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	file, err := s.loadMsgFile(subID)
-	if err != nil {
-		return nil, platformapi.Message{}
+// The archive is unbounded: read the quote and active inputs by ID, and stop
+// after the newest eligible messages in the window.
+func (s *Store) routingHistory(sub dingconfig.SubscriptionConfig, current platformapi.Message, active []string, includeHistory bool) ([]platformapi.Message, platformapi.Message, error) {
+	type position struct {
+		msg platformapi.Message
+		seq int64
 	}
-	seq := file.MessageSequence[current.ID]
-	cutoff := current.CreateTimeUnixMilli - routeHistoryWindow.Milliseconds()
-	var candidates []platformapi.Message
+	ctx := context.Background()
+	floor := s.SubscriptionCleanupCutoff(sub.ID)
+	var candidates []position
 	var quote platformapi.Message
-	for _, m := range file.Messages {
-		m = normalizeRoutePlatform(sub, m)
-		if m.ID == "" || m.ID == current.ID || m.Content == "" || !sameRouteSource(current, m) {
-			continue
+	err := s.archiveRead(ctx, []string{sub.ID}, func(tx *sql.Tx, refs []archiveRef) error {
+		p, err := readProgress(ctx, tx, refs[0])
+		if err != nil {
+			return err
 		}
-		n, stamp := file.MessageSequence[m.ID], m.CreateTimeUnixMilli
-		if seq == 0 || n == 0 || n >= seq || current.CreateTimeUnixMilli > 0 && stamp > current.CreateTimeUnixMilli {
-			continue
-		}
-		if current.QuotedMessage != nil && current.QuotedMessage.ID == m.ID {
-			if routeQuoteMatches(current, m) && cleanupMessageAllowed(s.cleanupCutoffs[subID], m) {
-				quote = m
+		find := func(id string) (position, error) {
+			var raw []byte
+			var r position
+			err := tx.QueryRowContext(ctx, "SELECT seq,payload FROM messages WHERE stream_id=? AND message_id=?", p.id, id).Scan(&r.seq, &raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				return r, nil
 			}
-			continue
+			if err == nil {
+				r.msg, err = decodeArchiveMessage(raw)
+			}
+			return r, err
 		}
-		if !includeHistory || stamp <= 0 || stamp < cutoff && !slices.Contains(active, m.ID) {
-			continue
+		now, err := find(current.ID)
+		if err != nil || now.seq == 0 {
+			return err
 		}
-		candidates = append(candidates, m)
-	}
-	slices.SortStableFunc(candidates, func(a, b platformapi.Message) int {
-		if c := cmp.Compare(a.CreateTimeUnixMilli, b.CreateTimeUnixMilli); c != 0 {
-			return c
+		eligible := func(r *position) bool {
+			r.msg = normalizeRoutePlatform(sub, r.msg)
+			stamp := r.msg.CreateTimeUnixMilli
+			return r.seq > 0 && r.seq < now.seq && r.msg.Content != "" && sameRouteSource(current, r.msg) &&
+				(current.CreateTimeUnixMilli <= 0 || stamp <= current.CreateTimeUnixMilli) && cleanupMessageAllowed(floor, r.msg)
 		}
-		return cmp.Compare(file.MessageSequence[a.ID], file.MessageSequence[b.ID])
+		quoted := ""
+		if current.QuotedMessage != nil && current.QuotedMessage.ID != "" {
+			quoted = current.QuotedMessage.ID
+			r, err := find(quoted)
+			if err != nil {
+				return err
+			}
+			if eligible(&r) && routeQuoteMatches(current, r.msg) {
+				quote = r.msg
+			}
+		}
+		if !includeHistory {
+			return nil
+		}
+		for _, id := range active {
+			if id == quoted {
+				continue
+			}
+			r, err := find(id)
+			if err != nil {
+				return err
+			}
+			if eligible(&r) && r.msg.CreateTimeUnixMilli > 0 {
+				candidates = append(candidates, r)
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT seq,payload FROM messages WHERE stream_id=? AND sent_ms>=? AND sent_ms<=? AND seq<?
+ ORDER BY sent_ms DESC,seq DESC`, p.id, current.CreateTimeUnixMilli-routeHistoryWindow.Milliseconds(), current.CreateTimeUnixMilli, now.seq)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for count := 0; count < routeHistoryCount && rows.Next(); {
+			var raw []byte
+			var r position
+			if err := rows.Scan(&r.seq, &raw); err != nil {
+				return err
+			}
+			if r.msg, err = decodeArchiveMessage(raw); err != nil {
+				return err
+			}
+			if r.msg.ID == quoted || slices.Contains(active, r.msg.ID) || !eligible(&r) || r.msg.CreateTimeUnixMilli <= 0 {
+				continue
+			}
+			candidates = append(candidates, r)
+			count++
+		}
+		return rows.Err()
 	})
-	return candidates, quote
+	if err != nil {
+		return nil, platformapi.Message{}, err
+	}
+	slices.SortFunc(candidates, func(a, b position) int {
+		return cmp.Or(cmp.Compare(a.msg.CreateTimeUnixMilli, b.msg.CreateTimeUnixMilli), cmp.Compare(a.seq, b.seq))
+	})
+	history := make([]platformapi.Message, 0, len(candidates))
+	for _, r := range candidates {
+		history = append(history, r.msg)
+	}
+	return history, quote, nil
 }
 
 // Hash the source and originals alongside the exact projection. A later
@@ -152,7 +214,7 @@ func routeEventProjection(msg, quote platformapi.Message, verified bool) (MatchE
 	return event, left, hash
 }
 
-func (e *Engine) freezeContext(r *routeRecord, msg platformapi.Message, sub dingconfig.SubscriptionConfig) {
+func (e *Engine) freezeContext(r *routeRecord, msg platformapi.Message, sub dingconfig.SubscriptionConfig) error {
 	msg = normalizeRoutePlatform(sub, msg)
 	includeHistory := r.Stage == "evaluating" && msg.CreateTimeUnixMilli > 0
 	var active []string
@@ -162,12 +224,15 @@ func (e *Engine) freezeContext(r *routeRecord, msg platformapi.Message, sub ding
 	var history []platformapi.Message
 	var quote platformapi.Message
 	if includeHistory || msg.QuotedMessage != nil && !r.Skip {
-		history, quote = e.store.routingHistory(sub, msg, active, includeHistory)
+		var err error
+		if history, quote, err = e.store.routingHistory(sub, msg, active, includeHistory); err != nil {
+			return fmt.Errorf("read routing history: %w", err)
+		}
 	}
 	_, left, hash := routeEventProjection(msg, quote, r.Verified)
 	r.Hash, r.QuoteID = hash, quote.ID
 	if !includeHistory || left <= 0 {
-		return
+		return nil
 	}
 	selected := map[string]materialRef{}
 	// Spend the budget on the current task first, then on the most recent
@@ -202,12 +267,15 @@ func (e *Engine) freezeContext(r *routeRecord, msg platformapi.Message, sub ding
 			}
 		}
 	}
+	return nil
 }
 
 type routeProjection struct {
-	message          platformapi.Message
-	event            MatchEvent
-	problem          string
+	message platformapi.Message
+	event   MatchEvent
+	problem string
+	// err：这次没能读出归档，不代表消息不在。
+	err              error
 	restoredPlatform bool
 }
 
@@ -221,7 +289,10 @@ func (e *Engine) readRouteInput(r routeRecord) routeProjection {
 	for _, h := range r.Material {
 		ids = append(ids, h.ID)
 	}
-	msgs := e.store.StoredMessages(r.SubID, ids)
+	msgs, err := e.store.storedMessages(context.Background(), r.SubID, ids, false)
+	if err != nil {
+		return routeProjection{problem: "input_unavailable", err: err}
+	}
 	for _, id := range ids {
 		if id == "" {
 			continue

@@ -237,6 +237,108 @@ func TestEventsAreDeliveredWithoutAStore(t *testing.T) {
 	engine.PruneEvents(time.Now())
 }
 
+func TestEventDeliverySchemaMigration(t *testing.T) {
+	for _, version := range []string{sqliteV11SchemaVersion, sqliteV12SchemaVersion} {
+		t.Run("v"+version, func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, _, err := s.EventInbox().Put(eventinbox.Event{Source: "console", Kind: "instruction", Scope: "g1", SourceKey: "old"}, eventinbox.PutOnce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version == sqliteV11SchemaVersion {
+				removeV12ArchiveForLegacyFixture(t, s)
+				// 旧 IM 凭证的导入必须在接力字段创建前完成。
+				im, _, err := s.EventInbox().Put(eventinbox.Event{Source: eventSourceIM, Kind: eventKindMessage, Scope: "g1", SourceKey: "g1\x00m1"}, eventinbox.PutOnce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.EventInbox().Mark(im.ID, eventinbox.StatusDone, "round", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = s.db.db.Exec(`DROP INDEX idx_events_due;
+ALTER TABLE events DROP COLUMN request_hash;
+ALTER TABLE events DROP COLUMN not_before_ms;
+UPDATE meta SET value=? WHERE key='schema_version'`, version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s, err = NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			got, ok, err := s.EventInbox().Get(stored.ID)
+			if err != nil || !ok || got.Status != eventinbox.StatusPending || got.NotBeforeMS != 0 || got.RequestHash != "" {
+				t.Fatalf("pending event changed: %+v %v", got, err)
+			}
+			if mark, _, err := s.db.metaGet(archiveMarker); err != nil || mark != "complete" {
+				t.Fatalf("archive not published: %q, %v", mark, err)
+			}
+			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
+				t.Fatalf("version %q, %v", v, err)
+			}
+			if version == sqliteV11SchemaVersion {
+				var count int
+				if err := s.db.db.QueryRow("SELECT count(*) FROM im_receipts WHERE message_id='m1' AND reason='base'").Scan(&count); err != nil || count != 1 {
+					t.Fatalf("old IM receipt count=%d, err=%v", count, err)
+				}
+			}
+			if err := s.db.migrateSQLiteV12ToV13(); err == nil {
+				t.Fatal("migration bypassed version fence")
+			}
+		})
+	}
+}
+
+func TestEventDeliverySchemaRollbackPreservesArchive(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.db.Exec(`DROP INDEX idx_events_due;
+ALTER TABLE events DROP COLUMN request_hash;
+ALTER TABLE events DROP COLUMN not_before_ms;
+UPDATE meta SET value='12' WHERE key='schema_version';
+CREATE TRIGGER reject_delivery_upgrade BEFORE UPDATE ON meta
+WHEN OLD.key='schema_version' AND NEW.value='13'
+BEGIN SELECT RAISE(ABORT,'reject delivery upgrade'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := NewStore(dir); err == nil {
+		_ = next.Close()
+		t.Fatal("version change unexpectedly succeeded")
+	}
+	db, err := openSQLiteBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.close() }()
+	v, _, err := db.metaGet(metaSchemaVersion)
+	if err != nil || v != sqliteV12SchemaVersion {
+		t.Fatalf("archive version %q, %v", v, err)
+	}
+	mark, _, err := db.metaGet(archiveMarker)
+	if err != nil || mark != "complete" {
+		t.Fatalf("archive marker %q, %v", mark, err)
+	}
+	var count int
+	if err := db.db.QueryRow("SELECT count(*) FROM pragma_table_info('events') WHERE name IN ('not_before_ms','request_hash')").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial event DDL: %d, %v", count, err)
+	}
+}
+
 // 消息的事件标识：同一条消息在同一个对话里只有一个；@ 验证后的重投是另一个；没有 id 的消息不去重。
 func TestMessageEventKey(t *testing.T) {
 	msg := platformapi.Message{ID: "m1"}
@@ -268,6 +370,7 @@ func TestEventInboxSchemaMigrationFromBothV10Lineages(t *testing.T) {
 			if lineage == "events" {
 				drop = "DROP TABLE plugins; DROP TABLE plugin_trigger_runs;"
 			}
+			removeV12ArchiveForLegacyFixture(t, s)
 			if _, err := s.db.db.Exec(drop + " UPDATE meta SET value='10' WHERE key='schema_version'"); err != nil {
 				t.Fatal(err)
 			}
@@ -299,6 +402,7 @@ func TestEventInboxSchemaMigration(t *testing.T) {
 	if _, _, err := s.EventInbox().Put(eventinbox.Event{Source: "console", Kind: "instruction", Scope: "sub_a"}, eventinbox.PutOnce); err != nil {
 		t.Fatalf("fresh store has no usable event inbox: %v", err)
 	}
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP TABLE events; UPDATE meta SET value='9' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import { ConversationSidePanel, type ConversationSideTab } from "@/stand/Convers
 import { ConversationActivity } from "@/stand/ConversationActivity"
 import type { ActivityKind } from "@/stand/activity"
 import { useBubbleIdentity } from "@/stand/bubble-identity"
+import { ConversationArchive } from "@/stand/ConversationArchive"
 
 /** ChatOps Inbox：Sidebar + Conversation Timeline + Subscription Inspector */
 export function InboxPage() {
@@ -59,15 +60,15 @@ export function InboxPage() {
     if (mission) setSide("missions")
     else if (rule) setSide("delegation")
   }, [mission, rule])
-  // 链接里的 side 参数打开 CC 或动态；换到不带它的地址时收起
+  // 从动态进入关联事项时 URL 会去掉 side，仍须保留详情面板。
   const lastSideParam = React.useRef(sideParam)
   React.useEffect(() => {
     if (sideParam) {
       setSide(sideParam === "activity" ? "missions" : "delegation")
       if (sideParam === "activity") setActivityKind(undefined)
-    } else if (lastSideParam.current) setSide(null)
+    } else if (lastSideParam.current && !mission && !rule) setSide(null)
     lastSideParam.current = sideParam
-  }, [sideParam])
+  }, [sideParam, mission, rule])
 
   const openMission = (id: string) => {
     if (!params.subscriptionId) return
@@ -162,7 +163,10 @@ function ConversationHeader({
       />
       {subscription.external_org && <ExternalOrgBadge />}
       {subscription.enabled === false && <span className="text-xs text-warning">暂停</span>}
-      {actions && <div className="ml-auto shrink-0">{actions}</div>}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <ConversationArchive key={subscription.id} id={subscription.id} />
+        {actions}
+      </div>
     </div>
   )
 }

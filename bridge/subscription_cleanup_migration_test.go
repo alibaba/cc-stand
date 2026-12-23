@@ -18,6 +18,15 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
+func (f *cleanupFixture) hasArchive(id string) bool {
+	f.t.Helper()
+	var found bool
+	if err := f.store.db.db.QueryRow("SELECT EXISTS(SELECT 1 FROM message_bindings WHERE subscription_id=?)", id).Scan(&found); err != nil {
+		f.t.Fatal(err)
+	}
+	return found
+}
+
 func TestSubscriptionCleanupMigrationMessagesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -272,14 +281,8 @@ WHEN NEW.key='sessions' BEGIN SELECT RAISE(ABORT, 'injected full-state write fai
 					if f.store.Session("subscription:target:proxy") != "target-current-proxy" || f.store.Session("subscription:renamed:proxy") != "" {
 						t.Fatal("failed migration partially moved persisted session")
 					}
-					for _, dir := range []string{"messages", "subscriptions"} {
-						old, next := "target", "renamed"
-						if dir == "messages" {
-							old, next = old+".json", next+".json"
-						}
-						if !f.exists(filepath.Join(dir, old)) || f.exists(filepath.Join(dir, next)) {
-							t.Fatalf("%s rename not rolled back", dir)
-						}
+					if !f.hasArchive("target") || f.hasArchive("renamed") || !f.exists("subscriptions/target") || f.exists("subscriptions/renamed") {
+						t.Fatal("binding or workdir rename not rolled back")
 					}
 					f.assertOtherUnchanged()
 				}
@@ -421,7 +424,10 @@ func TestSubscriptionCleanupMigrationConfigSaveRollback(t *testing.T) {
 					if len(f.store.cleanupCutoffs) != wantCutoffs {
 						t.Fatalf("rollback leaked an in-memory cutoff: %v", f.store.cleanupCutoffs)
 					}
-					for _, path := range []string{"messages/target.json", "subscriptions/target/memory.md"} {
+					if !f.hasArchive("target") || f.hasArchive(newID) {
+						t.Fatal("message binding not restored")
+					}
+					for _, path := range []string{"subscriptions/target/memory.md"} {
 						if !f.exists(path) {
 							t.Fatalf("original resource not restored: %s", path)
 						}
@@ -583,7 +589,7 @@ func TestSubscriptionCleanupMigrationSnapshotReadFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCleanupMigrationDurableState(t, f.store, beforeDB)
-	if f.cfg.Subscriptions[0].ID != "target" || !f.exists("messages/target.json") || !f.exists("subscriptions/target/memory.md") {
+	if f.cfg.Subscriptions[0].ID != "target" || !f.hasArchive("target") || !f.exists("subscriptions/target/memory.md") {
 		t.Fatal("snapshot failure changed subscription resources or config")
 	}
 }
@@ -682,7 +688,7 @@ func TestSubscriptionCleanupMigrationRetainsOpaqueOwnerID(t *testing.T) {
 				if !reflect.DeepEqual(beforeState, cleanupMigrationFullState(t, f.store)) {
 					t.Fatal("skipped opaque migration changed State")
 				}
-				if !f.exists("messages/target.json") || !f.exists("subscriptions/target/memory.md") || f.exists("messages/"+newID+".json") || f.exists("subscriptions/"+newID) {
+				if !f.hasArchive("target") || !f.exists("subscriptions/target/memory.md") || f.hasArchive(newID) || f.exists("subscriptions/"+newID) {
 					t.Fatal("skipped opaque migration moved resources")
 				}
 				f.assertOtherUnchanged()
@@ -867,7 +873,7 @@ func cleanupMergeUnchanged(t *testing.T, f *cleanupFixture) func() {
 	durable := cleanupMigrationDurableState(t, f.store)
 	full, resident := cleanupMigrationFullState(t, f.store), f.store.Snapshot()
 	summaries := maps.Clone(f.store.inboxSummaries)
-	cutoffs, lastTimes := maps.Clone(f.store.cleanupCutoffs), maps.Clone(f.store.msgLastTime)
+	cutoffs, lastTimes := maps.Clone(f.store.cleanupCutoffs), maps.Clone(f.store.messageSources)
 	files := cleanupMergeFiles(t, f.dir)
 	config, err := json.Marshal(f.cfg)
 	if err != nil {
@@ -879,7 +885,7 @@ func cleanupMergeUnchanged(t *testing.T, f *cleanupFixture) func() {
 		if !reflect.DeepEqual(resident, f.store.Snapshot()) || !reflect.DeepEqual(full, cleanupMigrationFullState(t, f.store)) || !reflect.DeepEqual(summaries, f.store.inboxSummaries) {
 			t.Fatal("rejected merge changed resident/archive state")
 		}
-		if !reflect.DeepEqual(cutoffs, f.store.cleanupCutoffs) || !reflect.DeepEqual(lastTimes, f.store.msgLastTime) {
+		if !reflect.DeepEqual(cutoffs, f.store.cleanupCutoffs) || !reflect.DeepEqual(lastTimes, f.store.messageSources) {
 			t.Fatal("rejected merge changed memory watermarks")
 		}
 		gotConfig, err := json.Marshal(f.cfg)

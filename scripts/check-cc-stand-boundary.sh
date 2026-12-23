@@ -722,7 +722,7 @@ check_action_platform_boundary() {
 check_event_pipeline_boundary() {
 	hits="$TMP_ROOT/event-pipeline-openers"
 	status=0
-	git grep --untracked -n -E '\.(acceptMessage|openConsoleRound|openStandChatRound|openProactiveRound|startStackedCCRound)\(' -- \
+	git grep --untracked -n -E '\.(acceptMessage|openConsoleRound|openStandChatRound|openProactiveRound|startStackedCCRound|openContinuationRound)\(' -- \
 		'bridge/*.go' ':!bridge/*_test.go' >"$hits" || status=$?
 	if [ "$status" -gt 1 ]; then
 		fail "cannot inspect round-opening call sites"

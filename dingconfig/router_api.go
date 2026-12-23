@@ -57,8 +57,8 @@ func (a AgentConfig) RouterEndpoint() (string, error) {
 		return "", fmt.Errorf("请填写有效的 Base URL，不含凭据、查询参数或片段")
 	}
 	local := strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()
-	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
-		return "", fmt.Errorf("Base URL 需使用 HTTPS，本机回环地址可使用 HTTP")
+	if u.Scheme != "https" && (u.Scheme != "http" || !local) {
+		return "", fmt.Errorf("请使用 HTTPS 的 Base URL，本机回环地址可使用 HTTP")
 	}
 	if u.Path == "" {
 		u.Path = "/v1"
@@ -77,7 +77,7 @@ func (a AgentConfig) RouterEndpoint() (string, error) {
 	if !strings.HasSuffix(u.Path, suffix) {
 		for _, path := range []string{"/chat/completions", "/messages", "/systemone"} {
 			if strings.HasSuffix(u.Path, path) {
-				return "", fmt.Errorf("Base URL 的接口路径与所选协议不一致")
+				return "", fmt.Errorf("接口路径与所选协议不一致，请检查 Base URL")
 			}
 		}
 		u.Path += suffix

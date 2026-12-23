@@ -40,7 +40,8 @@ func (e *Engine) consoleCCChoice(rule CCRule) ccChoice {
 	if choice.Unavailable || rule.Source.Kind != CCSourceConversation {
 		return choice
 	}
-	// 一个处理键至多有一个运行中的 Proxy。已由规则唤醒的任务也可接受本人引导。
+	// 一个处理键至多有一个运行中的 Proxy。已由规则唤醒的任务也可接受本人引导；接力轮次只处理
+	// 委托的事，点名交办另开一轮。
 	lane := ""
 	if !rule.Takeover {
 		lane = dispatch.CCLane(rule.ID)
@@ -50,7 +51,7 @@ func (e *Engine) consoleCCChoice(rule CCRule) ccChoice {
 		return choice
 	}
 	item := e.store.ItemSnapshot(id)
-	if item == nil || item.CCID != rule.ID || item.StandID != rule.StandID || item.SubscriptionID != rule.Source.Ref ||
+	if item == nil || item.Continuation != nil || item.CCID != rule.ID || item.StandID != rule.StandID || item.SubscriptionID != rule.Source.Ref ||
 		item.Status != StatusProcessing || !canAdoptPendingInputs(item) || !compatibleTarget(item, rule) || itemLane(item) != lane {
 		return choice
 	}

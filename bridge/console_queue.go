@@ -39,7 +39,7 @@ func (s *Store) canSteerConsoleLocked(queued, target *InboxItem) bool {
 	if !queued.ConsoleOrigin || queued.CCVersion == "" {
 		return true
 	}
-	if s.db == nil || queued.ConsoleTargetTaskID != target.ID ||
+	if s.db == nil || target.Continuation != nil || queued.ConsoleTargetTaskID != target.ID ||
 		queued.CCID != target.CCID || queued.StandID != target.StandID {
 		return false
 	}

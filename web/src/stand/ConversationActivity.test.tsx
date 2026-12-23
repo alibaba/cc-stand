@@ -46,6 +46,31 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe("ActivityList", () => {
+  it("shows an independent Stand handoff and cancels only the selected scheduled wake", async () => {
+    const user = userEvent.setup()
+    const cancel = vi.spyOn(api, "post").mockResolvedValue({ status: "cancelled" })
+    const continuation = {
+      id: "r1", kind: "wake", status: "scheduled", from_scope: "sub-a", to_scope: "sub-a", from_cc: "origin", to_cc: "origin",
+      from_stand: "own-a", to_stand: "own-a", updated_at: at, not_before_ms: Date.parse(at) + 600_000,
+    } as const
+    mount({ entries: [
+      mission("release"),
+      { ...reply("r1"), kind: "continuation", title: "检查构建", status: "active", standIds: ["own-a"], target: { continuation } },
+      { ...reply("r2"), kind: "continuation", title: "请求复核", standIds: ["own-a", "review"], target: {
+        continuation: { ...continuation, id: "r2", kind: "delegate", status: "done", returned: true, to_stand: "review", to_scope: "standchat_review" },
+      } },
+    ] })
+    await user.click(screen.getByRole("button", { name: "接力" }))
+    expect(screen.queryByText("事项 release")).not.toBeInTheDocument()
+    expect(await screen.findByText("已回传")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText(/→ 评审助手/)).toBeInTheDocument())
+    expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "取消唤醒" }))
+    expect(cancel).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "确认取消" }))
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith("/api/continuations/r1/cancel", {}))
+  })
+
   it("groups what is waiting for the user under 待你处理 and the rest under 最近", () => {
     mount({ entries: [reply("p1", { status: "pending" }), reply("p2", { status: "pending" }), reply("done"), reply("failed", { status: "failed" }), mission("m1")] })
 
@@ -281,6 +306,34 @@ describe("ConversationActivity", () => {
     expect(post).toHaveBeenCalledWith("/api/cc/cc_one/retry-route", { route_id: "g" })
     await userEvent.setup().click(within(screen.getByText("网络连接失败").closest("li")!).getByRole("button", { name: "重试" }))
     expect(post).toHaveBeenCalledWith("/api/cc/cc_one/retry-route", { route_id: "e" })
+  })
+
+  it("接力和语义匹配同时列出，各自可筛选，互不影响操作", async () => {
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path === "/api/stands") return { stands }
+      if (path === "/api/cc") return {
+        cc: [{ id: "cc_one", stand_id: "review", source: { kind: "conversation", ref: "sub-a" }, state: "active" }],
+        routing: { cc_one: [{ at: Date.now(), message_at: Date.now(), elapsed_ms: 30000, status: "timeout", id: "t1", message_id: "a", retryable: true }] },
+      }
+      if (path === "/api/subscriptions") return [{ id: "sub-a" }]
+      if (path === "/api/inbox") return []
+      if (path === "/api/continuations") return { entries: [{
+        id: "cont_1", kind: "wake", status: "scheduled", title: "检查构建", updated_at: at, not_before_ms: Date.parse(at) + 600_000,
+        from_scope: "sub-a", to_scope: "sub-a", from_cc: "cc_one", to_cc: "cc_one", from_stand: "review", to_stand: "review",
+      }] }
+      return { records: [] }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><ConversationActivity subscriptionId="sub-a" onOpenMission={vi.fn()} /></QueryClientProvider>)
+    expect(await screen.findByText("匹配超时")).toBeVisible()
+    expect(await screen.findByText("检查构建")).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "接力" }))
+    expect(screen.queryByText("匹配超时")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "取消唤醒" })).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "语义匹配" }))
+    expect(screen.queryByText("检查构建")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "重试" })).toBeVisible()
   })
 
   it("lists that conversation's rounds and focuses the round when one is opened", async () => {

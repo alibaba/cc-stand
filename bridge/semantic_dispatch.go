@@ -121,7 +121,11 @@ func (e *Engine) registerMessageRoutes(base dingconfig.SubscriptionConfig, m pla
 	}
 	if m.ID != "" {
 		// Persist first, even for direct engine submissions (outside polling).
-		if _, stored := e.store.StoredMessages(base.ID, []string{m.ID})[m.ID]; !stored {
+		msgs, err := e.store.storedMessages(context.Background(), base.ID, []string{m.ID}, false)
+		if err != nil {
+			return false, err
+		}
+		if _, stored := msgs[m.ID]; !stored {
 			if _, err := e.store.AppendMessagesPersisted(base.ID, []platformapi.Message{m}); err != nil {
 				return false, err
 			}
@@ -174,7 +178,9 @@ func (e *Engine) registerMessageRoutes(base dingconfig.SubscriptionConfig, m pla
 			r.Stage = "ready"
 			r.Finished = r.Started
 		}
-		e.freezeContext(&r, m, cfg)
+		if err := e.freezeContext(&r, m, cfg); err != nil {
+			return false, err
+		}
 		input = append(input, r)
 	}
 	if len(input) == 0 {
@@ -462,6 +468,9 @@ func (e *Engine) handoffRoute(r routeRecord) error {
 	r.DeliveryFailed = false
 	sub, b, ok := e.checkRoute(r)
 	input := e.readRouteInput(r)
+	if input.err != nil {
+		return input.err // 暂时读不到归档：结果留着，下次交付再试
+	}
 	if !ok || r.Created < time.Now().Add(-eventReplayWindow).UnixMilli() {
 		r.fail("stale")
 		r.Stage = "failed"

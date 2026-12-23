@@ -34,12 +34,11 @@ type Outcome struct {
 	Duplicate bool
 }
 
-// ErrDeferred 仅供可重放的处理方在尚未持久接收时使用。保留原事件，
-// 让事件源重投或启动恢复时继续交付。普通业务失败仍然进入终态。
-var ErrDeferred = errors.New("dispatch: durable handoff deferred")
-
 // Handler 处理一类事件。除 ErrDeferred 外，返回错误时事件记为 failed。
 type Handler func(ctx context.Context, ev eventinbox.Event) (Outcome, error)
+
+// ErrDeferred 只用于可幂等重放的暂时性故障。保留原行和内容，不能当成业务失败清掉正文。
+var ErrDeferred = errors.New("dispatch: deferred")
 
 // ErrNoHandler：这类事件没有登记处理方。
 var ErrNoHandler = errors.New("dispatch: no handler for event")
@@ -100,16 +99,49 @@ func (d *Dispatcher) Submit(ctx context.Context, ev eventinbox.Event, mode event
 		return Outcome{}, fmt.Errorf("%w: %s/%s", ErrNoHandler, ev.Source, ev.Kind)
 	}
 	if d.inbox == nil {
+		if ev.NotBeforeMS > 0 {
+			return Outcome{}, eventinbox.ErrInvalid
+		}
 		return d.deliver(ctx, ev)
 	}
 	stored, created, err := d.inbox.Put(ev, mode)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("dispatch: accept %s/%s event: %w", ev.Source, ev.Kind, err)
 	}
-	if !created {
-		return Outcome{Status: stored.Status, Ref: stored.Outcome, Duplicate: true}, nil
+	if !created || stored.Status == eventinbox.StatusScheduled {
+		return Outcome{Status: stored.Status, Ref: stored.Outcome, Duplicate: !created}, nil
 	}
 	return d.dispatch(ctx, stored)
+}
+
+// DispatchStored delivers an event committed in a source transaction. Fetch the
+// durable row again, so a rolled-back receipt or already settled row cannot
+// be delivered through this entry point.
+func (d *Dispatcher) DispatchStored(ctx context.Context, id int64) (Outcome, error) {
+	return d.dispatchStored(ctx, id, false)
+}
+
+func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool) (Outcome, error) {
+	if d.inbox == nil || id <= 0 {
+		return Outcome{}, errors.New("dispatch: missing committed event")
+	}
+	// Claim before fetching. Recovery or another delivery may have settled
+	// the row since the caller obtained its ID.
+	if !d.claim(id) {
+		return Outcome{Duplicate: true}, nil
+	}
+	defer d.release(id)
+	ev, found, err := d.inbox.Get(id)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !found {
+		return Outcome{}, errors.New("dispatch: committed event not found")
+	}
+	if ev.Status == eventinbox.StatusPending || (replay && ev.Status == eventinbox.StatusHeld) {
+		return d.dispatchClaimed(ctx, ev)
+	}
+	return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
 }
 
 // dispatch 交付一行已落库的事件并记下结果。
@@ -118,9 +150,13 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev eventinbox.Event) (Outcome
 		return Outcome{Status: ev.Status, Ref: ev.Outcome, Duplicate: true}, nil
 	}
 	defer d.release(ev.ID)
+	return d.dispatchClaimed(ctx, ev)
+}
+
+func (d *Dispatcher) dispatchClaimed(ctx context.Context, ev eventinbox.Event) (Outcome, error) {
 	outcome, err := d.deliver(ctx, ev)
 	if errors.Is(err, ErrDeferred) {
-		return outcome, err
+		return Outcome{Status: ev.Status}, err
 	}
 	if err != nil {
 		if _, markErr := d.inbox.Mark(ev.ID, eventinbox.StatusFailed, "", err.Error()); markErr != nil {
@@ -164,7 +200,7 @@ func (d *Dispatcher) Recover(ctx context.Context, notBefore time.Time) (int, err
 		if err := ctx.Err(); err != nil {
 			return delivered, err
 		}
-		outcome, err := d.dispatch(ctx, ev)
+		outcome, err := d.dispatchStored(ctx, ev.ID, true)
 		if err != nil {
 			slog.Warn("dispatch: redeliver event failed", "event", ev.ID, "source", ev.Source, "kind", ev.Kind, "error", err)
 			continue

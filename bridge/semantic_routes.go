@@ -200,6 +200,7 @@ func (e *Engine) recoverSemantic(ctx context.Context) func() {
 			case now := <-ticker.C:
 				if !now.Before(nextSweep) {
 					e.expireOrphanRoutes(ctx, now)
+					e.retryPendingMessages(ctx, now)
 					nextSweep = now.Add(5 * time.Second)
 				}
 				e.flushRouteWrites(ctx)
@@ -209,7 +210,33 @@ func (e *Engine) recoverSemantic(ctx context.Context) func() {
 	return func() {
 		cancel()
 		<-done
+		// startRoutes 在 mu 里先看 ctx 再登记协程；过一次锁，之后不会再有新的，才能等。
+		s.mu.Lock()
+		s.mu.Unlock() //nolint:staticcheck // 只为和 startRoutes 排队
 		s.wg.Wait()
+	}
+}
+
+// 消息的正文、已收标记和事件一起提交，之后平台不会再给一次。暂时没能写入匹配或轮次时
+// 事件留在 pending，在这里重新交付；处理方按已有的匹配记录和轮次去重。
+func (e *Engine) retryPendingMessages(ctx context.Context, now time.Time) {
+	d := e.eventDispatcher()
+	inbox := d.Inbox()
+	if inbox == nil || e.cleanupPending.Load() {
+		return
+	}
+	ids, err := inbox.PendingIDs(eventSourceIM, now.Add(-eventReplayWindow), now.Add(-5*time.Second), 64)
+	if err != nil {
+		slog.Warn("cc: cannot load undelivered messages")
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := d.DispatchStored(ctx, id); err != nil {
+			slog.Warn("cc: redeliver message failed", "event_id", id)
+		}
 	}
 }
 

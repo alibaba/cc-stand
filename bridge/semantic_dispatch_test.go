@@ -333,7 +333,9 @@ func TestRoutedCCContextBounds(t *testing.T) {
 	history = append(history, current, platformapi.Message{ID: "later", Content: "later", CreateTimeUnixMilli: at})
 	e.store.AppendMessages(sub.ID, history)
 	r := routeRecord{SubID: sub.ID, MessageID: current.ID, Stage: "evaluating"}
-	e.freezeContext(&r, current, sub)
+	if err := e.freezeContext(&r, current, sub); err != nil {
+		t.Fatal(err)
+	}
 	_, input, ok := e.routeInput(r)
 	if !ok || len(input.Context) != 10 || input.Context[0].Text != "2" || input.Context[9].Text != "12" || input.Quote != "quoted" {
 		t.Fatalf("unexpected projection %+v", input)
@@ -375,12 +377,26 @@ func TestRoutedCCRuleFirstAndLaterVerifiedMention(t *testing.T) {
 }
 
 func TestRouteSchemaMigrationFence(t *testing.T) {
-	for _, version := range []string{"9", "10", "11"} {
+	for _, version := range []string{"9", "10", "11", "12", "13"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
 			s, err := NewStore(dir)
 			if err != nil {
 				t.Fatal(err)
+			}
+			kept := platformapi.Message{ID: "kept", Content: "升级前的消息", CreateTimeUnixMilli: 1}
+			archived := version == "12" || version == "13"
+			if archived {
+				if _, err = s.PersistMessages("g1", []platformapi.Message{kept}, 0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				removeV12ArchiveForLegacyFixture(t, s)
+			}
+			if version != "13" {
+				if _, err = s.db.db.Exec("DROP INDEX idx_events_due; ALTER TABLE events DROP COLUMN request_hash; ALTER TABLE events DROP COLUMN not_before_ms"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err = s.db.db.Exec("DROP TABLE cc_routes; UPDATE meta SET value='" + version + "' WHERE key='schema_version'"); err != nil {
 				t.Fatal(err)
@@ -392,11 +408,55 @@ func TestRouteSchemaMigrationFence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer s.Close()
+			defer func() { _ = s.Close() }()
 			if _, err = s.routes("1"); err != nil {
 				t.Fatal(err)
 			}
+			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != "14" {
+				t.Fatalf("schema version %q, %v", v, err)
+			}
+			if _, err = s.db.db.Exec("SELECT request_hash, not_before_ms FROM events LIMIT 0"); err != nil {
+				t.Fatal(err)
+			}
+			if archived && s.StoredMessages("g1", []string{kept.ID})[kept.ID].Content != kept.Content {
+				t.Fatal("upgrade lost an archived message")
+			}
+			if err = s.db.migrateSQLiteV13ToV14(); err == nil {
+				t.Fatal("migration bypassed the version fence")
+			}
 		})
+	}
+}
+
+func TestRouteSchemaUpgradeFailureKeepsV13(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.db.Exec(`DROP TABLE cc_routes; UPDATE meta SET value='13' WHERE key='schema_version';
+CREATE TRIGGER reject_route_upgrade BEFORE UPDATE ON meta WHEN NEW.value='14'
+BEGIN SELECT RAISE(ABORT,'reject route upgrade'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := NewStore(dir); err == nil {
+		_ = next.Close()
+		t.Fatal("version change unexpectedly succeeded")
+	}
+	db, err := openSQLiteBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.close() }()
+	var tables int
+	if err = db.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='cc_routes'").Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("partial route schema: %d, %v", tables, err)
+	}
+	if v, _, err := db.metaGet(metaSchemaVersion); err != nil || v != sqliteV13SchemaVersion {
+		t.Fatalf("schema version %q, %v", v, err)
 	}
 }
 

@@ -40,6 +40,52 @@ func (b *sqliteBackend) migrateSQLiteV10ToV11() error {
 	return tx.Commit()
 }
 
+// 删除调度器后不能丢掉其旧轮次的权限约束再将它们当作普通输入。
+// 只识别不支持的格式，既不转换历史也不删除已有数据库。
+func checkUnsupportedWorkflow(tx queryRower) error {
+	var table, obsolete bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='missions')").Scan(&table); err != nil {
+		return err
+	}
+	if table {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM missions)").Scan(&obsolete); err != nil {
+			return err
+		}
+	}
+	if !obsolete {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM inbox WHERE json_extract(data,'$.mission_link') IS NOT NULL OR json_extract(data,'$.legacy_mission_retired')=1)`).Scan(&obsolete); err != nil {
+			return err
+		}
+	}
+	if obsolete {
+		return fmt.Errorf("bridge: 数据目录包含不支持的旧事项编排数据，请保留原库，使用独立数据目录")
+	}
+	return nil
+}
+
+func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
+	tx, err := b.beginTx()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 已发布的收件箱不能在表丢失时静默重建。
+	if _, err := tx.Exec("SELECT id FROM events LIMIT 0"); err != nil {
+		return fmt.Errorf("bridge: missing event inbox: %w", err)
+	}
+	if err := eventinbox.CreateSchemaTx(tx); err != nil {
+		return err
+	}
+	result, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteV13SchemaVersion, metaSchemaVersion, sqliteV12SchemaVersion)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("bridge: scheduled event migration lost schema version fence")
+	}
+	return tx.Commit()
+}
+
 // EventInbox 返回建在这个状态库上的事件收件箱。
 // 借出的连接受 Store 的锁保护：不能在 Store 的变更回调里调用收件箱的方法。
 func (s *Store) EventInbox() *eventinbox.Inbox {

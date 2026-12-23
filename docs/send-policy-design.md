@@ -1,5 +1,9 @@
 # 发送策略设计：approval / auto / always
 
+## 受托 Stand 的内部回传
+
+[Stand 接力](stand-continuation-design.md)的受托轮次不能在聊天平台上发消息。即使目标 CC 为 `always`，也不得创建外部计划、直接回复、通过受控插件写入或使用旧跨订阅消息代发。自唤醒、子委托回传和异步执行的派生轮沿用该限制。原发起方收到最终回传后，在原 CC 上决定是否提交动作。Store 把复核双方 CC 与计划提交、审批或投递认领串行化，改绑后不继承原批准。
+
 控制台本人直发可上传图片并组成已人工授权的 file attachment / reply 计划，沿用本文的
 claim、checksum 和 unknown 边界。界面不承诺内联图片，见[控制台图片输入](console-image-input-design.md)。
 

@@ -422,7 +422,7 @@ export interface InboxItem {
   /** 后端验证的 Agent App 临时对话出站记录；不属于 YAML 订阅。 */
   talk_id?: string
   subscription_message?: SubscriptionInternalMessage
-  legacy_mission_retired?: boolean
+  continuation?: { id: string; kind: "delegate" | "result" | "wake"; return_id?: string }
   id: string
   revision: number
   subscription_id: string
@@ -506,6 +506,8 @@ export interface SubscriptionMessages {
   pending: InboxItem[]
   has_more?: boolean
   next_before?: string
+  next_cursor?: string
+  archive?: { count: number; payload_bytes: number; warning: boolean }
   sync_error?: DWSAvailabilityIssue
 }
 
@@ -934,6 +936,8 @@ export interface MissionRecord {
 }
 export interface SubscriptionInternalMessage {
   id: string
+  from_stand_id?: string
+  to_stand_id?: string
   from: string
   to: string
   content: string

@@ -8,7 +8,6 @@ package bridge
 //   - inbox table: one row per InboxItem (JSON payload bounded by item size)
 //   - cursors table: one row per subscription (seen message ID list, capped 1000)
 //   - mission_records table: one shared JSON record per Mission
-//   - missions table: retired workflow history only
 //   - kv table: small category documents (sessions, poll_cursors, etc.)
 //
 // A single high-frequency state change (MarkSeen, MutateItem) rewrites one
@@ -37,7 +36,9 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "12"
+	sqliteSchemaVersion         = "14"
+	sqliteV13SchemaVersion      = "13"
+	sqliteV12SchemaVersion      = "12"
 	sqliteV11SchemaVersion      = "11"
 	sqliteV10SchemaVersion      = "10"
 	sqliteV9SchemaVersion       = "9"
@@ -129,11 +130,6 @@ CREATE INDEX IF NOT EXISTS idx_todo_intent_key ON todo_intent_index (intent_key)
 CREATE TABLE IF NOT EXISTS action_plan_index (
   plan_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mission_link_index (
-  link_key TEXT PRIMARY KEY,
-  item_id TEXT NOT NULL,
-  mission_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reaction_pending_index (
   item_id TEXT PRIMARY KEY
@@ -523,22 +519,6 @@ func (b *sqliteBackend) inboxRowsExist(ids []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (b *sqliteBackend) persistMission(tx *sql.Tx, id string, aggregate *MissionAggregate) error {
-	aggregateID := ""
-	if aggregate != nil {
-		aggregateID = aggregate.Mission.ID
-	}
-	if aggregate == nil || aggregateID != id {
-		return fmt.Errorf("bridge: persist mission row %q with aggregate id %q", id, aggregateID)
-	}
-	data, err := json.Marshal(aggregate)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec("INSERT INTO missions (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data", id, string(data))
-	return err
-}
-
 func (b *sqliteBackend) persistCursors(tx *sql.Tx, subID string, ids []string) error {
 	if ids == nil {
 		ids = []string{}
@@ -551,25 +531,16 @@ func (b *sqliteBackend) persistCursors(tx *sql.Tx, subID string, ids []string) e
 	return err
 }
 
-func createMissionSchemaTx(tx *sql.Tx) error {
-	_, err := tx.Exec("CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
-	if err != nil {
-		return err
-	}
-	return createMissionRecordSchema(tx)
-}
-
-// initializeFreshSchema atomically creates every current-version object and
-// publishes the authority metadata. A crash can leave either an unversioned v1
-// skeleton (safe to retry) or a complete current-version database, never a
-// version marker without its tables.
+// initializeFreshSchema publishes the v11 state and event inbox atomically.
+// The same restartable archive migration then runs on fresh and existing
+// installations before Store can accept a caller.
 func (b *sqliteBackend) initializeFreshSchema() error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := createMissionSchemaTx(tx); err != nil {
+	if err := createMissionRecordSchema(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db mission schema: %w", err)
 	}
 	if err := createUsageSchemaTx(tx); err != nil {
@@ -587,15 +558,12 @@ func (b *sqliteBackend) initializeFreshSchema() error {
 	if err := createPluginsSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db plugins schema: %w", err)
 	}
-	if err := createRoutesTx(tx); err != nil {
-		return err
-	}
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {
 		return fmt.Errorf("bridge: create state.db event inbox schema: %w", err)
 	}
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?)",
-		migrationMarkerFresh, metaSchemaVersion, sqliteSchemaVersion,
+		migrationMarkerFresh, metaSchemaVersion, sqliteV11SchemaVersion,
 	); err != nil {
 		return err
 	}
@@ -618,7 +586,7 @@ func (b *sqliteBackend) migrateSQLiteV1ToV2() error {
 	if version != sqliteLegacyV1SchemaVersion {
 		return fmt.Errorf("bridge: state.db schema changed during migration: got %q, want %q", version, sqliteLegacyV1SchemaVersion)
 	}
-	if err := createMissionSchemaTx(tx); err != nil {
+	if err := createMissionRecordSchema(tx); err != nil {
 		return fmt.Errorf("bridge: migrate state.db v1 to v2: %w", err)
 	}
 	result, err := tx.Exec("UPDATE meta SET value = ? WHERE key = ? AND value = ?", sqliteV2SchemaVersion, metaSchemaVersion, sqliteLegacyV1SchemaVersion)
@@ -741,7 +709,6 @@ func (b *sqliteBackend) loadStateWithMetadata(cutoff time.Time) (*State, map[str
 		SubscriptionIngestIssues:    map[string]SubscriptionIngestIssue{},
 		PendingDefaultGroupMentions: map[string]PendingDefaultGroupMention{},
 		Inbox:                       map[string]*InboxItem{},
-		Missions:                    map[string]*MissionAggregate{},
 	}
 	summaries := map[string]inboxSummary{}
 	proxyProviderSessionIDs := map[string]struct{}{}
@@ -811,28 +778,6 @@ func (b *sqliteBackend) loadStateWithMetadata(cutoff time.Time) (*State, map[str
 		return nil, nil, nil, err
 	}
 
-	missionRows, err := b.db.Query("SELECT id, data FROM missions")
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("bridge: read missions: %w", err)
-	}
-	defer missionRows.Close()
-	for missionRows.Next() {
-		var id, data string
-		if err := missionRows.Scan(&id, &data); err != nil {
-			return nil, nil, nil, err
-		}
-		aggregate := &MissionAggregate{}
-		if err := json.Unmarshal([]byte(data), aggregate); err != nil {
-			return nil, nil, nil, fmt.Errorf("bridge: decode mission %q: %w", id, err)
-		}
-		if aggregate.Mission.ID != id {
-			return nil, nil, nil, fmt.Errorf("bridge: mission row %q contains aggregate id %q", id, aggregate.Mission.ID)
-		}
-		st.Missions[id] = aggregate
-	}
-	if err := missionRows.Err(); err != nil {
-		return nil, nil, nil, err
-	}
 	// A stored JSON null decodes to a nil map and would panic on first write;
 	// restore every category to a writable empty map (legacy loader parity).
 	normalizeState(st)
@@ -967,6 +912,24 @@ func readSubscriptionMigrationSnapshotTx(tx *sql.Tx, snapshot *subscriptionMigra
 }
 
 func (b *sqliteBackend) restoreSubscriptionMigrationSnapshotTx(tx *sql.Tx, snapshot *subscriptionMigrationState, st *State) error {
+	current, err := snapshotBindings(tx)
+	if err != nil {
+		return err
+	}
+	for id, sid := range snapshot.archiveBindings {
+		if current[id] == sid {
+			continue
+		}
+		if current[id] == "" {
+			return errors.New("missing archive binding during subscription rollback")
+		}
+		if err := moveIMEventsTx(tx, current[id], sid, messageProgress{}, messageProgress{}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE message_bindings SET subscription_id=? WHERE binding_id=?", sid, id); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec("DELETE FROM meta WHERE key GLOB 'subscription_cleanup_cutoff:*' OR key GLOB 'subscription_cleanup_item:*'"); err != nil {
 		return err
 	}
@@ -1048,12 +1011,11 @@ func (b *sqliteBackend) writeSubscriptionMigrationTx(tx *sql.Tx, st *State, oldI
 }
 
 func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
-	if err := createMissionSchemaTx(tx); err != nil {
+	if err := createMissionRecordSchema(tx); err != nil {
 		return err
 	}
-	// This function publishes the current schema version below, so it must also
-	// create every current-version object. The JSON-import path reaches a
-	// current-version marker through here without running the v5→v6 migration.
+	// JSON import goes through here before the message migration. Normal saves
+	// must never recreate, truncate or change ownership of the archive.
 	if err := createUsageSchemaTx(tx); err != nil {
 		return err
 	}
@@ -1069,9 +1031,6 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 	if err := createPluginsSchemaTx(tx); err != nil {
 		return err
 	}
-	if err := createRoutesTx(tx); err != nil {
-		return err
-	}
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {
 		return err
 	}
@@ -1082,12 +1041,9 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 	// the in-memory State while their rows must remain the durable archive.
 	// Full-state saves therefore upsert only the resident rows; absence from
 	// st.Inbox no longer means "delete the row" (issue #688576). kv, cursors
-	// and missions stay fully resident in memory, so their DELETE+rewrite
+	// and mission records stay fully resident in memory, so their DELETE+rewrite
 	// semantics are unchanged.
 	if _, err := tx.Exec("DELETE FROM cursors"); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM missions"); err != nil {
 		return err
 	}
 	if err := b.persistKV(tx, "talks", st.Talks); err != nil {
@@ -1155,13 +1111,8 @@ func (b *sqliteBackend) writeFullStateTx(tx *sql.Tx, st *State) error {
 			return err
 		}
 	}
-	for id, aggregate := range st.Missions {
-		if err := b.persistMission(tx, id, aggregate); err != nil {
-			return err
-		}
-	}
-	_, err := tx.Exec("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", sqliteSchemaVersion)
-	return err
+	// Only initialization and the migration coordinator publish schema versions.
+	return nil
 }
 
 // migrateStateJSON imports state.json into SQLite under the exclusive
@@ -1178,6 +1129,25 @@ func migrateStateJSON(dataDir string, backend *sqliteBackend) (retErr error) {
 	st := &State{}
 	if err := json.Unmarshal(data, st); err != nil {
 		return fmt.Errorf("bridge: migration parse state.json: %w", err)
+	}
+	// 不能把已不再识别的旧调度任务作为普通消息导入。
+	var unsupported bool
+	if err := backend.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM json_each(?, '$.missions')) OR EXISTS(
+ SELECT 1 FROM json_each(?, '$.inbox') WHERE json_extract(value,'$.mission_link') IS NOT NULL OR json_extract(value,'$.legacy_mission_retired')=1)`,
+		string(data), string(data)).Scan(&unsupported); err != nil {
+		return fmt.Errorf("bridge: check state.json format: %w", err)
+	}
+	if unsupported {
+		return errors.New("bridge: state.json 包含不支持的旧事项编排数据，请保留原文件，使用独立数据目录")
+	}
+	// state.json 中的旧 Proxy 会话不认识现行工具协议。首次导入清除缓存，
+	// 不修改原文件、消息、执行结果、审批状态或已确认的动作。
+	for _, entries := range []map[string]string{st.Sessions, st.SessionAgents, st.PromptHashes, st.SessionConfigHashes} {
+		for key := range entries {
+			if strings.HasSuffix(key, ":proxy") {
+				delete(entries, key)
+			}
+		}
 	}
 	normalizeState(st)
 
@@ -1223,7 +1193,7 @@ func migrateStateJSON(dataDir string, backend *sqliteBackend) (retErr error) {
 	if _, err := tx.Exec(
 		"INSERT INTO meta (key, value) VALUES ('migrated', ?), (?, ?) "+
 			"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		migrationMarkerComplete, metaSchemaVersion, sqliteSchemaVersion); err != nil {
+		migrationMarkerComplete, metaSchemaVersion, sqliteV11SchemaVersion); err != nil {
 		return err
 	}
 	// A commit error can be ambiguous: preserve the backup as authority evidence
@@ -1268,7 +1238,7 @@ func verifyMigrationTx(tx *sql.Tx, st *State) error {
 	if err := verifyMigrationInboxTx(tx, st.Inbox); err != nil {
 		return err
 	}
-	return verifyMigrationMissionsTx(tx, st.Missions)
+	return verifyMigrationMissionRecordsTx(tx, st.MissionRecords)
 }
 
 func verifyMigrationKVTx(tx *sql.Tx, expected map[string]any) error {
@@ -1370,8 +1340,8 @@ func verifyMigrationInboxTx(tx *sql.Tx, expected map[string]*InboxItem) error {
 	return nil
 }
 
-func verifyMigrationMissionsTx(tx *sql.Tx, expected map[string]*MissionAggregate) error {
-	rows, err := tx.Query("SELECT id, data FROM missions")
+func verifyMigrationMissionRecordsTx(tx *sql.Tx, expected map[string]*MissionRecord) error {
+	rows, err := tx.Query("SELECT id, data FROM mission_records")
 	if err != nil {
 		return err
 	}
@@ -1382,14 +1352,14 @@ func verifyMigrationMissionsTx(tx *sql.Tx, expected map[string]*MissionAggregate
 		if err := rows.Scan(&id, &data); err != nil {
 			return err
 		}
-		aggregate, ok := expected[id]
+		record, ok := expected[id]
 		if !ok {
-			return fmt.Errorf("migration missions contain unexpected id %q", id)
+			return fmt.Errorf("migration mission records contain unexpected id %q", id)
 		}
-		if aggregate == nil {
+		if record == nil {
 			return fmt.Errorf("migration mission source %q is null", id)
 		}
-		if err := verifyMigrationJSON("mission "+id, data, aggregate); err != nil {
+		if err := verifyMigrationJSON("mission "+id, data, record); err != nil {
 			return err
 		}
 		seen++
@@ -1456,9 +1426,6 @@ func normalizeState(st *State) {
 	}
 	if st.MissionRecords == nil {
 		st.MissionRecords = map[string]*MissionRecord{}
-	}
-	if st.Missions == nil {
-		st.Missions = map[string]*MissionAggregate{}
 	}
 	for _, item := range st.Inbox {
 		if item != nil && item.Revision < 1 {

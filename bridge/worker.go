@@ -512,7 +512,7 @@ func (w *subWorker) scheduleWindowLocked(minDelay time.Duration) {
 	w.timer = time.AfterFunc(max(delay, minDelay), func() {
 		if w.lane != "" { // Ordered decisions already available in this batch enter the same window.
 			w.engine.semantic.delivery.Lock()
-			w.engine.semantic.delivery.Unlock()
+			w.engine.semantic.delivery.Unlock() //nolint:staticcheck // 只为等正在进行的交付结束
 		}
 		w.flushEpoch(epoch)
 	})
@@ -625,7 +625,7 @@ func (w *subWorker) flushEpoch(epoch uint64) {
 // 也不打断它们，照常建对话自己的轮次，排在后面。
 func (w *subWorker) onlyStackedCCRunningLocked() bool {
 	for id := range w.running {
-		if item := w.engine.store.ItemSnapshot(id); item == nil || !item.CCStacked {
+		if item := w.engine.store.ItemSnapshot(id); item == nil || !item.CCStacked && item.Continuation == nil {
 			return false
 		}
 	}
@@ -684,6 +684,7 @@ func (w *subWorker) newExecutionResultRound(sub dingconfig.SubscriptionConfig, i
 		// 结果回到发起执行的那条 CC，不改由对话或别的 CC 处理。
 		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
 		item.ChatSession = origin.ChatSession
+		inheritContinuation(item, origin)
 	}
 	// Carry the complete origin episode identity while advancing the delivery
 	// cursor to the end. The result remains anchored to the exact messages that
@@ -729,6 +730,7 @@ func (w *subWorker) newExecutionProgressRound(sub dingconfig.SubscriptionConfig,
 		item.ConsoleOrigin = origin.ConsoleOrigin
 		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
 		item.ChatSession = origin.ChatSession
+		inheritContinuation(item, origin)
 		messages := origin.AllMessages()
 		if len(messages) > 0 {
 			item.Message = messages[0]

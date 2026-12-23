@@ -110,10 +110,6 @@ func TestPlanIndexCoversArchive(t *testing.T) {
 	}
 }
 
-// TestMissionLinkIndexIdempotencyAcrossEviction pins R5: a deterministic
-// Mission child is found through the durable link index even after its
-// resident copy was evicted.
-
 func TestReactionPendingIndexLifecycle(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {
@@ -153,11 +149,12 @@ func TestSemanticIndexBackfillFromV3(t *testing.T) {
 	reaction := evictionFixtureItem("legacy-react", "sub_a", StatusSent, now.Add(-30*24*time.Hour))
 	reaction.TriggerReactions = []TriggerReaction{{MessageID: "m1", Emoji: "👌"}}
 	insertEvictionFixture(t, store, reaction)
-	for _, table := range []string{"todo_intent_index", "action_plan_index", "mission_link_index", "reaction_pending_index"} {
+	for _, table := range []string{"todo_intent_index", "action_plan_index", "reaction_pending_index"} {
 		if _, err := store.db.db.Exec("DROP TABLE " + table); err != nil {
 			t.Fatal(err)
 		}
 	}
+	removeV12ArchiveForLegacyFixture(t, store)
 	if _, err := store.db.db.Exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'"); err != nil {
 		t.Fatal(err)
 	}

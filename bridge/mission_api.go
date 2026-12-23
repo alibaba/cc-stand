@@ -71,9 +71,6 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 			return nil, methodNotAllowed()
 		}
 	}
-	if op == "report" || op == "context" {
-		return nil, httpError{status: 410, msg: "旧 Mission 协议已退役；反馈请使用 subs message"}
-	}
 	result, err := s.engine.MissionRecordCommand(r.Context(), op, req, r.Header.Get(ProxyTurnCapabilityHeader), owner)
 	if err != nil {
 		return nil, missionAPIError(err)
@@ -117,7 +114,7 @@ func missionAPIError(err error) error {
 	// familiar word such as "denied".
 	status := http.StatusBadRequest
 	switch err.Error() {
-	case "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
+	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
 		status = http.StatusForbidden
 	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable":
 		status = http.StatusConflict

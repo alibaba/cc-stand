@@ -53,20 +53,20 @@ func TestRouterAPIProtocols(t *testing.T) {
 					if body.System != matchInstructions || body.MaxTokens <= 0 || len(body.Messages) != 1 || body.Messages[0].Role != "user" || !strings.Contains(body.Messages[0].Content, "synthetic") {
 						t.Error("incorrect Messages payload")
 					}
-					w.Write([]byte(`{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"ignored"},{"type":"text","text":"{\"matches\":"},{"type":"text","text":"[{\"ref\":\"r1\",\"context_refs\":[\"h1\"]}]}"}]}`))
+					_, _ = w.Write([]byte(`{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"ignored"},{"type":"text","text":"{\"matches\":"},{"type":"text","text":"[{\"ref\":\"r1\",\"context_refs\":[\"h1\"]}]}"}]}`))
 					return
 				}
 				if path == "/v1/systemone" {
 					if len(body.Questions) != 6 || body.Questions["c0_h0"].Type != "choice" || body.Questions["r2"].Type != "choice" || !strings.Contains(body.State, "synthetic") {
 						t.Error("bad questions")
 					}
-					w.Write([]byte(`{"answers":{"r1":{"type":"choice","choice":"yes"},"r2":{"type":"choice","choice":"no"},"c0_h0":{"type":"choice","choice":"yes"},"c0_h1":{"type":"choice","choice":"no"},"c1_h0":{"type":"choice","choice":"no"},"c1_h1":{"type":"choice","choice":"yes"}}}`))
+					_, _ = w.Write([]byte(`{"answers":{"r1":{"type":"choice","choice":"yes"},"r2":{"type":"choice","choice":"no"},"c0_h0":{"type":"choice","choice":"yes"},"c0_h1":{"type":"choice","choice":"no"},"c1_h0":{"type":"choice","choice":"no"},"c1_h1":{"type":"choice","choice":"yes"}}}`))
 					return
 				}
 				if len(body.Messages) != 2 || body.Messages[0].Content != matchInstructions || !strings.Contains(body.Messages[1].Content, "synthetic") {
 					t.Error("bad prompt")
 				}
-				w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"matches\":[{\"ref\":\"r1\",\"context_refs\":[\"h1\"]}]}"}}]}`))
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"matches\":[{\"ref\":\"r1\",\"context_refs\":[\"h1\"]}]}"}}]}`))
 			}))
 			defer srv.Close()
 			url := srv.URL + "/v1/"
@@ -168,11 +168,11 @@ func TestRouterAPIFailClosed(t *testing.T) {
 			}
 			switch tc.response {
 			case "redirect":
-				http.Redirect(w, r, "/other", 307)
+				http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
 			case "denied":
-				http.Error(w, fakeRouterKey, 401)
+				http.Error(w, fakeRouterKey, http.StatusUnauthorized)
 			default:
-				w.Write([]byte(tc.response))
+				_, _ = w.Write([]byte(tc.response))
 			}
 		}))
 		m := apiMatcher{testAPIProfile(srv.URL + tc.path)}

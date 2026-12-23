@@ -1,12 +1,24 @@
 # SQLite 持久化层设计
 
-## 语义匹配与交付（schema 12）
+## 语义匹配与交付（schema 14）
 
-`cc_routes` 以对话、消息和 CC 为唯一键。记录判断版本、材料引用与指纹、截止时间、已用调用次数、交付状态和对应轮次。原始消息仍从本地历史读取，不复制密钥和模型响应。重试替换尝试标识，旧响应不能覆盖新判断。未开启语义的对话不写入判断记录。
+`cc_routes` 以对话、消息和 CC 为唯一键。记录判断版本、材料引用与指纹、截止时间、已用调用次数、交付状态和对应轮次。原始消息仍从消息归档读取，不复制密钥和模型响应。重试替换尝试标识，旧响应不能覆盖新判断。未开启语义的对话不写入判断记录。
 
 进入聚合窗口仍属未完成交付。建轮或续接时，在 inbox 写入事务内为各输入确认同一轮次 ID，额外 CC 不写入对话的 `round_message_ids`。重启时按未完成记录和原时限恢复，不用已清空的 IM 事件正文重算。6 小时外不自动重放，判断记录保留 7 天。清理对话时同步删除交付记录。
 
-新库和 JSON 导入建立同一套表及索引。旧版按顺序升级，经 11 到 12 时在同一事务建表并校验版本。原型库含未完成 `cc_pending` 时先拒绝升级，须先在原版本排空。旧程序不能直接打开升级后的库，回退应恢复升级前备份。
+新库、JSON 导入和旧库都先完成消息归档（12）和事件定时（13），再在一个事务里建 `cc_routes` 并把版本从 13 改为 14。失败时停在 13，不留下半张表。原型库含未完成 `cc_pending` 时在任何迁移之前拒绝升级，须先在原版本排空。旧程序不能直接打开升级后的库，回退应恢复升级前备份。程序拒绝打开版本相同但缺少 `cc_routes` 的开发库。
+
+## 事件定时与请求去重（schema 13）
+
+第 13 版在 `events` 增加 `not_before_ms`（到期时间，零立即交付）、`request_hash`（由来源计算的请求摘要）和按状态及到期时间的索引。新建和导入复用相同建表逻辑。从 12 升级时，增加字段与版本 CAS 在同一个事务中完成。更早的库先完成消息归档，再升级接力字段。已有事件均保持立即交付、无摘要的行为。程序拒绝打开版本相同但缺少本分支所需事件字段的开发库。
+
+这些字段属于事件收件箱，等待不是另一份事项状态。一次性唤醒在等待时持久化，交付后的处理与审批仍由 inbox 持有。升级前备份数据目录，降级需要恢复备份。升级前先检查旧编排数据，拒绝时保留原库。
+
+## 消息归档（schema 12）
+
+[消息归档与实时受理](message-archive-design.md)接续 schema 11 的事件收件箱。已有库、旧 JSON 状态导入和初装沿同一入口发布。升级前保存一致备份，逐个导入旧消息文件，最后校验引用并提交 `schema_version=12` 与 `message_archive=complete`。中途失败保留未发布的进度。已发布后不再回读旧消息文件。
+
+`message_streams`、`message_bindings`、`messages`、`im_receipts` 和 `message_imports` 均由 Store 负责，独立于全量 State 保存。正文与进度按行更新，`eventinbox.PutTx` 参与实时页事务。所有权、升级与清理显式校验引用，不依赖外键级联。读者只在读取一页时持有只读事务。
 
 ## CC 与缓存会话（schema 8）
 
@@ -150,9 +162,8 @@ DWS 慢查询或锁竞争。这解释了“状态越积越重”：inbox 是只�
 - **daemon 仍是 data dir 单写者**。`acquireDirLock`（flock）不变，先于打开
   SQLite 执行；第二个进程 fail-fast。SQLite 额外以 `MaxOpenConns(1)` 串行化
   本进程内写入。
-- **三类 cursor 语义不变**。`poll_cursor`、`sync_cursor`（仍在
-  `messages/<sub>.json`）、`profile_ingest_cursor` 的推进条件、故障边界、
-  单调性守卫全部保留，只是落盘目标从整文件覆写换成单行 upsert。
+- **各类游标独立推进**。同步进度位于 `message_bindings.sync_cursor`。处理、连续扫描
+  和 profile 检查点仍由各自的路径推进。历史覆盖证明不能替代这些检查点。
 - **终态不可重开、sending/unknown 不盲发、外部副作用前先持久化 claim** 等
   不变量由上层状态机保证，持久化层只负责把每次 commit 原子落盘。
 
@@ -374,29 +385,12 @@ verified_mentions、poll_cursors、profile_ingest_cursors 等），`SetSession`
   `["inbox", subId]`，仍在 `["inbox"]` 前缀下，故既有 `inv.inbox()` 前缀失效
   依旧覆盖它），timeline/inspector 改用它；sidebar/dashboard/inbox/runtime 的
   全局计数仍用全量 `useInbox()`，API shape 不变。
-- **`UpdateMessages` no-op 不再整文件写**：消息页读取路径会对刚加载的消息再调
-  一次 `UpdateMessages`（为持久化附件下载结果）。此前只要 ID 命中就标记 changed，
-  语义完全相同的 80 条消息也会重写整个文件（11 MB 约 68 ms 并刷新 mtime）。
-  现改为按确定性 JSON 比较，只有内容真正变化才写；真实附件/字段变更仍原子持久化
-  且可重开（见 `TestUpdateMessagesNoOpDoesNotRewriteFile`）。
-- **`LastMessageTime` 使用派生内存缓存**：另一候选在
-  21 订阅 × 5000 条消息上测得冷读约 274.8 ms，证明
-  `subscriptionViews` 的周期调用仍会重复读取和反序列化分片 JSON。统一 baseline
-  吸收其已验证的 per-subscription cache，但不改变 message 文件格式或 API：
-  首次读取从文件派生，后续读取命中缓存；`saveMsgFile` 只在 atomic rename 成功后
-  刷新缓存。缓存不是持久化权威，重启后安全冷建。
-
-  subscription ID 迁移时，只有 message 文件 rename 成功才移动缓存归属；旧 ID
-  没有缓存时会主动失效目标 ID 的旧 entry，防止目标文件被替换后返回旧时间；
-  rename 失败则保持原缓存不动。该规则覆盖了原候选未说明的失败与目标已有缓存
-  边界；若启动事务随后因 config 保存失败而回滚文件与 State，则整体清空该派生
-  缓存并按恢复后的文件冷建（见
-  `TestMigrateSubscriptionIDInvalidatesStaleMessageTimeCache`、
-  `TestMigrateSubscriptionIDKeepsCacheOnRenameFailure` 和
-  `TestSubscriptionMigrationRollbackInvalidatesMessageTimeCache`）。
-
-  `TestLastMessageTimeCostAcrossSubscriptions` 分别记录进程冷读和 steady-state
-  cache-hit 成本；阈值只防灾难性回归，不把机器负载差异当正确性失败。
+- 版本 12 中 `UpdateMessages` 只改动有差异的行。时间线无需下载时不排队申请写连接，
+  有变化时在写入前验证当前读取版本。参见 `TestUpdateMessagesOnlyWritesChangedRow`。
+- `LastMessageTime` 从流内时间索引定位最新记录。改名只切换绑定。一次配置保存失败后，
+  恢复绑定和未交付 IM 事件的原归属即可恢复正确的最新时间。相关测试为
+  `TestSubscriptionMigrationRollbackRestoresMessageBinding` 和
+  `TestLastMessageTimeCostAcrossSubscriptions`。
 
 第三版补充（摄取热路径的算法放大）：
 
@@ -460,9 +454,8 @@ SQLite 把持久化写放大降到单行后，隔离 probe（`t.TempDir()`，200
   反序列化，维持既有并发模型与恢复扫描语义。
 - inbox 行内仍是 JSON payload：InboxItem 字段多且演进频繁，行内 JSON 保持
   schema 兼容弹性；边界是“单条记录有界”，写放大不再来自全表。
-- `messages/<sub>.json` 的持久化格式不在本次范围：它仍按 subscription 分片、
-  上限 5000 条，继续保留 sync_cursor、排序和 atomic rename。统一 baseline
-  只消除 no-op 写盘并缓存可从该文件重建的最新时间，不新增第二份持久化权威。
+- 版本 12 从旧分片迁入消息后取消 5,000 条自动截断。代价是本地库持续增长，
+  由控制台显示每个对话的条数、逻辑大小、容量提醒和显式清理入口。
 
 ## 相关文档
 
@@ -472,15 +465,13 @@ SQLite 把持久化写放大降到单行后，隔离 probe（`t.TempDir()`，200
 
 ## Schema 5：共享 Mission 记录
 
-`mission_records(id, data)` 保存新协议 JSON 记录；`missions` 只保留旧协议历史。
+`mission_records(id, data)` 保存共享事项的 JSON 记录。
 小体积记录与现有 State 一样保留内存快照，参与全量保存、订阅 ID 迁移和回滚。
 关联查询使用 JSON participants；内部消息保存在 Inbox 的 subscription_message 字段，
 由 Inbox 统一拥有处理状态。消息写入和参与者登记共用事务，提交后才激活 worker；
 崩溃恢复只重启未完成的内部消息，不将已处理消息再投递。
 
-启动在数据目录独占锁内退出旧协议，记录迁移、草稿收尾和 Proxy session 轮换提交在同一事务。
-保留旧目标和历史，sending 记为 unknown，已确认 sent/unknown 凭证不被覆盖；无自动续跑。
-迁移重复执行不会改写已退休记录时间。schema 5 拒绝旧版本写入，回滚要求升级前完整备份。
+第 13 版不再支持 coordinator 历史协议，不读写其任务、子步骤或投影。新库只创建当前记录需要的对象。旧调度生成的轮次不能在失去旧权限约束后按普通轮次加载，因此包含该协议数据的库不直接升级。现行事项、内部消息和发送事实仍由各自的表保存。
 
 用量账本按 `runtime.usage_retention_days`（默认 90 天）独立保留，仅分批删除 `token_usage`
 过期终态行；不参与其他业务表或文件的清理，不新增备份机制。详见 [用量设计](codex-usage-design.md)。

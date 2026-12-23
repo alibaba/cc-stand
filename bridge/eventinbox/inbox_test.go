@@ -3,6 +3,7 @@ package eventinbox
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -218,5 +219,78 @@ func TestDeleteScopeRemovesEveryRowOfTheScope(t *testing.T) {
 	}
 	if n, err := in.DeleteScope(" "); err != nil || n != 0 {
 		t.Fatalf("empty scope deleted %d err=%v", n, err)
+	}
+}
+
+func TestPutTxOwnedByCallerAndMigrationRollback(t *testing.T) {
+	in := newTestInbox(t)
+	db, unlock, err := in.conn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	ev := Event{Source: "im", Kind: "message", Scope: "old", SourceKey: "old-001", Payload: []byte(`{"synthetic":true}`)}
+	if _, created, err := in.PutTx(t.Context(), tx, ev, PutOnce); err != nil || !created {
+		t.Fatal("failed to stage", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if rows, err := in.Unfinished(); err != nil || len(rows) != 0 {
+		t.Fatal("event survived caller rollback", err)
+	}
+	db, unlock, err = in.conn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.Begin()
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	for i := range 130 {
+		ev.SourceKey = fmt.Sprintf("key-%d", i)
+		if _, created, err := in.PutTx(t.Context(), tx, ev, PutOnce); err != nil || !created {
+			t.Fatal("failed to stage", err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.Begin()
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	failure := errors.New("synthetic abort")
+	seen := 0
+	err = MigrateSourceTx(tx, "im", "old", func(ev *Event) error {
+		seen++
+		ev.Scope = "new"
+		if seen == 130 {
+			return failure
+		}
+		return nil
+	})
+	if !errors.Is(err, failure) || seen != 130 {
+		t.Fatal("migration forgot the final batch", err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	rows, err := in.Unfinished()
+	if err != nil || len(rows) != 130 {
+		t.Fatal(len(rows), err)
+	}
+	for _, row := range rows {
+		if row.Scope != "old" {
+			t.Fatal("migration was not transactional")
+		}
 	}
 }

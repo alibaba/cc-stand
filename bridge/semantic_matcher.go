@@ -179,7 +179,7 @@ func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []
 	if err != nil {
 		return MatchResult{}, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	opts := m.profile.ToOptions(dir)
 	opts["work_dir"] = dir
 	opts["system_prompt"] = matchInstructions
@@ -187,7 +187,7 @@ func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []
 	if err != nil {
 		return MatchResult{}, &matchFailure{kind: "unavailable"}
 	}
-	defer agent.Stop()
+	defer func() { _ = agent.Stop() }()
 	var session agentruntime.AgentSession
 	switch a := agent.(type) {
 	case agentruntime.StructuredToollessSessionStarter:
@@ -201,9 +201,9 @@ func (m agentMatcher) Match(ctx context.Context, event MatchEvent, conditions []
 		return MatchResult{}, err
 	}
 	if c, ok := session.(agentruntime.EphemeralSessionCloser); ok {
-		defer c.CloseEphemeral()
+		defer func() { _ = c.CloseEphemeral() }()
 	} else {
-		defer session.Close()
+		defer func() { _ = session.Close() }()
 	}
 	payload, err := matchPayload(event, conditions)
 	if err != nil {

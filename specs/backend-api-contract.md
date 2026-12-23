@@ -136,7 +136,12 @@ type InboxItem = {
   console_origin?: boolean // 控制台发起的轮次：直接输出只在控制台显示
   stand_id?: string        // 处理这一轮的 Stand
   cc_id?: string           // 这一轮所属的 CC
-  cc_stacked?: boolean     // 叠加 CC 或 Stand 对话的轮次：不接收对话的新消息
+  cc_stacked?: boolean     // 额外 CC 或 Stand 对话的轮次；只有语义匹配开的轮次会续接再次命中的消息
+  cc_binding_version?: string     // 点名或语义匹配开的轮次：建轮时那一版 CC，和当前的不一致就不能再处理
+  route_ids?: string[]            // 并入这一轮的语义匹配记录
+  routed_context?: { message_id: string; trigger_id: string; text: string }[] // 语义匹配选中的只读背景
+  console_context?: string[]      // 点名时冻结的只读引用
+  console_target_task_id?: string // 点名时选定、可以引导的在办轮次
   chat_session?: string    // 只有 Stand 对话的轮次有：所属会话，见 GET /api/stands/{id}/chat
 }
 
@@ -426,6 +431,14 @@ Request:
 {"content":"分析一下刚才为什么失败"}
 ```
 
+点名对话里的某个 Stand 时加上 `target`，字段取自 `GET /api/cc` 的列表项：
+
+```json
+{"content":"只看最近一周","target":{"cc_id":"cc-1","stand_id":"stand-1","binding_version":"...","task_id":"round-1"},"context_message_ids":["m1"]}
+```
+
+`task_id` 可省略，用于指明之后要引导的在办任务。`context_message_ids` 只能和 `target` 一起用，最多 5 条，必须是本对话里仍可见的消息；省略时取最近 5 条。引用在提交时冻结，作为只读背景。上传图片时，两个字段在 multipart 表单里各传一次 JSON 文本。字段未知、重复或为 `null` 返回 400，CC 不属于本对话返回 404，CC 已变化、暂停或任务已切换返回 409。点名不能用于直发。
+
 Response: `InboxItem`
 
 ### GET `/api/tree?path=`
@@ -679,7 +692,21 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 `source_kind` 不传时不含 Stand 对话的内部 CC（`source.kind` 为 `chat`、`source.ref` 是 Stand 的 id、`created_by` 为 `system`，每个 Stand 最多一条，`id` 为 `cc_chat_` 加 12 位十六进制）；传 `source_kind=chat` 才列出。它们由后端管理：不计入 `GET /api/stands` 的 `cc_count`，对它们 PUT、DELETE 返回 409。
 
-Response: `{"cc":[CCRule]}`。
+Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之外附带只读字段：`binding_version` 标识这份定义，用于识别过期的选择；不可用时有 `unavailable:true`；`active_task`（`{id,summary}`）是这条 CC 可以引导的在办任务，只给本人，接力轮次不列。
+
+有语义匹配记录时附带 `routing`，按 CC ID 列出当前定义最近 10 次判断。每项有 `id`、`message_id`、`message_at`、`at`、`elapsed_ms`、`stage`、`retry_count`、`retryable` 和 `status`（`routing`、`matched`、`unmatched`、`timeout`、`error`、`unavailable`），可选 `error_kind`、`retry_after_ms`、`round_id`。时间均为毫秒。
+
+按单个对话查询（`source_kind=conversation` 且有 `source_ref`）时另有：`pending_trigger` 表示接管通道有等待处理的触发，`pending_cc_ids` 列出有等待触发的 CC，`aggregate_until_ms` 按 CC ID 给出聚合截止时间，仅供显示。
+
+`when.semantic_trigger` 为 `{"description":"有人请我确认时间或地点"}`，去掉首尾空白后 1 至 500 字，只用于对话来源的 CC 和新对话默认规则。省略 `trigger_keywords` 表示只按描述判断；两者都有时规则优先，未命中再判断描述。
+
+### POST `/api/cc/{id}/retry-route`
+
+本人重新判断一次失败的语义匹配，只影响这条 CC。
+
+Request: `{"route_id":"..."}`，取自 `routing` 中 `retryable` 为 `true` 的项。
+
+Response: `{"status":"queued"}`。记录已更新、配置已变、消息不可重试、还没到可重试时间或后台服务未启动时返回 409。
 
 ### GET `/api/cc/{id}`
 
@@ -1202,6 +1229,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `subscriptions_changed` | `Subscription[]` | 订阅增删改 |
 | `tree_changed` | `{paths:string[]}` | workspace 树或文件变化，包含受影响的旧路径、新路径及父目录；后端给对话建、删它自己的 Stand 时也发（`paths` 含 `conversations` 和该 Stand 的路径） |
 | `cc_changed` | `{id:string}` | CC 新增、更新或删除；后端给对话补接管 CC 时也发 |
+| `cc_trigger_pending` | `{subscription_id:string}` | 有消息命中触发条件，正在聚合；刷新这个对话的 CC 列表 |
+| `cc_routing` | `{subscription_id:string}` | 语义匹配记录有变化；刷新 CC 列表 |
 | `inbox_created` | `InboxItem` | 新消息进入处理 |
 | `inbox_updated` | `InboxItem` | 状态或字段更新 |
 | `proxy_decision` | `InboxItem` | Subscription Proxy 已给出决策 |
@@ -1212,6 +1241,16 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `inbox_ignored` | `InboxItem` | 已忽略 |
 | `user_instruction` | `InboxItem` | 控制台追加了干预指令 |
 | `action_plan_reconciled` | `{id:string,executed:boolean}` | 用户核对未知投递并明确记录是否已执行 |
+
+### Stand 接力与自唤醒
+
+接力（Continuation）共用事件收件箱。`send`、`reply`、`wake` 的回执 `kind` 分别为 `delegate`、`result`、`wake`。`id` 使用 `cont_` 前缀，调用方应原样传回。收件箱轮次的 `continuation` 字段记录接力关系。Proxy 只接收 `stand_continuation` 中用于处理和回传的字段。
+
+- `POST /api/internal/continuation/{targets,send,reply,wake,pending,cancel}` 是 CLI 入口。受信任的本机 owner 凭证和当前 Proxy 的处理键、Turn 凭证两种身份互斥。Proxy 必须让 `proxy_subscription_id` 与身份头一致，不得指定发起方。本人对 send、reply、wake 必须传 `from_cc` 或 `from_stand` 之一。
+- `targets` 返回 `targets[]`，每项给出 `name`、`stand_id`，有 `cc_id` 的项另含对话名和工作子目录。`send` 在 `stand_id`、`cc_id` 中选一个。`reply` 传 `in_reply_to`，目标和事项从原请求解析。`wake` 传 `at`（RFC3339）或 `after`（时长）。三者都传 `content`，上限 64,000 字节；send、wake 可传 `mission_id`、`request_id`。返回 `id`、`kind`、`status`，可选 `duplicate`、`not_before_ms` 和 `blocked`。
+- `pending` 列出可取消的等待，`cancel` 接受 `id`。Proxy 只能查看、取消本通道登记的等待。本人可不指定来源查看和取消全部。错误 400 表示输入不合法，403 表示身份或协作范围不满足，409 表示幂等冲突、目标已变化、定时关闭或等待已领取。
+- `GET /api/continuations` 限本人，返回 `entries` 数组，含待唤醒记录及最近 100 条接力事件。每项提供发起与目标的 scope、Stand、CC，事件类型、更新时间和状态。`round_status`、`returned`、`blocked` 分别记录轮次状态、是否已内部回传、是否因超过跳数而停下。`POST /api/continuations/{id}/cancel` 只允许本人取消尚未领取的等待，已交付时返回 409。`continuation_changed` 仅用于触发刷新。
+- 接力轮次沿用 `subscription_message` 和可选关联的 Mission。判定外发、审批和动作结果仍读取现有 `action_plan` 与 `action_attempts`，不能根据接力完成状态推导。
 
 ## 推荐前端数据组织
 
@@ -1224,6 +1263,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
 | 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |

@@ -31,12 +31,14 @@ type routeBinding struct {
 	At                         time.Time
 }
 
+// blocksAutomaticInput：轮次只处理交给它的那一件事，不并入对话的新消息。
+// 点名交办、接力，以及没有经过匹配的叠加 CC 轮次都是这样。
 func blocksAutomaticInput(item *InboxItem) bool {
-	return item != nil && ((item.ConsoleOrigin && item.CCVersion != "") || item.CCStacked && !routedConversation(item))
+	return item != nil && (item.Continuation != nil || (item.ConsoleOrigin && item.CCVersion != "") || item.CCStacked && !routedConversation(item))
 }
 
 func routedConversation(item *InboxItem) bool {
-	return item != nil && item.CCStacked && len(item.RouteIDs) > 0 && item.ParentID == "" && item.ChatSession == "" && !item.ConsoleOrigin
+	return item != nil && item.Continuation == nil && item.CCStacked && len(item.RouteIDs) > 0 && item.ParentID == "" && item.ChatSession == "" && !item.ConsoleOrigin
 }
 
 func (w *subWorker) canMergeRoutesLocked(id string) bool {

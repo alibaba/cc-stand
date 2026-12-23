@@ -11,7 +11,7 @@ import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
 import { toMillis } from "@/lib/time"
 import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
-import type { ActivityEntry, ActivityStatus } from "./activity"
+import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./activity"
 import { routeEntry } from "./routing"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
@@ -25,6 +25,7 @@ const noStands: Stand[] = []
 const noRecord = {}
 const noSubscriptions: Subscription[] = []
 const noInbox: InboxItem[] = []
+const noContinuations: ContinuationActivity[] = []
 
 // 本对话的 Stand 还没有名字：从一组叫法与形象里按对话 id 固定挑一个，同一对话始终一致
 const placeholderNames = ["一个无名的 Stand", "还没起名的 Stand", "等你命名的 Stand", "路过的 Stand", "安静的 Stand"]
@@ -144,11 +145,36 @@ function replyTitle(item: InboxItem) {
   return item.reply_draft || (reply && "content" in reply ? String(reply.content ?? "") : "") || item.decision?.reasoning || item.message.content
 }
 
+export function useCancelWake() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.post(`/api/continuations/${encodeURIComponent(id)}/cancel`, {}),
+    onSettled: () => client.invalidateQueries({ queryKey: ["continuations"] }),
+    onError: () => errorToast("未能取消，请刷新确认是否已经唤醒"),
+  })
+}
+
+function continuationEntry(continuation: ContinuationActivity): ActivityEntry {
+  const status: ActivityStatus = continuation.blocked ? "pending"
+    : continuation.status === "failed" || continuation.round_status === "failed" ? "failed"
+      : continuation.status === "scheduled" || continuation.status === "pending" || continuation.round_status === "queued" || continuation.round_status === "processing"
+        ? "active" : "done"
+  return {
+    id: `continuation-${continuation.id}`, kind: "continuation", status, title: continuation.title || (continuation.kind === "wake" ? "定时唤醒" : "Stand 接力"),
+    at: continuation.updated_at, subscriptionId: continuation.from_scope, standIds: [continuation.from_stand, continuation.to_stand],
+    target: { continuation },
+  }
+}
+
 /** 动态：不传对话即全部对话。收件箱轮次和事项现场拼成同一种条目，按时间倒序；跨对话的事项只算一次 */
 export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntry[] } {
   const inbox = useInbox().data ?? noInbox
   const rounds = useStandRounds()
   const { grouped: rules, dataUpdatedAt } = useCcSnapshot()
+  const continuations = useQuery({
+    queryKey: ["continuations"], queryFn: () => api.get<{ entries: ContinuationActivity[] }>("/api/continuations"),
+    staleTime: 15_000, refetchInterval: 30_000, retry: false,
+  }).data?.entries ?? noContinuations
   const subscriptions = useSubscriptionList()
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
@@ -180,7 +206,12 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
         }
       }
     }
-    const replies: ActivityEntry[] = inbox.filter(item => inScope.has(item.subscription_id)).map(item => ({
+    const continuationEntries = continuations
+      .filter(item => !subscriptionIds || inScope.has(item.from_scope) || inScope.has(item.to_scope))
+      .map(continuationEntry)
+    // 接力与真正需要审批的回复是不同的记录，不能让内部交办产生发送按钮。
+    const replies: ActivityEntry[] = inbox.filter(item => inScope.has(item.subscription_id)
+      && (!item.continuation || item.action_plan || item.reply_draft && !item.continuation.return_id)).map(item => ({
       id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item),
       outcome: item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
       at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.action_plan?.plan_id,
@@ -194,9 +225,9 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
         detail: record.progress, at: record.updated_at, subscriptionId: scope[index], standIds: [], target: { missionId: record.id },
       })))
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
-    return { entries: [...replies, ...missions, ...routes].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
+    return { entries: [...replies, ...missions, ...continuationEntries, ...routes].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
     // scope、missionPages 每次渲染都是新数组，用内容做依赖
-  }, [inbox, rounds, rules, scopeKey, missionsKey, dataUpdatedAt])
+  }, [inbox, rounds, rules, scopeKey, missionsKey, dataUpdatedAt, continuations, subscriptionIds === undefined])
 }
 
 /** 新建 Stand：在 parent（不传为根目录）下建一个带 .stand/ 的目录，工作指南写进名字、职责和模板，再存形象 */
