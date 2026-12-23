@@ -203,7 +203,7 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 	var interrupted bool
 	var closedSameFinal bool
 	var committed *InboxItem
-	committed, err = e.store.MutateItem(itemID, func(i *InboxItem) {
+	committed, err = e.store.mutateActionItem(itemID, func(i *InboxItem) {
 		if i.UserInterrupted {
 			interrupted = true
 			return
@@ -461,7 +461,7 @@ func (e *Engine) appendReplyToActionPlan(ctx context.Context, sub dingconfig.Sub
 	if snapshot := e.store.ItemSnapshot(itemID); snapshot != nil {
 		e.bindActionPlanMessageTargets(snapshot, references)
 	}
-	updated, err := e.store.MutateItem(itemID, func(item *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, func(item *InboxItem) {
 		if item.ActionPlan == nil || item.ActionPlanApproved {
 			invalid = "has no replaceable action plan"
 			return
@@ -636,7 +636,7 @@ func (e *Engine) ReplacePendingActionPlanReply(ctx context.Context, itemID, expe
 	var invalid string
 	var validation *ActionPlanValidationError
 	var unchanged bool
-	updated, err := e.store.MutateItem(itemID, func(item *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, func(item *InboxItem) {
 		if item.ActionPlan == nil || item.ActionPlan.PlanID != expectedPlanID {
 			invalid = "action plan changed; refresh before editing"
 			return
@@ -1166,9 +1166,6 @@ func (e *Engine) approveActionPlan(ctx context.Context, itemID, expectedPlanID s
 	if strings.TrimSpace(expectedPlanID) == "" || item.ActionPlan.PlanID != strings.TrimSpace(expectedPlanID) {
 		return fmt.Errorf("inbox item %q action plan changed; refresh before approving", itemID)
 	}
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return errors.New("旧版事项已停止，请新建内部消息")
-	}
 
 	e.pollMu.RLock()
 	if err := e.checkTalkSendOrder(item); err != nil {
@@ -1177,7 +1174,7 @@ func (e *Engine) approveActionPlan(ctx context.Context, itemID, expectedPlanID s
 	}
 	var stale bool
 
-	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+	_, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
 		if i.ActionPlan == nil || i.ActionPlan.PlanID != strings.TrimSpace(expectedPlanID) || i.Status != item.Status ||
 			(i.Status != StatusDraft && i.Status != StatusFailed) {
 			stale = true
@@ -1230,7 +1227,7 @@ func (e *Engine) RetryActionPlan(ctx context.Context, itemID string) error {
 	planID := item.ActionPlan.PlanID
 	retryable := false
 
-	updated, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
 		if i.ActionPlan == nil || i.ActionPlan.PlanID != planID || i.Status != StatusFailed || isUserFinalStatus(i.Status) {
 			return
 		}
@@ -1400,9 +1397,6 @@ func (e *Engine) ReconcileActionPlan(ctx context.Context, itemID string, execute
 		i.Status = StatusProcessing
 		i.Error = ""
 		i.UpdatedAt = now
-		if i.LegacyMissionRetired || i.MissionLink != nil {
-			retireLegacyMissionItem(i, now)
-		}
 		for _, target := range recallTargets {
 			targetItem := related[target.ItemID]
 			index := actionAttemptIndex(targetItem, target.ActionID)
@@ -1447,9 +1441,6 @@ func (e *Engine) ReconcileActionPlan(ctx context.Context, itemID string, execute
 			})
 			return err
 		}
-	}
-	if updated.LegacyMissionRetired || updated.MissionLink != nil {
-		return nil
 	}
 	return e.ExecuteActionPlan(ctx, itemID)
 }
@@ -1636,6 +1627,10 @@ func (e *Engine) claimActionForDelivery(itemID, actionID string) (ActionDelivery
 		return "", sub, false, err
 	}
 
+	if item.continuationInternalOnly() {
+		e.pollMu.RUnlock()
+		return "", sub, false, errContinuationInternal
+	}
 	if policyErr := e.subscriptionMessagePolicy(item); policyErr != nil {
 		e.pollMu.RUnlock()
 		_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
@@ -1670,7 +1665,7 @@ func (e *Engine) claimActionForDelivery(itemID, actionID string) (ActionDelivery
 		}
 	}
 
-	updated, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
 		if i.UserInterrupted {
 			interrupted = true
 			return

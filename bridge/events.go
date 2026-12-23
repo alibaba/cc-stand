@@ -33,6 +33,7 @@ import (
 
 const (
 	// 事件来源：哪一类插件写入的事件。
+	eventSourceStand   = "stand"   // 工作区内部委托、回传、一次性唤醒
 	eventSourceIM      = "im"      // 消息平台：对话里来了消息
 	eventSourceConsole = "console" // 控制台、CLI、TUI 里本人的操作
 	eventSourceCron    = "cron"    // 定时任务到期
@@ -66,6 +67,9 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 			inbox = e.store.EventInbox()
 		}
 		d := dispatch.New(inbox)
+		for _, kind := range []string{continuationDelegate, continuationResult, continuationWake} {
+			d.Handle(eventSourceStand, kind, e.handleStandContinuationEvent)
+		}
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
@@ -75,6 +79,40 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		e.events.dispatcher = d
 	})
 	return e.events.dispatcher
+}
+
+func decodePendingContinuation(ev eventinbox.Event) (continuationPayload, error) {
+	var p continuationPayload
+	if json.Unmarshal(ev.Payload, &p) != nil || ev.Source != eventSourceStand {
+		return p, errContinuationInvalid
+	}
+	link := p.Continuation
+	if !strings.HasPrefix(link.ID, continuationIDPrefix) || link.ID != ev.SourceKey || link.Kind != ev.Kind || link.To.Scope != ev.Scope ||
+		p.Message.ID != link.ID || p.Message.RequestHash != ev.RequestHash || p.Message.MissionID != link.MissionID ||
+		p.Message.From != link.From.Scope || p.Message.To != link.To.Scope || link.Hops < 1 {
+		return p, errContinuationInvalid
+	}
+	return p, nil
+}
+
+func (e *Engine) handleStandContinuationEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	p, err := decodePendingContinuation(ev)
+	if err != nil {
+		return dispatch.Outcome{}, err
+	}
+	item, created, err := e.openContinuationRound(ctx, ev.ID, p)
+	if err != nil {
+		if !permanentContinuationError(err) {
+			// 接收已提交，保留原事件。响应和日志不携带底层数据库错误或正文。
+			return dispatch.Outcome{}, dispatch.ErrDeferred
+		}
+		return dispatch.Outcome{}, err
+	}
+	if created {
+		e.emit("inbox_created", item)
+	}
+	e.activateSubscriptionMessage(item.ID)
+	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
 }
 
 // RecoverEvents 重新交付上一个进程留下的未结束事件，并清理过期的事件行。

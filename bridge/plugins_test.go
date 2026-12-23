@@ -668,34 +668,34 @@ actions:
 	// 6. 存量 ActionTypeTodoCreate 的插件授权见 TestLegacyTodoActionsFollowPluginOnceInstalled
 }
 
-func TestPluginSandboxPageAssetServingAndV12Migration(t *testing.T) {
+func TestPluginSandboxPageAssetServingAndV13Migration(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	// 验证从 v12（消息归档已完成，plugins 还没有文件摘要、缺少 plugin_action_approvals）平滑升到 v13
+	// 验证从 v13（消息归档与定时交付已完成，plugins 还没有文件摘要、缺少 plugin_action_approvals）平滑升到 v14
 	if err := store.PutPluginState(PluginStateRecord{ID: "crm-helper", Installed: true, Enabled: true, GrantedPermissions: []string{"crm.read"}, SourceURL: "https://example.com/crm"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.db.Exec("DROP TABLE plugin_action_approvals; ALTER TABLE plugins DROP COLUMN approved_digest; UPDATE meta SET value='12' WHERE key='schema_version'"); err != nil {
-		t.Fatalf("downgrade to v12 for test: %v", err)
+	if _, err := store.db.db.Exec("DROP TABLE plugin_action_approvals; ALTER TABLE plugins DROP COLUMN approved_digest; UPDATE meta SET value='13' WHERE key='schema_version'"); err != nil {
+		t.Fatalf("downgrade to v13 for test: %v", err)
 	}
 	_ = store.Close()
 
 	store, err = NewStore(dir)
 	if err != nil {
-		t.Fatalf("reopen v12 store: %v", err)
+		t.Fatalf("reopen v13 store: %v", err)
 	}
 	defer func() { _ = store.Close() }()
 	if v, _, err := store.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
-		t.Fatalf("schema version after v12->v13 = %q, %v", v, err)
+		t.Fatalf("schema version after v13->v14 = %q, %v", v, err)
 	}
 	if _, err := store.ListPluginActionApprovals("all", 1); err != nil {
-		t.Fatalf("plugin approvals after v12->v13: %v", err)
+		t.Fatalf("plugin approvals after v13->v14: %v", err)
 	}
 	if st, ok, err := store.GetPluginState("crm-helper"); err != nil || !ok || !st.Enabled || st.ApprovedDigest != "" || st.SourceURL != "https://example.com/crm" {
-		t.Fatalf("plugin state after v12->v13 = %+v ok=%v err=%v", st, ok, err)
+		t.Fatalf("plugin state after v13->v14 = %+v ok=%v err=%v", st, ok, err)
 	}
 
 	pluginDir := filepath.Join(dir, "plugins", "graph-ui")

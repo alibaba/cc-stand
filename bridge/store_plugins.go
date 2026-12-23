@@ -77,9 +77,9 @@ CREATE INDEX IF NOT EXISTS idx_plugin_action_approvals_status ON plugin_action_a
 	return err
 }
 
-// migrateSQLiteV12ToV13 补上插件外发审批单的表，并给 plugins 加上文件摘要列。
+// migrateSQLiteV13ToV14 补上插件外发审批单的表，并给 plugins 加上文件摘要列。
 // 之前装的插件没有摘要，非官方插件升级后要本人重新确认一次。
-func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
+func (b *sqliteBackend) migrateSQLiteV13ToV14() error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
@@ -97,7 +97,7 @@ func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
 			return err
 		}
 	}
-	result, err := tx.Exec("UPDATE meta SET value='13' WHERE key=? AND value='12'", metaSchemaVersion)
+	result, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteSchemaVersion, metaSchemaVersion, sqliteV13SchemaVersion)
 	if err != nil {
 		return err
 	}

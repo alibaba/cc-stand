@@ -118,6 +118,10 @@ CC 不另起一套 worker 和轮次。一个 CC 轮次按「对话的订阅配�
 
 整批 CC 对着同一份 Stand 快照解析，重读一次只扫一遍树：每个对话都有 CC 和 Stand 之后，逐条扫树的代价随对话数平方增长。
 
+### Stand 接力
+
+直接点名的委托使用目标 Stand 独立对话的通道和工作目录。指明某条对话 CC 时只进入那条 CC 的通道。回传按原调用的 CC 定位，不使用当前默认 Stand，不切换接管人。详见[接力与自唤醒](stand-continuation-design.md)。
+
 ### Stand 对话
 
 本人可以在控制台里选一个 Stand 直接说话。它不是钉钉对话：没有消息来源，不进任何对话的时间线；说的每一句是一个控制台发起的轮次，由这个 Stand 在自己的上下文里处理。接口见 [后端接口契约](../specs/backend-api-contract.md) 的 `/api/stands/{id}/chat`。

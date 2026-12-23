@@ -47,6 +47,7 @@ const (
 	OpStandChatNewSession    Operation = "stand.chat.new_session"          // 给 Stand 的对话新开会话
 	OpExecutionSessionCreate Operation = "execution_session.create"        // 新建执行会话
 	OpExecutionSessionSend   Operation = "execution_session.command"       // 向执行会话下指令
+	OpContinuationManage     Operation = "continuation.manage"             // 本人查看接力记录或取消等待
 	OpMissionRecordsManage   Operation = "mission.records.manage"          // 管理事项记录
 
 	// 授权和运行插件：只给本人，每次都要证明。
@@ -96,6 +97,7 @@ var policies = map[Operation]Policy{
 	OpStandChatNewSession:    OwnerOnly,
 	OpExecutionSessionCreate: OwnerOnly,
 	OpExecutionSessionSend:   OwnerOnly,
+	OpContinuationManage:     OwnerOnly,
 	OpMissionRecordsManage:   OwnerOnly,
 
 	OpPluginInstall:       OwnerVerified,

@@ -37,6 +37,9 @@ type Outcome struct {
 // Handler 处理一类事件。返回错误时事件记为 failed，错误原样返回给提交方。
 type Handler func(ctx context.Context, ev eventinbox.Event) (Outcome, error)
 
+// ErrDeferred 只用于可幂等重放的暂时性故障。保留原行和内容，不能当成业务失败清掉正文。
+var ErrDeferred = errors.New("dispatch: deferred")
+
 // ErrNoHandler：这类事件没有登记处理方。
 var ErrNoHandler = errors.New("dispatch: no handler for event")
 
@@ -96,19 +99,22 @@ func (d *Dispatcher) Submit(ctx context.Context, ev eventinbox.Event, mode event
 		return Outcome{}, fmt.Errorf("%w: %s/%s", ErrNoHandler, ev.Source, ev.Kind)
 	}
 	if d.inbox == nil {
+		if ev.NotBeforeMS > 0 {
+			return Outcome{}, eventinbox.ErrInvalid
+		}
 		return d.deliver(ctx, ev)
 	}
 	stored, created, err := d.inbox.Put(ev, mode)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("dispatch: accept %s/%s event: %w", ev.Source, ev.Kind, err)
 	}
-	if !created {
-		return Outcome{Status: stored.Status, Ref: stored.Outcome, Duplicate: true}, nil
+	if !created || stored.Status == eventinbox.StatusScheduled {
+		return Outcome{Status: stored.Status, Ref: stored.Outcome, Duplicate: !created}, nil
 	}
 	return d.dispatch(ctx, stored)
 }
 
-// DispatchStored delivers an event committed with an IM batch. Fetch the
+// DispatchStored delivers an event committed in a source transaction. Fetch the
 // durable row again, so a rolled-back receipt or already settled row cannot
 // be delivered through this entry point.
 func (d *Dispatcher) DispatchStored(ctx context.Context, id int64) (Outcome, error) {
@@ -149,6 +155,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev eventinbox.Event) (Outcome
 
 func (d *Dispatcher) dispatchClaimed(ctx context.Context, ev eventinbox.Event) (Outcome, error) {
 	outcome, err := d.deliver(ctx, ev)
+	if errors.Is(err, ErrDeferred) {
+		return Outcome{Status: ev.Status}, err
+	}
 	if err != nil {
 		if _, markErr := d.inbox.Mark(ev.ID, eventinbox.StatusFailed, "", err.Error()); markErr != nil {
 			slog.Warn("dispatch: record failed event", "event", ev.ID, "source", ev.Source, "kind", ev.Kind, "error", markErr)

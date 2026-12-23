@@ -1,8 +1,14 @@
 # SQLite 持久化层设计
 
-## 插件外发审批单与文件摘要（schema 13）
+## 插件外发审批单与文件摘要（schema 14）
 
-schema 13 新增 `plugin_action_approvals`，保存插件对外写入动作的审批单；`plugins` 表加一列 `approved_digest`，记录本人确认时插件文件的摘要。两者见 [插件体系设计](plugin-system-design.md)。它接在消息归档后面：归档把库带到 12，`migrateSQLiteV12ToV13` 再幂等建表、补列，并以 `schema_version='12'` 的 CAS 推进到 13。初装时表和列已经建好，同样走这一步。
+schema 14 新增 `plugin_action_approvals`，保存插件对外写入动作的审批单；`plugins` 表加一列 `approved_digest`，记录本人确认时插件文件的摘要。两者见 [插件体系设计](plugin-system-design.md)。它接在事件定时与请求去重后面：第 13 版完成后，`migrateSQLiteV13ToV14` 再幂等建表、补列，并以 `schema_version='13'` 的 CAS 推进到 14。初装时表和列已经建好，同样走这一步。
+
+## 事件定时与请求去重（schema 13）
+
+第 13 版在 `events` 增加 `not_before_ms`（到期时间，零立即交付）、`request_hash`（由来源计算的请求摘要）和按状态及到期时间的索引。新建和导入复用相同建表逻辑。从 12 升级时，增加字段与版本 CAS 在同一个事务中完成。更早的库先完成消息归档，再升级接力字段。已有事件均保持立即交付、无摘要的行为。程序拒绝打开版本相同但缺少本分支所需事件字段的开发库。
+
+这些字段属于事件收件箱，等待不是另一份事项状态。一次性唤醒在等待时持久化，交付后的处理与审批仍由 inbox 持有。升级前备份数据目录，降级需要恢复备份。升级前先检查旧编排数据，拒绝时保留原库。
 
 ## 消息归档（schema 12）
 
@@ -455,15 +461,13 @@ SQLite 把持久化写放大降到单行后，隔离 probe（`t.TempDir()`，200
 
 ## Schema 5：共享 Mission 记录
 
-`mission_records(id, data)` 保存新协议 JSON 记录；`missions` 只保留旧协议历史。
+`mission_records(id, data)` 保存共享事项的 JSON 记录。
 小体积记录与现有 State 一样保留内存快照，参与全量保存、订阅 ID 迁移和回滚。
 关联查询使用 JSON participants；内部消息保存在 Inbox 的 subscription_message 字段，
 由 Inbox 统一拥有处理状态。消息写入和参与者登记共用事务，提交后才激活 worker；
 崩溃恢复只重启未完成的内部消息，不将已处理消息再投递。
 
-启动在数据目录独占锁内退出旧协议，记录迁移、草稿收尾和 Proxy session 轮换提交在同一事务。
-保留旧目标和历史，sending 记为 unknown，已确认 sent/unknown 凭证不被覆盖；无自动续跑。
-迁移重复执行不会改写已退休记录时间。schema 5 拒绝旧版本写入，回滚要求升级前完整备份。
+第 13 版不再支持 coordinator 历史协议，不读写其任务、子步骤或投影。新库只创建当前记录需要的对象。旧调度生成的轮次不能在失去旧权限约束后按普通轮次加载，因此包含该协议数据的库不直接升级。现行事项、内部消息和发送事实仍由各自的表保存。
 
 用量账本按 `runtime.usage_retention_days`（默认 90 天）独立保留，仅分批删除 `token_usage`
 过期终态行；不参与其他业务表或文件的清理，不新增备份机制。详见 [用量设计](codex-usage-design.md)。

@@ -32,6 +32,27 @@
 
 本次没有做真实平台写入。
 
+## 2026-12-22 · Stand 接力（Continuation）与定时自唤醒
+
+[协议设计](stand-continuation-design.md)。最高风险 **L3**。新工具、定时输入和跨通道的回程会影响 Proxy 决策，原发起方收到结果后可能提出真实的外部动作。
+
+- **L1** 用合成消息、真实 SQLite 和 HTTP 覆盖独立 Stand、同群 CC、跨群授权、相同委托回传的去重和冲突、两件事分开等待、丢失会话、改绑、启动重放、到期与取消互斥、写入失败回滚和跳数上限。受托轮即使配置 `always` 也不能提交外部动作，原 CC 按审批策略生成草稿。`TestContinuationOwnerCLISchedulesAndCancels` 覆盖真实二进制与控制台所见的回执、取消和去重。下方的定向竞态检查通过两轮，同时覆盖同轮的 `reply --continue`。
+- **L2** 使用生产 Codex app-server、合成群及独立 Stand、真实 CLI 和内部接口，DWS 用隔离替身。A 创建事项并用 `continuation send` 交办。B 用 `continuation wake` 登记十分钟后唤醒。测试清掉 B 的会话并推进时钟，B 用 `continuation reply` 回传构建证据。A 更新同一事项。回放通过了 4 轮、2 位参与者、1 个原委托、1 次等待、1 个回传和 0 次外部动作的断言。四次 `ignored` 表示 Agent 显式关闭内部处理轮。回放中一次列目录操作被隔离环境拒绝，接力命令均成功。成功和失败记录均保留在本地。
+- **L3 未执行**。未使用真实联系人、群或钉钉发送。真实平台验收需在隔离目标上另行授权，按原 CC 审批后核对外部收件人和动作次数，不将接力回执视为平台送达。
+
+在 macOS 上先构建 CLI，再指定当前账号可用的模型。回放输出为脱敏后的 prompt、模型设置、事件和终态，每轮单独一份文件。
+
+```sh
+scripts/test-cc-stand-isolated.sh go test -tags=ccstand_oss -race \
+  ./bridge ./bridge/dispatch ./bridge/eventinbox ./bridge/checkpoint ./cmd/cc-stand \
+  -run 'StandContinuation|ContinuationCLI|ContinuationAuthority|Scheduled|DelayedEvent|MissionMetadataLeakGate|DirectTurnContinuation|ActionPlanContinuation' \
+  -count=2 -timeout=10m
+
+go build -tags ccstand_oss -o cc-stand ./cmd/cc-stand
+CC_STAND_MODEL_REPLAY=1 CC_STAND_CONTINUATION_REPLAY_MODEL=gpt-6-sol \
+  go test -tags ccstand_oss ./bridge -run '^TestStandContinuationModelReplay$' -count=1 -timeout=12m -v
+```
+
 ## 2026-12-22 消息归档与实时受理（#17）
 
 [归档设计](message-archive-design.md)改动了持久化、实时消息受理、派发恢复和历史工具的读取权限。

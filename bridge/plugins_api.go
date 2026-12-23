@@ -299,6 +299,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		return nil, err
 	}
 	if isTurn {
+		if turn.continuationInternalOnly() {
+			return nil, httpError{status: http.StatusForbidden, msg: "受托 Stand 只能进行内部回传"}
+		}
 		// 轮次只能以自己的身份调用：借用另一条 CC 的边界或发送策略一律拒绝，没填的按当前轮次补上。
 		if (ccID != "" && ccID != turn.CCID) || (standID != "" && standID != turn.StandID) || (itemID != "" && itemID != turn.ID) {
 			return nil, httpError{status: http.StatusForbidden, msg: "cc_id、stand_id、item_id 必须与当前轮次一致"}

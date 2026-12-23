@@ -1238,6 +1238,16 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `user_instruction` | `InboxItem` | 控制台追加了干预指令 |
 | `action_plan_reconciled` | `{id:string,executed:boolean}` | 用户核对未知投递并明确记录是否已执行 |
 
+### Stand 接力与自唤醒
+
+接力（Continuation）共用事件收件箱。`send`、`reply`、`wake` 的回执 `kind` 分别为 `delegate`、`result`、`wake`。`id` 使用 `cont_` 前缀，调用方应原样传回。收件箱轮次的 `continuation` 字段记录接力关系。Proxy 只接收 `stand_continuation` 中用于处理和回传的字段。
+
+- `POST /api/internal/continuation/{targets,send,reply,wake,pending,cancel}` 是 CLI 入口。受信任的本机 owner 凭证和当前 Proxy 的处理键、Turn 凭证两种身份互斥。Proxy 必须让 `proxy_subscription_id` 与身份头一致，不得指定发起方。本人对 send、reply、wake 必须传 `from_cc` 或 `from_stand` 之一。
+- `targets` 返回 `targets[]`，每项给出 `name`、`stand_id`，有 `cc_id` 的项另含对话名和工作子目录。`send` 在 `stand_id`、`cc_id` 中选一个。`reply` 传 `in_reply_to`，目标和事项从原请求解析。`wake` 传 `at`（RFC3339）或 `after`（时长）。三者都传 `content`，上限 64,000 字节；send、wake 可传 `mission_id`、`request_id`。返回 `id`、`kind`、`status`，可选 `duplicate`、`not_before_ms` 和 `blocked`。
+- `pending` 列出可取消的等待，`cancel` 接受 `id`。Proxy 只能查看、取消本通道登记的等待。本人可不指定来源查看和取消全部。错误 400 表示输入不合法，403 表示身份或协作范围不满足，409 表示幂等冲突、目标已变化、定时关闭或等待已领取。
+- `GET /api/continuations` 限本人，返回 `entries` 数组，含待唤醒记录及最近 100 条接力事件。每项提供发起与目标的 scope、Stand、CC，事件类型、更新时间和状态。`round_status`、`returned`、`blocked` 分别记录轮次状态、是否已内部回传、是否因超过跳数而停下。`POST /api/continuations/{id}/cancel` 只允许本人取消尚未领取的等待，已交付时返回 409。`continuation_changed` 仅用于触发刷新。
+- 接力轮次沿用 `subscription_message` 和可选关联的 Mission。判定外发、审批和动作结果仍读取现有 `action_plan` 与 `action_attempts`，不能根据接力完成状态推导。
+
 ## 推荐前端数据组织
 
 1. 左侧订阅列表来自 `GET /api/subscriptions`，badge 来自 `GET /api/inbox` 中未完成条目数。
@@ -1250,7 +1260,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | 日期 | 变更 |
 | --- | --- |
 | 2026-12-22 | 插件写接口和不在轮次里的动作执行始终验证本人；插件文件和确认时不同进入 `pending_reapproval`；`GET /api/cc` 的插件 CC 新增 `blocked_reason`；只给页面用的动作拒绝轮次调用 |
-| 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v13）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
+| 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v14）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
 | 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |

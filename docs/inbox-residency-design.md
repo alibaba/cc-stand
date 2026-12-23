@@ -51,8 +51,7 @@ SQLite inbox 行（issue #688576 OOM）。fix/oom-inbox-eviction 引入按年龄
 
 - 常驻（完整对象）：非终态 round（queued/processing/draft/failed/
   pending_reply）；带未决投递 attempt（sending/unknown/recalling/
-  uncertain）的 round；带未清理 trigger reaction 的 round；MissionLink
-  非空的 round（幂等扫描依赖常驻集，L2 mission_link 索引落地前保持）；
+  uncertain）的 round；带未清理 trigger reaction 的 round；
   保留窗（runtime.inbox_terminal_retention，默认 7 天）内的终态 round
   （回显守卫/本人回复守卫/prompt 上下文需要近期已发送内容，与驱逐
   安全网的稳态保持一致）。
@@ -106,7 +105,7 @@ guard/dedup/aggregate/point/merged）。观测只读、不改变行为，后续�
   切换 + 内存 msgIndex 移除。L1b 的启动收窄以本层为硬前提。
 - L1b：loadState 只加载非终态 round + 订阅摘要（消息 ID 集合不再装
   内存）；点查/变更按需 rehydrate，保持 revision CAS 与单写者不变量。
-- L2：todo_intent/plan_id/mission_link 语义索引（R4/R5）。
+- L2：todo_intent/plan_id 语义索引（R4/R5）。
 - L3（暂缓，2026-08-20 评估）：时间窗读者（outboundEchoes 回显守卫、
   bindOutboundMessage 撤回对账）改持久结构 + handleInbox 分页投影。
   暂缓原因：守卫窗口（回显 10 分钟 / 绑定 15 分钟）远小于最小保留窗

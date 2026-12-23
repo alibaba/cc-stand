@@ -1,0 +1,344 @@
+# 统一调度框架与事件源契约（#93）
+
+**状态**：设计提案，未实施 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
+
+基线为 `dev/4.0` 的 [`f978e87`](https://github.com/alibaba/cc-stand/commit/f978e87)。脚本触发器和插件运行时由 [#82](https://github.com/alibaba/cc-stand/pull/82) 提供，本设计以它合入为前提。
+
+## 1. 目标
+
+让插件、定时 CC、脚本 CC 和消息平台共用一套调度：到时间就检查，有命中就交给对应的 Stand，出问题时用户看得到。
+
+**不变量：**
+
+1. **调度内核只认识时间和函数。** 它不知道 CC、插件和事件，所以新来源不用改内核。
+2. **来源只回答「现在有哪些命中」。** 去重、入箱和开轮次由 Engine 负责。
+3. **没有命中就不调用模型。**
+4. **一个检查卡住或出错，不影响其他检查和收消息。**
+5. **同一来源同一时刻只有一个调度者。**
+
+## 2. 整体架构
+
+```mermaid
+flowchart TB
+    CC["插件 CC + 插件授权"] --> R
+
+    subgraph FW["框架"]
+        R["衔接层 · bridge<br/>找出有效 CC，生成调度条目"]
+        H["调度内核 · bridge/heartbeat<br/>计时、防重入、限流、超时、降频"]
+        A["衔接层 · 受理命中<br/>复核 CC → 入箱 → 记已触发"]
+        R -->|Sync| H
+    end
+
+    subgraph AD["来源 · 实现 TriggerSource"]
+        S1["日历、待办<br/>一次查询，匹配多条 CC"]
+        S2["脚本<br/>每条 CC 运行一次"]
+    end
+
+    H -->|到期| S1 & S2
+    S1 & S2 -->|命中| A
+    A --> I["事件收件箱 → Dispatcher → Worker → Stand"]
+
+    F1["后续 · 定时 CC、脚本 CC（#29）"] -.->|Sync| H
+    F2["后续 · 钉钉监听（#94）"] -.->|Wake| H
+
+    classDef fw fill:#fff1bd,stroke:#bb8a19,color:#513a00
+    classDef ad fill:#eee5fc,stroke:#9264bc,color:#402264
+    classDef old fill:#e2efff,stroke:#5087c8,color:#153d70
+    classDef later fill:#f5f6f8,stroke:#8b95a5,stroke-dasharray:5 4,color:#354358
+    class R,H,A fw
+    class S1,S2 ad
+    class CC,I old
+    class F1,F2 later
+```
+
+**例子**：用户有 10 条日历 CC，以及某个脚本插件的 8 条 CC。
+
+- 日历生成 1 个条目。每次到期查询一次日程，逐条匹配 10 条 CC。
+- 脚本生成 8 个条目，各自运行、超时和降频。
+- 其中两条日历 CC 同时命中时，产生两个事件，由各自的 Stand 处理。
+
+事件入箱之后的链路见[事件收件箱、派发器与处理键](event-pipeline-design.md)。
+
+## 3. 调度内核：`bridge/heartbeat`
+
+### 3.1 接口
+
+```go
+type Schedule interface {
+    Next(after time.Time) time.Time // 零值表示不再到期
+    String() string                 // 规则的规范写法，用来判断规则是否变化
+}
+
+type Entry struct {
+    Key        string        // 同一 owner 内唯一
+    Rev        string        // 内容指纹，变化时清除降频
+    Schedule   Schedule
+    RunAtStart bool          // 新条目是否立即执行一次
+    Timeout    time.Duration
+    MaxBackoff int           // 失败后最多间隔几个周期，0 表示不降频
+    Group      string        // 限流分组，空表示不限
+    Run        func(ctx context.Context, due time.Time) error
+}
+
+func New(groupLimits map[string]int) *Scheduler
+func (s *Scheduler) Run(ctx context.Context)              // 阻塞到 ctx 结束
+func (s *Scheduler) Sync(owner string, entries []Entry)   // 提交该 owner 的全部条目
+func (s *Scheduler) Wake(owner, key string)               // 提前检查一次
+func (s *Scheduler) Status() []Status
+```
+
+本期只实现 `Every(d)` 一种 `Schedule`。
+
+`Sync` 按 `owner` 整组替换。插件、定时 CC 和消息平台各用一个 `owner`，互不影响。#93 要求的 `Watch` / `Unwatch` 由它表达：条目出现就是登记，消失就是撤销。这样即使漏掉一次变更通知，下次对账也会纠正。现有的 [`syncTargets`](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/message_events.go#L83) 也是这种做法。
+
+### 3.2 行为
+
+| 情况 | 行为 |
+|---|---|
+| 新条目 | `RunAtStart` 为真时立即执行，否则等到首次到期 |
+| 一次执行结束 | **从结束时刻计算下次到期。** 执行期间不会再次到期，错过的时点不补 |
+| 规则没变，内容变了 | 保留下次到期时间。若正在降频，清除并立即重试 |
+| 规则变了 | 从现在起重新计算到期时间 |
+| 条目消失 | 不再执行，取消在途检查 |
+| 错过多次，例如电脑休眠 | 只执行一次，不补跑 |
+| 分组已满 | 等待空位。**拿到空位后才开始计算超时** |
+| `Wake` | 执行中则结束后再执行一次；降频期间忽略 |
+
+从结束时刻计算，是为了避免慢的一次刚结束又立刻开始。[收消息的循环](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/server.go#L5058)也是这样做的。
+
+**失败降频**：连续失败后，依次间隔 1、2、4、8 个周期，之后保持 8 个。成功一次即恢复，空结果也算成功。用户修改 CC 后立即重试，不用等降频结束。
+
+**计时方式**：单次最多等待 30 秒，醒来后按系统时间判断是否到期。macOS 休眠时 Go 的计时器会暂停，一次等到底会让 09:00 的定时任务明显推迟。
+
+**不响应取消的检查**：Go 无法强制结束协程。条目会一直保持「执行中」，不再重入，也不影响其他条目，开始时间在状态里可见。停止 daemon 时最多等 5 秒，不会卡住退出。
+
+### 3.3 `due` 的用途
+
+`due` 是计划时刻，不是实际执行时刻。插件用不到它，但定时 CC 需要用「CC ID + 计划时刻」去重。
+
+## 4. 衔接层：CC 与调度之间
+
+### 4.1 来源接口
+
+```go
+type TriggerSource interface {
+    Check(ctx context.Context, now time.Time, watches []TriggerWatch) ([]TriggerHit, error)
+}
+
+type TriggerWatch struct {
+    CCID      string    // 只作标识，命中时原样带回
+    CreatedAt time.Time // 这条 CC 的创建时间
+    PluginID  string
+    TriggerID string
+    Params    map[string]any // CC 的 plugin_params
+}
+
+type TriggerHit struct {
+    CCID       string // 命中的是哪一条
+    EntityID   string // 外部对象，必填
+    Occurrence string // 哪一次变化，可空
+    Title      string
+    Context    string // 给 Stand 看的外部内容
+}
+```
+
+框架只传入属于这个来源、当前有效的 CC。来源按 `Params` 逐条判断是否命中，不需要知道 CC 的 Prompt、权限和由哪个 Stand 处理。
+
+**来源需要遵守五条约定：**
+
+1. **返回当前满足条件的全部命中，不用记住上次报过什么。** 重复的由 Engine 去掉。所以来源不需要保存进度，Engine 没收下的命中下次还会再来。
+2. **不返回 `CreatedAt` 之前就已经发生的变化。** 例如 CC 创建前已经逾期的待办、已经结束的会议、文档当时的版本，都不算命中。尚未发生的照常提醒：会议 10 分钟后开始，现在才创建「提前 30 分钟提醒」，仍然命中。
+3. **同一次变化的 `EntityID` 和 `Occurrence` 保持不变。** 不能用当前时间。`Occurrence` 为空表示同一对象只触发一次。
+4. **没有命中返回空列表和 `nil`。** 返回错误只表示检查本身失败，会引起降频。「流水线失败」是命中，不是错误。
+5. **响应 `ctx` 取消。** 不调用模型，不执行动作，不直接写收件箱。
+
+可以同时返回部分命中和错误，命中照常受理。
+
+### 4.2 来源怎样接进来
+
+`TriggerSource` 和 `BindTrigger` 由框架定义，插件一侧实现，框架在需要时调用。`BindTrigger` 根据插件清单返回该触发器的检查方式。
+
+```go
+type TriggerBinding struct {
+    Source   TriggerSource
+    PerCC    bool // true：每条 CC 一个条目；false：整个插件一个条目
+    Interval time.Duration
+    Timeout  time.Duration
+    Group    string
+}
+
+type BindTrigger func(PluginManifest, PluginTrigger) (TriggerBinding, bool)
+```
+
+`PerCC` 由接入代码决定，插件作者不用关心。同一插件中 `PerCC` 为假的触发器共用一个条目，必须返回相同的 `Binding`，其中 `Source` 使用可比较的类型，例如指针。对账时会检查，不一致则这个共用条目不运行，并在相关 CC 的状态里报错。
+
+插件一侧主动调用框架的只有下面几个函数：
+
+```go
+func newTriggerScheduler(e *Engine, pm *PluginManager, bind BindTrigger) *triggerScheduler
+func (t *triggerScheduler) Run(ctx context.Context)  // 启动，阻塞到 ctx 结束
+func (t *triggerScheduler) Refresh()                 // CC 或插件变化后调用，立即返回
+func (t *triggerScheduler) Status() []TriggerStatus  // 每条 CC 的检查状态
+
+type TriggerStatus struct {
+    CCID         string
+    CheckingFrom time.Time // 正在执行的这次检查的开始时间，零值表示没有在执行
+    LastSuccess  time.Time // 零值表示还没有成功过
+    NextCheck    time.Time // 执行期间为零值
+    LastError    string    // 检查失败的原因，已脱敏，检查成功后清空
+    BackingOff   bool
+    PendingHits  int       // 超出单次上限、等待受理的命中数
+    FailedHits   int       // 重试后仍然没能交给 Stand 的命中数
+    LastHitError string    // 最近一次交付失败的原因，已脱敏
+}
+```
+
+`Refresh` 只通知框架重新对账，多次调用会合并。漏掉一次也会由每分钟的对账补上。共用一个条目的多条 CC，检查时间和 `LastError` 相同，命中数和 `LastHitError` 各自统计。
+
+检查超时后仍不返回时，`CheckingFrom` 保持不变，界面据此提示「已经执行了多久」。
+
+### 4.3 生成条目
+
+`Run` 启动后、收到 `Refresh` 时，以及每分钟，衔接层执行一次对账：
+
+1. 读取启用的插件 CC，用 `AuthorizeTrigger` 检查插件状态、权限和 Stand 白名单。
+2. 按 `PerCC` 归组，生成条目。键为 `<插件 ID>` 或 `<插件 ID>/<CC ID>`。
+3. `Rev` 取组内各 CC 的 ID、`Source`、`When` 和 `StandID`。
+4. 调用 `Sync`。读取失败时保留上次的条目，不当作「全部删除」。
+
+到期执行时重新读取有效 CC，所以暂停或撤权后不会再检查。
+
+### 4.4 受理命中
+
+检查返回后，逐条处理：
+
+1. `CCID` 必须属于本次检查，`EntityID` 不能为空，否则丢弃并记日志。
+2. 已触发过的跳过。去重键为 `CC ID | 插件:触发器 | EntityID | Occurrence`。
+3. 重读 CC 并再次授权。CC 已停用，或 `Source`、`When`、`StandID` 与检查前不同，则丢弃。
+4. 用去重键作为 `source_key`，以 `PutOnce` 提交 `plugin/proactive` 事件。正文只放 `Context`，不拼接 CC 的 Prompt。
+5. **按事件状态决定是否记「已触发」**，新提交和重复提交规则相同：
+
+| 事件状态 | 做法 |
+|---|---|
+| `done` | 记「已触发」 |
+| `pending` | 不记。等本次交付完成，或重启后重放，下次检查再看 |
+| `failed` | 不记。下次检查时用 `PutAgain` 重新交付同一个事件 |
+
+`PutAgain` 沿用原来的事件 ID，处理方按事件 ID 查找已有轮次，所以重新交付不会开出第二轮。
+
+同一条命中连同首次最多交付 3 次。仍然失败就停止，计入 `FailedHits` 并显示原因。次数只记在内存里，重启或修改这条 CC 后重新计数。
+
+daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但已返回部分命中的，照常受理。
+
+### 4.5 单次命中上限
+
+每条命中都会开一个轮次，至少调用一次模型。脚本漏写条件，可能一次返回几百条不同的命中，去重挡不住。
+
+**因此每条 CC 每次检查最多受理 10 条命中。** 已触发过的不占名额，重新交付的占名额。
+
+超出的部分不记为已触发，下次检查继续受理。来源会重复返回仍然有效的命中，因此不需要另外保存。若等待期间窗口已过，这些命中不再触发。
+
+界面提示「本次命中较多，还有 N 条等待处理」，用户可以先暂停这条 CC。
+
+## 5. 插件来源
+
+### 5.1 检查周期
+
+在插件清单中声明 `runtime.interval_sec`，整数，10～3600，缺省 60。只有插件一级，触发器和 CC 不能单独设置。
+
+```yaml
+runtime:
+  kind: cli
+  interval_sec: 120
+```
+
+### 5.2 各来源的运行方式
+
+| 来源 | `PerCC` | 超时 | 分组 |
+|---|---|---|---|
+| 日历 | 否 | 30 秒 | 不限 |
+| 待办 | 否 | 30 秒 | 不限 |
+| 脚本 | 是 | 清单声明，缺省 10 秒，最多 30 秒 | `script`，同时最多 4 个 |
+
+内置检查不占脚本的名额，慢脚本不会拖住日历。
+
+### 5.3 脚本协议
+
+脚本每次只检查一条 CC，不常驻。输入包含触发器、参数、CC 的创建时间和当前时间，不包含 Stand ID。超时后结束它启动的所有进程。
+
+| 输出 | 含义 |
+|---|---|
+| `{"events":[...]}` | 命中列表。`entity_id` 必填，`occurrence_time` 可省略 |
+| `{"events":[]}` | 没有命中，算成功 |
+| 缺少 `events` 字段，例如 `{}` | 格式错误，多半是字段名写错了 |
+| 超过 64 KiB | 报「输出过长」，不截断后再解析 |
+
+### 5.4 状态展示
+
+`GET /api/plugins/watches` 返回 `Status()` 的内容，让用户知道一条 CC 为什么没有触发。错误信息不含脚本原始输出和凭据。
+
+## 6. 后续来源如何接入
+
+| 来源 | 做法 | 需要改内核吗 |
+|---|---|---|
+| 定时 CC（[#29](https://github.com/alibaba/cc-stand/issues/29)） | 每条 CC 一个条目，增加 Once、Cron 两种 `Schedule`。到点直接提交事件，不经过 `TriggerSource`。错过多久就不再执行，由 #29 决定 | 不改 |
+| Agent 临时脚本 CC | 每条 CC 一个条目，复用脚本来源 | 不改 |
+| 钉钉（[#94](https://github.com/alibaba/cc-stand/issues/94)） | 拉取注册为条目。常驻监听收到消息后只调用 `Wake`，拉取、游标和入箱仍由拉取一侧负责 | 不改 |
+
+钉钉监听目前就是[只写提示，由 `PollOnce` 统一拉取](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/message_events.go#L46)，`Wake` 延续这个做法。消息先入箱再匹配 CC，因此不使用 `TriggerSource`。
+
+**不在本设计内**：定时任务迁移、一段时间内的触发次数限制、CC 过期、临时脚本的授权、CC 级周期、多账号。
+
+## 7. 状态归属与失败模式
+
+| 状态 | 归属 | 重启后 |
+|---|---|---|
+| CC、插件授权 | 现有 Store 和插件清单 | 不变 |
+| 调度条目、到期时间、降频、交付次数、检查状态 | 内存 | 重新生成，立即检查一次 |
+| 已触发记录 | `plugin_trigger_runs` | 不变 |
+| 事件 | 事件收件箱 | 按现有规则重放 6 小时内未结束的事件 |
+
+| 失败 | 结果 |
+|---|---|
+| 检查出错或超时 | 只影响这个条目，按失败降频，原因可见 |
+| 检查一直不返回 | 不再重入，`CheckingFrom` 可见 |
+| 入箱失败 | 没有记录已触发，下次检查重试，不计入来源失败 |
+| 入箱后、开轮次前退出 | 重启后重放，处理方会再次核对 CC 和授权 |
+| 处理方报错 | 事件记为 `failed`，下次检查重新交付，最多 3 次，仍失败则在状态里显示 |
+| 开轮次后、记录前退出 | 下次提交发现事件已是 `done`，补记已触发 |
+| 停机期间窗口已过 | 不补触发，需写入用户文档 |
+
+## 8. 取舍
+
+- **去重和入箱不放在同一个事务。** 先入箱、后记已触发，中间退出由收件箱的唯一键兜底，不需要改表或扩展 Store。
+- **重试由下次检查驱动，不另设重试队列。** 代价是来源不再报告这条变化时，不会继续重试。
+- **不保存检查游标。** 现有来源都能重复返回窗口内的命中。以后有来源必须增量读取时，进度由 Engine 保存，并且在事件入箱之后才推进。
+- **周期下限只在插件清单校验。** 内核不限制，因为收消息的间隔可以短到 1 秒。
+- **单次上限不能阻止脚本持续产生新命中。** 它只保证用户有机会发现并暂停，长时间的限制需要另外设计。
+
+## 9. 验证要点
+
+框架用假来源验证：
+
+- 一个检查永不返回时，其他条目按时执行，该条目不重入，开始时间可见，daemon 能正常停止。
+- 执行时间超过一个周期时，从结束时刻起再等一个完整周期。
+- 连续失败按 1、2、4、8 个周期执行，修改 CC 后立即重试。
+- 等待名额的时间不计入超时。
+- 增减 CC 不影响同组其他 CC 的检查时间。读取失败不会清空条目。`Binding` 不一致时不运行并报错。
+- 检查期间暂停、改条件、换 Stand 或撤权，命中不入箱。
+- 在入箱后、记录前中断，不丢失也不重复。
+- 处理方报错一次后恢复，下次检查开出且只开出一轮。一直报错时交付 3 次后停止，状态里可见。
+- 一次返回 25 条命中，三次检查依次受理 10、10、5 条。
+- 用假的一次性计划验证 `due`，内核不需要修改。
+- 边界脚本保证 `bridge/heartbeat` 不依赖 `bridge`、配置、平台和 Agent。
+
+接入真实来源后，验证从检查到 Stand 处理的全程：
+
+- 10 条日历 CC 每次只查询一次。日历报错不影响待办。
+- 8 条脚本 CC 各自运行，4 个慢脚本占满名额时，日历和收消息不受影响。
+- 新建「待办逾期」CC 时，之前已经逾期的待办不触发。
+- 缺省 60 秒，声明 120 秒后按 120 秒检查。`{"events":[]}` 不降频，`{}` 和超长输出分别报错。
+- 停用插件后不再检查。
+- 轮次由触发 CC 的 Stand 处理，受该 CC 的边界约束。
+
+涉及真实模型和真实账号的部分，按[智能体交互验证规范](agent-interaction-verification.md)执行。

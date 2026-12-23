@@ -793,6 +793,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
+	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
+	mux.HandleFunc("/api/continuations/", s.json(s.handleContinuationActivity))
 	mux.HandleFunc("/api/internal/program-notify", s.json(s.handleProgramNotify))
 	mux.HandleFunc("/api/talk", s.json(s.handleTalk))
 	mux.HandleFunc("/api/talk/start", s.json(s.handleTalk))
@@ -3377,9 +3380,6 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		if item.SteeredTo != "" {
 			return nil, httpError{status: http.StatusConflict, msg: "这条消息已用于引导，请在当前轮次继续"}
 		}
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			return nil, httpError{status: 409, msg: "旧版事项已停止，请新建内部消息"}
-		}
 		sub, ok := s.engine.subscriptionForItem(item)
 		if !ok {
 			return nil, httpError{status: http.StatusNotFound, msg: "subscription not found"}
@@ -5055,6 +5055,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
 	for {
