@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -205,7 +204,8 @@ func (s *Scheduler) Sync(owner string, entries []Entry) {
 	s.notify()
 }
 
-// Wake 让一个条目提前执行一次。正在执行时，结束后再执行一次；降频期间忽略。
+// Wake 让一个条目提前执行一次。正在执行时，结束后再执行一次；还在等名额时，等到的那次就算；降频期间忽略。
+// 它说的是「外部有变化」，之后改了计划也仍然有效。
 func (s *Scheduler) Wake(owner, key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -306,12 +306,12 @@ func (s *Scheduler) tick(ctx context.Context) time.Duration {
 func (s *Scheduler) start(parent context.Context, id entryID, it *item) {
 	ctx, cancel := context.WithCancel(parent)
 	it.busy, it.cancel = true, cancel
-	group, due := it.entry.Group, it.due
+	due := it.due
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		entry, release, err := s.begin(ctx, it, group)
+		entry, release, err := s.begin(ctx, it)
 		if err == nil {
 			err = run(ctx, id, entry, due)
 			release()
@@ -321,44 +321,54 @@ func (s *Scheduler) start(parent context.Context, id entryID, it *item) {
 }
 
 // begin 等到名额后标记开始，返回此刻的条目内容：等待期间可能已经被 Sync 换过。
-func (s *Scheduler) begin(ctx context.Context, it *item, group string) (entry Entry, release func(), err error) {
-	release = func() {}
-	if group != "" {
-		slots, ok := s.groups[group]
-		if !ok {
-			err = fmt.Errorf("heartbeat: unknown group %q", group)
-		} else {
-			select {
-			case slots <- struct{}{}:
-				release = func() { <-slots }
-			case <-ctx.Done():
-				err = ctx.Err()
-			}
-		}
-	}
+func (s *Scheduler) begin(ctx context.Context, it *item) (Entry, func(), error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err == nil {
-		// 和 Sync 用同一把锁：要么这里看到取消，要么 Sync 看到已经开始。
-		err = ctx.Err()
-	}
-	if err != nil {
+	group := it.entry.Group
+	s.mu.Unlock()
+	for {
+		release, err := s.acquire(ctx, group)
+		s.mu.Lock()
+		if err == nil {
+			// 和 Sync 用同一把锁：要么这里看到取消，要么 Sync 看到已经开始。
+			err = ctx.Err()
+		}
+		entry := it.entry
+		if err == nil && entry.Group == group {
+			it.startedAt = s.now()
+			it.again = false // 开始之前收到的提示，这一次就能看到
+			s.mu.Unlock()
+			return entry, release, nil
+		}
+		s.mu.Unlock()
 		release()
-		return it.entry, nil, err
+		if err != nil {
+			return entry, nil, err
+		}
+		group = entry.Group // 等待期间换了分组：重新等新分组的名额
 	}
-	it.startedAt = s.now()
-	return it.entry, release, nil
+}
+
+func (s *Scheduler) acquire(ctx context.Context, group string) (release func(), err error) {
+	if group == "" {
+		return func() {}, nil
+	}
+	slots, ok := s.groups[group]
+	if !ok {
+		return func() {}, fmt.Errorf("heartbeat: unknown group %q", group)
+	}
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return func() {}, ctx.Err()
+	}
 }
 
 func run(ctx context.Context, id entryID, entry Entry, due time.Time) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			// panic 的内容可能带着外部数据，只记运行时错误的原文，其余记类型。
-			cause := fmt.Sprintf("%T", r)
-			if re, ok := r.(runtime.Error); ok {
-				cause = re.Error()
-			}
-			slog.Error("heartbeat: run panicked", "owner", id.owner, "key", id.key, "panic", cause, "stack", string(debug.Stack()))
+			// panic 的内容可能带着外部数据，只记类型；位置看堆栈。
+			slog.Error("heartbeat: run panicked", "owner", id.owner, "key", id.key, "type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
 			err = errors.New("heartbeat: run panicked")
 		}
 	}()

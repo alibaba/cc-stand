@@ -247,6 +247,56 @@ func TestChangesWhileWaitingForASlot(t *testing.T) {
 	})
 }
 
+func TestGroupChangeWhileWaitingUsesTheNewGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(map[string]int{"old": 1, "new": 1})
+		hold := func(group string, d time.Duration) Entry {
+			return Entry{Key: group, Schedule: Every(24 * time.Hour), RunAtStart: true, Group: group, Run: func(context.Context, time.Time) error { time.Sleep(d); return nil }}
+		}
+		s.Sync("block", []Entry{hold("old", 5*time.Minute), hold("new", 20*time.Minute)})
+		stop := startScheduler(t, s)
+		defer stop()
+		settle(0)
+		log := newRunLog()
+		entry := Entry{Key: "k", Schedule: Every(24 * time.Hour), RunAtStart: true, Group: "old", Run: log.run(nil)}
+		s.Sync("p", []Entry{entry})
+		settle(time.Minute)
+		entry.Group = "new"
+		s.Sync("p", []Entry{entry})
+		settle(30 * time.Minute)
+		log.want(t, 19) // 从登记算起，新分组在第 20 分钟放出名额
+	})
+}
+
+func TestWakeWhileWaitingForASlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(map[string]int{"g": 1})
+		s.Sync("block", []Entry{{Key: "hold", Schedule: Every(24 * time.Hour), RunAtStart: true, Group: "g", Run: func(context.Context, time.Time) error {
+			time.Sleep(5 * time.Minute)
+			return nil
+		}}})
+		stop := startScheduler(t, s)
+		defer stop()
+		settle(0)
+		same, moved := newRunLog(), newRunLog()
+		entries := []Entry{
+			{Key: "same", Schedule: Every(time.Hour), RunAtStart: true, Group: "g", Run: same.run(nil)},
+			{Key: "moved", Schedule: Every(time.Hour), RunAtStart: true, Group: "g", Run: moved.run(nil)},
+		}
+		s.Sync("p", entries)
+		settle(0)
+		s.Wake("p", "same")
+		s.Wake("p", "moved")
+		entries[1].Schedule = Every(2 * time.Hour)
+		s.Sync("p", entries)
+		settle(30 * time.Minute)
+		// 还没开始就收到的提示，等到的那次就算，不会多跑一次；改了计划，提示仍然有效。
+		if len(same.at) != 1 || len(moved.at) != 1 {
+			t.Fatalf("ran %v and %v, want once each", same.at, moved.at)
+		}
+	})
+}
+
 func TestSyncReplacesOnlyItsOwnersEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(nil)
@@ -409,6 +459,12 @@ func TestSystemClockJumps(t *testing.T) {
 	})
 }
 
+// secretError 也是 runtime.Error：它的文字同样不能进日志。
+type secretError struct{}
+
+func (secretError) Error() string { return "secret detail" }
+func (secretError) RuntimeError() {}
+
 func TestPanicAndUnknownGroupAreFailures(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -417,7 +473,7 @@ func TestPanicAndUnknownGroupAreFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(nil)
 		s.Sync("p", []Entry{
-			{Key: "panic", Schedule: Every(time.Minute), RunAtStart: true, Run: func(context.Context, time.Time) error { panic("secret detail") }},
+			{Key: "panic", Schedule: Every(time.Minute), RunAtStart: true, Run: func(context.Context, time.Time) error { panic(secretError{}) }},
 			{Key: "group", Schedule: Every(time.Minute), RunAtStart: true, Group: "nope", Run: func(context.Context, time.Time) error { return nil }},
 		})
 		stop := startScheduler(t, s)

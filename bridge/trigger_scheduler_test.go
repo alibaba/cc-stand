@@ -163,7 +163,7 @@ func (f *triggerFixture) checkOnce(key string) error {
 
 func (f *triggerFixture) reconcile() {
 	f.t.Helper()
-	if err := f.sched.reconcile(); err != nil {
+	if err := f.sched.reconcile(context.Background()); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -256,7 +256,7 @@ func TestTriggerReconcileKeepsEntriesWhenStateIsUnreadable(t *testing.T) {
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.sched.reconcile(); err == nil {
+	if err := f.sched.reconcile(context.Background()); err == nil {
 		t.Fatal("reconcile succeeded without a store")
 	}
 	if got := f.entryKeys(); !slices.Equal(got, []string{"demo"}) {
@@ -401,43 +401,161 @@ func TestTriggerHitLeftPendingIsDelivered(t *testing.T) {
 	}
 }
 
-func TestTriggerHitBeingReplayedIsNotRecordedEarly(t *testing.T) {
+// putOldEvent 模拟上个进程写入、还没交付完的事件：那时 CC 交给另一个 Stand。
+func (f *triggerFixture) putOldEvent() eventinbox.Event {
+	f.t.Helper()
+	payload, err := encodeEventPayload(proactiveEventPayload{Content: "旧正文", SubscriptionID: "standchat_old", PluginTrigger: &PluginTriggerSource{StandID: "stand_old", CCID: "cc-1"}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	ev, _, err := f.engine.eventDispatcher().Inbox().Put(eventinbox.Event{
+		Source: eventSourcePlugin, Kind: eventKindProactive, SourceKey: "cc-1|demo:a|e0|o", Scope: "standchat_old", Payload: payload,
+	}, eventinbox.PutOnce)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return ev
+}
+
+func (f *triggerFixture) event(id int64) eventinbox.Event {
+	f.t.Helper()
+	ev, found, err := f.engine.eventDispatcher().Inbox().Get(id)
+	if err != nil || !found {
+		f.t.Fatalf("event %d: found=%v err=%v", id, found, err)
+	}
+	return ev
+}
+
+// 启动重放正在交付这一行时检查又命中：不能改动它，也不能提前记「已触发」。
+func TestTriggerHitBeingReplayedIsLeftAlone(t *testing.T) {
+	for _, replayFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replay fails %v", replayFails), func(t *testing.T) {
+			f := newTriggerFixture(t)
+			f.putCC("cc-1", "demo:a")
+			old := f.putOldEvent()
+			replaying, finish := make(chan struct{}), make(chan struct{})
+			first := true
+			f.handle = func(eventinbox.Event) error {
+				if !first {
+					return nil
+				}
+				first = false
+				close(replaying)
+				<-finish
+				if replayFails {
+					return errors.New("replay failed")
+				}
+				return nil
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); f.engine.RecoverEvents(context.Background()) }()
+			<-replaying
+			f.source.respond(hitsFor("cc-1", 1), nil)
+			err := f.checkOnce("demo")
+			fired, _ := f.store.HasPluginTriggerFired("cc-1|demo:a|e0|o")
+			during := f.event(old.ID)
+			close(finish)
+			<-done
+			if err != nil || fired || during.Scope != old.Scope || string(during.Payload) != string(old.Payload) {
+				t.Fatalf("err=%v fired=%v event=%+v while it was being delivered", err, fired, during)
+			}
+			if err := f.checkOnce("demo"); err != nil {
+				t.Fatal(err)
+			}
+			// 重放成功就以它为准；失败则用现在的内容重新交付。两种都只交付一次。
+			want := "旧正文"
+			if replayFails {
+				want = "外部内容"
+			}
+			if len(f.delivered) != 1 || f.delivered[0].Content != want {
+				t.Fatalf("delivered %+v, want %q once", f.delivered, want)
+			}
+			if fired, _ := f.store.HasPluginTriggerFired("cc-1|demo:a|e0|o"); !fired {
+				t.Fatal("not recorded after it was delivered")
+			}
+		})
+	}
+}
+
+// 轮次已经开出、事件还没记结果就退出：保持原来的归属，不换成别的 Stand 的内容。
+func TestOpenedRoundKeepsItsEvent(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired %v", expired), func(t *testing.T) {
+			f := newTriggerFixture(t)
+			f.putCC("cc-1", "demo:a")
+			old := f.putOldEvent()
+			round := &InboxItem{ID: "round-old", SubscriptionID: "standchat_old", Status: StatusSent, EventID: old.ID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			if err := f.store.UpsertItem(round); err != nil {
+				t.Fatal(err)
+			}
+			if expired {
+				if _, err := f.engine.eventDispatcher().Inbox().Mark(old.ID, eventinbox.StatusFailed, "", "expired"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.source.respond(hitsFor("cc-1", 1), nil)
+			for range 2 {
+				if err := f.checkOnce("demo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, got := range f.delivered {
+				if got.Content != "旧正文" {
+					t.Fatalf("the opened round's event was rewritten: %+v", got)
+				}
+			}
+			if ev := f.event(old.ID); ev.Scope != "standchat_old" {
+				t.Fatalf("event moved to %q", ev.Scope)
+			}
+			if fired, _ := f.store.HasPluginTriggerFired("cc-1|demo:a|e0|o"); !fired {
+				t.Fatal("the hit already has a round but was not recorded")
+			}
+		})
+	}
+}
+
+// 交付的那一刻插件恰好被停用，处理方丢弃了事件：恢复之后同一条命中要能再处理，但不能无限重试。
+func TestDroppedHitIsNotConsumed(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")
-	payload, err := encodeEventPayload(proactiveEventPayload{Content: "x"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.engine.eventDispatcher().Inbox().Put(eventinbox.Event{
-		Source: eventSourcePlugin, Kind: eventKindProactive, SourceKey: "cc-1|demo:a|e0|o", Scope: "s", Payload: payload,
-	}, eventinbox.PutOnce); err != nil {
-		t.Fatal(err)
-	}
-	// 启动重放正在交付这一行，结果还不知道：这时不能记「已触发」。
-	replaying, fail := make(chan struct{}), make(chan struct{})
-	first := true
-	f.handle = func(eventinbox.Event) error {
-		if !first {
-			return nil
+	f.reconcile()
+	drops, dropping := 0, true
+	f.engine.eventDispatcher().Handle(eventSourcePlugin, eventKindProactive, func(context.Context, eventinbox.Event) (dispatch.Outcome, error) {
+		if dropping {
+			drops++
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin trigger unauthorized"}, nil
 		}
-		first = false
-		close(replaying)
-		<-fail
-		return errors.New("replay failed")
+		return dispatch.Outcome{Ref: "round"}, nil
+	})
+	f.source.respond(hitsFor("cc-1", 2), nil)
+	fired := func(key string) bool {
+		t.Helper()
+		if err := f.checkOnce("demo"); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := f.store.HasPluginTriggerFired(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
 	}
-	done := make(chan struct{})
-	go func() { defer close(done); f.engine.RecoverEvents(context.Background()) }()
-	<-replaying
-	f.source.respond(hitsFor("cc-1", 1), nil)
-	err = f.checkOnce("demo")
-	fired, _ := f.store.HasPluginTriggerFired("cc-1|demo:a|e0|o")
-	close(fail)
-	<-done
-	if err != nil || fired {
-		t.Fatalf("err=%v fired=%v while the event was still being delivered", err, fired)
+	if fired("cc-1|demo:a|e0|o") {
+		t.Fatal("a dropped hit was recorded as fired")
 	}
-	if err := f.checkOnce("demo"); err != nil || f.deliveredCount() != 1 {
-		t.Fatalf("after the replay failed: err=%v delivered=%d", err, f.deliveredCount())
+	if st := f.status("cc-1"); !strings.Contains(st.LastHitError, "plugin trigger unauthorized") {
+		t.Fatalf("status = %+v", st)
+	}
+	dropping = false
+	if !fired("cc-1|demo:a|e0|o") {
+		t.Fatal("the hit was not delivered after the plugin came back")
+	}
+	dropping, drops = true, 0
+	f.source.respond([]TriggerHit{{CCID: "cc-1", EntityID: "never"}}, nil)
+	for range 5 {
+		fired("cc-1|demo:a|never|")
+	}
+	if st := f.status("cc-1"); drops != maxHitAttempts || st.FailedHits != 1 {
+		t.Fatalf("dropped %d times, status = %+v", drops, st)
 	}
 }
 
@@ -489,10 +607,12 @@ func TestFailedDeliveryIsRetriedThenReported(t *testing.T) {
 	if attempts != maxHitAttempts || st.FailedHits != 1 || st.LastHitError == "" {
 		t.Fatalf("attempts=%d status=%+v", attempts, st)
 	}
-	// 只完成了一部分的检查不会清掉计数。
-	f.source.respond(nil, errors.New("x"))
-	if err := f.checkOnce("demo"); err == nil || f.status("cc-1").FailedHits != 1 {
-		t.Fatalf("status after a failed check = %+v", f.status("cc-1"))
+	// 只完成了一部分的检查：没看到的不代表没有了。
+	for _, partial := range [][]TriggerHit{nil, {{CCID: "cc-1", EntityID: "other"}}} {
+		f.source.respond(partial, errors.New("x"))
+		if err := f.checkOnce("demo"); err == nil || f.status("cc-1").FailedHits != 1 || f.status("cc-1").LastHitError == "" {
+			t.Fatalf("status after a partial check = %+v", f.status("cc-1"))
+		}
 	}
 	// 改过这条 CC（哪怕只是交办说明）就重新计数。
 	f.source.respond([]TriggerHit{{CCID: "cc-1", EntityID: "bad"}}, nil)
@@ -622,16 +742,14 @@ func TestPartialAndCanceledChecks(t *testing.T) {
 // 复核授权可能卡住（插件目录、状态库）。卡住期间 CC 改了或者调度停了，都不能再写入事件。
 func TestChangesWhileAuthorizingAHitWin(t *testing.T) {
 	cases := map[string]func(*triggerFixture, context.CancelFunc){
+		"params": func(f *triggerFixture, _ context.CancelFunc) {
+			f.putCC("cc-1", "", func(r *CCRule) { r.When.PluginParams = map[string]any{"name": "other"} })
+		},
 		"paused": func(f *triggerFixture, _ context.CancelFunc) {
 			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStatePaused })
 		},
 		"stand": func(f *triggerFixture, _ context.CancelFunc) {
 			f.putCC("cc-1", "", func(r *CCRule) { r.StandID = "stand_other" })
-		},
-		// 暂停后又恢复：内容和检查前一样，但中间撤销过。
-		"paused and resumed": func(f *triggerFixture, _ context.CancelFunc) {
-			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStatePaused })
-			f.putCC("cc-1", "", func(r *CCRule) { r.State = CCStateActive })
 		},
 		"stopped": func(_ *triggerFixture, stop context.CancelFunc) { stop() },
 	}
@@ -662,6 +780,19 @@ func TestChangesWhileAuthorizingAHitWin(t *testing.T) {
 	}
 }
 
+// 只改交办说明不影响已经检查出来的结果：作废的话，提醒窗口过了就再也不会触发。
+func TestEditingThePromptKeepsTheHit(t *testing.T) {
+	f := newTriggerFixture(t)
+	f.putCC("cc-1", "demo:a")
+	f.source.check = func(context.Context, []TriggerWatch) ([]TriggerHit, error) {
+		f.putCC("cc-1", "", func(r *CCRule) { r.Prompt = "换一种说法" })
+		return hitsFor("cc-1", 1), nil
+	}
+	if err := f.checkOnce("demo"); err != nil || f.deliveredCount() != 1 {
+		t.Fatalf("err=%v delivered=%d", err, f.deliveredCount())
+	}
+}
+
 func TestStopDoesNotWaitForABlockedReconcile(t *testing.T) {
 	f := newTriggerFixture(t)
 	f.putCC("cc-1", "demo:a")
@@ -679,6 +810,17 @@ func TestStopDoesNotWaitForABlockedReconcile(t *testing.T) {
 		t.Fatal("stop waited for a reconcile blocked on plugin authorization")
 	}
 	f.pm.mu.Unlock()
+	// 之后才返回的对账和检查不再生效。
+	if err := f.sched.reconcile(ctx); err == nil {
+		t.Fatal("reconcile succeeded after stop")
+	}
+	if err := f.sched.check(ctx, "demo", checkScope{pluginID: "demo"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("check after stop = %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if keys := f.entryKeys(); len(keys) != 0 || len(f.sched.Status()) != 0 || len(f.source.checked()) != 0 {
+		t.Fatalf("entries=%v status=%v checks=%v after stop", keys, f.sched.Status(), f.source.checked())
+	}
 }
 
 func TestDedupKeysOfDifferentHitsNeverCollide(t *testing.T) {
@@ -701,9 +843,10 @@ func TestDedupKeysOfDifferentHitsNeverCollide(t *testing.T) {
 
 func TestSourceCannotChangeTheCCItWasGiven(t *testing.T) {
 	f := newTriggerFixture(t)
-	f.putCC("cc-1", "demo:a")
+	f.putCC("cc-1", "demo:a", func(r *CCRule) { r.When.PluginParams["keywords"] = []any{"评审"} })
 	f.source.check = func(_ context.Context, watches []TriggerWatch) ([]TriggerHit, error) {
 		watches[0].Params["name"] = "changed by the source"
+		watches[0].Params["keywords"].([]any)[0] = "changed by the source"
 		return hitsFor("cc-1", 1), nil
 	}
 	if err := f.checkOnce("demo"); err != nil || f.deliveredCount() != 1 {

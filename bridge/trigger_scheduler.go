@@ -40,7 +40,13 @@ const (
 	triggerStopTimeout = 5 * time.Second
 
 	triggerHeartbeatOwner = "plugin"
+
+	// eventDroppedPrefix：处理方没有开轮次就结束事件时，结果以它开头（见 events.go 的处理方）。
+	eventDroppedPrefix = "dropped:"
 )
+
+// errHitStale：检查之后 CC 变了，或者已经停止，命中不再受理。
+var errHitStale = errors.New("trigger hit is stale")
 
 // errTriggerStateUnavailable：读不到 CC 或插件状态，不能当成「没有」或「没授权」。
 var errTriggerStateUnavailable = errors.New("读取 CC 或插件状态失败")
@@ -66,7 +72,9 @@ type triggerScheduler struct {
 type activeTrigger struct {
 	rule                CCRule
 	pluginID, triggerID string
-	binding             TriggerBinding
+	// fingerprint 在检查前算好：来源拿到的参数和 rule 共用底层数据，改了也不影响比较。
+	fingerprint string
+	binding     TriggerBinding
 	// problem 不为空时不检查，原因显示在状态里。
 	problem string
 }
@@ -91,8 +99,11 @@ type hitState struct {
 
 type hitAttempt struct {
 	count     int
-	seen      time.Time // 来源最近一次报告它的时间
 	lastError string
+	failedAt  time.Time
+	seen      time.Time // 来源最近一次报告它的时间
+	// reported：最近一次完整的检查，或之后的部分检查里有它。没有就不显示，但次数留着。
+	reported bool
 }
 
 // checkScope 限定要读哪些 CC；空字段不限。
@@ -127,7 +138,7 @@ func (t *triggerScheduler) reconcileLoop(ctx context.Context) {
 	ticker := time.NewTicker(triggerReconcileInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		if err := t.reconcile(); err != nil {
+		if err := t.reconcile(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("reconcile trigger checks failed; keeping the previous ones", "error", err)
 		}
 		select {
@@ -173,8 +184,9 @@ func (t *triggerScheduler) Status() []TriggerStatus {
 // ───────────────────────────── 对账 ─────────────────────────────
 
 // reconcile 按当前有效的插件 CC 重新提交全部条目。读取失败时返回错误，保留上次的条目。
-func (t *triggerScheduler) reconcile() error {
-	active, err := t.resolve(checkScope{})
+// 已经停止时什么也不改：停止不等卡住的对账，它之后才返回。
+func (t *triggerScheduler) reconcile(ctx context.Context) error {
+	active, err := t.resolve(ctx, checkScope{})
 	if err != nil {
 		return err
 	}
@@ -199,7 +211,7 @@ func (t *triggerScheduler) reconcile() error {
 		}
 		var rev strings.Builder
 		for _, a := range groups[key] {
-			fmt.Fprintf(&rev, "%s %s\n", a.rule.ID, triggerFingerprint(a.rule))
+			fmt.Fprintf(&rev, "%s %s\n", a.rule.ID, a.fingerprint)
 		}
 		entries = append(entries, heartbeat.Entry{
 			Key: key, Rev: rev.String(), Schedule: heartbeat.Every(first.binding.Interval), RunAtStart: true,
@@ -221,8 +233,8 @@ func (t *triggerScheduler) reconcile() error {
 }
 
 // resolve 读取范围内启用、已授权的插件 CC 和它们的检查方式。
-// 停用、待重审、没授权的不在结果里；状态读不到时返回错误。
-func (t *triggerScheduler) resolve(scope checkScope) ([]activeTrigger, error) {
+// 停用、待重审、没授权的不在结果里；状态读不到，或者 ctx 已经取消时返回错误。
+func (t *triggerScheduler) resolve(ctx context.Context, scope checkScope) ([]activeTrigger, error) {
 	rules, err := t.pluginCCs(scope.ccID)
 	if err != nil {
 		return nil, fmt.Errorf("load plugin ccs: %w", err)
@@ -263,14 +275,14 @@ func (t *triggerScheduler) resolve(scope checkScope) ([]activeTrigger, error) {
 			}
 			bindings[rule.Source.Ref] = b
 		}
-		out = append(out, activeTrigger{rule: rule, pluginID: pluginID, triggerID: triggerID, binding: b.binding, problem: b.problem})
+		out = append(out, activeTrigger{rule: rule, pluginID: pluginID, triggerID: triggerID, fingerprint: triggerFingerprint(rule), binding: b.binding, problem: b.problem})
 	}
 	for i := range out {
 		if a := &out[i]; a.problem == "" && !a.binding.PerCC && conflicts[a.pluginID] {
 			a.problem = "同一插件合并检查的触发器，检查方式不一致"
 		}
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 // pluginCCs 列出插件来源的 CC；ccID 不为空时只读那一条，单独检查的脚本不用每次都读全部。
@@ -291,7 +303,8 @@ func triggerDenied(err error) bool {
 		errors.Is(err, ErrPluginNotFound) || errors.Is(err, ErrPluginInvalid)
 }
 
-// triggerFingerprint 是决定「检查什么、命中后交给谁」的那几项；变了就不用等降频结束。
+// triggerFingerprint 是决定「检查什么、命中后交给谁」的那几项。检查前后不同，旧结果就不能用；
+// 交办说明、边界这些开轮次时才读，改了不影响已经检查出来的结果。
 func triggerFingerprint(rule CCRule) string {
 	data, err := json.Marshal([]any{rule.Source, rule.When, rule.StandID})
 	if err != nil {
@@ -305,7 +318,10 @@ func triggerFingerprint(rule CCRule) string {
 // check 执行一个条目的一次检查并受理命中。ctx 在条目被撤销或调度停止时取消；检查的时限在这里加，
 // 超时之后才撤销也看得出来。返回的错误只含可以给用户看的说明。
 func (t *triggerScheduler) check(ctx context.Context, key string, scope checkScope) error {
-	active, err := t.resolve(scope)
+	active, err := t.resolve(ctx, scope)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		slog.Warn("load ccs for trigger check failed", "check", key, "error", err)
 		return errTriggerStateUnavailable
@@ -318,7 +334,7 @@ func (t *triggerScheduler) check(ctx context.Context, key string, scope checkSco
 	for _, a := range active {
 		watches = append(watches, TriggerWatch{
 			CCID: a.rule.ID, CreatedAt: time.UnixMilli(a.rule.CreatedAt),
-			PluginID: a.pluginID, TriggerID: a.triggerID, Params: a.rule.When.Clone().PluginParams,
+			PluginID: a.pluginID, TriggerID: a.triggerID, Params: a.rule.When.PluginParams,
 		})
 	}
 	binding := active[0].binding
@@ -367,10 +383,9 @@ func (t *triggerScheduler) acceptHits(ctx context.Context, a activeTrigger, hits
 	next := hitState{updatedAt: a.rule.UpdatedAt, attempts: map[string]hitAttempt{}}
 	if prev.updatedAt == a.rule.UpdatedAt {
 		maps.Copy(next.attempts, prev.attempts)
-		next.lastError = prev.lastError
 	}
 	seen := map[string]bool{}
-	accepted, hitError, gaveUpError := 0, "", ""
+	accepted, hitError := 0, ""
 	for _, h := range hits {
 		h.EntityID, h.Occurrence = strings.TrimSpace(h.EntityID), strings.TrimSpace(h.Occurrence)
 		if h.EntityID == "" {
@@ -384,12 +399,10 @@ func (t *triggerScheduler) acceptHits(ctx context.Context, a activeTrigger, hits
 		seen[key] = true
 		attempt, tried := next.attempts[key]
 		if tried {
-			attempt.seen = now
+			attempt.seen, attempt.reported = now, true
 			next.attempts[key] = attempt
 		}
 		if attempt.count >= maxHitAttempts {
-			next.failed++
-			gaveUpError = attempt.lastError
 			continue
 		}
 		fired, err := t.engine.store.HasPluginTriggerFired(key)
@@ -418,34 +431,50 @@ func (t *triggerScheduler) acceptHits(ctx context.Context, a activeTrigger, hits
 			hitError = "写入事件收件箱失败"
 		case hitFailed:
 			hitError = truncateRunes(err.Error(), maxHitErrorRunes)
-			attempt = hitAttempt{count: attempt.count + 1, seen: now, lastError: hitError}
+			attempt = hitAttempt{count: attempt.count + 1, lastError: hitError, failedAt: time.Now(), seen: now, reported: true}
 			next.attempts[key] = attempt
-			if attempt.count >= maxHitAttempts {
-				next.failed++
-			}
 		case hitWaiting:
 		}
 		if err != nil {
 			slog.Warn("accept trigger hit failed", "cc_id", ccID, "source", a.rule.Source.Ref, "attempt", attempt.count, "error", err)
 		}
 	}
-	unresolved := false // 来源还在报告、但没交付成功的
-	maps.DeleteFunc(next.attempts, func(key string, attempt hitAttempt) bool {
-		unresolved = unresolved || seen[key]
-		// 事件行只留 eventRetention，更久没报告的不用再记。
-		return now.Sub(attempt.seen) > eventRetention
-	})
-	switch {
-	case hitError != "":
-		next.lastError = hitError
-	case gaveUpError != "":
-		next.lastError = gaveUpError
-	case complete && !unresolved:
-		next.lastError = ""
-	}
+	next.settle(prev, now, complete, seen, hitError)
 	t.mu.Lock()
 	t.hits[ccID] = next
 	t.mu.Unlock()
+}
+
+// settle 在受理完一次检查的命中后，算出要给用户看的数字和原因。
+func (h *hitState) settle(prev hitState, now time.Time, complete bool, seen map[string]bool, hitError string) {
+	var latest hitAttempt
+	for key, attempt := range h.attempts {
+		if now.Sub(attempt.seen) > eventRetention {
+			delete(h.attempts, key) // 事件行也只留这么久
+			continue
+		}
+		if complete && !seen[key] {
+			attempt.reported = false
+			h.attempts[key] = attempt
+		}
+		if !attempt.reported {
+			continue
+		}
+		if attempt.count >= maxHitAttempts {
+			h.failed++
+		}
+		if attempt.failedAt.After(latest.failedAt) {
+			latest = attempt
+		}
+	}
+	if !complete && prev.updatedAt == h.updatedAt {
+		// 只检查了一部分：没看到的不代表没有了。
+		h.pending = max(h.pending, prev.pending)
+		h.lastError = prev.lastError
+	}
+	if reason := firstNonEmpty(hitError, latest.lastError); reason != "" {
+		h.lastError = reason
+	}
 }
 
 type hitResult int
@@ -481,32 +510,79 @@ func (t *triggerScheduler) acceptHit(ctx context.Context, a activeTrigger, h Tri
 	if err != nil {
 		return hitNotStored, err
 	}
-	dispatcher := t.engine.eventDispatcher()
-	stored, unchanged, err := t.engine.store.putTriggerEvent(ctx, dispatcher.Inbox(), rule, eventinbox.Event{
+	status, outcome, err := t.deliver(ctx, a, eventinbox.Event{
 		Source: eventSourcePlugin, Kind: eventKindProactive, SourceKey: key, Scope: scope, Actor: "plugin", Payload: payload,
 	})
-	if err != nil {
-		return hitNotStored, err
-	}
-	if !unchanged {
+	switch {
+	case errors.Is(err, errHitStale):
 		return hitStale, nil
-	}
-	if stored.Status == eventinbox.StatusPending {
-		// 已经入箱的事件要交付完：停止调度不应该让处理方半途取消。
-		outcome, err := dispatcher.DispatchStored(context.WithoutCancel(ctx), stored.ID)
-		if err != nil {
-			return hitFailed, err
-		}
-		stored.Status = outcome.Status // 为空表示别处正在交付这一行（启动重放）
-	}
-	if stored.Status != eventinbox.StatusDone {
+	case err != nil && status == "":
+		return hitNotStored, err
+	case err != nil:
+		return hitFailed, err
+	case status != eventinbox.StatusDone:
 		return hitWaiting, nil
+	case strings.HasPrefix(outcome, eventDroppedPrefix):
+		// 交付的那一刻插件或 CC 不可用，没有开轮次：不能记「已触发」，否则恢复之后也不会再处理。
+		return hitFailed, fmt.Errorf("没有开始处理：%s", strings.TrimSpace(strings.TrimPrefix(outcome, eventDroppedPrefix)))
 	}
 	if _, err := t.engine.store.MarkPluginTriggerFired(key, rule.ID, a.pluginID, a.triggerID, h.EntityID, h.Occurrence, time.Now()); err != nil {
 		// 没记上时，下次检查会看到事件已经是 done，再补记。
 		return hitWaiting, fmt.Errorf("record plugin trigger run: %w", err)
 	}
 	return hitDelivered, nil
+}
+
+// deliver 把命中写入事件收件箱并交给处理方，返回事件的状态和结果。
+// 出错时状态为空表示没能写入；没有错误而状态为空，表示别处（启动重放）正在交付它。
+func (t *triggerScheduler) deliver(ctx context.Context, a activeTrigger, ev eventinbox.Event) (eventinbox.Status, string, error) {
+	store, dispatcher := t.engine.store, t.engine.eventDispatcher()
+	inbox := dispatcher.Inbox()
+	if inbox == nil {
+		return "", "", errors.New("event inbox is unavailable")
+	}
+	stored, created, err := store.putTriggerEvent(ctx, inbox, a, ev, false)
+	if err != nil {
+		return "", "", err
+	}
+	// 已经入箱的事件要交付完：停止调度不应该让处理方半途取消。
+	dispatchCtx := context.WithoutCancel(ctx)
+	if created {
+		outcome, err := dispatcher.DispatchStored(dispatchCtx, stored.ID)
+		if err != nil {
+			return eventinbox.StatusFailed, "", err
+		}
+		return outcome.Status, outcome.Ref, nil
+	}
+	if triggerEventSettled(stored) {
+		return stored.Status, stored.Outcome, nil
+	}
+
+	// 这次命中以前写过事件，但没交付成功。先占住那一行再换成现在的内容，不和启动重放交错。
+	var updateErr error
+	opened := ""
+	outcome, err := dispatcher.DispatchUpdated(dispatchCtx, stored.ID, func() error {
+		if item := t.engine.roundForEvent(stored); item != nil {
+			opened = item.ID // 轮次已经开出，只是没来得及记结果：保持原来的归属和内容
+			return nil
+		}
+		_, _, updateErr = store.putTriggerEvent(ctx, inbox, a, ev, true)
+		return updateErr
+	})
+	switch {
+	case updateErr != nil:
+		return "", "", updateErr
+	case err != nil:
+		return eventinbox.StatusFailed, "", err
+	case opened != "":
+		return eventinbox.StatusDone, opened, nil
+	}
+	return outcome.Status, outcome.Ref, nil
+}
+
+// triggerEventSettled：事件已经有结果，不用再交付。被处理方丢弃的不算：没有开过轮次。
+func triggerEventSettled(ev eventinbox.Event) bool {
+	return ev.Status == eventinbox.StatusDone && !strings.HasPrefix(ev.Outcome, eventDroppedPrefix)
 }
 
 // triggerDedupKey 标识一次命中。外部标识里可能有分隔符，转义后不同的命中不会撞在一起。
@@ -518,15 +594,11 @@ func triggerDedupKey(parts ...string) string {
 	return strings.Join(escaped, "|")
 }
 
-// putTriggerEvent 在同一个事务里确认 CC 从检查开始到现在没有改过，并写入事件。unchanged 为假时什么也没写：
-// CC 改过、停用、删除，或者 ctx 已经取消。
-//
-// 同一次命中已经有事件、但还没交付成功时（上次失败，或上个进程没来得及交付），沿用那一行，
-// 换成这次的内容：CC 可能已经改交给别的 Stand。事件 id 不变，处理方据此找回已经开出的轮次。
-func (s *Store) putTriggerEvent(ctx context.Context, inbox *eventinbox.Inbox, checked CCRule, ev eventinbox.Event) (stored eventinbox.Event, unchanged bool, err error) {
-	if inbox == nil {
-		return eventinbox.Event{}, false, errors.New("event inbox is unavailable")
-	}
+// putTriggerEvent 在同一个事务里确认 CC 仍然有效、检查的内容没变，并写入事件。
+// CC 停用、删除、改过检查内容，或者 ctx 已经取消时返回 errHitStale，什么也不写。
+// 已经有这一行时原样返回（created 为假）；replace 为真则把还没有结果的那一行换成现在的内容，
+// 事件 id 不变，调用方要先占住它。
+func (s *Store) putTriggerEvent(ctx context.Context, inbox *eventinbox.Inbox, a activeTrigger, ev eventinbox.Event, replace bool) (stored eventinbox.Event, created bool, err error) {
 	db, unlock, err := s.lockDB()
 	if err != nil {
 		return eventinbox.Event{}, false, err
@@ -537,27 +609,27 @@ func (s *Store) putTriggerEvent(ctx context.Context, inbox *eventinbox.Inbox, ch
 		return eventinbox.Event{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	current, found, err := getCCTx(tx, checked.ID)
+	current, found, err := getCCTx(tx, a.rule.ID)
 	if err != nil {
 		return eventinbox.Event{}, false, err
 	}
-	if !found || current.State != CCStateActive || current.UpdatedAt != checked.UpdatedAt || triggerFingerprint(current) != triggerFingerprint(checked) {
-		return eventinbox.Event{}, false, nil
+	if !found || current.State != CCStateActive || triggerFingerprint(current) != a.fingerprint {
+		return eventinbox.Event{}, false, errHitStale
 	}
 	// 事务很短，用不会取消的 ctx 执行，是否已经停止在提交前统一看。
 	txCtx := context.WithoutCancel(ctx)
-	stored, created, err := inbox.PutTx(txCtx, tx, ev, eventinbox.PutOnce)
-	if err == nil && !created && stored.Status != eventinbox.StatusDone {
+	stored, created, err = inbox.PutTx(txCtx, tx, ev, eventinbox.PutOnce)
+	if err == nil && replace && !created && !triggerEventSettled(stored) {
 		stored, _, err = inbox.PutTx(txCtx, tx, ev, eventinbox.PutAgain)
 	}
 	if err != nil {
 		return eventinbox.Event{}, false, fmt.Errorf("store trigger event: %w", err)
 	}
 	if ctx.Err() != nil {
-		return eventinbox.Event{}, false, nil
+		return eventinbox.Event{}, false, errHitStale
 	}
 	if err := tx.Commit(); err != nil {
 		return eventinbox.Event{}, false, fmt.Errorf("store trigger event: %w", err)
 	}
-	return stored, true, nil
+	return stored, created, nil
 }
