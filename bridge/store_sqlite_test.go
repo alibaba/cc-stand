@@ -294,7 +294,34 @@ func TestValidSQLiteMetaBackfillsAuthorityFence(t *testing.T) {
 	}
 }
 
-func TestCurrentSQLiteMetaWithoutMissionTableFailsClosed(t *testing.T) {
+func TestUnsupportedWorkflowIsNotReplayedOnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.db.Exec(`INSERT INTO inbox(id,data) VALUES('stale','{"id":"stale","mission_link":{},"status":"processing"}');
+UPDATE meta SET value='11' WHERE key='schema_version';`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := NewStore(dir); err == nil {
+		_ = s.Close()
+		t.Fatal("unsupported work would become a live round")
+	}
+	db, err := openSQLiteBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.close() }()
+	if v, _, err := db.metaGet(metaSchemaVersion); err != nil || v != "11" {
+		t.Fatal("rejected database was upgraded")
+	}
+}
+
+func TestCurrentSQLiteMetaWithoutMissionRecordsFailsClosed(t *testing.T) {
 	dataDir := t.TempDir()
 	backend, err := openSQLiteBackend(dataDir)
 	if err != nil {
@@ -309,8 +336,8 @@ func TestCurrentSQLiteMetaWithoutMissionTableFailsClosed(t *testing.T) {
 	if err := backend.close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewStore(dataDir); err == nil || !strings.Contains(err.Error(), "missions") {
-		t.Fatalf("NewStore accepted schema v2 without missions table: %v", err)
+	if _, err := NewStore(dataDir); err == nil || !strings.Contains(err.Error(), "mission_records") {
+		t.Fatalf("NewStore accepted current schema without mission_records: %v", err)
 	}
 }
 
@@ -345,11 +372,11 @@ END;
 		t.Fatalf("failed migration changed schema version: %q, %v, %v", version, ok, err)
 	}
 	var tableCount int
-	if err := backend.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='missions'").Scan(&tableCount); err != nil {
+	if err := backend.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='mission_records'").Scan(&tableCount); err != nil {
 		t.Fatal(err)
 	}
 	if tableCount != 0 {
-		t.Fatal("failed migration committed missions DDL without the version fence")
+		t.Fatal("failed migration committed mission_records DDL without the version fence")
 	}
 }
 

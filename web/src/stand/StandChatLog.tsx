@@ -1,3 +1,4 @@
+import { AgentInputBar } from "@/components/timeline/agent-input-bar"
 import { toMillis } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { InboxItem } from "@/types/api"
@@ -44,6 +45,11 @@ function ChatRound({ item, stand }: { item: InboxItem; stand: Stand }) {
   const signature = <StandSignature stands={[stand]} />
   return (
     <div className="flex flex-col gap-2">
+      {item.subscription_message && (
+        <AgentInputBar kind="内部消息"
+          sender={item.continuation?.kind === "wake" ? "定时唤醒" : item.continuation?.kind === "result" ? "接力回传" : "Stand 委托"}
+          at={item.created_at} content={item.subscription_message.content} />
+      )}
       {mine.map((instruction, index) => (
         <div key={index} title={timeOf(instruction.at ?? item.created_at)}
           className="max-w-[85%] self-end whitespace-pre-wrap break-words rounded-xl bg-primary-soft px-3 py-2 text-sm">

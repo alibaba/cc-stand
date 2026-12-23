@@ -404,11 +404,8 @@ func ValidateActionPlan(sub dingconfig.SubscriptionConfig, item *InboxItem, plan
 	if len(plan.Actions) == 0 {
 		add("actions", "required")
 	}
-	// Retired workflow rounds cannot create new actions. New internal messages
-	// use the ordinary permission and send-policy checks below; historical
-	// assignment/projection fields no longer grant or restrict authority.
-	if item.MissionLink != nil || item.LegacyMissionRetired {
-		add("plan", "legacy_mission_retired")
+	if item.continuationInternalOnly() {
+		add("plan", "continuation_internal_only")
 	}
 	if item.ControlOnly {
 		add("plan", "control_only_requires_manual_send")
@@ -438,7 +435,7 @@ func ValidateActionPlan(sub dingconfig.SubscriptionConfig, item *InboxItem, plan
 	seenRefs := make(map[string]int, len(plan.Actions))
 	allTodoRefs := make(map[string]int)
 	for index, action := range plan.Actions {
-		if item.SubscriptionMessage != nil && missionActionLeaksInternalMetadata(action) {
+		if (item.SubscriptionMessage != nil || item.Continuation != nil) && missionActionLeaksInternalMetadata(action) {
 			add(fmt.Sprintf("actions[%d]", index), "internal_metadata_in_visible_content")
 		}
 		if action.Type == ActionTypeTodoCreate || action.Type == ActionTypeTodoUpdate || action.Type == ActionTypeTodoDone {
@@ -610,18 +607,13 @@ func missionActionLeaksInternalMetadata(action Action) bool {
 			}
 		}
 	}
-	if strings.Contains(content, "cc-stand mission") || strings.Contains(content, "<cc_stand") {
+	if strings.Contains(content, "cc-stand mission") || strings.Contains(content, "cc-stand continuation") || strings.Contains(content, "<cc_stand") {
 		return true
 	}
 	exactMarkers := []string{
-		"mission", "assignment_ref", "mission_ref", "mission_context", "occurrence_ref",
-		"source_updates", "target_assignments", "session_bootstrap", "bridge_state",
-		"turn_directives", "recent_outbound", "conversation_messages", "execution_events", "attention_message",
-		"required_input", "deliverable_ready", "details_truncated", "coordinator_failed", "projection_truncated",
-		"delivery_unknown", "delivery_failed", "policy_blocked", "target_disabled", "endpoint_changed", "child_not_sent",
-		"mission_lane_closed", "missing_requester_identity", "identity_ambiguous", "target_not_subscribed",
-		"no_progress", "proposal_too_large", "goal>", "completion_criteria", "relevant_context", "source_requester",
-		"missing_information", "evidence_summary", "next_actions", "recovery_context", "memory_snapshot",
+		"mission", "mission_context", "mission_id", "internal_message", "stand_continuation", "return_to",
+		"session_bootstrap", "bridge_state", "turn_directives", "recent_outbound", "conversation_messages",
+		"execution_events", "recovery_context", "memory_snapshot", "in_reply_to", "original_request",
 	}
 	tokens := strings.FieldsFunc(content, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
@@ -640,7 +632,7 @@ func missionActionLeaksInternalMetadata(action Action) bool {
 }
 
 func missionOpaqueRefToken(token string) bool {
-	for _, prefix := range []string{"mref_", "asg_", "obs_", "step_", "att_"} {
+	for _, prefix := range []string{"mission_", "sm_", continuationIDPrefix} {
 		if !strings.HasPrefix(token, prefix) || len(token) < len(prefix)+16 {
 			continue
 		}

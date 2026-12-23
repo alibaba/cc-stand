@@ -2,6 +2,10 @@
 
 > 对应 Issue：[alibaba/cc-stand#35](https://github.com/alibaba/cc-stand/issues/35)（设计），为 [#34](https://github.com/alibaba/cc-stand/issues/34)（插件底座实现）、[#44](https://github.com/alibaba/cc-stand/issues/44)（待办插件）与 [#45](https://github.com/alibaba/cc-stand/issues/45)（日历插件）提供统一契约。
 
+## 受托轮次的动作限制
+
+带 Proxy 绑定的插件动作先验证当前轮次。受托 Stand 通过内部接力回传结果，不能使用 `plugin act` 写入外部系统，也不能在请求里另填一条宽松的 CC。普通接力回传轮次的 Stand 和 CC 取自真实轮次。参见[接力设计](stand-continuation-design.md)。
+
 ## 背景与范围
 
 cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订阅）模型，见 [Workspace 树与 CC 设计](workspace-tree-design.md)。仓库现有两类编译期扩展（见 [Agent 与平台插件边界](platform-plugin-design.md)）：

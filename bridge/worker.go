@@ -579,7 +579,7 @@ func (w *subWorker) flush() {
 // 也不打断它们，照常建对话自己的轮次，排在后面。
 func (w *subWorker) onlyStackedCCRunningLocked() bool {
 	for id := range w.running {
-		if item := w.engine.store.ItemSnapshot(id); item == nil || !item.CCStacked {
+		if item := w.engine.store.ItemSnapshot(id); item == nil || !item.CCStacked && item.Continuation == nil {
 			return false
 		}
 	}
@@ -638,6 +638,7 @@ func (w *subWorker) newExecutionResultRound(sub dingconfig.SubscriptionConfig, i
 		// 结果回到发起执行的那条 CC，不改由对话或别的 CC 处理。
 		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
 		item.ChatSession = origin.ChatSession
+		inheritContinuation(item, origin)
 	}
 	// Carry the complete origin episode identity while advancing the delivery
 	// cursor to the end. The result remains anchored to the exact messages that
@@ -683,6 +684,7 @@ func (w *subWorker) newExecutionProgressRound(sub dingconfig.SubscriptionConfig,
 		item.ConsoleOrigin = origin.ConsoleOrigin
 		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
 		item.ChatSession = origin.ChatSession
+		inheritContinuation(item, origin)
 		messages := origin.AllMessages()
 		if len(messages) > 0 {
 			item.Message = messages[0]
@@ -975,7 +977,7 @@ func (w *subWorker) restorePending(msgs []platformapi.Message, reactions []Trigg
 // 在每次 proxy 尝试前调用，保证被打断后重入时上下文完整。
 // Execution result 始终留在 pending，由 flush 创建独立结果 round。
 func (w *subWorker) adoptPending(itemID string) bool {
-	if item := w.engine.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || item.Continuation != nil) {
 		return false // 叠加 CC 的轮次只处理命中它的那条消息，不接收对话的新消息
 	}
 	w.mu.Lock()
@@ -1129,7 +1131,7 @@ func (w *subWorker) activeDeliveryEnds(itemID string) (msgEnd, instrEnd, execRes
 // 同一个 agent turn。失败时消息已经保存在 item 中，随后 interrupt/re-enter
 // 会从未推进的投递游标继续处理，不会丢失。
 func (w *subWorker) steerPending(itemID string) bool {
-	if item := w.engine.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || item.Continuation != nil) {
 		return false // 对话的新消息不插进叠加 CC 的轮次，等它跑完另开对话自己的轮次
 	}
 	adopted := w.adoptPending(itemID)

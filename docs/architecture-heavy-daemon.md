@@ -1,5 +1,9 @@
 # 架构设计：重 Daemon / 无状态 Server
 
+## Stand 一次性自唤醒
+
+daemon 在定时能力开启时从事件收件箱领取到期的自唤醒，与消息轮询解耦。等待记录只用 SQLite 保存，没有每个任务常驻的会话或协程。停机先取消并等待调度退出。未领取的事件由下次启动的 daemon 按原到期时间检查，已领取的事件走启动恢复；已开轮的任务按原轮次恢复规则处理。见[接力设计](stand-continuation-design.md)。
+
 ## Codex 用量观测（L1）
 
 Proxy、Execution、memory 和 A2A 的事件消费点接收 adapter 的结构化用量快照，交给独立
@@ -292,56 +296,9 @@ subscription failure/circuit/cursor 持久化；provider 独立返回 canceled/u
 仍按 transient 处理。Unix 最终进程组 kill 的 `EPERM` 也不能直接忽略，必须在有界探测中确认原 PGID
 已不存在；存活或探测不可确认继续作为资源清理失败并打开全局 cooldown。
 
-## 2026-08-03：跨订阅 Mission 的持久状态与短时执行
+## 事项与内部协作
 
-跨订阅事项继续由重 daemon 单写，不引入远端 scheduler 或常驻“全局 Agent”进程。业务上长期存在的
-Mission 与实际运行的 coordinator Turn 分离：等待联系人、审批或 Execution 结果时只保留 SQLite
-状态；新事实到达后才提交按 `mission_id + requested_revision` 合并的 durable work，并占用一次短
-coordinator Turn。等待本身不是新事实，不能周期性唤醒模型。
-
-SQLite schema v2 为每个 MissionAggregate 保存独立行；aggregate 包含 Mission、Step、Observation 和
-当前 CoordinatorWork。`InboxItem.MissionLink` 只保存 child round 的稳定关联。Mission 事实、work
-revision 和确定性 child inbox item 必须在同一 Store transaction 内提交，磁盘提交成功后才能激活
-worker；任一步失败都回滚 clone，内存、SQLite 和 worker 可见队列不能出现部分接受。旧 schema 仍按
-既有规则 fail closed，升级由明确的 v1 -> v2 migration 完成，不能让旧进程忽略安全状态后继续运行。
-
-每个 Mission 同一时刻最多一个 claimed revision。claim 记录带进程启动随机量的 generation，apply/settle
-使用 revision CAS；内存 daemon 计数即使在重启后重复，也不能与旧进程 generation 相等。daemon stop
-会取消并 join 已 claim 的短 Turn，旧 generation 的迟到 callback 不能清理或覆盖新 generation。
-proposal 与 attention 持久化同时失败时不推进 coordinator cursor，而是释放为 pending；释放也失败时
-保留旧 claim，由下一启动 generation 接管。启动恢复只扫描 pending work 和可证明已过期的 claim，不按长期 Waiting Mission 数量创建
-goroutine，也不重放已经形成 ActionAttempt 投递事实的 child round。
-
-恢复边界遵循“持久事实先于运行时”：
-
-- Begin/Observe 与 durable pending work/requested revision 同事务；内存 wakeup 只在 commit 后发出，
-  即使 wakeup 丢失或进程随即退出，启动恢复仍能看到待处理 revision；
-- child item 与 Mission link 同事务，提交后激活失败只需恢复激活，不得再创建第二个 item；
-- blocking attention 先形成 durable fact，再以 attention 内容散列出的确定性来源 child 通知请求人；
-  若进程在两次提交间退出，启动扫描会补建同一 child，不能产生第二个通知 item；
-- Action Plan 已 `sent` 时只回灌事实，`sending/unknown` 时停止并等待核实，不能由 coordinator 自动重发；
-- Mission-linked action 的 `pending -> sending`、`sent/failed/unknown` 与对应 Step、blocking attention、
-  来源最终完成在一个 SQLite transaction 中提交；Inbox 与 Mission 任一侧持久化失败都整体回滚；
-- 全局 delivery blocker 会把尚未 claim 的 sibling 保存为带私有 hold 的 Draft。启动恢复先重建投递事实，
-  再只恢复 lane 允许且没有 hold 的 pending plan；本人已手动回复形成的 hold 必须由账号本人明确审批，
-  不能在重启时重新执行易失的检测并 fail-open 发送；
-- Store 提交失败、来源硬开关关闭或 Turn capability 失效时零 child item、零 Action Plan、零外部写入；
-- coordinator 没有新事实、可持久工作或明确 attention 时必须 settle，不能自行热循环。
-- coordinator 输入若超过有界投影，Bridge 在调用 Agent 前持久化 blocking attention 并 park；当前切片
-  不做自动压缩或续跑，账号本人只能分页检查详情并以简化事项重新发起。
-
-Mission coordinator 只随 daemon/server 生命周期运行。`daemon stop` 取消并 join 已 claim coordinator，
-尚未 `sending` 的 child 保持 durable pending/hold；已进入外部调用的 action 只允许结果落盘。单独
-`poll-once`、HTTP poll-once 或 daemon 已停止时不创建临时 coordinator，也不向 Proxy 暴露可兑换的
-Mission capability。启动时在 HTTP ready 后执行上述恢复，再启动固定 worker pool。
-
-普通 Proxy 每个 Turn 用 `core.StartBoundSessionEnv` 建立带当前 capability 的新 transport；协议、模型、
-options 和 workdir 兼容时仍 resume 相同持久 session ID。capability 因而只活在当前 invocation，不会被
-旧的长生命周期 Agent 进程继承。订阅 ID 启动迁移除了 Inbox/Step/Observation 引用，还精确迁移
-Begin/Observation intent key 的 subscription 前缀；迁移后的 Begin/Report replay 必须命中原记录。
-
-Mission 的完整产品边界、当前实施切片和后续能力见
-[`cross-subscription-mission-design.md`](cross-subscription-mission-design.md)。
+跨轮目标和进展由 [Mission 记录](cross-subscription-mission-design.md)持有。写记录不启动执行体。跨订阅消息在原事务内交付，Stand 接力走事件收件箱。daemon 不推演业务步骤，等待时只保留已登记的唤醒。
 
 ## Agent turn 静默诊断（2026-09-17 更新）
 
