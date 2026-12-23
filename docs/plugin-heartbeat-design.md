@@ -2,7 +2,7 @@
 
 **状态**：设计提案，未实施 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
 
-基线为 `dev/4.0` 的 [`08739e5`](https://github.com/alibaba/cc-stand/commit/08739e51d5b656c3c56640a62bcdf2f17b4bbaee)。插件侧的现状以 [#82](https://github.com/alibaba/cc-stand/pull/82) 的 `3570cf7` 为准，该 PR 尚未合入。
+基线为 `dev/4.0` 的 [`08739e5`](https://github.com/alibaba/cc-stand/commit/08739e51d5b656c3c56640a62bcdf2f17b4bbaee)。插件侧的现状以 [#82](https://github.com/alibaba/cc-stand/pull/82) 的 `0d3d6b4` 为准，该 PR 尚未合入。
 
 ## 1. 要解决什么
 
@@ -18,12 +18,12 @@
 
 | 能力 | #82 的实现 |
 |---|---|
-| 检查与收消息互不阻塞，同一检查不重入 | [`pluginTriggerRunner`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_trigger_runner.go#L26) |
-| 日历、待办按插件合并，脚本每条 CC 一次 | [`pluginCheckKey`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_trigger_runner.go#L49) |
-| 脚本超时后结束整个进程组 | [`plugins_cli.go`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_cli.go) |
-| 先写入事件收件箱，再记「已触发」 | [`dispatchPluginTriggerMatches`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_triggers.go#L533) |
-| 轮次归触发它的 CC，走独立通道 | [`handleProactiveEvent`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/events.go#L443) |
-| 外部内容标为 `plugin_event`，不当作本人指令 | [`turn_input.go`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/turn_input.go) |
+| 检查与收消息互不阻塞，同一检查不重入 | [`pluginTriggerRunner`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_trigger_runner.go#L26) |
+| 日历、待办按插件合并，脚本每条 CC 一次 | [`pluginCheckKey`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_trigger_runner.go#L49) |
+| 脚本超时后结束整个进程组 | [`plugins_cli.go`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_cli.go) |
+| 先写入事件收件箱，再记「已触发」 | [`dispatchPluginTriggerMatches`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_triggers.go#L533) |
+| 轮次归触发它的 CC，走独立通道 | [`handleProactiveEvent`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/events.go#L443) |
+| 外部内容标为 `plugin_event`，不当作本人指令 | [`turn_input.go`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/turn_input.go) |
 
 ### 本设计新增
 
@@ -161,18 +161,22 @@ type TriggerSource interface {
 }
 
 type TriggerWatch struct {
-    CCID, StandID, PluginID, TriggerID string
-    Params                             map[string]any // CC 的 plugin_params
+    CCID      string // 只作标识，命中时原样带回
+    PluginID  string
+    TriggerID string
+    Params    map[string]any // CC 的 plugin_params
 }
 
 type TriggerHit struct {
-    CCID       string
+    CCID       string // 命中的是哪一条
     EntityID   string // 外部对象，必填
     Occurrence string // 哪一次变化，可空
     Title      string
     Context    string // 给 Stand 看的外部内容
 }
 ```
+
+框架只传入属于这个来源、当前有效的 CC。来源按 `Params` 逐条判断是否命中，不需要知道 CC 的 Prompt、权限和由哪个 Stand 处理。
 
 **来源需要遵守四条约定：**
 
@@ -185,7 +189,7 @@ type TriggerHit struct {
 
 ### 5.2 来源怎样接进来
 
-框架只留一个接入点：由接入 PR 提供函数，根据插件清单返回该触发器的检查方式。
+`TriggerSource` 和 `BindTrigger` 由框架定义，接入 PR 实现，框架在需要时调用。`BindTrigger` 根据插件清单返回该触发器的检查方式。
 
 ```go
 type TriggerBinding struct {
@@ -201,9 +205,29 @@ type BindTrigger func(PluginManifest, PluginTrigger) (TriggerBinding, bool)
 
 `PerCC` 由接入代码决定，插件作者不用关心。同一插件中 `PerCC` 为假的触发器共用一个条目，必须返回相同的 `Binding`。
 
+接入代码主动调用框架的只有下面几个函数：
+
+```go
+func newTriggerScheduler(e *Engine, pm *PluginManager, bind BindTrigger) *triggerScheduler
+func (t *triggerScheduler) Run(ctx context.Context)  // 启动，阻塞到 ctx 结束
+func (t *triggerScheduler) Refresh()                 // CC 或插件变化后调用，立即返回
+func (t *triggerScheduler) Status() []TriggerStatus  // 每条 CC 的检查状态
+
+type TriggerStatus struct {
+    CCID        string
+    LastSuccess time.Time // 零值表示还没有成功过
+    NextCheck   time.Time
+    LastError   string    // 已脱敏，成功后清空
+    BackingOff  bool
+    PendingHits int       // 超出单次上限、等待受理的命中数
+}
+```
+
+`Refresh` 只通知框架重新对账，多次调用会合并。漏掉一次也会由每分钟的对账补上。共用一个条目的多条 CC，检查时间和错误相同，`PendingHits` 各自统计。
+
 ### 5.3 生成条目
 
-衔接层在 daemon 启动、CC 或插件变化时，以及每分钟，执行一次对账：
+`Run` 启动后、收到 `Refresh` 时，以及每分钟，衔接层执行一次对账：
 
 1. 读取启用的插件 CC，用 `AuthorizeTrigger` 检查插件状态、权限和 Stand 白名单。
 2. 按 `PerCC` 归组，生成条目。键为 `<插件 ID>` 或 `<插件 ID>/<CC ID>`。
@@ -251,7 +275,7 @@ daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但�
      interval_sec: 120
    ```
 
-2. **实现三个来源**，把 [`matchPluginWatches`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_triggers.go#L126) 里的 `switch` 拆开：
+2. **实现三个来源**，把 [`matchPluginWatches`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_triggers.go#L126) 里的 `switch` 拆开：
 
    | 来源 | `PerCC` | 超时 | 分组 |
    |---|---|---|---|
@@ -261,11 +285,11 @@ daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但�
 
    内置检查不占脚本的名额，慢脚本不会拖住日历。去重统一放到衔接层，来源里不再查询「已触发」。
 
-3. **修正脚本空结果**：`{"events":[]}` 和 `{}` 目前[被当成格式错误](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_cli.go#L263)。加上降频后，没有命中的正常脚本会越查越慢，必须改为成功。
+3. **修正脚本空结果**：`{"events":[]}` 和 `{}` 目前[被当成格式错误](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_cli.go#L263)。加上降频后，没有命中的正常脚本会越查越慢，必须改为成功。脚本的检查输入和环境变量不再包含 Stand ID，因为判断是否命中用不到它。
 
-4. **切换**：在 [`runInProcessDaemon`](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/server.go#L5049) 启动新调度，CC 和插件变化时通知对账，同时删除 `pluginTriggerRunner` 及其专用的检查和提交函数。
+4. **切换**：在 [`runInProcessDaemon`](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/server.go#L5049) 调用 `Run`，CC 和插件变化时调用 `Refresh`，同时删除 `pluginTriggerRunner` 及其专用的检查和提交函数。
 
-5. **展示状态**：在 `GET /api/plugins/watches` 增加上次成功、下次检查、最近错误、是否降频和等待处理的命中数。错误信息不含脚本原始输出和凭据。
+5. **展示状态**：在 `GET /api/plugins/watches` 返回 `Status()` 的内容，让用户知道为什么没有触发。错误信息不含脚本原始输出和凭据。
 
 ## 7. 后续来源如何接入
 
@@ -311,7 +335,7 @@ daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但�
 - 8 条脚本 CC 各自运行，4 个慢脚本占满名额时，日历和收消息不受影响。
 - 缺省 60 秒，声明 120 秒后按 120 秒检查。空结果不降频。
 - 停用插件后不再检查。
-- 轮次由触发 CC 的 Stand 处理，受该 CC 的边界约束。这一项沿用 #82 的[现有测试](https://github.com/alibaba/cc-stand/blob/3570cf7/bridge/plugins_triggers_event_test.go#L139)。
+- 轮次由触发 CC 的 Stand 处理，受该 CC 的边界约束。这一项沿用 #82 的[现有测试](https://github.com/alibaba/cc-stand/blob/0d3d6b4/bridge/plugins_triggers_event_test.go#L139)。
 - 代码中不再有 `pluginTriggerRunner`。
 
 接入 PR 按[智能体交互验证规范](agent-interaction-verification.md)补充真实模型和真实账号验证。
@@ -322,8 +346,8 @@ daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但�
 
 接口已用临时原型验证，代码未提交。
 
-- 同一份框架代码在 `08739e5` 和 `3570cf7` 上都能编译并通过测试，支持「谁先合入都可以」。
+- 同一份框架代码在 `08739e5` 和 `0d3d6b4` 上都能编译并通过测试，支持「谁先合入都可以」。
 - 内核约 250 行，衔接层约 170 行，内核测试通过竞态检测。
-- 在 `3570cf7` 上接入日历和真实脚本进程：两条日历 CC 只查询一次，两条脚本 CC 各自运行，四个轮次都由目标 Stand 处理。日程数据和 Agent 是模拟的。
+- 在 `0d3d6b4` 上接入日历和真实脚本进程：两条日历 CC 只查询一次，两条脚本 CC 各自运行，四个轮次都由目标 Stand 处理。日程数据和 Agent 是模拟的。
 
-尚未验证：真实钉钉与模型、电脑休眠、Windows 进程回收。原型没有实现状态中的「等待处理」数量和变更通知。
+尚未验证：真实钉钉与模型、电脑休眠、Windows 进程回收。原型没有实现 `Refresh` 和衔接层的 `Status`，当时的 `TriggerWatch` 还带有 `StandID`。
