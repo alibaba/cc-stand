@@ -183,6 +183,7 @@ CC_STAND_BUILD_PACKAGES := \
 	./bridge/checkpoint \
 	./bridge/dispatch \
 	./bridge/eventinbox \
+	./bridge/heartbeat \
 	./cmd/cc-stand \
 	./cmd/cc-stand/tui \
 	./dingconfig \

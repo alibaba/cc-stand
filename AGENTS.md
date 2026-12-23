@@ -85,7 +85,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/event-pipeline-design.md`：事件收件箱、派发器与处理键——外部触发怎样变成轮次、
   轮次按什么排队、Stand 对话的范围、叠加 CC 的通道、Proxy 会话绑定值、管理操作的检查点、
   启动重放与失败模式。新增事件源或开轮次的入口前先读它。
-- `docs/plugin-heartbeat-design.md`：统一调度框架与事件源契约（#93，设计提案，未实施）——调度内核、
+- `docs/plugin-heartbeat-design.md`：统一调度框架与事件源契约（#93，框架已实现、尚未接入来源）——调度内核、
   `TriggerSource` 接口、CC 与调度的衔接、失败降频、单次命中上限，以及定时 CC 和消息平台的接入位置。
 - `docs/poll-cursor-design.md`：`PollOnce`、`poll_cursor`、`sync_cursor`、滑动窗口、
   消息摄取可靠性。

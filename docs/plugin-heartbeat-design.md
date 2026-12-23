@@ -1,8 +1,8 @@
 # 统一调度框架与事件源契约（#93）
 
-**状态**：设计提案，未实施 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
+**状态**：框架（第 3、4 节）已实现，尚未接入来源，也没有启用 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
 
-基线为 `dev/4.0` 的 [`f978e87`](https://github.com/alibaba/cc-stand/commit/f978e87)。脚本触发器和插件运行时由 [#82](https://github.com/alibaba/cc-stand/pull/82) 提供，本设计以它合入为前提。
+代码在 `bridge/heartbeat`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`。第 5 节的插件来源依赖 [#82](https://github.com/alibaba/cc-stand/pull/82) 的脚本触发器和插件运行时。
 
 ## 1. 目标
 
@@ -101,6 +101,7 @@ func (s *Scheduler) Status() []Status
 | 规则变了 | 从现在起重新计算到期时间 |
 | 条目消失 | 不再执行，取消在途检查 |
 | 错过多次，例如电脑休眠 | 只执行一次，不补跑 |
+| 系统时间被往回调 | 按新的时间重新计算到期时间 |
 | 分组已满 | 等待空位。**拿到空位后才开始计算超时** |
 | `Wake` | 执行中则结束后再执行一次；降频期间忽略 |
 
@@ -154,6 +155,15 @@ type TriggerHit struct {
 
 可以同时返回部分命中和错误，命中照常受理。
 
+**错误说明**会显示给用户，也会写进日志。来源用 `TriggerError` 给出可以展示的说明，不能包含脚本原始输出、凭据或消息正文。其他错误只显示「检查超时」或「检查失败」。
+
+```go
+type TriggerError struct {
+    Message string // 给用户看的说明
+    Err     error  // 原始错误，不展示
+}
+```
+
 ### 4.2 来源怎样接进来
 
 `TriggerSource` 和 `BindTrigger` 由框架定义，插件一侧实现，框架在需要时调用。`BindTrigger` 根据插件清单返回该触发器的检查方式。
@@ -170,7 +180,7 @@ type TriggerBinding struct {
 type BindTrigger func(PluginManifest, PluginTrigger) (TriggerBinding, bool)
 ```
 
-`PerCC` 由接入代码决定，插件作者不用关心。同一插件中 `PerCC` 为假的触发器共用一个条目，必须返回相同的 `Binding`，其中 `Source` 使用可比较的类型，例如指针。对账时会检查，不一致则这个共用条目不运行，并在相关 CC 的状态里报错。
+`PerCC` 由接入代码决定，插件作者不用关心。同一插件中 `PerCC` 为假的触发器共用一个条目，必须返回相同的 `Binding`，其中 `Source` 使用可比较的类型，例如指针。对账时会检查，不一致则这个共用条目不运行，并在相关 CC 的状态里报错。`BindTrigger` 返回 `false`、没有来源，或缺少周期、超时的，同样不运行并报错。
 
 插件一侧主动调用框架的只有下面几个函数：
 
@@ -221,12 +231,12 @@ type TriggerStatus struct {
 | 事件状态 | 做法 |
 |---|---|
 | `done` | 记「已触发」 |
-| `pending` | 不记。等本次交付完成，或重启后重放，下次检查再看 |
-| `failed` | 不记。下次检查时用 `PutAgain` 重新交付同一个事件 |
+| `pending` | 立即交付。如果启动重放正在交付它，这次不记，下次检查再看 |
+| `failed` | 不记。下次检查用 `PutAgain` 重新交付同一个事件 |
 
 `PutAgain` 沿用原来的事件 ID，处理方按事件 ID 查找已有轮次，所以重新交付不会开出第二轮。
 
-同一条命中连同首次最多交付 3 次。仍然失败就停止，计入 `FailedHits` 并显示原因。次数只记在内存里，重启或修改这条 CC 后重新计数。
+同一条命中连同首次最多交付 3 次。仍然失败就停止，计入 `FailedHits` 并显示原因。没能写入收件箱的不计次数。次数只记在内存里，重启或修改这条 CC 后重新计数。
 
 daemon 停止或条目撤销后才返回的命中全部丢弃。检查超时但已返回部分命中的，照常受理。
 
