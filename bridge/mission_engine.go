@@ -126,6 +126,11 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 	}
 	defer release()
 	req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
+	if owner && req.ProxySubscriptionID == "" && req.CCID != "" {
+		if b, ok := e.ccBinding(req.CCID); ok && b.rule.Source.Kind == CCSourceConversation {
+			req.ProxySubscriptionID = b.rule.Source.Ref
+		}
+	}
 	switch operation {
 	case "start":
 		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
@@ -142,26 +147,44 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 		if len(goal)+len(background) > 64000 {
 			return nil, errors.New("mission content is too large")
 		}
+		if !owner {
+			if item := e.store.ItemSnapshot(turn.ItemID); item != nil && item.Listen != nil {
+				return nil, errMissionListenRefused
+			}
+		}
 		payloadHash := missionDigest(goal, background)
+		if req.SourceMessageID != "" {
+			payloadHash = missionDigest(goal, background, req.SourceMessageID)
+		}
 		key := req.RequestID
 		if key == "" {
 			key = payloadHash
 		}
-		now := time.Now().UTC()
+		now := e.store.missionNow().UTC()
 		r := &MissionRecord{ID: "mission_" + missionDigest(source.ID, turn.ItemID, key)[:32], OriginSubscriptionID: source.ID, OriginItemID: turn.ItemID, Participants: []string{source.ID}, Endpoints: map[string]string{source.ID: missionEndpointRef(source)}, Goal: goal, Context: background, RequestHash: payloadHash, CreatedAt: now, UpdatedAt: now}
 		r.OriginGlobalAuthority = source.IsGlobalAgent() && (owner || turn.GlobalAuthority)
-		if item := e.store.ItemSnapshot(turn.ItemID); item != nil {
+		item := e.store.ItemSnapshot(turn.ItemID)
+		if item != nil {
 			for _, m := range item.AllMessages() {
 				if m.ID != "" {
 					r.SourceMessageIDs = append(r.SourceMessageIDs, m.ID)
 				}
 			}
 		}
+		if err := e.fillMissionOrigin(r, source, req, item, owner); err != nil {
+			return nil, err
+		}
 		r, err = e.store.createMissionRecord(ctx, r, turn.Revision)
 		if err != nil {
 			return nil, err
 		}
-		return publicMissionRecord(*r), nil
+		created := publicMissionRecord(*r)
+		if r.Requester != nil {
+			if created.SameMessageMissions, err = e.store.missionsFromMessage(ctx, r.OriginSubscriptionID, r.Requester.SourceMessageID, r.ID); err != nil {
+				return nil, err
+			}
+		}
+		return created, nil
 	case "list", "active":
 		if req.Scope != "" && req.Scope != "originated" && req.Scope != "received" && req.Scope != "participating" {
 			return nil, errors.New("invalid mission scope")
@@ -171,14 +194,16 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			return nil, err
 		}
 		visible := []MissionRecord{}
+		ccID := e.itemCCID(turn.ItemID)
 		for _, r := range page.Records {
 			if e.missionRecordAccess(&r, req.ProxySubscriptionID, owner) {
-				visible = append(visible, publicMissionRecord(r))
+				r, _ = missionForReader(r, req.ProxySubscriptionID, ccID, owner)
+				visible = append(visible, r)
 			}
 		}
 		page.Records = visible
 		return page, nil
-	case "show", "update", "archive":
+	case "show":
 		r, err := e.store.MissionRecord(ctx, req.ID)
 		if err != nil {
 			return nil, err
@@ -186,29 +211,33 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 		if !e.missionRecordAccess(r, req.ProxySubscriptionID, owner) {
 			return nil, errors.New("mission_access_denied")
 		}
-		if operation == "show" {
-			messages, next, err := e.store.subscriptionMessages(ctx, r.ID, "", req.Offset, req.Limit)
-			if err != nil {
-				return nil, err
-			}
-			for i := range messages {
-				messages[i] = publicSubscriptionMessage(messages[i])
-			}
-			return MissionRecordDetail{Record: publicMissionRecord(*r), Messages: messages, NextOffset: next}, nil
-		}
-		for _, v := range []*string{req.Goal, req.Context, req.Progress} {
-			if v != nil && len(*v) > 64000 {
-				return nil, errors.New("mission content is too large")
-			}
-		}
-		updated, err := e.store.updateMissionRecord(ctx, req.ProxySubscriptionID, turn.ItemID, turn.Revision, req, operation == "archive", owner)
+		messages, next, err := e.store.subscriptionMessages(ctx, r.ID, "", req.Offset, req.Limit)
 		if err != nil {
 			return nil, err
 		}
-		return publicMissionRecord(*updated), nil
+		for i := range messages {
+			messages[i] = publicSubscriptionMessage(messages[i])
+		}
+		shown, full := missionForReader(*r, req.ProxySubscriptionID, e.itemCCID(turn.ItemID), owner)
+		detail := MissionRecordDetail{Record: shown, Messages: messages, NextOffset: next}
+		if full {
+			if detail.Continuity, err = e.missionDetailView(ctx, r, owner); err != nil {
+				return nil, err
+			}
+		}
+		return detail, nil
+	case "update", "archive", "reopen", "note", "expect", "answer", "follow", "members", "requester", "settle", "satisfy", "retract":
+		return e.changeMission(ctx, operation, req, turn, owner)
 	default:
 		return nil, errors.New("unknown mission operation")
 	}
+}
+
+func (e *Engine) itemCCID(itemID string) string {
+	if item := e.store.ItemSnapshot(itemID); item != nil {
+		return item.CCID
+	}
+	return ""
 }
 
 func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMessageRequest, capability string, owner bool) (SubscriptionMessage, error) {
@@ -401,7 +430,10 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 			continue
 		}
 		seen[r.ID] = true
-		r = publicMissionRecord(r)
+		if r.OriginCCID != "" && r.OriginSubscriptionID == sub.ID && item != nil && item.CCID != "" {
+			continue // 在 Missions 里
+		}
+		r, _ = missionForReader(r, sub.ID, "", false)
 		if len(r.Participants) > 16 {
 			r.Participants = r.Participants[:16]
 			result.Truncated = true
@@ -419,5 +451,6 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 		result.Records = append(result.Records, r)
 	}
 	result.Truncated = result.Truncated || page.NextOffset != nil
+	e.addMissionTurnEntries(ctx, &result, sub.ID, missionEndpointRef(sub), item)
 	return result
 }

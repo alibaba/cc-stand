@@ -24,6 +24,9 @@ import (
 var ccStandBin string
 
 func TestMain(m *testing.M) {
+	if runC0Helper() {
+		return
+	}
 	bin := strings.TrimSpace(os.Getenv("CC_STAND_TEST_BIN"))
 	if bin == "" {
 		root, err := repoRoot()

@@ -163,6 +163,11 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 		return ActionPlanResult{}, err
 	}
 	e.bindActionPlanMessageTargets(item, plan)
+	if err := e.linkReplyMission(ctx, item, plan, request, authorization); err != nil {
+		e.pollMu.RUnlock()
+		w.mu.Unlock()
+		return ActionPlanResult{}, err
+	}
 	if validation := ValidateActionPlan(commitSub, actionPlanValidationItem(item, authorization.HumanAuthorized), plan); validation != nil {
 		if actionPlanValidationIsStale(validation) {
 			if e.beforeStaleMarkerForTest != nil {
@@ -461,6 +466,9 @@ func (e *Engine) appendReplyToActionPlan(ctx context.Context, sub dingconfig.Sub
 	references := &ActionPlan{Actions: []Action{{ActionRequest: request}}}
 	if snapshot := e.store.ItemSnapshot(itemID); snapshot != nil {
 		e.bindActionPlanMessageTargets(snapshot, references)
+		if err := e.linkReplyMission(ctx, snapshot, references, ActionPlanRequest{Actions: []ActionRequest{request}}, ActionPlanAuthorization{}); err != nil {
+			return "", err
+		}
 	}
 	updated, err := e.store.mutateActionItem(itemID, func(item *InboxItem) {
 		if item.ActionPlan == nil || item.ActionPlanApproved {
@@ -476,6 +484,12 @@ func (e *Engine) appendReplyToActionPlan(ctx context.Context, sub dingconfig.Sub
 		previousPlan := cloneActionPlan(item.ActionPlan)
 		previousAttempts := cloneActionAttempts(item.ActionAttempts)
 		plan := cloneActionPlan(item.ActionPlan)
+		if plan.MissionID == "" {
+			plan.MissionID, plan.MissionVia = references.MissionID, references.MissionVia
+		} else if references.MissionID != "" && references.MissionID != plan.MissionID {
+			invalid = "already has a reply linked to another mission"
+			return
+		}
 		plan.MessageTargets = append(plan.MessageTargets, references.MessageTargets...)
 		request.Ref = uniqueActionRef(plan, request.Ref)
 		plan.Actions = append(plan.Actions, Action{ActionID: fmt.Sprintf("action-%d", len(plan.Actions)+1), ActionRequest: request})
@@ -1643,6 +1657,18 @@ func (e *Engine) claimActionForDelivery(itemID, actionID string) (ActionDelivery
 		if err != nil {
 			return "", sub, false, err
 		}
+		return "", sub, true, nil
+	}
+	if reason, err := e.missionDeliveryRefusal(item, actionID); err != nil || reason != "" {
+		e.pollMu.RUnlock()
+		if err != nil {
+			return "", sub, false, fmt.Errorf("check mission before delivery: %w", err)
+		}
+		blocked, err := e.store.blockMissionDelivery(context.Background(), itemID, reason)
+		if err != nil {
+			return "", sub, false, fmt.Errorf("block mission delivery: %w", err)
+		}
+		e.emit("inbox_updated", blocked)
 		return "", sub, true, nil
 	}
 	var claimed ActionDeliveryStatus

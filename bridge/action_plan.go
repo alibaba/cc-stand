@@ -159,6 +159,9 @@ type ActionPlan struct {
 	Actions          []Action `json:"actions"`
 	// MessageTargets is populated by bridge, never accepted in model requests.
 	MessageTargets []platformapi.Message `json:"message_targets,omitempty"`
+	// MissionID 是这条回复关联的事项，MissionVia 是怎么关联上的；由 bridge 定，不进 PlanHash。
+	MissionID  string `json:"mission_id,omitempty"`
+	MissionVia string `json:"mission_via,omitempty"`
 }
 
 type Action struct {

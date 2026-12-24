@@ -57,6 +57,7 @@ func runReplyCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	atSender := fs.Bool("at-sender", false, "@ the original message sender in group chat reply")
 	quote := fs.Bool("quote", false, "quote the original message in reply")
 	messageID := fs.String("message-id", "", "target message_id when quoting or mentioning a sender")
+	mission := fs.String("mission", "", "mission this reply belongs to")
 	var atOpenIDs repeatedStringFlag
 	fs.Var(&atOpenIDs, "at-open-id", "@ a DingTalk member by openDingTalkId; repeatable and requires allow_extended_send")
 	_ = fs.Parse(args)
@@ -111,6 +112,9 @@ func runReplyCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if basis != "" {
 		body["review_basis"] = basis
 	}
+	if strings.TrimSpace(*mission) != "" {
+		body["mission_id"] = strings.TrimSpace(*mission)
+	}
 	if implicit {
 		body["implicit_turn"] = true
 	}
@@ -151,6 +155,9 @@ func sanitizeTurnContextError(err error) error {
 		return nil
 	}
 	message := strings.ToLower(err.Error())
+	if code := missionErrorCode(message); code != "" {
+		return errors.New(code)
+	}
 	switch {
 	case strings.Contains(message, "stale_revision") || strings.Contains(message, "stale_plan"):
 		// Preserve P26's typed control signal: the command wrapper emits its
@@ -945,6 +952,12 @@ func runA2A(args []string) {
 	useStdin := fs.Bool("stdin", false, "read the message from stdin")
 	card := fs.Bool("card", false, "fetch and print the agent card, then exit")
 	_ = fs.Parse(args)
+	if hasImplicitProxyContext() {
+		// 委派直接从这个进程连出去，服务端拦不到；多听轮次在这里拒绝。
+		if turn, err := resolveImplicitProxyTurn(*configPath); err == nil && turn.Listening {
+			fatalErr(errors.New("listen_round_command_refused"))
+		}
+	}
 
 	cfg, err := dingconfig.Load(*configPath)
 	if err != nil {

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 // MissionInternalMaxBodyBytes bounds JSON received through the CLI and HTTP APIs.
@@ -30,6 +32,15 @@ type MissionRecord struct {
 	RequestHash           string            `json:"request_hash,omitempty"`
 	Endpoints             map[string]string `json:"endpoints,omitempty"`
 	OriginGlobalAuthority bool              `json:"origin_global_authority,omitempty"`
+	OriginCCID            string            `json:"origin_cc_id,omitempty"`
+	OriginStandID         string            `json:"origin_stand_id,omitempty"`
+	Requester             *MissionRequester `json:"requester,omitempty"`
+	Follow                *MissionFollow    `json:"follow,omitempty"`
+	Members               []MissionPerson   `json:"members,omitempty"`
+	Brief                 *MissionWorkBrief `json:"brief,omitempty"`
+
+	// 只在 start 的返回里有：同一条消息已经建过的其他事项，不落库。
+	SameMessageMissions []MissionRef `json:"same_message_missions,omitempty"`
 }
 
 // SubscriptionMessage is immutable internal correspondence. Its ID is distinct
@@ -64,6 +75,31 @@ type MissionRecordRequest struct {
 	IncludeArchived     bool    `json:"include_archived,omitempty"`
 	Offset              int     `json:"offset,omitempty"`
 	Limit               int     `json:"limit,omitempty"`
+
+	SourceMessageID string               `json:"source_message_id,omitempty"`
+	CCID            string               `json:"cc_id,omitempty"` // 只有本人能指定
+	Brief           *MissionBriefRequest `json:"brief,omitempty"`
+	Reason          string               `json:"reason,omitempty"`
+	Text            string               `json:"text,omitempty"`
+	MessageID       string               `json:"message_id,omitempty"`
+	WaitFor         *MissionWaitFor      `json:"wait_for,omitempty"`
+	Drop            int64                `json:"drop,omitempty"`
+	Question        int64                `json:"question,omitempty"`
+	Unsure          bool                 `json:"unsure,omitempty"`
+	SelfAnswer      bool                 `json:"self_answer,omitempty"`
+
+	// 以下只供本人。
+	On           *bool          `json:"on,omitempty"`
+	ReminderDays int            `json:"reminder_days,omitempty"`
+	Change       string         `json:"change,omitempty"`
+	Person       *MissionPerson `json:"person,omitempty"`
+	Seq          int64          `json:"seq,omitempty"`
+}
+
+type MissionBriefRequest struct {
+	Agreed  *string `json:"agreed,omitempty"`
+	Blocked *string `json:"blocked,omitempty"`
+	Next    *string `json:"next,omitempty"`
 }
 
 type SubscriptionMessageRequest struct {
@@ -84,11 +120,17 @@ type MissionRecordDetail struct {
 	Record     MissionRecord         `json:"record"`
 	Messages   []SubscriptionMessage `json:"messages"`
 	NextOffset *int                  `json:"next_offset,omitempty"`
+	Continuity *MissionView          `json:"continuity,omitempty"`
 }
 
 func publicMissionRecord(r MissionRecord) MissionRecord {
 	r.OriginItemID, r.RequestHash, r.Endpoints = "", "", nil
 	r.OriginGlobalAuthority = false
+	if r.Requester != nil {
+		requester := *r.Requester
+		requester.Source = platformapi.Message{ID: requester.Source.ID, Sender: requester.Source.Sender, Content: requester.Source.Content, CreateTime: requester.Source.CreateTime, CreateTimeUnixMilli: requester.Source.CreateTimeUnixMilli}
+		r.Requester = &requester
+	}
 	return r
 }
 
@@ -113,7 +155,10 @@ func createMissionRecordSchema(tx *sql.Tx) error {
 CREATE INDEX IF NOT EXISTS mission_records_origin ON mission_records(json_extract(data, '$.origin_subscription_id'));
 CREATE INDEX IF NOT EXISTS internal_message_id ON inbox(json_extract(data, '$.subscription_message.id'));
 CREATE INDEX IF NOT EXISTS internal_message_mission ON inbox(json_extract(data, '$.subscription_message.mission_id'));`)
-	return err
+	if err != nil {
+		return err
+	}
+	return createMissionLedgerSchema(tx)
 }
 
 func (b *sqliteBackend) migrateSQLiteV4ToV5() error {
@@ -151,6 +196,15 @@ func readMissionRecord(ctx context.Context, q interface {
 		return nil, err
 	}
 	return &r, nil
+}
+
+func scanMissionRecord(row interface{ Scan(...any) error }) (MissionRecord, error) {
+	var data []byte
+	var r MissionRecord
+	if err := row.Scan(&data); err != nil {
+		return r, err
+	}
+	return r, json.Unmarshal(data, &r)
 }
 
 func writeMissionRecord(ctx context.Context, tx *sql.Tx, record *MissionRecord) error {
@@ -259,50 +313,6 @@ func (s *Store) createMissionRecord(ctx context.Context, record *MissionRecord, 
 	}
 	s.state.MissionRecords[record.ID] = cloneMissionRecord(record)
 	return record, nil
-}
-
-func (s *Store) updateMissionRecord(ctx context.Context, subID, itemID string, revision int64, req MissionRecordRequest, archive, owner bool) (*MissionRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.missionTurnCurrentLocked(subID, itemID, revision) {
-		return nil, errors.New("stale_turn")
-	}
-	tx, err := s.beginPersistTxLocked()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	r, err := readMissionRecord(ctx, tx, req.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !owner && r.OriginSubscriptionID != subID {
-		return nil, errors.New("mission_origin_required")
-	}
-	if req.Goal != nil {
-		if strings.TrimSpace(*req.Goal) == "" {
-			return nil, errors.New("goal is required")
-		}
-		r.Goal = *req.Goal
-	}
-	if req.Context != nil {
-		r.Context = *req.Context
-	}
-	if req.Progress != nil {
-		r.Progress = *req.Progress
-	}
-	r.UpdatedAt = time.Now().UTC()
-	if archive && r.ArchivedAt == nil {
-		r.ArchivedAt = &r.UpdatedAt
-	}
-	if err := writeMissionRecord(ctx, tx, r); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	s.state.MissionRecords[r.ID] = cloneMissionRecord(r)
-	return r, nil
 }
 
 func (s *Store) persistSubscriptionMessage(ctx context.Context, item *InboxItem, sourceItemID string, revision int64, finalPlanHash string) (*InboxItem, bool, error) {
@@ -436,6 +446,19 @@ func cloneMissionRecord(record *MissionRecord) *MissionRecord {
 		at := *record.ArchivedAt
 		c.ArchivedAt = &at
 	}
+	if record.Requester != nil {
+		requester := *record.Requester
+		c.Requester = &requester
+	}
+	if record.Follow != nil {
+		follow := *record.Follow
+		c.Follow = &follow
+	}
+	if record.Brief != nil {
+		brief := *record.Brief
+		c.Brief = &brief
+	}
+	c.Members = append([]MissionPerson(nil), record.Members...)
 	return &c
 }
 

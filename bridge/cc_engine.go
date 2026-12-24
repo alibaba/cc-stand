@@ -360,6 +360,10 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 	}
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
 	sub.Lane = itemLane(item)
+	if item.Listen != nil {
+		// 自动发送是本人对「命中触发条件的消息」的委托；多听轮次处理的是没命中的，一律等批准。
+		sub.SendPolicy = dingconfig.SendPolicyApproval
+	}
 	return sub, true
 }
 
@@ -672,12 +676,11 @@ const (
 	ccRoundBlocked                     // 属于一条 CC 但用不了：停下
 )
 
-// beginCCRound 在轮次开始时决定它归谁：叠加 CC 的轮次归它自己的 CC；其余看对话此刻有没有接管 CC，
+// beginCCRound 在轮次开始时决定它归谁：叠加 CC 的轮次和多听轮次归它自己的 CC；其余看对话此刻有没有接管 CC，
 // 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
 func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
 	item := e.store.ItemSnapshot(itemID)
-	stacked := item != nil && item.CCStacked
-	fixed := stacked || item != nil && item.Continuation != nil
+	fixed := item.fixedInput()
 	ws := e.ccWorkspace()
 	if e.store == nil {
 		return ccBinding{}, ccRoundLegacy, ""

@@ -15,11 +15,19 @@ import (
 )
 
 const missionUsage = `usage: cc-stand mission <command>
-  start --stdin                         创建事项记录（JSON: goal, context, request_id）
+  start --stdin                         创建事项记录（JSON: goal, context, source_message_id, request_id）
   list [--scope originated|received]     查询我发起或参与的事项
-  show <id> [--offset N] [--limit N]      查看记录及关联内部往来
-  update <id> --stdin                    更新 goal/context/progress（发起方）
-  archive <id>                          归档记录，不撤回或中断消息
+  show <id> [--offset N] [--limit N]      查看记录、当前工作摘要及关联内部往来
+  update <id> --stdin                    更新 goal/context/progress/brief（发起方）
+  note <id> [--message <消息ID>] --stdin   追加一条跟进记录；写过的不改
+  expect <id> --stdin                    记下在等什么（JSON: wait_for, text）
+  expect <id> --drop <序号>               撤掉一条等待条件
+  archive <id> [--reason done|cancelled]  结束事项，不撤回或中断消息；开着长期跟进时只是提议结束
+  reopen <id>                           重新打开已结束的事项
+  follow <id> --on|--off [--days N]       长期跟进（只给本人）
+  members|requester <id> --stdin         改要听的成员、发起人（只给本人）
+  satisfy|retract <id> --question <序号>   确认或撤回等待条件的成立（只给本人）
+  settle <id> --question <序号> --adopt|--dismiss  处理候选回答和结束提议（只给本人）
   --subscription <id>                   本人控制时指定订阅；Agent 身份由当前 Turn 确认`
 
 const subsMessageUsage = "usage: cc-stand subs message --to <id> [--mission <id>] [--in-reply-to <id>] --stdin"
@@ -40,7 +48,8 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	op := args[0]
 	switch op {
-	case "start", "list", "show", "update", "archive":
+	case "start", "list", "show", "update", "archive", "reopen", "note", "expect",
+		"follow", "members", "requester", "settle", "satisfy", "retract":
 	default:
 		return fmt.Errorf("unknown mission command %q\n%s", op, missionUsage)
 	}
@@ -53,6 +62,16 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	archived := fs.Bool("include-archived", false, "include archived records")
 	offset := fs.Int("offset", 0, "pagination offset")
 	limit := fs.Int("limit", 25, "pagination limit")
+	message := fs.String("message", "", "note: trigger message of this turn being recorded")
+	instruction := fs.Int64("instruction", 0, "expect: instruction this condition follows from")
+	drop := fs.Int64("drop", 0, "expect: withdraw a waiting condition")
+	reason := fs.String("reason", "", "archive: done or cancelled")
+	question := fs.Int64("question", 0, "ledger sequence of the condition or proposal")
+	on := fs.Bool("on", false, "follow: turn on")
+	off := fs.Bool("off", false, "follow: turn off")
+	days := fs.Int("days", 0, "follow: reminder days")
+	adopt := fs.Bool("adopt", false, "settle: accept")
+	dismiss := fs.Bool("dismiss", false, "settle: decline")
 	rest := args[1:]
 	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		rest = append(append([]string(nil), rest[1:]...), rest[0])
@@ -61,7 +80,8 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	var req bridge.MissionRecordRequest
-	if op == "start" || op == "update" {
+	switch {
+	case op == "start", op == "update", op == "expect" && *drop == 0, op == "members", op == "requester":
 		if !*useStdin {
 			return fmt.Errorf("mission %s requires --stdin", op)
 		}
@@ -71,10 +91,46 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 		if req.ProxySubscriptionID != "" || req.ID != "" {
 			return errors.New("use command flags for subscription and record identity")
 		}
-	} else if *useStdin {
-		return errors.New("--stdin is only supported by start/update")
+	case op == "note":
+		if !*useStdin {
+			return errors.New("mission note requires --stdin")
+		}
+		body, err := readNormalizedStdin(io.LimitReader(stdin, 64001))
+		if err != nil {
+			return err
+		}
+		if err := validateOutboundStdin(body); err != nil {
+			return err
+		}
+		req.Text, req.MessageID = string(body), strings.TrimSpace(*message)
+	case *useStdin:
+		return fmt.Errorf("mission %s does not read --stdin", op)
 	}
-	needsID := op == "show" || op == "update" || op == "archive"
+	switch op {
+	case "expect":
+		if *instruction != 0 {
+			return errors.New("instruction_not_found") // 这一段还没有说明可依据
+		}
+		req.Drop = *drop
+	case "archive":
+		req.Reason = *reason
+	case "follow":
+		if *on == *off {
+			return errors.New("mission follow requires --on or --off")
+		}
+		req.On, req.ReminderDays = on, *days
+	case "settle":
+		if *adopt == *dismiss {
+			return errors.New("mission settle requires --adopt or --dismiss")
+		}
+		req.Seq, req.Change = *question, "dismiss"
+		if *adopt {
+			req.Change = "adopt"
+		}
+	case "satisfy", "retract":
+		req.Question = *question
+	}
+	needsID := op != "start" && op != "list"
 	if needsID {
 		if len(fs.Args()) != 1 {
 			return errors.New(missionUsage)
@@ -88,6 +144,52 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 		return errors.New("Agent 模式使用当前 Turn 的订阅；--subscription 仅用于本人控制，请移除该参数")
 	}
 	data, err := postMissionCommand(*configPath, "/api/internal/mission/"+op, &req)
+	if err != nil {
+		return err
+	}
+	return writeMissionJSON(stdout, data)
+}
+
+const handoffUsage = `usage: cc-stand handoff answer --mission <id> --question <序号> (--message <消息ID> [--unsure] | --stdin)
+  用本轮的一条群消息让等待条件成立；说话的不是发起人，或者拿不准时加 --unsure，交给本人决定`
+
+func runHandoff(args []string) {
+	if err := runHandoffCommand(args, os.Stdin, os.Stdout); err != nil {
+		fatalErr(err)
+	}
+}
+
+func runHandoffCommand(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && cliHelpToken(args[0]) {
+		fmt.Fprintln(os.Stderr, handoffUsage)
+		return nil
+	}
+	if len(args) == 0 || args[0] != "answer" {
+		return errors.New(handoffUsage)
+	}
+	fs := flag.NewFlagSet("handoff answer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	configPath := fs.String("config", dingconfig.DefaultPath(), "config path")
+	mission := fs.String("mission", "", "mission ID")
+	question := fs.Int64("question", 0, "ledger sequence of the condition")
+	message := fs.String("message", "", "trigger message of this turn that satisfies it")
+	unsure := fs.Bool("unsure", false, "leave the decision to the owner")
+	useStdin := fs.Bool("stdin", false, "answer in your own words")
+	if helped, err := parseContinue(fs, args[1:]); helped || err != nil {
+		return err
+	}
+	if *mission == "" || *question == 0 || (*message != "") == *useStdin || len(fs.Args()) != 0 {
+		return errors.New(handoffUsage)
+	}
+	req := bridge.MissionRecordRequest{ID: *mission, Question: *question, MessageID: strings.TrimSpace(*message), Unsure: *unsure, SelfAnswer: *useStdin}
+	if *useStdin {
+		body, err := readNormalizedStdin(io.LimitReader(stdin, 64001))
+		if err != nil {
+			return err
+		}
+		req.Text = string(body)
+	}
+	data, err := postMissionCommand(*configPath, "/api/internal/mission/answer", &req)
 	if err != nil {
 		return err
 	}
@@ -183,6 +285,9 @@ func sanitizeMissionCommandError(err error) error {
 	if strings.Contains(lower, "idempotency conflict") {
 		return errors.New("idempotency_conflict")
 	}
+	if code := missionErrorCode(lower); code != "" {
+		return errors.New(code)
+	}
 	for _, stable := range []string{
 		"stale_turn", "forbidden", "idempotency_conflict",
 		"mission_access_denied", "mission_origin_required", "request_id_conflict", "mission_not_found",
@@ -193,6 +298,24 @@ func sanitizeMissionCommandError(err error) error {
 		}
 	}
 	return errors.New("mission_command_failed")
+}
+
+// missionErrorCode 认出事项命令的拒绝原因；都是固定的代码和说明，不含路径和正文。
+func missionErrorCode(message string) string {
+	for _, stable := range []string{
+		"owner_required", "mission_cc_required", "mission_not_in_round", "listen_round_command_refused",
+		"mission_archived", "already_answered", "pending_settled", "not_answered", "too_many_members", "throttled",
+		"source_message_not_found", "question_not_found", "pending_not_found", "member_not_found", "cc_not_found",
+		"message_not_in_round", "requester_missing", "condition_not_own", "condition_self_answer",
+		"condition_same_round", "answer_needs_unsure", "user_id_required",
+		"mission brief is too long", "mission note is too long", "mission text is required", "invalid wait_for",
+		"invalid archive reason", "invalid reminder days", "mission not found",
+	} {
+		if strings.Contains(message, stable) {
+			return stable
+		}
+	}
+	return ""
 }
 
 func writeMissionJSON(stdout io.Writer, data []byte) error {

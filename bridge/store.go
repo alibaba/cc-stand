@@ -1577,6 +1577,11 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		}
 	}
 	cp.TriggeredMessageIDs = append([]string(nil), item.TriggeredMessageIDs...)
+	if item.Listen != nil {
+		listen := *item.Listen
+		listen.MissionIDs = append([]string(nil), item.Listen.MissionIDs...)
+		cp.Listen = &listen
+	}
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {

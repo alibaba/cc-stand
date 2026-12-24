@@ -3532,12 +3532,14 @@ func (s *Server) handleInternalReply(w http.ResponseWriter, r *http.Request) (an
 		Revision    int64       `json:"revision"`
 		Implicit    bool        `json:"implicit_turn,omitempty"`
 		AtOpenIDs   []string    `json:"at_open_ids"`
+		MissionID   string      `json:"mission_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid reply: " + err.Error()}
 	}
 	ctx, cancel := operationContext()
 	defer cancel()
+	ctx = withReplyMission(ctx, body.MissionID)
 	if body.Implicit {
 		ctx = withStaleToolResultAudit(ctx)
 		ctx = withProxyTurnCapability(ctx, r.Header.Get(ProxyTurnCapabilityHeader))
@@ -5085,7 +5087,11 @@ type handlerFunc func(http.ResponseWriter, *http.Request) (any, error)
 func (s *Server) json(fn handlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		out, err := fn(w, r)
+		var out any
+		err := s.checkListenRound(r)
+		if err == nil {
+			out, err = fn(w, r)
+		}
 		if err != nil {
 			status := http.StatusInternalServerError
 			msg := err.Error()

@@ -29,24 +29,30 @@ const (
 // 管理操作。名字是「对象.动作」。
 const (
 	// 对话输入与轮次控制：只给本人。
-	OpConversationProactive  Operation = "conversation.proactive"          // 让某个对话的 Agent 主动处理一件事
-	OpConversationDirectSend Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
-	OpHistoryOwnerRead       Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
-	OpConversationSync       Operation = "conversation.messages.sync"      // 手动同步对话消息
-	OpRoundSteer             Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
-	OpRoundInstruction       Operation = "round.instruction"               // 对轮次追加引导
-	OpRoundReply             Operation = "round.reply"                     // 本人直接回复
-	OpStandChatSay           Operation = "stand.chat.say"                  // 对 Stand 说一句话
-	OpStandChatNewSession    Operation = "stand.chat.new_session"          // 给 Stand 的对话新开会话
-	OpExecutionSessionCreate Operation = "execution_session.create"        // 新建执行会话
-	OpExecutionSessionSend   Operation = "execution_session.command"       // 向执行会话下指令
-	OpContinuationManage     Operation = "continuation.manage"             // 本人查看接力记录或取消等待
-	OpMissionRecordsManage   Operation = "mission.records.manage"          // 管理事项记录
-	OpPluginInstall          Operation = "plugin.install"                  // 安装插件并授权
-	OpPluginWrite            Operation = "plugin.write"                    // 改插件的启停、权限与白名单
-	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
-	OpPluginTodoWrite        Operation = "plugin.todo.write"               // 建待办、改待办完成状态
-	OpPluginCalendarWrite    Operation = "plugin.calendar.write"           // 建、改、删日程
+	OpConversationProactive   Operation = "conversation.proactive"          // 让某个对话的 Agent 主动处理一件事
+	OpConversationDirectSend  Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
+	OpHistoryOwnerRead        Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
+	OpConversationSync        Operation = "conversation.messages.sync"      // 手动同步对话消息
+	OpRoundSteer              Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
+	OpRoundInstruction        Operation = "round.instruction"               // 对轮次追加引导
+	OpRoundReply              Operation = "round.reply"                     // 本人直接回复
+	OpStandChatSay            Operation = "stand.chat.say"                  // 对 Stand 说一句话
+	OpStandChatNewSession     Operation = "stand.chat.new_session"          // 给 Stand 的对话新开会话
+	OpExecutionSessionCreate  Operation = "execution_session.create"        // 新建执行会话
+	OpExecutionSessionSend    Operation = "execution_session.command"       // 向执行会话下指令
+	OpContinuationManage      Operation = "continuation.manage"             // 本人查看接力记录或取消等待
+	OpMissionRecordsManage    Operation = "mission.records.manage"          // 管理事项记录
+	OpMissionFollow           Operation = "mission.follow"                  // 开关事项的长期跟进
+	OpMissionMembers          Operation = "mission.members"                 // 加减事项成员
+	OpMissionRequester        Operation = "mission.requester"               // 指明或换掉事项的发起人
+	OpMissionSettle           Operation = "mission.pending.settle"          // 采纳或否决候选回答、结束提议
+	OpMissionConditionSatisfy Operation = "mission.condition.satisfy"       // 直接把等待条件记为已满足
+	OpMissionAnswerRetract    Operation = "mission.answer.retract"          // 撤回已经生效的回答
+	OpPluginInstall           Operation = "plugin.install"                  // 安装插件并授权
+	OpPluginWrite             Operation = "plugin.write"                    // 改插件的启停、权限与白名单
+	OpPluginDelete            Operation = "plugin.delete"                   // 卸载插件
+	OpPluginTodoWrite         Operation = "plugin.todo.write"               // 建待办、改待办完成状态
+	OpPluginCalendarWrite     Operation = "plugin.calendar.write"           // 建、改、删日程
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -71,24 +77,30 @@ const (
 )
 
 var policies = map[Operation]Policy{
-	OpConversationProactive:  OwnerOnly,
-	OpConversationDirectSend: OwnerOnly,
-	OpConversationSync:       OwnerOnly,
-	OpHistoryOwnerRead:       OwnerOnly,
-	OpRoundSteer:             OwnerOnly,
-	OpRoundInstruction:       OwnerOnly,
-	OpRoundReply:             OwnerOnly,
-	OpStandChatSay:           OwnerOnly,
-	OpStandChatNewSession:    OwnerOnly,
-	OpExecutionSessionCreate: OwnerOnly,
-	OpExecutionSessionSend:   OwnerOnly,
-	OpContinuationManage:     OwnerOnly,
-	OpMissionRecordsManage:   OwnerOnly,
-	OpPluginInstall:          OwnerOnly,
-	OpPluginWrite:            OwnerOnly,
-	OpPluginDelete:           OwnerOnly,
-	OpPluginTodoWrite:        OwnerOnly,
-	OpPluginCalendarWrite:    OwnerOnly,
+	OpConversationProactive:   OwnerOnly,
+	OpConversationDirectSend:  OwnerOnly,
+	OpConversationSync:        OwnerOnly,
+	OpHistoryOwnerRead:        OwnerOnly,
+	OpRoundSteer:              OwnerOnly,
+	OpRoundInstruction:        OwnerOnly,
+	OpRoundReply:              OwnerOnly,
+	OpStandChatSay:            OwnerOnly,
+	OpStandChatNewSession:     OwnerOnly,
+	OpExecutionSessionCreate:  OwnerOnly,
+	OpExecutionSessionSend:    OwnerOnly,
+	OpContinuationManage:      OwnerOnly,
+	OpMissionRecordsManage:    OwnerOnly,
+	OpMissionFollow:           OwnerOnly,
+	OpMissionMembers:          OwnerOnly,
+	OpMissionRequester:        OwnerOnly,
+	OpMissionSettle:           OwnerOnly,
+	OpMissionConditionSatisfy: OwnerOnly,
+	OpMissionAnswerRetract:    OwnerOnly,
+	OpPluginInstall:           OwnerOnly,
+	OpPluginWrite:             OwnerOnly,
+	OpPluginDelete:            OwnerOnly,
+	OpPluginTodoWrite:         OwnerOnly,
+	OpPluginCalendarWrite:     OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,

@@ -33,6 +33,22 @@ func (s *Server) authorizeManualOrGlobalSubscriptionControl(r *http.Request) err
 	return managementDecisionError(checkpoint.CheckPolicy(checkpoint.OwnerOrGlobalAgent, requestFacts{server: s, request: r}))
 }
 
+// checkListenRound 拦下多听轮次里不该用的命令：能用的按名单放行（见 mission_listen.go）。
+func (s *Server) checkListenRound(r *http.Request) error {
+	f := requestFacts{server: s, request: r}
+	if s.engine == nil || !f.TurnCapability() || missionListenAllows(r.URL.Path) {
+		return nil
+	}
+	turn, err := s.engine.ResolveProxyTurnContext(f.identity())
+	if err != nil || turn.Capability != f.capability() {
+		return nil // 不是当前轮次，由各接口按原来的规则拒绝
+	}
+	if err := s.engine.listenRefusal(turn.ItemID); err != nil {
+		return httpError{status: http.StatusForbidden, msg: err.Error()}
+	}
+	return nil
+}
+
 func (s *Server) authorizeProactiveRequest(r *http.Request) error {
 	return s.checkManagement(r, checkpoint.OpConversationProactive)
 }

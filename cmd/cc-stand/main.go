@@ -128,6 +128,8 @@ func main() {
 		runTUI(os.Args[2:])
 	case "status":
 		runStatusCmd(os.Args[2:])
+	case "handoff":
+		runHandoff(os.Args[2:])
 	case "handoff-id":
 		os.Exit(runHandoffIDCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "talk":
@@ -877,6 +879,7 @@ headless console (client of a running server, no browser needed):
   execution    list/status/history/interrupt execution sessions
   ignore       mark an inbox item as ignored (used by proxy agent)
   mission      manage shared subscription working records
+  handoff      point a waiting condition at the message that satisfies it (used by proxy agent)
   continuation Stand 接力、回传与一次性定时唤醒
   history      query conversation history for a subscription (used by proxy agent)
   rich         list/read/search rich media refs (used by proxy agent)

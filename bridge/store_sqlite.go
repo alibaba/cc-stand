@@ -68,6 +68,8 @@ type sqliteBackend struct {
 	readDB *sql.DB
 	// Startup cleanup must still target the uniquely linked file validated at open.
 	fileIdentity os.FileInfo
+	// 事项台账用的时钟；nil 就是真实时间。
+	clock func() time.Time
 }
 
 func openSQLiteBackend(dataDir string) (*sqliteBackend, error) {
@@ -77,7 +79,7 @@ func openSQLiteBackend(dataDir string) (*sqliteBackend, error) {
 		return nil, err
 	}
 	// No DSN pragmas: they would write during Ping, before the identity recheck.
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := openWriterDB(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("bridge: open state.db: %w", err)
 	}
@@ -162,7 +164,7 @@ CREATE TABLE IF NOT EXISTS reaction_pending_index (
 		_ = db.Close()
 		return nil, fmt.Errorf("bridge: open archive reader: %w", err)
 	}
-	return &sqliteBackend{db: db, readDB: reader, fileIdentity: identities["state.db"]}, nil
+	return &sqliteBackend{db: db, readDB: reader, fileIdentity: identities["state.db"], clock: prototypeClock()}, nil
 }
 
 func (b *sqliteBackend) close() error {
@@ -304,6 +306,9 @@ func (b *sqliteBackend) persistInboxItem(tx *sql.Tx, id string, item *InboxItem)
 	if err := maintainSemanticIndexesTx(tx, item); err != nil {
 		return 0, err
 	}
+	if err := recordMissionOutboundTx(tx, item, b.missionNow()); err != nil {
+		return 0, err
+	}
 	return len(data), err
 }
 
@@ -312,8 +317,8 @@ func (b *sqliteBackend) persistInboxItem(tx *sql.Tx, id string, item *InboxItem)
 // contract); the UNIQUE constraint also defends against future cross-round
 // identity bugs. Empty message IDs are never indexed.
 func upsertRoundMessageIDsTx(tx *sql.Tx, item *InboxItem) error {
-	if item == nil || item.CCStacked {
-		// 叠加 CC 的轮次和对话自己的轮次共用消息；去重索引只属于对话自己的轮次。
+	if item == nil || item.fixedInput() {
+		// 叠加 CC 的轮次、多听轮次和对话自己的轮次共用消息；去重索引只属于对话自己的轮次。
 		return nil
 	}
 	for _, msg := range item.AllMessages() {
