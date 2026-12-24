@@ -242,6 +242,113 @@ func TestPathTraversalAndEscapingSymlinkRejected(t *testing.T) {
 	}
 }
 
+func TestListSkipsUnusableSymlinks(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	if _, err := workspace.CreateStand("", "客服", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.WriteFile("正常.md", []byte("正文"), ""); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dataDir, "workspace")
+	for name, target := range map[string]string{
+		"断链":    "不存在",
+		"循环":    "循环",
+		"越界":    t.TempDir(),
+		"有效":    "客服",
+		"有效.md": "正常.md",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entries, err := workspace.List("")
+	if err != nil {
+		t.Fatalf("list with unusable symlinks: %v", err)
+	}
+	for _, name := range []string{"断链", "循环", "越界"} {
+		if countEntry(entries, name) != 0 {
+			t.Errorf("unusable symlink %s listed: %#v", name, entries)
+		}
+	}
+	if !hasEntry(entries, KindStand, "客服") || !hasEntry(entries, KindFile, "正常.md") ||
+		!hasEntry(entries, KindStand, "有效") || !hasEntry(entries, KindFile, "有效.md") {
+		t.Errorf("usable entries missing: %#v", entries)
+	}
+}
+
+func TestRenameAndMoveRejectSymlink(t *testing.T) {
+	workspace, dataDir := newTestWorkspace(t)
+	if _, err := workspace.WriteFile("公共/文档.md", []byte("正文"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "归档"); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dataDir, "workspace")
+	for name, target := range map[string]string{"链接": "公共", "链接.md": "公共/文档.md"} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, call := range map[string]func() error{
+		"rename directory link": func() error { _, err := workspace.Rename("链接", "新名"); return err },
+		"rename file link":      func() error { _, err := workspace.Rename("链接.md", "新名.md"); return err },
+		"move directory link":   func() error { _, err := workspace.Move("链接", "归档"); return err },
+		"move file link":        func() error { _, err := workspace.Move("链接.md", "归档"); return err },
+	} {
+		if err := call(); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("%s error = %v", name, err)
+		}
+	}
+	if data, _, err := workspace.ReadFile("公共/文档.md"); err != nil || string(data) != "正文" {
+		t.Fatalf("link target changed: %q, %v", data, err)
+	}
+}
+
+func TestRenameAndMoveMarkdown(t *testing.T) {
+	workspace, _ := newTestWorkspace(t)
+	if _, err := workspace.WriteFile("登录.md", []byte("正文"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.WriteFile("子目录/USER.md", []byte("普通文档"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.CreateFolder("", "手册"); err != nil {
+		t.Fatal(err)
+	}
+
+	renamed, err := workspace.Rename("登录.md", "登录失败.md")
+	if err != nil || renamed.Kind != KindFile || renamed.Path != "登录失败.md" {
+		t.Fatalf("rename = %#v, %v", renamed, err)
+	}
+	moved, err := workspace.Move("登录失败.md", "手册")
+	if err != nil || moved.Path != filepath.Join("手册", "登录失败.md") {
+		t.Fatalf("move = %#v, %v", moved, err)
+	}
+	// 去掉后缀，或落到根下的 USER.md，文件都会从树里消失。
+	if _, err := workspace.Rename(moved.Path, "登录失败"); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("rename without .md error = %v", err)
+	}
+	if _, err := workspace.Move("子目录/USER.md", ""); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("move onto root USER.md error = %v", err)
+	}
+	if _, err := workspace.Move("子目录/USER.md", "手册"); err != nil {
+		t.Errorf("USER.md below the root is an ordinary document: %v", err)
+	}
+	if _, err := workspace.WriteFile("草稿.md", []byte("草稿"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Rename("草稿.md", "user.md"); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("rename to root user.md error = %v", err)
+	}
+	if data, _, err := workspace.ReadFile(moved.Path); err != nil || string(data) != "正文" {
+		t.Fatalf("content = %q, %v", data, err)
+	}
+}
+
 func TestWriteFileETagAndMarkdownOnly(t *testing.T) {
 	workspace, _ := newTestWorkspace(t)
 	first, err := workspace.WriteFile("doc.md", []byte("first"), "")
