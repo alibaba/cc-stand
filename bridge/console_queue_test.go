@@ -142,8 +142,48 @@ func TestConsoleQueueSteerPersistenceFailureRollsBack(t *testing.T) {
 	}
 }
 
-func TestConsoleQueueWaitsThenSteersWithoutDuplicateTurn(t *testing.T) {
-	agent := &stubAgent{behaviors: []stubBehavior{{hang: true}, {respond: func(string) string { return "已按引导处理" }}, {respond: func(string) string { return "队尾任务完成" }}}}
+func TestConsoleQueueFallback(t *testing.T) {
+	for _, status := range []InboxStatus{StatusDraft, StatusPendingReply} {
+		t.Run(string(status), func(t *testing.T) {
+			agent := &stubAgent{behaviors: answering("下一轮完成")}
+			e, sub := newRoundTestEngine(t, agent)
+			defer drainEngine(e)
+			current := newRoundItem(sub, nil, nil)
+			current.Status = status
+			if err := e.store.UpsertItem(current); err != nil {
+				t.Fatal(err)
+			}
+			// 旧轮状态已更新，但 worker 尚未释放。
+			w := e.workerFor(sub)
+			w.mu.Lock()
+			w.running[current.ID] = true
+			w.activeProxy = current.ID
+			w.mu.Unlock()
+			next, err := e.StartConsoleInstruction(context.Background(), sub.ID, "下一轮")
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, roundTestTimeout, func() bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				return len(w.waiting) == 1 && w.waiting[0] == next.ID
+			}, "下一轮排队")
+			w.mu.Lock()
+			w.activeProxy = ""
+			w.mu.Unlock()
+			w.endRound(current.ID)
+			waitFor(t, roundTestTimeout, func() bool {
+				return e.store.ItemSnapshot(next.ID).Status == StatusPendingReply
+			}, "下一轮完成")
+			if agent.promptCount() != 1 || len(e.store.ItemSnapshot(current.ID).Instructions) != 0 {
+				t.Fatal("回退排队时错误引导或重复执行")
+			}
+		})
+	}
+}
+
+func TestConsoleQueueAutoSteersWithoutDuplicateTurn(t *testing.T) {
+	agent := &stubAgent{behaviors: []stubBehavior{{hang: true}, {respond: func(string) string { return "已按引导处理" }}}}
 	e, sub := newRoundTestEngine(t, agent)
 	first, err := e.StartConsoleInstruction(context.Background(), sub.ID, "核对合成报告")
 	if err != nil {
@@ -154,21 +194,16 @@ func TestConsoleQueueWaitsThenSteersWithoutDuplicateTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail, err := e.StartConsoleInstruction(context.Background(), sub.ID, "独立的后续任务")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := e.workerFor(sub)
-	waitFor(t, roundTestTimeout, func() bool { w.mu.Lock(); defer w.mu.Unlock(); return len(w.waiting) == 2 }, "queued requests")
-	if agent.promptCount() != 1 || e.store.ItemSnapshot(queued.ID).Status != StatusQueued {
-		t.Fatal("default submit interrupted active turn")
+	if queued.Status != StatusSuperseded || queued.SteeredTo != first.ID {
+		t.Fatalf("自动引导回执 = %s / %q", queued.Status, queued.SteeredTo)
 	}
 	if err := e.SteerQueuedConsoleInstruction(queued.ID, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, roundTestTimeout, func() bool { return e.store.ItemSnapshot(tail.ID).Status == StatusPendingReply }, "queue tail completes")
-	if agent.promptCount() != 3 {
-		t.Fatalf("turns = %d, want initial + reentry + tail", agent.promptCount())
+	waitFor(t, roundTestTimeout, func() bool { return e.store.ItemSnapshot(first.ID).Status == StatusPendingReply }, "reentry completes")
+	drainEngine(e)
+	if agent.promptCount() != 2 {
+		t.Fatalf("turns = %d, want initial + reentry", agent.promptCount())
 	}
 	agent.mu.Lock()
 	prompt := agent.prompts[1]

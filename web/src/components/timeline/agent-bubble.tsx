@@ -413,15 +413,14 @@ export function AgentBubble({
   const msgs = traceItem.messages?.length ? traceItem.messages : traceItem.message?.content ? [traceItem.message] : []
   const isProactive = msgs[0]?.id?.startsWith("proactive-")
 
-  // Show ALL events and instructions across all proxy rounds so that
-  // guidance and tool-call steps from earlier rounds are never lost.
+  // 本人输入已在对话里单独展示，气泡内不重复，详情仍保留完整记录。
   // round_event_offset / delivered_instr_count are backend delivery cursors
   // — only lastProxyTextOrResult still uses them to find the latest output.
   const currentRoundEvents = React.useMemo(() => mergeMissionCommandEvents(traceItem.events ?? [])
     .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
   const allInstructions = React.useMemo(() => {
     const raw = traceItem.instructions ?? []
-    const current = [...raw]
+    const current = raw.filter((instruction) => !instruction.owner_authored)
     if (isProactive && msgs[0]?.content) {
       current.unshift({ at: traceItem.created_at, content: msgs[0].content })
     }

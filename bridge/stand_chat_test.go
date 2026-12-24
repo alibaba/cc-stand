@@ -413,9 +413,9 @@ func TestStandChatBusyAndAuthorization(t *testing.T) {
 	rec = standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"第二句"}`, ownerOrigin)
 	requireStandAPIStatus(t, rec, http.StatusOK)
 	second := decodeStandAPIResponse[InboxItem](t, rec)
-	time.Sleep(100 * time.Millisecond)
-	if queued := f.store.ItemSnapshot(second.ID); queued.Status != StatusQueued || f.agent.promptCount() != 1 {
-		t.Fatalf("second round while busy = %s, prompts %d; want queued behind the first", queued.Status, f.agent.promptCount())
+	if second.Status != StatusSuperseded || second.SteeredTo != first.ID {
+		close(release)
+		t.Fatalf("Stand 自动引导回执 = %s / %q", second.Status, second.SteeredTo)
 	}
 	if items := f.get(t).Items; len(items) != 2 || items[0].ID != first.ID || items[1].ID != second.ID {
 		t.Fatalf("chat while busy = %+v", items)
@@ -427,11 +427,10 @@ func TestStandChatBusyAndAuthorization(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	close(release)
-	if done := f.waitItem(t, first.ID, StatusPendingReply); done.ReplyDraft != "第一轮答复" || len(done.AllMessages()) != 0 {
-		t.Fatalf("first round = %+v", done)
-	}
-	if done := f.waitItem(t, second.ID, StatusPendingReply); done.ReplyDraft != "第二轮答复" || done.ChatSession != session || len(done.AllMessages()) != 0 {
-		t.Fatalf("second round = %+v", done)
+	done := f.waitItem(t, first.ID, StatusPendingReply)
+	if done.ReplyDraft != "第二轮答复" || done.ChatSession != session || len(done.AllMessages()) != 0 ||
+		len(done.Instructions) != 2 || done.Instructions[1].Content != "第二句" {
+		t.Fatalf("引导后轮次 = %+v", done)
 	}
 	waitFor(t, roundTestTimeout, func() bool { return f.self.promptCount() == 1 }, "the self conversation message to reach its own agent")
 	drainEngine(f.engine)
@@ -767,7 +766,11 @@ func TestStandChatInstructionStaysInTheChat(t *testing.T) {
 	if running := f.store.ItemSnapshot(console.ID); len(running.Instructions) != 1 {
 		t.Fatalf("chat instruction leaked into the self conversation round: %+v", running.Instructions)
 	}
-	// 排队的对话输入也不能并进「我自己」正在跑的轮次
+	// 等 Stand 收尾，确保只有「我自己」在跑，新的对话输入不能并进那一轮。
+	waitFor(t, roundTestTimeout, func() bool {
+		item := f.store.ItemSnapshot(first.ID)
+		return item.Status != StatusProcessing && item.DeliveredInstrCount == 2
+	}, "the appended instruction to be handled in its chat round")
 	rec = standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"排队的一句"}`, ownerOrigin)
 	requireStandAPIStatus(t, rec, http.StatusOK)
 	queued := decodeStandAPIResponse[InboxItem](t, rec)
@@ -776,10 +779,6 @@ func TestStandChatInstructionStaysInTheChat(t *testing.T) {
 	close(release)
 	f.waitItem(t, console.ID, StatusPendingReply)
 	f.waitItem(t, queued.ID, StatusPendingReply)
-	waitFor(t, roundTestTimeout, func() bool {
-		item := f.store.ItemSnapshot(first.ID)
-		return item.Status != StatusProcessing && item.DeliveredInstrCount == 2
-	}, "the appended instruction to be handled in its chat round")
 	drainEngine(f.engine)
 	if f.self.promptCount() != 1 || f.agent.promptCount() != 3 || !strings.Contains(strings.Join(f.agent.prompts, "\n"), "再补一句") {
 		t.Fatalf("appended instruction should go to the stand's agent only: self %d stand %d", f.self.promptCount(), f.agent.promptCount())
@@ -925,6 +924,9 @@ func TestStandChatsDoNotWaitForEachOther(t *testing.T) {
 	review := post(f.chatPath(""), "跑一个长任务")
 	waitFor(t, roundTestTimeout, func() bool { return f.agent.promptCount() == 1 }, "the review stand to start")
 	productItem := post("/api/stands/"+product.ID+"/chat", "你在吗")
+	if productItem.SteeredTo != "" || len(f.store.ItemSnapshot(review.ID).Instructions) != 1 {
+		t.Fatal("跨 Stand 引导")
+	}
 	waitFor(t, roundTestTimeout, func() bool { return other.promptCount() == 1 }, "the product stand to start while the review stand is still busy")
 	if review.SubscriptionID != standChatScopeID(f.stand.ID) || productItem.SubscriptionID != standChatScopeID(product.ID) {
 		t.Fatalf("chat scopes: %q / %q", review.SubscriptionID, productItem.SubscriptionID)

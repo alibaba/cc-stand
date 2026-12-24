@@ -221,6 +221,27 @@ it("keeps a console failure visible even when no Agent events were emitted", asy
   expect(screen.getByRole("status", { name: "Agent 状态：失败" })).toBeVisible()
 })
 
+it("自动引导快照先于提交回执时只展示一次输入，不出现调整方向按钮", async () => {
+  const active = { ...acceptedItem(), id: "active", instructions: [] }
+  snapshots.synthetic = [active]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  const submit = deferred<InboxItem>()
+  vi.spyOn(api, "post").mockReturnValue(submit.promise)
+  render(view())
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
+  fireEvent.change(input, { target: { value: content } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  await screen.findByText("正在加入队列…")
+  const source = { ...acceptedItem(), status: "superseded" as const, steered_to: active.id }
+  snapshots.synthetic = [{ ...active, revision: 2, instructions: source.instructions }, source]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  await screen.findByRole("article", { name: "交给 Stand 的消息" })
+  expect(screen.queryByRole("region", { name: "待处理消息" })).toBeNull()
+  await act(async () => submit.resolve(source))
+  expect(screen.queryByRole("button", { name: "调整方向" })).toBeNull()
+  expect(screen.getAllByText(content)).toHaveLength(1)
+})
+
 it("queues a busy console submission without a second running bubble, then explicitly guides exactly once", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [{ at: new Date().toISOString(), content: "正在处理的合成任务", owner_authored: true }] }
   snapshots.synthetic = [active]
