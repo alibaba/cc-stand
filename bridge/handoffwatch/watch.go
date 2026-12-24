@@ -388,7 +388,7 @@ func (w *Watcher) call(ctx context.Context, op string, req Request) (*Response, 
 
 func (w *Watcher) logf(format string, args ...any) {
 	if w.Log != nil {
-		fmt.Fprintf(w.Log, "[值守] "+format+"\n", args...)
+		_, _ = fmt.Fprintf(w.Log, "[值守] "+format+"\n", args...)
 	}
 }
 

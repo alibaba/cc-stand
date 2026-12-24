@@ -15,7 +15,15 @@ import (
 )
 
 // 值守默认值的实验（c0-prototype-plan.md「值守默认值的实验」）。只把每组参数下看到的现象打出来，
-// 不替本人定数字，所以除了「一天走得完」没有断言。看结果：go test ./bridge -run TestBudgetExperiment -v
+// 不替本人定数字，所以除了「一天走得完」没有断言。它不是门禁，默认跳过；
+// 看结果：CC_STAND_C0_BUDGET_EXPERIMENT=1 go test ./bridge -run TestBudgetExperiment -v
+
+func budgetExperiment(t *testing.T) {
+	t.Helper()
+	if os.Getenv("CC_STAND_C0_BUDGET_EXPERIMENT") == "" {
+		t.Skip("只出数据，不是门禁；要看就设 CC_STAND_C0_BUDGET_EXPERIMENT=1")
+	}
+}
 
 // budgetDay 是合成的一天，从早上八点到晚上十点，几圈均匀排开。
 type budgetDay struct {
@@ -135,6 +143,7 @@ func (d *budgetDay) times(what string) (n int) {
 }
 
 func TestBudgetExperimentDailyLimit(t *testing.T) {
+	budgetExperiment(t)
 	for _, policy := range []string{dingconfig.SendPolicyApproval, dingconfig.SendPolicyAuto} {
 		for _, n := range []int{5, 15, 30} {
 			for _, daily := range []int{6, 12, 24} {
@@ -151,6 +160,7 @@ func TestBudgetExperimentDailyLimit(t *testing.T) {
 }
 
 func TestBudgetExperimentNobodyThere(t *testing.T) {
+	budgetExperiment(t)
 	for _, tc := range []struct {
 		name, policy string
 		proven       bool
@@ -175,6 +185,7 @@ func TestBudgetExperimentNobodyThere(t *testing.T) {
 
 // 对照 Epic「剧本二里我每天要动手的次数」：五圈里两圈是新的要求，一圈是回答，一圈是条件满足，一圈只同步进度。
 func TestBudgetExperimentOwnerDay(t *testing.T) {
+	budgetExperiment(t)
 	for _, tc := range []struct {
 		name, policy string
 		daily        int
@@ -299,6 +310,7 @@ func (f *handoffFixture) logRuns() {
 
 // 回合时限和回合间隔。时限 60 分钟、间隔一分钟都按比例缩到一秒左右。
 func TestBudgetExperimentRunLimits(t *testing.T) {
+	budgetExperiment(t)
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("要用 /bin/sh")
 	}

@@ -380,7 +380,7 @@ func (m *missionTx) otherChanges(dir string) []string {
 			missions = appendUniqueStrings(missions, id)
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	var out []string
 	for _, id := range missions {
 		ledger, err := readMissionLedger(m.ctx, m.tx, id)

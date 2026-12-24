@@ -184,7 +184,7 @@ Agent 会话只当缓存用，不续接也接得上。
 | `TestC0Segment2Crash` | 第二段每个写库点提交之后崩溃再启动，结果要和没崩的一样 |
 | `TestC0Baseline*`（`c0_baseline_execute_test.go`） | 现有 `cc-stand execute` 照同样的对话走一遍，只记现象，不判对错 |
 | `bridge/mission_handoff_test.go`、`mission_event_test.go`，`bridge/handoffwatch`，`cmd/cc-stand/handoff_exec_test.go` | 第二段的规则 |
-| `TestBudgetExperiment*` | 两个上限、回合时限、最短间隔各取几个值，看一天会拦几次 |
+| `TestBudgetExperiment*` | 两个上限、回合时限、最短间隔各取几个值，看一天会拦几次。只出数据，不是门禁，默认跳过 |
 
 2026-12-24 真起进程跑过：第一段、`TestC0Segment2*`、`TestC0Segment2Crash` 全过，`TestC0Baseline*` 跑完、现象在测试日志里（「现象：」开头）。
 已知没有解决的两件事：
@@ -202,5 +202,5 @@ go test -count=1 -timeout 9m -tags='integration ccstand_oss' ./tests/ccstand/int
 scripts/test-cc-stand-isolated.sh go test -count=1 -race ./bridge \
   -run '^Test(C0AnnotationSamples|Mission|ResolveReplyMission|ValidateListen|Handoff|Watch|Attended|CallsWithout|GrantRevoked|WhatWakes|MembersNever|DuplicateGate)'
 scripts/test-cc-stand-isolated.sh go test -count=1 ./bridge/handoffwatch ./cmd/cc-stand -run '^Test(Handoff|Watch)'
-scripts/test-cc-stand-isolated.sh go test -count=1 -timeout 9m ./bridge -run '^TestBudgetExperiment' -v
+CC_STAND_C0_BUDGET_EXPERIMENT=1 scripts/test-cc-stand-isolated.sh go test -count=1 -timeout 9m ./bridge -run '^TestBudgetExperiment' -v
 ```

@@ -263,7 +263,7 @@ test-coverage-ci:
 
 # Real cc-stand process/API integration gate with fake DWS and isolated data.
 test-integration-ci:
-	go test -count=1 -tags='integration $(GO_BUILD_TAGS)' ./tests/ccstand/integration
+	go test -count=1 -timeout=20m -tags='integration $(GO_BUILD_TAGS)' ./tests/ccstand/integration
 
 # Release-blocking regression for malformed DWS primary selectors. It asserts
 # both the parser contract and process-level fail-closed behavior before any

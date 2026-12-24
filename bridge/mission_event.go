@@ -131,7 +131,7 @@ func (s *Store) admitMissionEvent(ctx context.Context, item *InboxItem) (*InboxI
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	result, err := tx.ExecContext(ctx, "UPDATE mission_ledger SET round_item_id=? WHERE mission_id=? AND seq=? AND round_item_id=''",
 		item.ID, item.MissionEvent.MissionID, item.MissionEvent.Seq)
 	if err != nil {
@@ -202,7 +202,7 @@ func (s *Store) missionReportsWithoutRound(ctx context.Context) ([]eventinbox.Ev
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)

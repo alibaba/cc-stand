@@ -253,19 +253,19 @@ var handoffStatusText = map[string]string{
 func writeHandoffText(stdout io.Writer, response *bridge.HandoffResponse) {
 	switch {
 	case response.Message != "":
-		fmt.Fprintln(stdout, response.Message)
+		_, _ = fmt.Fprintln(stdout, response.Message)
 	case response.Pack != nil:
-		fmt.Fprint(stdout, response.Pack.Text())
+		_, _ = fmt.Fprint(stdout, response.Pack.Text())
 	default:
-		fmt.Fprintln(stdout, handoffStatusText[response.Status])
+		_, _ = fmt.Fprintln(stdout, handoffStatusText[response.Status])
 	}
 	switch response.Control {
 	case "reload":
 		if response.Status == "accepted" {
-			fmt.Fprintln(stdout, "有新的内容，请运行 cc-stand handoff show 重新读。")
+			_, _ = fmt.Fprintln(stdout, "有新的内容，请运行 cc-stand handoff show 重新读。")
 		}
 	case "stop":
-		fmt.Fprintln(stdout, "stop：立刻停下。")
+		_, _ = fmt.Fprintln(stdout, "stop：立刻停下。")
 	}
 }
 
@@ -357,11 +357,11 @@ func runHandoffWatch(args []string, stdout io.Writer) error {
 	err = watcher.Run(ctx)
 	var stopped *handoffwatch.Stopped
 	if errors.As(err, &stopped) && !stopped.Failed() {
-		fmt.Fprintln(stdout, "[值守] 停止："+stopped.Error())
+		_, _ = fmt.Fprintln(stdout, "[值守] 停止："+stopped.Error())
 		return nil
 	}
 	if err == nil {
-		fmt.Fprintln(stdout, "[值守] 已停止")
+		_, _ = fmt.Fprintln(stdout, "[值守] 已停止")
 	}
 	return err
 }

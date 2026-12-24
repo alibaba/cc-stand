@@ -89,7 +89,7 @@ func (s *Store) putExecutionGrant(ctx context.Context, ccID string, req Executio
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	rule, ok, err := getCCTx(tx, ccID)
 	if err != nil {
 		return nil, err
@@ -201,7 +201,7 @@ func (s *Store) missionsWithOpenHandoff(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string

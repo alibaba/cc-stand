@@ -132,7 +132,7 @@ func readMissionHandoffs(ctx context.Context, q missionQuerier, missionID string
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []*MissionHandoff
 	for rows.Next() {
 		h := &MissionHandoff{}
@@ -509,7 +509,7 @@ func (m *missionTx) markClaimed(h *MissionHandoff, dir string, req HandoffReques
 
 func (m *missionTx) claim(h *MissionHandoff, req HandoffRequest) (*HandoffResponse, error) {
 	if req.Event != "" && h.Open && m.ledger.handoffEvent(h.ID, "claimed:"+req.Event) != nil {
-		return m.deliver(h, "", nil) // 上一次认领记下了、回应没有送到，重试的还是同一次
+		return m.deliver(h, nil) // 上一次认领记下了、回应没有送到，重试的还是同一次
 	}
 	response, dir := m.checkCode(h, req.Code, req.Dir)
 	if response != nil {
@@ -518,20 +518,15 @@ func (m *missionTx) claim(h *MissionHandoff, req HandoffRequest) (*HandoffRespon
 	if err := m.markClaimed(h, dir, req); err != nil {
 		return nil, err
 	}
-	return m.deliver(h, "", nil)
+	return m.deliver(h, nil)
 }
 
 // show 给完整的交接包；带 --after 只给那之后的。
 func (m *missionTx) show(h *MissionHandoff, req HandoffRequest) (*HandoffResponse, error) {
-	response, run := m.caller(h, req.RunID)
-	if response != nil {
+	if response, _ := m.caller(h, req.RunID); response != nil {
 		return response, nil
 	}
-	runID := ""
-	if run != nil {
-		runID = run.ID
-	}
-	return m.deliver(h, runID, req.After)
+	return m.deliver(h, req.After)
 }
 
 // caller 认出是谁在调用：交接还在不在、它说的回合还开不开着。没带回合标识时，恰好有一个没结束的就归它。
@@ -555,7 +550,7 @@ func (m *missionTx) caller(h *MissionHandoff, runID string) (*HandoffResponse, *
 
 // deliver 把内容交给执行体：送达序号前移，回合记「已读取」。没有值守的执行体，每取到一批新内容就算
 // 新的一个回合。
-func (m *missionTx) deliver(h *MissionHandoff, runID string, after *int64) (*HandoffResponse, error) {
+func (m *missionTx) deliver(h *MissionHandoff, after *int64) (*HandoffResponse, error) {
 	news := m.ledger.news(h.Delivered)
 	run := m.ledger.openRun(h.ID)
 	from, to := int64(0), m.ledger.seq()
@@ -578,7 +573,7 @@ func (m *missionTx) deliver(h *MissionHandoff, runID string, after *int64) (*Han
 				return nil, err
 			}
 		}
-		runID = randomMissionID("run_")
+		runID := randomMissionID("run_")
 		if _, err := m.appendTo(h.ID, missionKindRunStarted, "started:"+runID, MissionLedgerData{By: missionByBridge, RunID: runID, Origin: runOriginAttended, FromSeq: from, ToSeq: news[len(news)-1].Seq}); err != nil {
 			return nil, err
 		}
@@ -781,16 +776,12 @@ func (e *Engine) waitHandoff(ctx context.Context, missionID, handoffID string, r
 		var response *HandoffResponse
 		err := e.missionPeek(ctx, missionID, func(m *missionTx) (bool, error) {
 			h := m.handoff(handoffID)
-			stop, run := m.caller(h, req.RunID)
-			if stop != nil {
+			if stop, _ := m.caller(h, req.RunID); stop != nil {
 				response = stop
 			} else if len(m.ledger.news(h.Delivered)) != 0 {
-				after, runID := h.Delivered, ""
-				if run != nil {
-					runID = run.ID
-				}
+				after := h.Delivered
 				var err error
-				if response, err = m.deliver(h, runID, &after); err != nil {
+				if response, err = m.deliver(h, &after); err != nil {
 					return false, err
 				}
 			} else if !marked {
@@ -972,7 +963,7 @@ func (m *missionTx) dirBusy(dir string) bool {
 	if err != nil {
 		return true
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var data string
 		other := MissionHandoff{}
