@@ -68,6 +68,7 @@ export const CC_ACTION_TYPES = [
 export type CCActionType = (typeof CC_ACTION_TYPES)[number] | `plugin:${string}:${string}`
 
 export interface CCWhen {
+  semantic_trigger?: { description: string }
   trigger_scope?: "all" | "others" | "me" | "none"
   trigger_keywords?: string[]
   trigger_match?: unknown
@@ -82,7 +83,25 @@ export interface CCBoundary {
   send_policy?: SendPolicy | ""
 }
 
+export interface RouteDecision {
+  id: string
+  message_id: string
+  at: number
+  message_at: number
+  elapsed_ms: number
+  retryable?: boolean
+  retry_count?: number
+  retry_after_ms?: number
+  error_kind?: string
+  round_id?: string
+  stage?: "evaluating" | "retry_wait" | "ready" | "aggregating" | "opened" | "resumed" | "closed" | "failed"
+  status: "routing" | "matched" | "unmatched" | "timeout" | "error" | "unavailable"
+}
+
 export interface CCRule {
+  active_task?: { id: string; summary: string }
+  binding_version?: string
+  unavailable?: boolean
   id: string
   stand_id: string
   /** Stand 底下的工作子目录 */
@@ -272,11 +291,11 @@ export function useRenameTreeNode() {
   })
 }
 
-export function useCCList(filter: CCFilter, enabled = true) {
+export function useCCList(filter: CCFilter, { enabled = true, watchProgress = false, watchTasks = false } = {}) {
   const result = useQuery({
     queryKey: standKeys.ccList(filter),
     queryFn: () =>
-      api.get<{ cc: CCRule[] }>(
+      api.get<{ cc: CCRule[]; semantic_trigger?: boolean; pending_trigger?: boolean; pending_cc_ids?: string[]; aggregate_until_ms?: Record<string, number>; routing?: Record<string, RouteDecision[]> }>(
         `/api/cc${query({
           source_kind: filter.source_kind ?? (filter.source_ref ? "conversation" : undefined),
           source_ref: filter.source_ref,
@@ -285,13 +304,21 @@ export function useCCList(filter: CCFilter, enabled = true) {
         })}`,
       ),
     enabled,
+    // active_task 在 Proxy 取到轮次后才出现，可能晚于 inbox_updated。
+    refetchInterval: ({ state: { data } }) => {
+      if (watchTasks) return 2000
+      if (!watchProgress) return false
+      const busy = data?.pending_trigger || data?.pending_cc_ids?.length || Object.values(data?.routing ?? {})
+        .some(routes => routes.some(r => r.status === "routing" || r.stage === "aggregating" || r.stage === "ready"))
+      return busy ? 2000 : false
+    },
   })
   return { ...result, rules: result.data?.cc ?? noRules }
 }
 
 /** 一个对话的全部 CC：接管 CC（最多一条）和叠加 CC */
 export function useConversationCC(subscriptionId: string) {
-  const { rules, ...rest } = useCCList({ source_ref: subscriptionId }, !!subscriptionId)
+  const { rules, ...rest } = useCCList({ source_ref: subscriptionId }, { enabled: !!subscriptionId, watchTasks: true })
   return {
     ...rest,
     takeover: rules.find((r) => r.takeover),
@@ -299,10 +326,31 @@ export function useConversationCC(subscriptionId: string) {
   }
 }
 
+async function putWithMatching<T extends { when?: CCWhen }>(path: string, rule: T) {
+  const semantic = rule.when?.semantic_trigger
+  if (semantic) {
+    const support = await api.get<{ semantic_trigger?: boolean }>("/api/cc?source_kind=conversation")
+    if (!support.semantic_trigger) throw new Error("当前服务不支持语义匹配，请先更新服务")
+  }
+  const stored = await api.put<T>(path, rule)
+  if (stored.when?.semantic_trigger?.description !== semantic?.description) throw new Error("触发描述未正确保存，请重新检查")
+  return stored
+}
+
+export function useRetryRoute() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ ccId, routeId }: { ccId: string; routeId: string }) =>
+      api.post(`/api/cc/${enc(ccId)}/retry-route`, { route_id: routeId }),
+    onSettled: () => client.invalidateQueries({ queryKey: standKeys.cc }),
+  })
+}
+
 export function usePutCC() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: (rule: CCRule) => api.put<CCRule>(`/api/cc/${enc(rule.id)}`, rule),
+    mutationFn: ({ active_task: _task, binding_version: _version, unavailable: _unavailable, ...rule }: CCRule) =>
+      putWithMatching<CCRule>(`/api/cc/${enc(rule.id)}`, rule),
     onSuccess: invalidate,
   })
 }
@@ -325,7 +373,7 @@ export function useCCDefaults() {
 export function usePutCCDefault() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: ({ kind, rule }: { kind: CCDefaultKind; rule: CCDefault }) => api.put<CCDefault>(`/api/cc-defaults/${kind}`, rule),
+    mutationFn: ({ kind, rule }: { kind: CCDefaultKind; rule: CCDefault }) => putWithMatching<CCDefault>(`/api/cc-defaults/${kind}`, rule),
     onSuccess: invalidate,
   })
 }

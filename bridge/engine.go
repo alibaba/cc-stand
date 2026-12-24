@@ -263,7 +263,9 @@ type Engine struct {
 	agentRegistry    *agentruntime.Registry
 
 	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
-	ccs ccCache
+	ccs      ccCache
+	semantic semanticState
+	ccPolicy ccDispatchPolicy
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
@@ -6290,6 +6292,8 @@ func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content str
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
 	}
+	// 点名额外 CC 时，原始订阅没有通道。与 workerForItem 一样，按轮次归属找活动任务。
+	sub.Lane = itemLane(item)
 	// 在发布排队状态、交给 worker 认领前尝试一次。引导事务会复核同路和目标状态，
 	// 成功时已广播两轮的更新，失败则保留原轮次照常排队。
 	if active := e.activeProxyItemIDForSubscription(processingKey(sub)); active != "" {
@@ -7050,9 +7054,13 @@ func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 }
 
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
+	return e.waitingContinuedTurn(subscriptionID, "")
+}
+
+func (e *Engine) waitingContinuedTurn(subscriptionID, lane string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted || item.CCStacked || item.Continuation != nil {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || itemLane(item) != lane || blocksAutomaticInput(item) {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -8856,8 +8864,8 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
-	if item := e.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
-		recent = nil // 叠加 CC 只看命中它的那条消息，不带对话里的其他消息
+	if item := e.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || onlySelectedHistory(item)) {
+		recent = nil // 叠加 CC 和点名交办只注入本轮获准的上下文
 	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }
@@ -9857,6 +9865,9 @@ func agentConfigFrom(config *dingconfig.Config, sub dingconfig.SubscriptionConfi
 		name = config.DefaultAgentName(role)
 	}
 	cfg, ok := config.Agents[name]
+	if cfg.Type == dingconfig.APIOnly || subscriptionAgentOverride(sub, role).Type == dingconfig.APIOnly {
+		return dingconfig.AgentConfig{}, fmt.Errorf("仅 API 配置只能用于语义匹配")
+	}
 	if !ok {
 		if _, registered := selectAgentRegistry(registries).Lookup(name); registered {
 			baseName := "subscription_proxy"

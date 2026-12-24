@@ -65,7 +65,7 @@ func (s *Store) openMessageArchive(cfg *dingconfig.Config, existing bool) error 
 		return err
 	}
 	switch version {
-	case sqliteSchemaVersion, sqliteV12SchemaVersion:
+	case sqliteSchemaVersion, sqliteV13SchemaVersion, sqliteV12SchemaVersion:
 		if mark != "complete" {
 			return errors.New("missing message archive authority marker")
 		}

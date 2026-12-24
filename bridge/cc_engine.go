@@ -28,9 +28,8 @@ import (
 //
 //   - 接管 CC：每个对话始终有一条（见 cc_ensure.go），对话的消息整体由它处理。读订阅配置的唯一
 //     入口（subscriptionWithConfigLockHeld）直接叠上它的覆盖；轮次开始时打上它的 Stand 和 CC。
-//   - 叠加 CC：每条消息单独按它的触发条件判断，命中就为这条 CC 建一个独立轮次（CCStacked），
-//     在这条 CC 自己的通道上排队（见 lane.go），和对话自己的轮次并行；它不进对话的消息去重索引，
-//     也不接收对话的新消息。
+//   - 叠加 CC：分派后在自己的通道上排队（见 lane.go），不进对话的消息去重索引。
+//     纯规则逐条开轮，开启语义匹配的 CC 可聚合和续接本通道命中的消息。
 //   - 旧的订阅路径只剩没接 Stand 树（workspace 打不开、只起引擎）时还会走到；它同时是 CC 轮次
 //     叠加覆盖的底子。
 //
@@ -71,7 +70,8 @@ type ccCache struct {
 	workspace tree.Workspace
 	byCC      map[string]ccBinding // 全部对话来源的 CC，加上各 Stand 对话的 CC
 	takeover  map[string]string    // 对话 → 接管 CC
-	stacked   map[string][]string  // 对话 → 叠加 CC（只含 active）
+	semantic  map[string][]string
+	stacked   map[string][]string // 对话 → 叠加 CC（只含 active）
 	// pinned 是正在跑的 CC 轮次固定下来的那份解析：一轮从开始到结束只按一份配置跑，
 	// 中途改 CC 只影响下一轮。running 记每个范围自己那条通道上此刻在跑哪条 CC 的轮次
 	// （一条通道同一时间只跑一个轮次）；叠加 CC 的通道不记在这里（见 lane.go）。
@@ -106,8 +106,9 @@ func (e *Engine) ccWorkspace() tree.Workspace {
 // 接管 CC 指向的 Stand 已经不在的对话，顺手回到它自己的 Stand。调用方不能持有 pollMu。
 func (e *Engine) reloadCCs() {
 	e.ccs.ensureMu.Lock()
-	defer e.ccs.ensureMu.Unlock()
 	e.reloadCCsEnsureLocked()
+	e.ccs.ensureMu.Unlock()
+	e.dropInvalidRoutes()
 }
 
 // reloadCCsEnsureLocked 是 reloadCCs 的本体，调用方持有 ensureMu。
@@ -146,6 +147,7 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	byCC := map[string]ccBinding{}
 	takeover := map[string]string{}
 	stacked := map[string][]string{}
+	semantic := map[string][]string{}
 	if ws != nil && e.store != nil {
 		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
 		if err != nil {
@@ -165,6 +167,9 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		for _, rule := range rules {
 			b := resolveCC(view, rule)
 			byCC[rule.ID] = b
+			if rule.When.Semantic != nil && b.broken == "" && rule.State == CCStateActive {
+				semantic[rule.Source.Ref] = append(semantic[rule.Source.Ref], rule.ID)
+			}
 			if rule.Takeover {
 				takeover[rule.Source.Ref] = rule.ID
 				if b.standMissing {
@@ -176,6 +181,7 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		}
 	}
 	e.ccs.mu.Lock()
+	e.ccs.semantic = semantic
 	e.ccs.byCC, e.ccs.takeover, e.ccs.stacked = byCC, takeover, stacked
 	e.ccs.mu.Unlock()
 	return standGone, chatGone
@@ -355,7 +361,7 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
 	}
 	sub := deriveCCSub(base, b)
-	if item.continuationInternalOnly() {
+	if item.ConsoleOrigin && item.CCVersion != "" || item.continuationInternalOnly() {
 		sub.AgentRole, sub.OwnerName = dingconfig.AgentRoleStandard, ""
 	}
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
@@ -584,7 +590,8 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		return nil
 	}
 	rule, ok := CCRule{}, false
-	if b, found := e.ccBinding(item.CCID); item.Continuation == nil && found && b.rule.Source.Ref != "" {
+	// 点名、语义匹配和接力的轮次都固定了目标，要读最新的 CC 核对，不用缓存。
+	if b, found := e.ccBinding(item.CCID); item.CCVersion == "" && item.Continuation == nil && found && b.rule.Source.Ref != "" {
 		rule, ok = b.rule, true
 	}
 	if !ok {
@@ -597,6 +604,9 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		}
 		rule = stored
 	}
+	if !compatibleTarget(item, rule) {
+		return fmt.Errorf("cc binding changed")
+	}
 	if item.Continuation != nil && !item.Continuation.To.matches(rule) {
 		return errContinuationChanged
 	}
@@ -608,18 +618,49 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 	return nil
 }
 
-// dispatchStackedCCs 对一条新消息逐条判断这个对话的叠加 CC，命中的各开一个独立轮次。
-func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) {
+// ccCandidate 标识一条消息对应的 CC。策略不能改绑 Stand 或改写匹配结果。
+type ccCandidate struct {
+	subID, messageID, ccID string
+	takeover               bool
+}
+
+// ccDispatchPolicy 只筛选已命中项。零值是独立处理，所有命中项立即获准交付。
+// 启动后固定，可并发调用；同一消息可能重放，判断须无副作用且不等待其他 CC。
+type ccDispatchPolicy func(ccCandidate) bool
+
+type ccDispatchAction uint8
+
+const (
+	ccIgnore ccDispatchAction = iota
+	ccContextOnly
+	ccTrigger
+)
+
+// decide 在规则或语义结果就绪后调用。接管通道即使不触发，仍负责上下文和原事件结算。
+// 策略只能从命中项中筛选，不能把未命中、跳过或失败提升为一次触发。
+func (p ccDispatchPolicy) decide(c ccCandidate, hit bool) ccDispatchAction {
+	if hit && (p == nil || p(c)) {
+		return ccTrigger
+	}
+	if c.takeover {
+		return ccContextOnly
+	}
+	return ccIgnore
+}
+
+// dispatchStackedCCs 只处理纯规则叠加 CC，选中的每条消息各开一个独立轮次。
+func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) error {
 	e.ccs.mu.RLock()
 	ids := append([]string(nil), e.ccs.stacked[base.ID]...)
 	e.ccs.mu.RUnlock()
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	msgKey := firstNonEmpty(msg.ID, msg.OpenMessageID)
 	if msgKey == "" {
-		return
+		return nil
 	}
+	var errs []error
 	for _, id := range ids {
 		b, ok := e.ccBinding(id)
 		if !ok || b.broken != "" {
@@ -629,18 +670,43 @@ func (e *Engine) dispatchStackedCCs(base dingconfig.SubscriptionConfig, msg plat
 		if msg.CreateTimeUnixMilli > 0 && msg.CreateTimeUnixMilli < b.rule.CreatedAt {
 			continue
 		}
-		ccSub := deriveCCSub(base, b)
-		if ccSub.EffectiveTriggerScope() == dingconfig.TriggerScopeNone || !e.messageTriggers(ccSub, msg, verifiedMention, isSelf, identityErr) {
+		// 语义 CC 的规则命中也由该通道聚合。
+		if b.rule.When.Semantic != nil {
 			continue
 		}
-		e.startStackedCCRound(base, b, msg, msgKey)
+		ccSub := deriveCCSub(base, b)
+		if ccSub.EffectiveTriggerScope() == dingconfig.TriggerScopeNone {
+			continue
+		}
+		hit := e.messageTriggers(ccSub, msg, verifiedMention, isSelf, identityErr)
+		candidate := ccCandidate{subID: base.ID, messageID: msgKey, ccID: id}
+		if e.ccPolicy.decide(candidate, hit) != ccTrigger {
+			continue
+		}
+		if err := e.startStackedCCRound(base, b, msg, msgKey); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
-func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBinding, msg platformapi.Message, msgKey string) {
-	sum := sha256.Sum256([]byte(b.rule.ID + "\x00" + base.ID + "\x00" + msgKey))
+func stackedRoundID(ccID, subID, msgKey string) string {
+	sum := sha256.Sum256([]byte(ccID + "\x00" + subID + "\x00" + msgKey))
+	return "cc_" + hex.EncodeToString(sum[:12])
+}
+
+func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBinding, msg platformapi.Message, msgKey string) error {
+	// Switching a CC back to rule-only must not make a replay of an earlier
+	// routed message eligible for a second round.
+	rows, err := e.store.routes("sub_id=? AND msg_id=? AND cc_id=?", base.ID, msgKey, b.rule.ID)
+	if err != nil {
+		return fmt.Errorf("check prior route for cc %s: %w", b.rule.ID, err)
+	}
+	if len(rows) > 0 {
+		return nil
+	}
 	item := newRoundItem(base, []platformapi.Message{msg}, nil)
-	item.ID = "cc_" + hex.EncodeToString(sum[:12])
+	item.ID = stackedRoundID(b.rule.ID, base.ID, msgKey)
 	item.CCID, item.StandID, item.CCStacked = b.rule.ID, b.rule.StandID, true
 	item.SendPolicy = b.rule.EffectiveSendPolicy()
 	if msg.ID != "" {
@@ -648,11 +714,10 @@ func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBin
 	}
 	created, err := e.store.InsertItem(item)
 	if err != nil {
-		slog.Error("cc: create stacked round", "cc", b.rule.ID, "subscription", base.ID, "error", err)
-		return
+		return fmt.Errorf("create stacked round for cc %s: %w", b.rule.ID, err)
 	}
 	if !created {
-		return // 同一条消息已经为这条 CC 开过轮次
+		return nil // 同一条消息已经为这条 CC 开过轮次
 	}
 	e.emit("inbox_created", item)
 	// 叠加 CC 的轮次在这条 CC 自己的通道上排队：不等对话自己的轮次，也不等别的叠加 CC。
@@ -662,6 +727,7 @@ func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBin
 	if w.beginRound(item.ID) {
 		w.launchClaimedRound(w.subscriptionSnapshot(), item.ID)
 	}
+	return nil
 }
 
 type ccRoundState int
@@ -676,8 +742,8 @@ const (
 // 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
 func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
 	item := e.store.ItemSnapshot(itemID)
-	stacked := item != nil && item.CCStacked
-	fixed := stacked || item != nil && item.Continuation != nil
+	// fixed：轮次已经指定了 CC（叠加、点名、语义匹配或接力），不改由当前的接管 CC 处理。
+	fixed := item != nil && (item.CCStacked || item.CCVersion != "" || item.Continuation != nil)
 	ws := e.ccWorkspace()
 	if e.store == nil {
 		return ccBinding{}, ccRoundLegacy, ""
@@ -731,6 +797,8 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
 		return ccBinding{}, ccRoundLegacy, ""
+	case item != nil && !compatibleTarget(item, b.rule):
+		return b, ccRoundBlocked, "CC 已变化，请重新选择"
 	case item != nil && item.Continuation != nil && !item.Continuation.To.matches(b.rule):
 		return b, ccRoundBlocked, "原接力通道已变更"
 	case b.broken != "":

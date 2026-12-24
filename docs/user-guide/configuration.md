@@ -306,7 +306,7 @@ npm install -g @deepseek-ai/dsh@0.1.5-rc.1
 ```
 
 先按[官方说明](https://deepseek-harness.github.io/deepseek-harness/)完成 dsh 原生凭据配置，
-或让 cc-stand server 继承已授权的 `DEEPSEEK_API_KEY`。cc-stand 不提供 API key 配置字段，
+或让 cc-stand server 继承已授权的 `DEEPSEEK_API_KEY`。DeepSeek Harness 适配器不提供 API key 配置字段，
 不读取或复制 `.credentials.yaml`。`DSH_HOME` 默认是 `~/.dsh`，其中 managed credentials
 优先于继承的环境凭据；环境变量不能覆盖已有 managed credential。
 
@@ -474,7 +474,7 @@ subscriptions:
 WebUI 在设置中维护命名 Agent Profile 的类型和模型；订阅面板的 Proxy 与 Execution
 直接选择已有 Profile，对应全局默认项标注「默认」，不再单列重复的全局默认选项。
 Profile 右侧的「管理」可直达设置中的 Agent Profile 区域。
-设置中可将任意已保存 Profile 分别设为 Proxy 或 Execution 全局默认，也可两者共用。
+设置中可将支持任务处理的 Profile 分别设为 Proxy 或 Execution 全局默认，也可两者共用。
 `default_proxy_agent` / `default_execution_agent` 保存默认 Profile 名称；未配置时兼容
 `subscription_proxy` / `execution`。新建或未指定 Profile 的订阅采用当前默认，已有订阅保留
 原来选择，Fork 保留源订阅配置。默认 Profile 必须存在，先改选默认项后才能删除或重命名。
@@ -488,6 +488,31 @@ YAML 与配置 API 仍支持订阅级覆盖。`reasoning_effort` 与
 名称；不会再把完整冷启动上下文作为标题。未填写订阅名称时 Proxy 回退显示订阅 ID。
 关闭该选项会停止 cc-stand 的标题发布与历史 source 修补；App Server 原生会话是否出现在
 Codex App 中仍由 Codex 自身管理，该选项不是隐藏或删除原生会话的保证。
+
+### 语义匹配
+
+在「全局设置 → Agent」中，「消息处理」「任务执行」「语义匹配」分别使用
+`subscription_proxy`、`execution`、`semantic_matcher` 三个内置配置。新建默认配置时，
+语义匹配会复制消息处理的 Agent 类型和模型，之后两者独立保存。可修改 `semantic_matcher` 的模型，
+也可在「语义匹配」选择其他已保存的配置。YAML 用 `default_router_agent` 指定其名称。
+
+选择 Codex、Claude Code 或 Pi 时，每次判断使用独立的无工具会话。若现有消息处理 Agent
+不支持无工具判断，请在「语义匹配」单独选择支持的 Agent 或「仅 API」。
+若要直接调用模型，在 `semantic_matcher` 下将「Agent 类型」改为「仅 API」，
+选择「接口协议」，填写 Base URL、模型名称和 API Key 后保存。也可新建独立配置后选用。
+「仅 API」配置（`type: api_only`）无需权限模式，仅用于语义匹配，不能用于消息处理或任务执行。
+
+| 接口协议 | YAML 中的 `api_protocol` | Base URL 示例 | 请求路径 |
+| --- | --- | --- | --- |
+| OpenAI 兼容（默认） | `openai` | `https://api.openai.com/v1` | `/v1/chat/completions` |
+| Anthropic 兼容 | `anthropic` | `https://api.anthropic.com/v1` | `/v1/messages` |
+| TypeSafe Jev | `jev` | `https://api.typesafe.ai/v1` | `/v1/systemone` |
+
+- 仅填写域名时会补齐 `/v1` 和请求路径。使用自定义网关时请带上版本前缀，例如
+  `https://gateway.example.com/claude/v1`。也可以填写对应协议的完整接口地址。
+  仅回环地址允许 HTTP，其他地址要求 HTTPS。
+- API Key 只填密钥本身。密钥以明文保存在本地 YAML，请勿分享该文件。
+  控制台再次编辑时留空保留原值，更换 Base URL 后要重新输入。
 
 ## 订阅配置
 
@@ -516,6 +541,38 @@ subscriptions:
 关键词匹配不区分大小写：`task-intake` 同样命中 `Task-Intake` 与 `TASK-INTAKE`。
 空白仍然有意义——`task intake`（空格）不会命中 `task-intake`（连字符），需要覆盖时
 把变体分别写进 `trigger_keywords`。`{me}` 是唯一特殊 token，展开成 `@真名`。
+
+### CC 的匹配方式
+
+在群聊、单聊的 CC 或新对话默认规则中，先选「发送人」，再选「匹配方式」。
+每条 CC 独立判断。同一条消息可以同时交给多个 Stand。
+
+| 勾选项 | 生效方式 |
+| --- | --- |
+| 规则匹配（默认） | 收到新消息、有人 @ 我或包含关键词时触发，无需调用匹配模型 |
+| 语义匹配 | 用一句话描述需要关注的消息，例如「有人请我确认时间或地点」 |
+| 两项都选 | 满足任一项即触发。规则命中时跳过本条 CC 的模型判断 |
+
+选择「收到新消息时」已覆盖所有符合条件的消息，需先取消规则匹配或改选其他规则才能启用描述。
+关键词「改期」也会命中「不用改期了」。若想排除这种情况，可只勾选「语义匹配」，
+填入「有人提议更改时间，排除明确表示不用改期的消息」。
+
+对话 Stand 保持原有的上下文和消息聚合。额外 CC 默认按命中消息逐条处理。
+开启「语义匹配」后，该条额外 CC 会独立合并短时间内的命中消息，后续命中可续接当前任务。
+即使这次由关键词直接触发，也适用该条 CC 的聚合规则。
+
+按描述判断时，所选模型会收到消息、直接引用、平台提及信号、候选描述和有限的相关前文，
+也可能包括未 @ 你的消息。普通前文取最近 5 分钟内最多 10 条，直接引用及在办任务的关键消息
+可以更早。消息与背景文本合计最多 4,000 字符。请确认所选服务可以处理这些信息，调用可能产生费用。
+
+输入框上方和 CC 列表按 Stand 展示进度。「语义匹配中」显示已用时间，「消息聚合中」显示剩余时间。
+聚合期间再次命中会重置该 CC 的倒计时。若其他任务尚未结束，倒计时结束后仍可能等待处理。
+在「动态」中选择「语义匹配」，可查看每条 CC 当前配置最近 10 次判断中的命中、未命中和异常记录，以及匹配耗时。
+命中后，即使 Stand 最终无需回复，匹配记录也会保留。有关联轮次时，点击命中记录可跳转查看。每次匹配最多 30 秒，
+包括排队和可能的一次自动重试。可重试的失败会显示「重试」，点击后仅重新判断对应 CC。
+判断失败不会撤销其他 CC 的规则命中。发送人、结构化限制、动作权限和审批策略仍然生效。
+
+如果平台稍后才确认消息 @ 了你，系统会先检查规则。规则仍未命中时，正在判断或先前未命中的语义条件可以根据这次确认再判断一次。已命中的 CC 不会因此重复触发。
 
 ### 结构化触发条件（trigger_match）
 
@@ -754,6 +811,11 @@ Execution system/task，且 Execution 仍没有钉钉聊天发送权限。Execut
 `{"task": ...}` JSON 包装或任务标签。最近聊天的每条消息都会显示发送人；hint 明确标出当前 cc-stand
 订阅名称，history 命令使用运行时动态填入并安全转义的订阅 ID。
 
+额外 CC 开启「语义匹配」后，交给 Execution 的聊天内容仅包含命中的消息和选中的背景。
+点名 Stand 时会带上本次交办选定的消息，没有选时带最近 5 条。额外 CC 查不到对话里的其他消息，
+`history` 命令也只返回本轮消息。前文不够时，可以点名并选中需要的消息，
+或把事情交给对话的接管 Stand，它可以查询整段对话。独立的 Stand 对话没有平台聊天历史。
+
 需要交给 task-intake 的任务，由 Proxy 直接调用 CLI。命令、前置配置和旧规则迁移见
 [外部任务交接](./peer-handoff.md)。
 
@@ -823,7 +885,7 @@ printf '%s' '构建 42 的测试已通过，证据见报告 42' | cc-stand conti
 - 简单任务可以不建事项。显式附上 `--mission` 会让目标订阅加入该事项，并能查看目标、背景、进展和所有关联的内部往来，包括加入前的消息。不会附带双方的其他聊天记录。受托方登记的等待和最终回传会保留事项关联。
 - 每次等待单独取一个 `--request-id`。同一发起通道、轮次和请求键下，完全相同的重试返回原回执，换正文或时间会报冲突。本人 CLI 没有轮次，想再发起一次相同内容时换用新键。回传使用原委托的唯一标识，只能提交一次最终结果。普通文本不会自动回传。
 - `scheduled` 表示已登记，`pending` 表示已接收待交付，`done` 表示事件已交付，均不能用作业务完成或钉钉送达证明。接力超过 8 跳会停止自动处理。请在「动态 → 接力」核对来源、去向、状态和关联记录。待唤醒项可点击「取消唤醒」，已开始交付的任务需到对应轮次处理。
-- 本版使用 SQLite schema 13。升级前先停服并备份完整数据目录。现行事项记录继续可用，旧 coordinator 编排数据不支持迁移。遇到此类数据时保留原库，改用独立数据目录。详见[部署指南](./deployment.md#升级到接力-schema-13)。
+- 接力从 SQLite schema 13 开始提供。升级前先停服并备份完整数据目录。现行事项记录继续可用，旧 coordinator 编排数据不支持迁移。遇到此类数据时保留原库，改用独立数据目录。详见[部署指南](./deployment.md#升级到接力-schema-13)。
 
 ### 跨订阅协作
 

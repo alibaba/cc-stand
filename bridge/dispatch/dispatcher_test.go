@@ -137,6 +137,32 @@ func TestHandlerErrorMarksTheEventFailed(t *testing.T) {
 	}
 }
 
+func TestDeferredDeliveryPreservesOriginalEvent(t *testing.T) {
+	inbox := newTestInbox(t)
+	d := New(inbox)
+	var id int64
+	d.Handle("im", "message", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		if id == 0 {
+			id = ev.ID
+			return Outcome{}, ErrDeferred
+		}
+		if ev.ID != id || string(ev.Payload) != "{}" {
+			t.Fatal("deferred event lost its identity or payload")
+		}
+		return Outcome{}, nil
+	})
+	ev := eventinbox.Event{Source: "im", Kind: "message", SourceKey: "m1", Payload: []byte("{}")}
+	if _, err := d.Submit(context.Background(), ev, eventinbox.PutAgain); !errors.Is(err, ErrDeferred) {
+		t.Fatalf("expected deferred delivery, got %v", err)
+	}
+	for _, want := range []int{1, 0} {
+		n, err := d.Recover(context.Background(), time.Time{})
+		if err != nil || n != want {
+			t.Fatalf("redelivered %d, want %d, err=%v", n, want, err)
+		}
+	}
+}
+
 func TestPutOnceDuplicateIsNotDeliveredAgain(t *testing.T) {
 	inbox := newTestInbox(t)
 	d := New(inbox)

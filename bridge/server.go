@@ -1183,6 +1183,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		next.ApplyDefaults()
 		baseline := s.configSnapshot()
+		if err := s.prepareRouterProfiles(baseline, &next); err != nil {
+			return nil, err
+		}
 		// 纯结构校验先行：已有订阅 ID 的路由身份（含 profile）不可变，
 		// 确定性换绑直接 409，零 DWS 调用。
 		if err := next.Validate(); err != nil {
@@ -5019,6 +5022,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer s.engine.recoverSemantic(ctx)()
 	defer stopHeartbeat()
 	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)

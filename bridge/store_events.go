@@ -76,7 +76,7 @@ func (b *sqliteBackend) migrateSQLiteV12ToV13() error {
 	if err := eventinbox.CreateSchemaTx(tx); err != nil {
 		return err
 	}
-	result, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteSchemaVersion, metaSchemaVersion, sqliteV12SchemaVersion)
+	result, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteV13SchemaVersion, metaSchemaVersion, sqliteV12SchemaVersion)
 	if err != nil {
 		return err
 	}

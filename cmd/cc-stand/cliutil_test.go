@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/alibaba/cc-stand/bridge"
 )
 
 // TestParseCLIArgsAcceptsFlagsAfterPositional covers the field report that
@@ -91,6 +93,25 @@ func TestParseCLIArgsAcceptsFlagsAfterPositional(t *testing.T) {
 				t.Errorf("firstPositional = %q, want %q", id, tc.wantPos[0])
 			}
 		})
+	}
+}
+
+// The shared CLI client carries both the exact worker binding and the
+// invocation's capability, including when the user passes the original ID.
+func TestRunHistoryForwardsProxyLane(t *testing.T) {
+	const lane = "g1~cc:cc_side"
+	t.Setenv(bridge.ProxySubscriptionEnv, lane)
+	t.Setenv(bridge.ProxyTurnCapabilityEnv, "test-turn")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/internal/history" || r.Header.Get(bridge.ProxySubscriptionHeader) != lane || r.Header.Get(bridge.ProxyTurnCapabilityHeader) != "test-turn" {
+			t.Error("missing Proxy binding")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"content": "ok"})
+	}))
+	defer srv.Close()
+	t.Setenv(serverAddrEnv, srv.URL)
+	if out := captureStdout(t, func() { runHistory([]string{"g1"}) }); out != "ok" {
+		t.Fatalf("history returned %q", out)
 	}
 }
 
@@ -243,6 +264,11 @@ func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 // therefore silently returned the default 20 rows — wrong data with no error,
 // which is the exact failure class this MR exists to remove.
 func TestRunHistoryHonoursTrailingFlags(t *testing.T) {
+	// This is a fresh local CLI invocation. Other in-process command tests
+	// can leave a cached turn capability that a new process would not have.
+	resetMissionTestCapability(t)
+	t.Setenv(bridge.ProxySubscriptionEnv, "")
+	t.Setenv(bridge.ProxyTurnCapabilityEnv, "")
 	cases := []struct {
 		name      string
 		args      []string
@@ -274,6 +300,9 @@ func TestRunHistoryHonoursTrailingFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var got map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(bridge.ProxySubscriptionHeader) != "" || r.Header.Get(bridge.ProxyTurnCapabilityHeader) != "" {
+					t.Error("local history request unexpectedly carried a Proxy binding")
+				}
 				if r.URL.Path != "/api/internal/history" {
 					http.NotFound(w, r)
 					return

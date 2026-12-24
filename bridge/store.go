@@ -253,14 +253,17 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 			if err := checkUnsupportedWorkflow(s.db.db); err != nil {
 				return err
 			}
+			if err := s.db.checkPrototypeRoutes(); err != nil {
+				return err
+			}
 		}
 		switch version {
 		case sqliteSchemaVersion:
 			// Do not open a sibling development schema with the same version number.
-			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0"); err != nil {
+			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT seq FROM cc_routes LIMIT 0"); err != nil {
 				return fmt.Errorf("bridge: state schema incompatible with this build: %w", err)
 			}
-		case sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+		case sqliteV13SchemaVersion, sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -319,7 +322,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 				"bridge: state.db schema_version=%q 不被当前构建支持（需要 %q），拒绝启动；"+
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
-		if version != sqliteSchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
+		if version != sqliteSchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 			if version != sqliteV10SchemaVersion {
 				if version != sqliteV9SchemaVersion {
 					if version != sqliteV8SchemaVersion {
@@ -399,11 +402,19 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 	if err := s.openMessageArchive(cfg, hasMarker); err != nil {
 		return fmt.Errorf("bridge: open message archive: %w", err)
 	}
-	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付。
-	if version, _, err := s.db.metaGet(metaSchemaVersion); err != nil {
+	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付，最后建语义匹配记录。
+	version, _, err := s.db.metaGet(metaSchemaVersion)
+	if err != nil {
 		return err
-	} else if version != sqliteSchemaVersion {
+	}
+	if version == sqliteV12SchemaVersion {
 		if err := s.db.migrateSQLiteV12ToV13(); err != nil {
+			return err
+		}
+		version = sqliteV13SchemaVersion
+	}
+	if version != sqliteSchemaVersion {
+		if err := s.db.migrateSQLiteV13ToV14(); err != nil {
 			return err
 		}
 	}
@@ -1546,6 +1557,9 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		return nil
 	}
 	cp := *item
+	cp.ConsoleContext = append([]string(nil), item.ConsoleContext...)
+	cp.RoutedContext = append([]routeBackground(nil), item.RoutedContext...)
+	cp.RouteIDs = append([]string(nil), item.RouteIDs...)
 	if item.Continuation != nil {
 		link := *item.Continuation
 		cp.Continuation = &link
@@ -1580,6 +1594,7 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {
+		cp.Instructions[index].ConsoleContext = append([]string(nil), item.Instructions[index].ConsoleContext...)
 		cp.Instructions[index].Attachments = append([]platformapi.Attachment(nil), item.Instructions[index].Attachments...)
 	}
 	cp.Events = append([]EventRecord(nil), item.Events...)

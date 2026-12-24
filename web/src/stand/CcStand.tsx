@@ -84,7 +84,7 @@ export function DelegationRow({ leading, trigger, meta, enabled, note, status, c
   trigger: string
   meta: string
   enabled: boolean
-  note?: string
+  note?: ReactNode
   status?: string
 } & ComponentProps<"button">) {
   return (
@@ -100,7 +100,7 @@ export function DelegationRowBody({ leading, trigger, meta, enabled, note, statu
   meta: string
   enabled: boolean
   /** 状态下方的补充，例如最近触发时间 */
-  note?: string
+  note?: ReactNode
   /** 替换「已启用 / 已暂停」 */
   status?: string
 }) {

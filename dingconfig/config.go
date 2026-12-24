@@ -65,6 +65,7 @@ func DefaultReplyDisclaimerText() string {
 type Config struct {
 	DefaultProxyAgent     string                    `yaml:"default_proxy_agent,omitempty" json:"default_proxy_agent"`
 	DefaultExecutionAgent string                    `yaml:"default_execution_agent,omitempty" json:"default_execution_agent"`
+	DefaultRouterAgent    string                    `yaml:"default_router_agent,omitempty" json:"default_router_agent"`
 	GlobalExecutionRules  string                    `yaml:"global_execution_rules,omitempty" json:"global_execution_rules"`
 	GlobalReplyRules      string                    `yaml:"global_reply_rules,omitempty" json:"global_reply_rules"`
 	PromptProfile         PromptProfileConfig       `yaml:"prompt_profile,omitempty" json:"prompt_profile"`
@@ -716,6 +717,9 @@ func (r RuntimeConfig) ScheduleEnabledExplicit() bool {
 }
 
 type AgentConfig struct {
+	APIProtocol    string         `yaml:"api_protocol,omitempty" json:"api_protocol,omitempty"`
+	BaseURL        string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	APIKey         RouterAPIKey   `yaml:"api_key,omitempty" json:"api_key,omitempty"`
 	Type           string         `yaml:"type" json:"type"`
 	WorkDir        string         `yaml:"work_dir" json:"work_dir"`
 	PermissionMode string         `yaml:"permission_mode" json:"permission_mode"`
@@ -1016,7 +1020,7 @@ func Ensure(path string) (*Config, error) {
 
 func DefaultConfig() *Config {
 	dataDir := DefaultDataDir()
-	return &Config{
+	cfg := &Config{
 		PromptProfile: PromptProfileConfig{
 			Role: PromptRoleGeneral,
 			Risk: PromptRiskBalanced,
@@ -1066,6 +1070,8 @@ func DefaultConfig() *Config {
 			ExecutionDone: true, Failed: true, AgentNotify: true,
 		},
 	}
+	cfg.initSemanticMatcher()
+	return cfg
 }
 
 // SetDefaultAgentType changes the agent type inherited by subscriptions that
@@ -1136,6 +1142,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Agents == nil {
 		c.Agents = map[string]AgentConfig{}
 	}
+	c.initSemanticMatcher()
 	if c.Platforms == nil {
 		c.Platforms = map[string]PlatformConfig{}
 	}
@@ -1239,8 +1246,30 @@ func legacyAutoSubscribeTypeAllowed(types []string, sourceType string) bool {
 	return false
 }
 
+// initSemanticMatcher only initializes missing profiles. A custom matcher selection
+// does not remove the built-in option or grant it the proxy's working directory,
+// tools, credentials, prompts or CLI options.
+func (c *Config) initSemanticMatcher() {
+	if _, exists := c.Agents[SemanticMatcherProfile]; exists {
+		return
+	}
+	proxy := c.Agents[c.DefaultAgentName("proxy")]
+	if proxy.Type != "" && proxy.Type != APIOnly {
+		c.Agents[SemanticMatcherProfile] = AgentConfig{Type: proxy.Type, Model: proxy.Model}
+	}
+}
+
+// SemanticMatcherProfile names the independent model used for semantic matching.
+const SemanticMatcherProfile = "semantic_matcher"
+
 // DefaultAgentName returns the configured default profile without mutating subscriptions.
 func (c *Config) DefaultAgentName(role string) string {
+	if role == "router" {
+		if c.DefaultRouterAgent != "" {
+			return c.DefaultRouterAgent
+		}
+		return SemanticMatcherProfile
+	}
 	if role == "execution" {
 		if c.DefaultExecutionAgent != "" {
 			return c.DefaultExecutionAgent
@@ -1257,7 +1286,7 @@ func (c *Config) Validate() error {
 	if d := c.Runtime.UsageRetentionDays; d != 0 && (d < 30 || d > 36500) {
 		return fmt.Errorf("runtime.usage_retention_days 必须在 30 至 36500 天之间，0 使用默认 90 天")
 	}
-	for field, name := range map[string]string{"default_proxy_agent": c.DefaultProxyAgent, "default_execution_agent": c.DefaultExecutionAgent} {
+	for field, name := range map[string]string{"default_router_agent": c.DefaultRouterAgent, "default_proxy_agent": c.DefaultProxyAgent, "default_execution_agent": c.DefaultExecutionAgent} {
 		if name != "" {
 			if _, ok := c.Agents[name]; !ok {
 				return fmt.Errorf("%s: agent profile %q not found", field, name)
@@ -1382,6 +1411,9 @@ func (c *Config) Validate() error {
 		if _, ok := c.Agents[c.A2A.BackendAgent]; !ok {
 			return fmt.Errorf("a2a backend_agent %q not found in agents", c.A2A.BackendAgent)
 		}
+	}
+	if err := c.validateAPIRouters(); err != nil {
+		return err
 	}
 	return c.validateProxyRoleAgents()
 }

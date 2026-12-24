@@ -6,6 +6,7 @@ import { startEventStream, stopEventStream } from "@/api/events"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { AgentEvent, InboxItem, Subscription } from "@/types/api"
 import { Timeline } from "./timeline"
+import { AggregationProgress } from "@/stand/ConversationProgress"
 
 vi.mock("@/components/composer/composer", () => ({ UnifiedComposer: () => <div>输入框</div> }))
 
@@ -71,6 +72,81 @@ async function publish(patch: Partial<InboxItem>, event = "inbox_updated") {
   act(() => FakeEventSource.latest.emit(event, event === "agent_event" ? current.events?.at(-1) : current))
   await waitFor(() => expect(client.getQueryData(["inbox", subscription.id])).toEqual([current]), { timeout: 2_000 })
 }
+
+it("shows scoped routing and conversation waiting above the composer until each finishes", async () => {
+  let routing = false
+  let pending = false
+  const previous = vi.mocked(api.get).getMockImplementation()!
+  vi.mocked(api.get).mockImplementation(async path => {
+    if (path === "/api/stands") return { stands: [{ id: "review", name: "评审助手", path: "review" }] }
+    if (path === "/api/cc?source_kind=conversation&source_ref=synthetic") {
+      return { cc: [{ id: "cc-test", stand_id: "review" }], pending_trigger: pending,
+        routing: routing ? { "cc-test": [{ status: "routing", at: Date.now() - 2000 }] } : {} }
+    }
+    return previous(path)
+  })
+  render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} bubbleIdentity={() => undefined} />
+  </TooltipProvider></QueryClientProvider>)
+  await screen.findByText(message.content)
+  startEventStream(client)
+  const emit = (name: string) => act(() => FakeEventSource.latest.emit(name, { subscription_id: subscription.id }))
+  routing = true
+  emit("cc_routing")
+  const progress = await screen.findByRole("status", { name: "Stand 处理进度" })
+  expect(progress).toHaveTextContent("语义匹配中")
+  await within(progress).findByText("评审助手")
+  expect(progress).toHaveTextContent(/\d+ 秒/)
+  pending = true
+  emit("cc_trigger_pending")
+  await within(progress).findByText("对话 Stand 已触发，等待处理")
+  routing = false
+  emit("cc_routing")
+  await waitFor(() => expect(progress).not.toHaveTextContent("语义匹配中"), { timeout: 2200 })
+  expect(progress).toHaveTextContent("对话 Stand 已触发")
+  pending = false
+  emit("inbox_created")
+  await waitFor(() => expect(progress).not.toBeInTheDocument(), { timeout: 2200 })
+  expect(api.post).not.toHaveBeenCalled()
+})
+
+it("聚合倒计时按截止时间刷新，重新触发时延长，到期不再显示聚合", () => {
+  vi.useFakeTimers()
+  try {
+    const now = Date.now()
+    const { rerender } = render(<AggregationProgress until={now + 7500} />)
+    expect(screen.getByText("消息聚合中 · 剩余 8 秒")).toBeVisible()
+    act(() => vi.advanceTimersByTime(1500))
+    expect(screen.getByText("消息聚合中 · 剩余 6 秒")).toBeVisible()
+    rerender(<AggregationProgress until={now + 9000} />)
+    expect(screen.getByText("消息聚合中 · 剩余 8 秒")).toBeVisible()
+    act(() => vi.advanceTimersByTime(7500))
+    expect(screen.getByText("已触发，等待处理")).toBeVisible()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("按 CC 展示判断重试和聚合进度", async () => {
+  const previous = vi.mocked(api.get).getMockImplementation()!
+  vi.mocked(api.get).mockImplementation(async path => {
+    if (path === "/api/stands") return { stands: [{ id: "one", name: "评审", path: "one" }, { id: "two", name: "安排", path: "two" }] }
+    if (path.startsWith("/api/cc?")) return {
+      cc: [{ id: "a", stand_id: "one" }, { id: "b", stand_id: "two" }], pending_cc_ids: ["b"],
+      aggregate_until_ms: { b: Date.now() + 7500 },
+      routing: { a: [{ status: "routing", stage: "retry_wait", at: Date.now() - 5000 }] },
+    }
+    return previous(path)
+  })
+  render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} bubbleIdentity={() => undefined} />
+  </TooltipProvider></QueryClientProvider>)
+  const progress = await screen.findByRole("status", { name: "Stand 处理进度" })
+  expect(await within(progress).findByText("评审")).toBeVisible()
+  expect(progress).toHaveTextContent("正在重试 1/1")
+  expect(progress).toHaveTextContent("语义匹配中")
+  expect(progress).toHaveTextContent(/安排消息聚合中 · 剩余 \d+ 秒/)
+})
 
 it("creates the bubble on inbound acceptance without reloading a history-only conversation", async () => {
   mount(null)

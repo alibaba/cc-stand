@@ -40,11 +40,63 @@ func (s *Server) handleCC(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"cc": rules}, nil
+	owner := s.checkManagement(r, checkpoint.OpConversationProactive) == nil
+	choices := make([]ccChoice, 0, len(rules))
+	for _, rule := range rules {
+		choice := s.engine.consoleCCChoice(rule)
+		if !owner {
+			choice.ActiveTask = nil
+		}
+		choices = append(choices, choice)
+	}
+	resp := map[string]any{"cc": choices, "semantic_trigger": true}
+	if filter.SourceKind == CCSourceConversation && filter.SourceRef != "" {
+		pending := []string{}
+		deadlines := make(map[string]int64)
+		for _, w := range s.engine.workersOfScope(filter.SourceRef) {
+			w.mu.Lock()
+			if w.lane == "" {
+				resp["pending_trigger"] = w.hasTrigger
+			}
+			if w.hasTrigger && w.sub.CCID != "" {
+				pending = append(pending, w.sub.CCID)
+				if w.timer != nil && w.aggregateUntil.After(time.Now()) {
+					deadlines[w.sub.CCID] = w.aggregateUntil.UnixMilli()
+				}
+			}
+			w.mu.Unlock()
+		}
+		resp["pending_cc_ids"] = pending
+		if len(deadlines) > 0 {
+			resp["aggregate_until_ms"] = deadlines
+		}
+	}
+	if routing := s.engine.routeSnapshot(choices); len(routing) > 0 {
+		resp["routing"] = routing
+	}
+	return resp, nil
 }
 
 func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, rest := splitAPIPath(r.URL.Path, "/api/cc/")
+	if id != "" && rest == "retry-route" {
+		if r.Method != http.MethodPost {
+			return nil, methodNotAllowed()
+		}
+		if err := s.checkManagement(r, checkpoint.OpCCRetryRoute); err != nil {
+			return nil, err
+		}
+		var req struct {
+			RouteID string `json:"route_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RouteID == "" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "请选择要重试的匹配记录"}
+		}
+		if err := s.engine.retryRoute(id, req.RouteID); err != nil {
+			return nil, err
+		}
+		return map[string]string{"status": "queued"}, nil
+	}
 	if id == "" || rest != "" {
 		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
 	}

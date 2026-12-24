@@ -38,6 +38,9 @@ export interface SubscriptionSource {
 }
 
 export interface AgentConfig {
+  api_protocol?: "openai" | "anthropic" | "jev"
+  base_url?: string
+  api_key?: string
   type: string
   work_dir: string
   permission_mode: string
@@ -167,6 +170,7 @@ export interface A2AConfig {
 export interface Config {
   default_proxy_agent?: string
   default_execution_agent?: string
+  default_router_agent?: string
   global_execution_rules?: string
   global_reply_rules?: string
   prompt_profile?: PromptProfile
@@ -426,6 +430,8 @@ export interface InboxItem {
   /** 这一轮由哪个 Stand 按哪条 CC 处理 */
   stand_id?: string
   cc_id?: string
+  cc_stacked?: boolean
+  console_target_task_id?: string
   /** 和 Stand 直接对话的轮次：属于哪一次对话。这类轮次只在和 Stand 的对话里显示 */
   chat_session?: string
   status: InboxStatus

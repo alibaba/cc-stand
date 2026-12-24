@@ -172,10 +172,10 @@ describe("default rules: editor", () => {
     ])
     expect(ownHandler(editor)).toBeChecked()
     // 私聊没有「有人 @ 我」
-    expect(chipsOf(editor, "什么消息")).toEqual(["收到新消息时", "包含关键词时"])
-    expect(chip(editor, "什么消息", "收到新消息时")).toBeChecked()
-    expect(chipsOf(editor, "谁发的")).toEqual(["他人", "所有人", "仅自己"])
-    expect(chip(editor, "谁发的", "他人")).toBeChecked()
+    expect(chipsOf(editor, "规则条件")).toEqual(["收到新消息时", "包含关键词时"])
+    expect(chip(editor, "规则条件", "收到新消息时")).toBeChecked()
+    expect(chipsOf(editor, "发送人")).toEqual(["他人", "所有人", "仅自己"])
+    expect(chip(editor, "发送人", "他人")).toBeChecked()
     expect(editor.getByRole("textbox", { name: "要求" })).toHaveValue("")
     expect(within(editor.getByRole("group", { name: "允许的动作" })).getAllByRole("checkbox").every(box => (box as HTMLInputElement).checked)).toBe(true)
     expect(chip(editor, "外发", "请求批准")).toBeChecked()
@@ -191,10 +191,10 @@ describe("default rules: editor", () => {
 
     const editor = await edit(user, "group_mentions")
     expect(handlers(editor).getByRole("radio", { name: "评审助手" })).toBeChecked()
-    expect(chipsOf(editor, "什么消息")).toEqual(["收到新消息时", "有人 @ 我时", "包含关键词时"])
-    expect(chip(editor, "什么消息", "有人 @ 我时")).toBeChecked()
-    expect(chip(editor, "谁发的", "所有人")).toBeChecked()
-    const reaction = editor.getByRole("combobox", { name: "触发时贴表情" })
+    expect(chipsOf(editor, "规则条件")).toEqual(["收到新消息时", "有人 @ 我时", "包含关键词时"])
+    expect(chip(editor, "规则条件", "有人 @ 我时")).toBeChecked()
+    expect(chip(editor, "发送人", "所有人")).toBeChecked()
+    const reaction = editor.getByRole("combobox", { name: "触发后贴表情" })
     await waitFor(() => expect(within(reaction).getAllByRole("option").map(option => option.textContent)).toEqual(["不贴表情", "随机", "赞", "收到"]))
     expect(reaction).toHaveValue("赞")
     expect(editor.getByRole("textbox", { name: "要求" })).toHaveValue("先结论后理由")
@@ -340,8 +340,8 @@ describe("default rules: trigger, instruction and boundary", () => {
     const { user } = mount()
 
     const editor = await edit(user, "group_mentions")
-    await user.click(chip(editor, "谁发的", "仅自己"))
-    await user.selectOptions(editor.getByRole("combobox", { name: "触发时贴表情" }), "不贴表情")
+    await user.click(chip(editor, "发送人", "仅自己"))
+    await user.selectOptions(editor.getByRole("combobox", { name: "触发后贴表情" }), "不贴表情")
     await user.click(save(editor))
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
@@ -356,7 +356,7 @@ describe("default rules: trigger, instruction and boundary", () => {
 
     const editor = await edit(user, "direct")
     expect(editor.queryByPlaceholderText("例如：评审，会议安排")).not.toBeInTheDocument()
-    await user.click(chip(editor, "什么消息", "包含关键词时"))
+    await user.click(chip(editor, "规则条件", "包含关键词时"))
     expect(save(editor)).toBeDisabled()
     // 只有分隔符和空白不算关键词
     await user.type(editor.getByPlaceholderText("例如：评审，会议安排"), " ，、, ")
@@ -375,7 +375,7 @@ describe("default rules: trigger, instruction and boundary", () => {
     const { user } = mount()
 
     const editor = await edit(user, "direct")
-    await user.click(chip(editor, "什么消息", "包含关键词时"))
+    await user.click(chip(editor, "规则条件", "包含关键词时"))
     expect(save(editor)).toBeDisabled()
     await user.click(noHandler(editor))
     expect(save(editor)).toBeEnabled()
@@ -392,7 +392,7 @@ describe("default rules: trigger, instruction and boundary", () => {
     const { user } = mount()
 
     const editor = await edit(user, "group_mentions")
-    await user.click(chip(editor, "什么消息", "包含关键词时"))
+    await user.click(chip(editor, "规则条件", "包含关键词时"))
     await user.click(editor.getByRole("switch", { name: "自动建立对话" }))
     await user.click(save(editor))
 
@@ -406,9 +406,9 @@ describe("default rules: trigger, instruction and boundary", () => {
     const { user } = mount()
 
     const editor = await edit(user, "group_mentions")
-    expect(chip(editor, "什么消息", "包含关键词时")).toBeChecked()
+    expect(chip(editor, "规则条件", "包含关键词时")).toBeChecked()
     expect(editor.getByPlaceholderText("例如：评审，会议安排")).toHaveValue("发布，上线")
-    await user.click(chip(editor, "什么消息", "有人 @ 我时"))
+    await user.click(chip(editor, "规则条件", "有人 @ 我时"))
     await user.click(save(editor))
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
@@ -493,10 +493,10 @@ describe("default rules: 先不交给 Stand and back", () => {
 
     const editor = await edit(user, "direct")
     await user.click(pick(editor))
-    // 触发器回来了：谁发的是「他人」，没有「暂不触发」这一项；存着的关键词、要求、边界都在
-    expect(chipsOf(editor, "谁发的")).toEqual(["他人", "所有人", "仅自己"])
-    expect(chip(editor, "谁发的", "他人")).toBeChecked()
-    expect(chip(editor, "什么消息", "包含关键词时")).toBeChecked()
+    // 触发器回来了：发送人是「他人」，没有「暂不触发」这一项；存着的关键词、要求、边界都在
+    expect(chipsOf(editor, "发送人")).toEqual(["他人", "所有人", "仅自己"])
+    expect(chip(editor, "发送人", "他人")).toBeChecked()
+    expect(chip(editor, "规则条件", "包含关键词时")).toBeChecked()
     expect(editor.getByPlaceholderText("例如：评审，会议安排")).toHaveValue("发布")
     expect(editor.getByRole("textbox", { name: "要求" })).toHaveValue("先结论后理由")
     await user.click(save(editor))
@@ -514,7 +514,7 @@ describe("default rules: 先不交给 Stand and back", () => {
     const editor = await edit(user, "group_mentions")
     await user.click(noHandler(editor))
     await user.click(handlers(editor).getByRole("radio", { name: "值班助手" }))
-    expect(chip(editor, "谁发的", "所有人")).toBeChecked()
+    expect(chip(editor, "发送人", "所有人")).toBeChecked()
     await user.click(save(editor))
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
@@ -529,7 +529,7 @@ describe("default rules: saving", () => {
 
     const editor = await edit(user, "direct")
     await user.click(handlers(editor).getByRole("radio", { name: "值班助手" }))
-    await user.click(chip(editor, "谁发的", "所有人"))
+    await user.click(chip(editor, "发送人", "所有人"))
     await user.click(save(editor))
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("新私聊的默认规则已保存"))

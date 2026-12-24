@@ -33,6 +33,7 @@ const (
 	OpConversationDirectSend Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
 	OpHistoryOwnerRead       Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
 	OpConversationSync       Operation = "conversation.messages.sync"      // 手动同步对话消息
+	OpCCRetryRoute           Operation = "cc.retry_route"                  // 重试一次失败的语义匹配
 	OpRoundSteer             Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
 	OpRoundInstruction       Operation = "round.instruction"               // 对轮次追加引导
 	OpRoundReply             Operation = "round.reply"                     // 本人直接回复
@@ -76,6 +77,7 @@ var policies = map[Operation]Policy{
 	OpConversationSync:       OwnerOnly,
 	OpHistoryOwnerRead:       OwnerOnly,
 	OpRoundSteer:             OwnerOnly,
+	OpCCRetryRoute:           OwnerOnly,
 	OpRoundInstruction:       OwnerOnly,
 	OpRoundReply:             OwnerOnly,
 	OpStandChatSay:           OwnerOnly,

@@ -34,7 +34,7 @@ type Outcome struct {
 	Duplicate bool
 }
 
-// Handler 处理一类事件。返回错误时事件记为 failed，错误原样返回给提交方。
+// Handler 处理一类事件。除 ErrDeferred 外，返回错误时事件记为 failed。
 type Handler func(ctx context.Context, ev eventinbox.Event) (Outcome, error)
 
 // ErrDeferred 只用于可幂等重放的暂时性故障。保留原行和内容，不能当成业务失败清掉正文。

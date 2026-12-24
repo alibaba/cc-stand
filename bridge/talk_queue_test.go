@@ -391,6 +391,8 @@ func TestTalkQueueMessengerInheritsOnlyConfiguredCLIAndHome(t *testing.T) {
 		cfg.Model, cfg.SystemPrompt, cfg.PermissionMode, cfg.WorkDir = "must-not-inherit", "must-not-inherit", "must-not-inherit", "/synthetic/other-cwd"
 		f.engine.cfg.Agents[role] = cfg
 	}
+	// The built-in matcher only copies type and model, not CLI options.
+	f.engine.cfg.Agents[dingconfig.SemanticMatcherProfile] = dingconfig.AgentConfig{Type: "codex"}
 	f.engine.cfg.Agents["unrelated-agent"] = dingconfig.AgentConfig{Type: "claudecode", Options: map[string]any{"cli_path": "unrelated-cli", "codex_home": "/unrelated/home"}}
 	f.engine.pollMu.Unlock()
 	var received map[string]any
