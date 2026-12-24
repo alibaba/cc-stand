@@ -120,7 +120,8 @@ const tree = () => within(screen.getByRole("navigation", { name: "知识库目�
 beforeEach(() => {
   sessionStorage.clear()
   useKnowledgeTreeView.setState({ expanded: [] })
-  useOpenDocs.setState({ paths: [], collapsed: false })
+  useOpenDocs.setState({ paths: [], collapsed: false, height: null })
+  useKnowledgeTreeView.setState({ collapsed: false })
   // 路由每次导航后会调 window.scrollTo，jsdom 没实现
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
 })

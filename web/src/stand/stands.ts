@@ -200,9 +200,17 @@ export const useOpenDocs = create<{
 }), { name: "cc-stand-open-docs", storage: createJSONStorage(() => sessionStorage) }))
 
 /** 知识库目录树展开了哪些文件夹：切走再回来保持原样。按窗口记。 */
-export const useKnowledgeTreeView = create<{ expanded: string[]; setExpanded: (expanded: string[]) => void }>()(persist((set) => ({
+export const useKnowledgeTreeView = create<{
+  expanded: string[]
+  setExpanded: (expanded: string[]) => void
+  /** 「全部」整棵树收起 */
+  collapsed: boolean
+  setCollapsed: (collapsed: boolean) => void
+}>()(persist((set) => ({
   expanded: [],
   setExpanded: (expanded) => set({ expanded }),
+  collapsed: false,
+  setCollapsed: (collapsed) => set({ collapsed }),
 }), { name: "cc-stand-knowledge-tree", storage: createJSONStorage(() => sessionStorage) }))
 
 /** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）。不属于后端数据。 */

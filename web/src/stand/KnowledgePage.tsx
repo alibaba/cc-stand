@@ -1,7 +1,7 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ResizeHandle, SidebarWidthHandle } from "@/components/sidebar/resize-handle"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
-import { Activity, ChevronRight, CopyX, FilePlus, FileText, Folder, FolderPlus, LibraryBig, ListTree, PanelRightClose, Pencil, Plus, UserRound, X } from "lucide-react"
+import { Activity, ChevronRight, CopyX, FilePlus, FileText, Folder, FolderPlus, ListTree, PanelRightClose, Pencil, Plus, UserRound, X } from "lucide-react"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
@@ -20,7 +20,6 @@ import type { Stand } from "./stands"
 import { useKnowledgeTreeView, useOpenDocs, useOutlineDock } from "./stands"
 import { KnowledgeEditor, type KnowledgeEditorHandle } from "./KnowledgeEditor"
 import { useStands } from "./api"
-import { sidebarRow } from "./layout"
 
 // 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「动态」：最近改过的文档；
 // 选中项放在 URL 的 path 参数里（相对 workspace 根目录，"/" 是根目录），以 .md 结尾的是文档。
@@ -40,6 +39,8 @@ export function KnowledgePage() {
     const next = rebasePath(path, from, to)
     if (next !== path) open(next)
   }
+  const treeCollapsed = useKnowledgeTreeView((state) => state.collapsed)
+  const setTreeCollapsed = useKnowledgeTreeView((state) => state.setCollapsed)
   // 打开的文件记进「已打开」
   const addOpen = useOpenDocs((state) => state.add)
   useEffect(() => { if (!recent && isMarkdownPath(path)) addOpen(path) }, [recent, path, addOpen])
@@ -48,23 +49,24 @@ export function KnowledgePage() {
     <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex-row">
       <nav aria-label="知识库目录" className="flex max-h-[40dvh] shrink-0 flex-col bg-surface-muted/35 px-2 pt-3 sm:max-h-none sm:w-app-sidebar">
         {/* 路由默认把不带参数的链接当成任何参数的前缀：要求参数完全一致才算当前页 */}
-        <Link to="/knowledge" search={{}} activeOptions={{ exact: true, includeSearch: true }} className={cn(sidebarRow, "mb-1")}>
+        {/* 和下面的条目一样整行高亮 */}
+        <Link to="/knowledge" search={{}} activeOptions={{ exact: true, includeSearch: true }}
+          className="-mx-2 mb-1 flex min-h-8 items-center gap-2 px-4 text-sm text-text-secondary hover:bg-surface-muted aria-[current=page]:bg-primary-soft aria-[current=page]:font-medium aria-[current=page]:text-text-primary">
           <Activity className="size-4 shrink-0 text-text-muted" aria-hidden />动态
         </Link>
         {/* 像 VS Code 资源管理器：「已打开」和「全部」是两个带标题的分区，中间一条分隔线 */}
         <OpenEditors current={recent ? undefined : path} onOpen={open} />
         <div className="-mx-2 flex min-h-0 flex-1 flex-col border-t border-border/70">
           {/* 目录树的标题就是「全部」：点名字看整个知识库，右边新建，建在当前选中的文件夹里 */}
-          <div className="group/all flex shrink-0 items-center px-2 pt-1.5">
-            <Link to="/knowledge" search={{ path: "/" }}
-              className="flex flex-1 items-center gap-1.5 rounded px-2 py-1 text-xs font-medium text-text-subtle hover:text-text-primary aria-[current=page]:text-text-primary">
-              <LibraryBig className="size-3.5 shrink-0" aria-hidden />全部
-            </Link>
-            <NewButtons parent={recent ? "" : isMarkdownPath(path) ? parentPath(path) : path} onAction={setAction} />
+          <div className="px-2">
+            <SectionHeader label="全部" collapsed={treeCollapsed} onToggle={() => setTreeCollapsed(!treeCollapsed)}
+              actions={<NewButtons parent={recent ? "" : isMarkdownPath(path) ? parentPath(path) : path} onAction={setAction} />}>
+              <Link to="/knowledge" search={{ path: "/" }} className="hover:text-text-primary aria-[current=page]:text-text-primary">全部</Link>
+            </SectionHeader>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 sm:pb-24">
+          {!treeCollapsed && <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 sm:pb-24">
             <KnowledgeTree selected={recent ? undefined : path} onRelocated={relocated} onAction={setAction} />
-          </div>
+          </div>}
         </div>
       </nav>
       {/* 左侧栏宽度拖动条，和对话页共用一个宽度 */}
@@ -163,11 +165,26 @@ function KnowledgeTree({ selected, onRelocated, onAction }: {
   )
 }
 
+/** 目录里「已打开」「全部」两个分区的标题：同一个高度、同一种样式，左边折叠箭头和名字，右边是这个分区的操作（悬停时出现） */
+function SectionHeader({ label, collapsed, onToggle, children, actions }: {
+  label: string; collapsed: boolean; onToggle: () => void; children?: React.ReactNode; actions?: React.ReactNode
+}) {
+  return (
+    <div className="group/section flex h-8 shrink-0 items-center gap-1 pl-1 pr-1">
+      <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? "展开" : "收起"}${label}`} onClick={onToggle}
+        className="grid size-5 shrink-0 place-items-center text-text-subtle hover:text-text-primary">
+        <ChevronRight className={cn("size-3 transition-transform", !collapsed && "rotate-90")} aria-hidden />
+      </button>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium text-text-subtle">{children ?? label}</div>
+      {actions && <div className="flex shrink-0 items-center opacity-60 group-hover/section:opacity-100 focus-within:opacity-100">{actions}</div>}
+    </div>
+  )
+}
+
 /** 「已打开」：本窗口打开过的文件，像 VS Code 的「打开的编辑器」；可折叠，单个关掉，或全部关掉 */
 function OpenEditors({ current, onOpen }: { current?: string; onOpen: (path: string) => void }) {
   const { paths, collapsed, close, closeAll, setCollapsed, height, setHeight } = useOpenDocs()
   const list = useRef<HTMLUListElement>(null)
-  if (!paths.length) return null
   const closeOne = (path: string) => {
     close(path)
     if (path !== current) return
@@ -177,25 +194,25 @@ function OpenEditors({ current, onOpen }: { current?: string; onOpen: (path: str
     onOpen(rest[Math.min(index, rest.length - 1)] ?? parentPath(path))
   }
   return (
-    <section aria-label="已打开" className="group/open -mx-2 flex min-h-0 shrink-0 flex-col border-t border-border/70 px-2 pt-1.5">
-      <div className="flex items-center pr-1">
-        <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
-          className="flex flex-1 items-center gap-1 px-2 py-1 text-xs font-medium text-text-subtle hover:text-text-primary">
-          <ChevronRight className={cn("size-3 transition-transform", !collapsed && "rotate-90")} aria-hidden />
-          已打开<span className="tabular-nums text-text-subtle">{paths.length}</span>
-        </button>
-        <button type="button" title="全部关闭" aria-label="全部关闭" onClick={() => { closeAll(); if (current && isMarkdownPath(current)) onOpen(parentPath(current)) }}
-          className="rounded p-1 text-text-muted opacity-0 hover:bg-surface-muted hover:text-text-primary focus-visible:opacity-100 group-hover/open:opacity-100">
-          <CopyX className="size-3.5" aria-hidden />
-        </button>
-      </div>
-      {!collapsed && <ul ref={list} style={height ? { height } : undefined}
+    // 常驻：没有打开的文件时也留着标题，位置不变
+    <section aria-label="已打开" className="-mx-2 flex min-h-0 shrink-0 flex-col border-t border-border/70 px-2">
+      <SectionHeader label="已打开" collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)}
+        actions={paths.length > 0 && (
+          <button type="button" title="全部关闭" aria-label="全部关闭" onClick={() => { closeAll(); if (current && isMarkdownPath(current)) onOpen(parentPath(current)) }}
+            className="grid size-6 place-items-center rounded text-text-muted hover:bg-surface-muted hover:text-text-primary">
+            <CopyX className="size-3.5" aria-hidden />
+          </button>
+        )}>
+        已打开{paths.length > 0 && <span className="tabular-nums">{paths.length}</span>}
+      </SectionHeader>
+      {!collapsed && !paths.length && <p className="px-7 pb-2 text-xs text-text-subtle">没有打开的文件</p>}
+      {!collapsed && paths.length > 0 && <ul ref={list} style={height ? { height } : undefined}
         className={cn("-mx-2 min-h-0 overflow-y-auto px-2", !height && "max-h-[30dvh]")}>
         {paths.map(path => (
           <li key={path} className={cn("group/doc -mx-2 flex min-h-8 items-center pr-2", current === path ? "bg-primary-soft" : "hover:bg-surface-muted")}>
             <Link to="/knowledge" search={{ path }} aria-current={current === path ? "page" : undefined} title={path}
               onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeOne(path) } }}
-              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 pl-8 text-sm text-text-secondary outline-none aria-[current=page]:font-medium aria-[current=page]:text-text-primary">
+              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 pl-7 text-sm text-text-secondary outline-none aria-[current=page]:font-medium aria-[current=page]:text-text-primary">
               <FileText className="size-3.5 shrink-0 text-text-muted" aria-hidden />
               <span className="truncate">{documentTitle(path)}</span>
               <span className="truncate text-[11px] text-text-subtle">{parentPath(path) ? folderLabel(baseName(parentPath(path))) : ""}</span>
@@ -209,7 +226,7 @@ function OpenEditors({ current, onOpen }: { current?: string; onOpen: (path: str
         ))}
       </ul>}
       {/* 「已打开」和目录树之间的分割线：上下拖，双击还原 */}
-      {!collapsed && <ResizeHandle orientation="horizontal" label="调整已打开的高度" className="-mb-1 h-2 shrink-0 px-1"
+      {!collapsed && paths.length > 0 && <ResizeHandle orientation="horizontal" label="调整已打开的高度" className="-mb-1 h-2 shrink-0 px-1"
         onResize={(delta) => setHeight(Math.max(32, Math.min(window.innerHeight * 0.7, (height ?? list.current?.offsetHeight ?? 0) + delta)))}
         onReset={() => setHeight(null)} />}
     </section>
@@ -221,7 +238,7 @@ function NewButtons({ parent, onAction }: { parent: string; onAction: (action: K
   const where = parent ? `在 ${folderLabel(baseName(parent))} 里` : ""
   const icon = "grid size-6 shrink-0 place-items-center rounded text-text-muted hover:bg-surface-muted hover:text-text-primary"
   return (
-    <div className="flex shrink-0 items-center opacity-70 group-hover/all:opacity-100">
+    <div className="flex shrink-0 items-center">
       <button type="button" className={icon} title={`${where}新建文件`} aria-label="新建文件" onClick={() => onAction({ type: "file", parent })}><FilePlus className="size-3.5" aria-hidden /></button>
       <button type="button" className={icon} title={`${where}新建文件夹`} aria-label="新建文件夹" onClick={() => onAction({ type: "folder", parent })}><FolderPlus className="size-3.5" aria-hidden /></button>
       <button type="button" className={icon} title={`${where}新建 Stand`} aria-label="新建 Stand" onClick={() => onAction({ type: "stand", parent })}><Plus className="size-3.5" aria-hidden /></button>
