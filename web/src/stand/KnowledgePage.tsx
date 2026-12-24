@@ -20,7 +20,7 @@ import type { Stand } from "./stands"
 import { useKnowledgeTreeView, useOpenDocs, useOutlineDock } from "./stands"
 import { KnowledgeEditor, type KnowledgeEditorHandle } from "./KnowledgeEditor"
 import { useStands } from "./api"
-import { pageBody, sidebarRow, pageTitle } from "./layout"
+import { sidebarRow, pageTitle } from "./layout"
 
 // 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「动态」：最近改过的文档；
 // 选中项放在 URL 的 path 参数里（相对 workspace 根目录，"/" 是根目录），以 .md 结尾的是文档。
@@ -430,7 +430,8 @@ function KnowledgeRecent() {
   const recent = useTreeRecent(30)
   return (
     <section aria-labelledby="knowledge-recent" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className={pageBody}>
+      <KnowledgeBar><span className="text-xs text-text-muted">动态</span></KnowledgeBar>
+      <div className={`${knowledgeGutter} pb-16 pt-2`}>
         <h1 id="knowledge-recent" className={`mb-6 ${pageTitle}`}>动态</h1>
         {recent.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
           : recent.files.length === 0 ? <p className="text-sm text-text-muted">还没有文档。Stand 写下的记忆、你放进来的资料都会出现在这里。</p> : (
@@ -481,6 +482,21 @@ function Location({ path, onRelocated }: { path: string; onRelocated?: (from: st
     </nav>
   )
 }
+
+/** 知识库每一页顶上的同一条：左边是路径（或页名），右边是这一页的操作。文件夹、文档、动态都放在同一个位置，切换时不跳 */
+function KnowledgeBar({ children, actions }: { children: React.ReactNode; actions?: React.ReactNode }) {
+  return (
+    <div className="sticky top-0 z-10 bg-background/95 backdrop-blur">
+      <div className={knowledgeGutter + " flex min-h-11 items-center justify-between gap-3"}>
+        {children}
+        {actions}
+      </div>
+    </div>
+  )
+}
+
+/** 知识库内容区的左右边距：顶上那条和正文对齐用同一个 */
+const knowledgeGutter = "w-full px-6 sm:px-10"
 
 /** 路径所在的 Stand：目录最深的那个 */
 function owningStand(path: string, stands: Stand[]) {
@@ -556,9 +572,9 @@ function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated:
   const title = path === "" ? "全部" : stand ? stand.name : folderLabel(baseName(path))
   return (
     <section aria-labelledby="knowledge-folder" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className={`space-y-4 ${pageBody}`}>
-        <header className="space-y-2">
-          {path !== "" && <Location path={path} />}
+      <KnowledgeBar>{path === "" ? <span className="text-xs text-text-muted">全部</span> : <Location path={path} />}</KnowledgeBar>
+      <div className={`${knowledgeGutter} space-y-4 pb-16 pt-2`}>
+        <header>
           <div className="flex flex-wrap items-start justify-between gap-3">
             {path === "" ? <h1 id="knowledge-folder" className={pageTitle}>{title}</h1>
               : <EditableTitle id="knowledge-folder" path={path} kind={stand ? "stand" : "folder"} title={title} onRelocated={onRelocated} />}
@@ -649,24 +665,23 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
     <div className="flex min-h-0 min-w-0 flex-1">
       <article ref={article} aria-labelledby="knowledge-document" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {/* 顶上一条贴住不动：路径和编辑/保存，像编辑器的标签栏；滚动正文时也在 */}
-        <div className="sticky top-0 z-10 bg-background/95 backdrop-blur">
-          <div className="flex min-h-11 w-full items-center justify-between gap-3 px-6 sm:px-10">
-              {path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
-              {editing ? (
-                <div className="flex shrink-0 items-center gap-1">
-                  <span className="text-xs text-text-subtle">⌘S 保存 · Esc 取消</span>
-                  {!missing && <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>取消</Button>}
-                  <Button type="button" size="sm" disabled={save.isPending} onClick={saveDraft}>保存</Button>
-                </div>
-              ) : (
-                <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={file.isLoading || !!file.error}
-                  title="编辑（双击正文也可以）" onClick={startEditing}>
-                  <Pencil className="size-3.5" aria-hidden />编辑
-                </Button>
-              )}
-          </div>
-        </div>
-        <div className="w-full space-y-4 px-6 pb-16 pt-2 sm:px-10">
+        <KnowledgeBar actions={<>
+          {editing ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="text-xs text-text-subtle">⌘S 保存 · Esc 取消</span>
+              {!missing && <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>取消</Button>}
+              <Button type="button" size="sm" disabled={save.isPending} onClick={saveDraft}>保存</Button>
+            </div>
+          ) : (
+            <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={file.isLoading || !!file.error}
+              title="编辑（双击正文也可以）" onClick={startEditing}>
+              <Pencil className="size-3.5" aria-hidden />编辑
+            </Button>
+          )}
+        </>}>
+          {path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
+        </KnowledgeBar>
+        <div className={`${knowledgeGutter} space-y-4 pb-16 pt-2`}>
           {/* 文件名已经在顶上的路径里，这里不再重复一个大标题；读屏仍然从这里知道是哪篇 */}
           <h1 id="knowledge-document" className="sr-only">{title}</h1>
           {editing ? (
