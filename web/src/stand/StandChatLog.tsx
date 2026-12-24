@@ -21,11 +21,12 @@ const timeOf = (at: string | undefined) => at ? timeLabel.format(new Date(toMill
 // 与 Stand 的对话：浮标和对话页共用。一轮是你说的话加它的回话，按天分组，悬停看时间。
 // 它的回话用和对话里同一种 Stand 气泡，靠左；处理过程收在里面。
 export function StandChatLog({ stand, items, compact = false, empty }: { stand: Stand; items: InboxItem[]; compact?: boolean; empty?: string }) {
-  if (!items.length) return empty ? <p className="py-6 text-center text-sm text-text-muted">{empty}</p> : null
+  const rounds = items.filter(item => !item.steered_to)
+  if (!rounds.length) return empty ? <p className="py-6 text-center text-sm text-text-muted">{empty}</p> : null
   let lastDay = ""
   return (
     <div className={cn(compact ? "space-y-3" : "space-y-4")}>
-      {items.map(item => {
+      {rounds.map(item => {
         const day = dayOf(item.created_at)
         const showDay = day !== lastDay
         lastDay = day
@@ -56,7 +57,9 @@ function ChatRound({ item, stand }: { item: InboxItem; stand: Stand }) {
           <span className="sr-only">我：</span>{instruction.content}
         </div>
       ))}
-      {item.status === "draft" && replyDraftAction(item)
+      {item.status === "queued"
+        ? <span className="self-end text-xs text-text-muted">排队中</span>
+        : item.status === "draft" && replyDraftAction(item)
         ? <DraftBubble item={item} signature={signature} agentName={stand.name} />
         : <RoundBubble item={item} signature={signature} agentName={stand.name} align="left" />}
     </div>

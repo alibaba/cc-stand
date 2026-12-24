@@ -129,6 +129,10 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 
 Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 文件里的 `proxy_subscription_id` 是处理键。叠加 CC 通道的绑定文件名为 `tool-context.<CC id>.json`，和范围自己那条通道的 `tool-context.json` 分开。服务端凡是把绑定值当对话 id 用的地方（读配置、交接标识记账、跨对话消息的发起方）先取出范围键。
 
+控制台的 instruction 和 stand_chat 事件各自保留建出的轮次作为事件回执。
+交给 worker 前，若同路 Proxy 可以接收引导，输入并入活动轮次，源轮次标记为 superseded。
+事件重放仍按源轮次去重，详见[控制台消息排队与引导](console-queue-guidance-design.md)。
+
 ### Stand 对话的范围
 
 和一个 Stand 的对话是独立的范围，不记在任何平台对话名下：
