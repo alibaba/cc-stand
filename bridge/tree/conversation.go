@@ -54,10 +54,13 @@ func reservedTop(rel string) string {
 }
 
 // rejectReservedTarget 不让新建、改名、移动的结果落在保留目录本身或它的直接下一层：
-// 那一层只放对话自己的 Stand，由系统建立。
+// 那一层只放对话自己的 Stand，由系统建立。根下的 USER.md 也不行：它读写都落到 self.md，树里的同名文件看不见。
 func rejectReservedTarget(rel string) error {
 	if isReservedDir(rel) || isReservedDir(filepath.Dir(rel)) {
 		return fmt.Errorf("%w: %s is reserved", ErrInvalidPath, ConversationsDir)
+	}
+	if strings.EqualFold(rel, "USER.md") {
+		return fmt.Errorf("%w: USER.md is reserved", ErrInvalidPath)
 	}
 	return nil
 }

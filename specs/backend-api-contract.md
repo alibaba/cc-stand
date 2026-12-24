@@ -508,7 +508,7 @@ Request:
 {"path":"评审","new_name":"代码评审"}
 ```
 
-Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法返回 400，目标不存在返回 404，名称冲突返回 409。
+Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法、对象是符号链接、文件的新名字没有 `.md` 后缀或落到根目录的 `USER.md` 返回 400，目标不存在返回 404，名称冲突返回 409。
 
 保留目录 `conversations` 相关的移动和重命名返回 400：把一项改名或移动成根目录下的 `conversations`；移动、重命名 `conversations` 本身或它直接下一层的对话 Stand（给对话 Stand 起名用 `PATCH /api/stands/{id}`）；把外面的东西移进 `conversations` 底下。同一个对话 Stand 内部的移动和重命名不受限。
 
