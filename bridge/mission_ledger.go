@@ -214,6 +214,27 @@ CREATE TABLE IF NOT EXISTS execution_grants (cc_id TEXT PRIMARY KEY, data TEXT N
 	return err
 }
 
+// ensureMissionLedgerSchema 给已有的库补上这几张表。它们没有升 schema 版本号，走不到上面那条建表的路；
+// 表都在就不写库。只加表，不动别的数据，旧二进制照样能打开。
+func (b *sqliteBackend) ensureMissionLedgerSchema() error {
+	var tables int
+	if err := b.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('mission_ledger','mission_handoffs','execution_grants')").Scan(&tables); err != nil {
+		return fmt.Errorf("bridge: inspect mission ledger schema: %w", err)
+	}
+	if tables == 3 {
+		return nil
+	}
+	tx, err := b.beginTx()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := createMissionLedgerSchema(tx); err != nil {
+		return fmt.Errorf("bridge: create mission ledger schema: %w", err)
+	}
+	return tx.Commit()
+}
+
 // prototypeClock 只供原型：测试给一个偏移量，事项层和轮询的「现在」跟着往前走。
 // 主干怎么注入时钟由 D1 定。
 func prototypeClock() func() time.Time {

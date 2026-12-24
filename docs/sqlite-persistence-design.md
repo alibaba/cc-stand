@@ -6,6 +6,11 @@
 
 这些字段属于事件收件箱，等待不是另一份事项状态。一次性唤醒在等待时持久化，交付后的处理与审批仍由 inbox 持有。升级前备份数据目录，降级需要恢复备份。升级前先检查旧编排数据，拒绝时保留原库。
 
+## 长期事项原型的表（不升版本号）
+
+`mission_ledger`、`mission_handoffs`、`execution_grants` 是[长期事项原型](mission-continuity-prototype.md)加的，
+没有占用 schema 版本号。`loadLocked` 在版本迁移之后检查它们在不在，缺了就在一个事务里补建，都在就不写库。
+
 ## 消息归档（schema 12）
 
 [消息归档与实时受理](message-archive-design.md)接续 schema 11 的事件收件箱。已有库、旧 JSON 状态导入和初装沿同一入口发布。升级前保存一致备份，逐个导入旧消息文件，最后校验引用并提交 `schema_version=12` 与 `message_archive=complete`。中途失败保留未发布的进度。已发布后不再回读旧消息文件。

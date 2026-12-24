@@ -789,3 +789,40 @@ func TestMissionRequesterComesFromTheTrigger(t *testing.T) {
 		t.Fatalf("the second mission from one message should name the first: %+v", got)
 	}
 }
+
+// 已经在用的库没有这几张表，也不升版本号：打开时补上，事项照旧，再打开一次不写库。
+func TestMissionLedgerTablesAddedToAnExistingDatabase(t *testing.T) {
+	for _, missing := range []string{
+		"DROP TABLE mission_ledger; DROP TABLE mission_handoffs; DROP TABLE execution_grants",
+		"DROP TABLE mission_handoffs; DROP TABLE execution_grants",
+	} {
+		f := newContinuityFixture(t)
+		m := f.start("导出加币种列", f.msg("m1", "amy", "@我 导出加一列币种"))
+		dir := f.e.store.dataDir
+		if _, err := f.e.store.db.db.Exec(missing); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.e.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			s, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.missionWithLedger(context.Background(), m.ID)
+			if err != nil || got.record.Goal != m.Goal {
+				t.Fatalf("mission after reopening = %+v, %v", got.record, err)
+			}
+			if grant, err := s.ExecutionGrant(context.Background(), f.cc.ID); err != nil || grant != nil {
+				t.Fatalf("grant after reopening = %+v, %v", grant, err)
+			}
+			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
+				t.Fatalf("version %q, %v", v, err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

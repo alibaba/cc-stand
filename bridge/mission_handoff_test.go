@@ -1156,6 +1156,39 @@ func TestMembersNeverAuthorize(t *testing.T) {
 	}
 }
 
+// 关了确认，也只有发起人的消息和本人在控制台打的字能直接生效；没有触发消息的轮次一律等本人。
+func TestSubmitWaitsWithoutARequesterMessage(t *testing.T) {
+	f := newHandoffFixture(t)
+	f.grant(ExecutionGrantRequest{ConfirmHandoff: boolPtr(false)})
+	for _, c := range []struct {
+		name, status, reason string
+		set                  func(*InboxItem)
+	}{
+		{"relayed", "pending", "not_requester", func(i *InboxItem) {
+			i.SubscriptionMessage = &SubscriptionMessage{ID: "relayed", Content: "再加一列"}
+		}},
+		{"scheduled", "pending", "not_requester", func(*InboxItem) {}},
+		{"console_not_owner", "pending", "not_requester", func(i *InboxItem) {
+			i.ConsoleOrigin, i.Instructions = true, []UserInstruction{{Content: "再加一列"}}
+		}},
+		{"console_owner", "effective", "", func(i *InboxItem) {
+			i.ConsoleOrigin, i.Instructions = true, []UserInstruction{{Content: "再加一列", OwnerAuthored: true}}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			item := f.round(nil)
+			c.set(item)
+			if err := f.e.store.UpsertItem(item); err != nil {
+				t.Fatal(err)
+			}
+			got := f.stand("submit", MissionRecordRequest{ID: f.id, Text: "再加一列 " + c.name})
+			if got.Status != c.status || got.Reason != c.reason {
+				t.Fatalf("submit = %+v", got)
+			}
+		})
+	}
+}
+
 // 两件事交到同一个目录：后一件由 Stand 提的说明要本人看过才生效。
 func TestSubmitWaitsWhenTheDirectoryIsBusy(t *testing.T) {
 	f := newHandoffFixture(t)

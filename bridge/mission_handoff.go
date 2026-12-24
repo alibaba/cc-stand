@@ -952,6 +952,8 @@ func (c *missionChange) submitNeedsOwner(grant *ExecutionGrant, triggers []platf
 		return "agent_sent"
 	case c.item.MissionEvent != nil:
 		return "mission_event_round"
+	case len(triggers) == 0 && len(queuedOwnerInstructions(c.item)) == 0:
+		return "not_requester" // 没有触发消息，也不是本人在控制台打的字：别的 Stand 接力过来的、内部消息、定时轮次
 	case slices.ContainsFunc(triggers, func(m platformapi.Message) bool { return !c.record.requesterIs(strings.TrimSpace(m.SenderUserID)) }):
 		return "not_requester"
 	case c.dirBusy(grant.Dir):

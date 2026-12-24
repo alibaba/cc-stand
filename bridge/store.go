@@ -407,6 +407,9 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 			return err
 		}
 	}
+	if err := s.db.ensureMissionLedgerSchema(); err != nil {
+		return err
+	}
 	if s.readStats != nil {
 		s.readStats.startupRowsLoaded = int64(len(st.Inbox) + len(summaries))
 	}
