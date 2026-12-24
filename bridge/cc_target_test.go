@@ -193,8 +193,11 @@ func TestConsoleTargetSteerAcrossTriggerKinds(t *testing.T) {
 				rule = mustPutCCRule(t, store, rule)
 			}
 			other := main
-			other.ID, other.Folder, other.Takeover = "other", "other", false
-			other = mustPutCCRule(t, store, other)
+			// 同一个 Stand 同时处理多条 CC，分别覆盖默认通道和另一条额外通道。
+			if kind != "rule" {
+				other.ID, other.Folder, other.Takeover = "other", "other", false
+				other = mustPutCCRule(t, store, other)
+			}
 			e.reloadCCs()
 			running := func(r CCRule) *InboxItem {
 				m := testMessage("msg-"+r.ID, "当前任务")
@@ -240,29 +243,46 @@ func TestConsoleTargetSteerAcrossTriggerKinds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if q.ConsoleTargetTaskID != want.ID || itemLane(q) != itemLane(want) {
-				t.Fatal("queued instruction did not retain the selected task")
+			if q.Status != StatusSuperseded || q.SteeredTo != want.ID || q.ConsoleTargetTaskID != want.ID || itemLane(q) != itemLane(want) {
+				t.Fatalf("auto steer returned %s / %q, want %q", q.Status, q.SteeredTo, want.ID)
 			}
-			if err = e.SteerQueuedConsoleInstruction(q.ID, newer.ID); !errors.Is(err, errQueuedInstructionChanged) {
-				t.Fatal("steered a different CC")
+			// 事件重放和迟到的手动重试都不能重复注入。
+			ev, found, err := store.EventInbox().Get(q.EventID)
+			if err != nil || !found || ev.Outcome != q.ID {
+				t.Fatalf("missing source event: %v", err)
 			}
-			for range 2 {
-				if err = e.SteerQueuedConsoleInstruction(q.ID, want.ID); err != nil {
-					t.Fatal(err)
-				}
+			if out, err := e.handleInstructionEvent(t.Context(), ev); err != nil || out.Ref != q.ID {
+				t.Fatalf("unexpected replay: %v", err)
+			}
+			if err = e.SteerQueuedConsoleInstruction(q.ID, want.ID); err != nil {
+				t.Fatal(err)
 			}
 			got := store.ItemSnapshot(want.ID)
-			if len(got.Instructions) != len(want.Instructions)+1 || got.SendPolicy != want.SendPolicy || store.ItemSnapshot(q.ID).SteeredTo != want.ID {
+			if len(got.Instructions) != len(want.Instructions)+1 || got.SendPolicy != want.SendPolicy || len(store.ItemSnapshot(newer.ID).Instructions) != len(newer.Instructions) {
 				t.Fatal("lost, duplicated or misdirected owner instruction")
 			}
 			prompt := buildIncomingUserMessage(sub, got)
 			if !strings.Contains(prompt, "引导的背景") || !strings.Contains(prompt, "只看本周") {
 				t.Fatal("lost context on steer")
 			}
-			changed, err := e.targetedConsoleRound(context.Background(), sub.ID, input)
+
+			// 从提交到派发之间，原任务暂时退出 Proxy。引导失败后仍排在选定 CC，不能改投。
+			w := e.workerForItem(sub, want.ID)
+			w.clearActiveProxy(want.ID)
+			changed, err := e.submitConsoleInstruction(t.Context(), instructionEventPayload{
+				SubscriptionID: sub.ID, Content: "补充要求", Target: target,
+				ContextIDs: input.ContextIDs, ContextHash: routingFingerprint(q.ConsoleContext),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
+			if changed.Status != StatusQueued || changed.SteeredTo != "" || changed.ConsoleTargetTaskID != want.ID || itemLane(changed) != itemLane(want) {
+				t.Fatal("failed steer lost the original task or lane")
+			}
+			if err = e.SteerQueuedConsoleInstruction(changed.ID, newer.ID); !errors.Is(err, errQueuedInstructionChanged) {
+				t.Fatal("steered a different CC")
+			}
+			w.setActiveProxy(want.ID, got.CurrentRevision(), len(got.AllMessages()), len(got.Instructions), 0)
 			rule.Folder = "rebound"
 			mustPutCCRule(t, store, rule)
 			if err = e.SteerQueuedConsoleInstruction(changed.ID, want.ID); !errors.Is(err, errQueuedInstructionChanged) {
@@ -303,11 +323,8 @@ func TestConsoleTargetSteersRunningRuleRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if queued.ConsoleTargetTaskID != taskID {
-		t.Fatalf("pinned to %q instead of %q", queued.ConsoleTargetTaskID, taskID)
-	}
-	if err = e.SteerQueuedConsoleInstruction(queued.ID, taskID); err != nil {
-		t.Fatal(err)
+	if queued.ConsoleTargetTaskID != taskID || queued.SteeredTo != taskID || queued.Status != StatusSuperseded {
+		t.Fatalf("auto steer returned %s / %q, want %q", queued.Status, queued.SteeredTo, taskID)
 	}
 	waitFor(t, roundTestTimeout, func() bool { return store.ItemSnapshot(taskID).Status == StatusPendingReply }, "targeted re-entry")
 	if got := store.ItemSnapshot(taskID); got.ConsoleOrigin || got.CCID != side.ID || got.DeliveredInstrCount != 1 || store.ItemSnapshot(queued.ID).Status != StatusSuperseded {

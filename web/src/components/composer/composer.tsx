@@ -22,7 +22,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 
 /**
  * 单一对话框（D5）：
- * - Enter：交给 Stand，忙时排队；在输入框上方选择消息立即干预当前轮次
+ * - Enter：交给 Stand，优先补充当前任务，仍在排队时可手动调整方向
  * - Shift+Enter：换行（保持 IM 肌肉记忆）
  * - ⌘/Ctrl+Enter：直发对方，1.5s 本地撤销窗
  */
@@ -104,8 +104,8 @@ export function UnifiedComposer({
         setText("")
         setRecipient(undefined)
         setImages([])
-        const queued = recipient ? item?.console_target_task_id : activeItem
-        toast.success(queued ? "已加入队列" : "已交给 Stand")
+        const queued = item?.status === "queued" && (recipient ? item.console_target_task_id : activeItem)
+        toast.success(item?.steered_to ? "已补充到当前任务" : queued ? "已加入队列" : "已交给 Stand")
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -235,10 +235,9 @@ export function UnifiedComposer({
             placeholder={
               agentOnly
                 ? "跟全局 Stand 说…"
-                : recipient ? (recipient.target.task_id ? "补充当前任务，或交办下一件事…" : "交给指定的 Stand")
-                : activeItem
-                ? "补充任务，或告诉 Stand 接下来做什么…"
-                : "交给 Stand"
+                : (recipient ? recipient.target.task_id : activeItem)
+                ? "补充当前任务…"
+                : recipient ? "交给指定的 Stand" : "交给 Stand"
             }
             className="block min-h-[76px] rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 focus-visible:outline-none"
           />

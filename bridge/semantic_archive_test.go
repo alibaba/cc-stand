@@ -412,6 +412,12 @@ func TestContinuationRoundTakesNoOtherInput(t *testing.T) {
 			if choice.ActiveTask != nil {
 				t.Fatal("a continuation was offered as a task to steer")
 			}
+			if takeover {
+				plain, err := e.StartConsoleInstruction(t.Context(), sub.ID, "另一件事")
+				if err != nil || plain.Status != StatusQueued || plain.SteeredTo != "" {
+					t.Fatalf("ordinary console input must queue behind a continuation: %v", err)
+				}
+			}
 			queued, err := e.targetedConsoleRound(t.Context(), sub.ID, consoleSubmission{Content: "顺便看一下", Target: &consoleTarget{CCID: rule.ID, StandID: rule.StandID, Version: choice.Version}})
 			if err != nil {
 				t.Fatal(err)

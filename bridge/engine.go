@@ -6292,6 +6292,8 @@ func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content str
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
 	}
+	// 点名额外 CC 时，原始订阅没有通道。与 workerForItem 一样，按轮次归属找活动任务。
+	sub.Lane = itemLane(item)
 	// 在发布排队状态、交给 worker 认领前尝试一次。引导事务会复核同路和目标状态，
 	// 成功时已广播两轮的更新，失败则保留原轮次照常排队。
 	if active := e.activeProxyItemIDForSubscription(processingKey(sub)); active != "" {

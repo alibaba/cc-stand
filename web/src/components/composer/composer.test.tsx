@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
 import { ApiError } from "@/api/client"
-import type { Subscription } from "@/types/api"
+import type { InboxItem, Subscription } from "@/types/api"
 import { errorToast } from "@/lib/error-toast"
 import { UnifiedComposer } from "./composer"
 
@@ -11,6 +12,7 @@ const { turn, direct } = vi.hoisted(() => ({
 vi.mock("@/api/queries", () => ({ useStartAgentTurn: () => turn, useDirectSend: () => direct }))
 vi.mock("./queued-messages", () => ({ QueuedMessages: () => null }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
+vi.mock("sonner", () => ({ toast: { success: vi.fn() } }))
 
 const sub = { id: "test", name: "测试订阅" } as Subscription
 const image = () => new File(["synthetic-image"], "截图.png", { type: "image/png" })
@@ -151,7 +153,10 @@ it("点名仅绑定这一次交办，按 CC 选择且禁用直发", () => {
   expect(turn.mutate).toHaveBeenLastCalledWith("@日程 这是普通文本", expect.any(Object))
 })
 
-it("同一个 Stand 正在处理两项任务时，按用户选择的任务绑定队列", () => {
+it.each([
+  { receipt: { status: "superseded", steered_to: "second" }, message: "已补充到当前任务" },
+  { receipt: { status: "queued" }, message: "已加入队列" },
+])("同一个 Stand 有多项任务，点名后按所选任务的回执提示「$message」", ({ receipt, message }) => {
   tasks.push({ id: "first", summary: "确认时间" }, { id: "second", summary: "确认名单" })
   render(view())
   fireEvent.click(screen.getByRole("button", { name: "@Stand" }))
@@ -159,11 +164,31 @@ it("同一个 Stand 正在处理两项任务时，按用户选择的任务绑定
   expect(screen.getByText("处理中 · 确认时间")).toBeVisible()
   fireEvent.click(screen.getByRole("button", { name: /确认名单/ }))
   expect(screen.getByRole("button", { name: "移除指定 Stand" })).toHaveTextContent("确认名单")
+  expect(input()).toHaveAttribute("placeholder", "补充当前任务…")
   fireEvent.change(input(), { target: { value: "加一位" } })
   fireEvent.keyDown(input(), { key: "Enter" })
   expect(turn.mutate).toHaveBeenCalledWith({
     content: "加一位", target: { cc_id: "cc1", stand_id: "qa", binding_version: "v1", task_id: "second" },
   }, expect.any(Object))
+  act(() => turn.mutate.mock.calls[0][1].onSuccess({ ...receipt, console_target_task_id: "second" }))
+  expect(toast.success).toHaveBeenCalledWith(message)
+})
+
+it("默认 Stand 忙时自动补充，点名空闲的其他 CC 不提示排队", () => {
+  render(<UnifiedComposer subscription={sub} activeItem={{ id: "active" } as InboxItem} />)
+  fireEvent.change(input(), { target: { value: "补充" } })
+  fireEvent.keyDown(input(), { key: "Enter" })
+  act(() => turn.mutate.mock.calls[0][1].onSuccess({ status: "superseded", steered_to: "active" }))
+  expect(toast.success).toHaveBeenCalledWith("已补充到当前任务")
+
+  fireEvent.click(screen.getByRole("button", { name: "@Stand" }))
+  fireEvent.click(screen.getByRole("button", { name: /日程.*2 条 CC/ }))
+  fireEvent.click(screen.getByRole("button", { name: /会议安排/ }))
+  expect(input()).toHaveAttribute("placeholder", "交给指定的 Stand")
+  fireEvent.change(input(), { target: { value: "新任务" } })
+  fireEvent.keyDown(input(), { key: "Enter" })
+  act(() => turn.mutate.mock.calls[1][1].onSuccess({ status: "queued" }))
+  expect(toast.success).toHaveBeenLastCalledWith("已交给 Stand")
 })
 
 it("切走对话清空点名，独立 Stand 不提供选人", () => {

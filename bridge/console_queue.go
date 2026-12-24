@@ -33,13 +33,13 @@ func queuedOwnerInstructions(item *InboxItem) []UserInstruction {
 // 调整方向复核提交时选中的在办任务。普通规则轮次可以没有绑定版本，
 // 但目标仍必须属于同一条 CC。同一把 Store 锁内读取当前 CC，避免改绑后插入旧指令。
 func (s *Store) canSteerConsoleLocked(queued, target *InboxItem) bool {
-	if !sameStandChat(queued, target) || itemLane(queued) != itemLane(target) {
+	if target.Continuation != nil || !sameStandChat(queued, target) || itemLane(queued) != itemLane(target) {
 		return false
 	}
 	if !queued.ConsoleOrigin || queued.CCVersion == "" {
 		return true
 	}
-	if s.db == nil || target.Continuation != nil || queued.ConsoleTargetTaskID != target.ID ||
+	if s.db == nil || queued.ConsoleTargetTaskID != target.ID ||
 		queued.CCID != target.CCID || queued.StandID != target.StandID {
 		return false
 	}

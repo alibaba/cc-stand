@@ -437,7 +437,7 @@ Request:
 {"content":"只看最近一周","target":{"cc_id":"cc-1","stand_id":"stand-1","binding_version":"...","task_id":"round-1"},"context_message_ids":["m1"]}
 ```
 
-`task_id` 可省略，用于指明之后要引导的在办任务。`context_message_ids` 只能和 `target` 一起用，最多 5 条，必须是本对话里仍可见的消息；省略时取最近 5 条。引用在提交时冻结，作为只读背景。上传图片时，两个字段在 multipart 表单里各传一次 JSON 文本。字段未知、重复或为 `null` 返回 400，CC 不属于本对话返回 404，CC 已变化、暂停或任务已切换返回 409。点名不能用于直发。
+`task_id` 指定要补充的在办任务，省略时由服务端在提交时确定所选 CC 的活动任务。`context_message_ids` 只能和 `target` 一起用，最多 5 条，必须是本对话里仍可见的消息；省略时取最近 5 条。引用在提交时冻结，作为只读背景。上传图片时，两个字段在 multipart 表单里各传一次 JSON 文本。字段未知、重复或为 `null` 返回 400，CC 不属于本对话返回 404，CC 已变化、暂停或任务已切换返回 409。点名不能用于直发。
 
 Response: `InboxItem`
 
@@ -820,7 +820,7 @@ Response:
 ### POST `/api/inbox/{id}/steer`
 
 将尚未开始的控制台排队消息合入指定的当前 Proxy 轮次，仅供本人操作。
-控制台正常提交仍使用 `POST /api/subscriptions/{id}/agent`，不会自动引导。
+控制台正常提交使用 `POST /api/subscriptions/{id}/agent`，会先尝试自动引导同通道的活动任务。成功时回执中的 `steered_to` 指向目标轮次。点名时，自动和手动引导都限定在提交时选定的 CC 和任务。
 
 Request:
 
