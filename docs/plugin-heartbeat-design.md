@@ -1,8 +1,8 @@
 # 统一调度框架与事件源契约（#93）
 
-**状态**：框架（第 3、4 节）已实现，尚未接入来源，也没有启用 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
+**状态**：框架（第 3、4 节）已实现。内核随 daemon 启动，尚未接入来源 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
 
-代码在 `bridge/heartbeat`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`。第 5 节的插件来源依赖 [#82](https://github.com/alibaba/cc-stand/pull/82) 的脚本触发器和插件运行时。
+代码在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`。第 5 节的插件来源依赖 [#82](https://github.com/alibaba/cc-stand/pull/82) 的脚本触发器和插件运行时。
 
 ## 1. 目标
 
@@ -87,6 +87,14 @@ func (s *Scheduler) Status() []Status
 ```
 
 本期只实现 `Every(d)` 一种 `Schedule`。
+
+**内核由 Engine 统一持有，所有来源共用一个。** daemon 每次启动时由 `Engine.startHeartbeat` 新建，停止时取消在途的执行并等它退出。创建和发布在 daemon 的生命周期锁里完成，所以迟到的旧 daemon 不会盖掉新的内核。限流分组也在创建内核时统一登记。
+
+来源从 `Engine.heartbeat` 取用，只登记自己的条目，不另建内核，并遵守：
+
+- **能单独停止。** 一停止就用空的 `Sync` 撤销自己的条目，再等其他收尾。登记和撤销用来源自己的同一把锁，登记前在锁里确认 `ctx` 没有取消，否则卡住的登记会在撤销之后又写回去，而内核还在为别的来源运行。
+- **启动时先看 `ctx`。** 已经取消就不再碰取到的内核，那可能是下一次运行的。
+- **`Status` 返回所有来源的条目**，按 `Owner` 取自己的。
 
 `Run` 收到的 `ctx` 只在条目被撤销或调度停止时取消。执行时限由 `Run` 自己加：如果时限也放在这个 `ctx` 上，先超时、再撤销时就分不清了。
 
@@ -191,7 +199,7 @@ type BindTrigger func(PluginManifest, PluginTrigger) (TriggerBinding, bool)
 
 ```go
 func newTriggerScheduler(e *Engine, pm *PluginManager, bind BindTrigger) *triggerScheduler
-func (t *triggerScheduler) Run(ctx context.Context)  // 启动，阻塞到 ctx 结束
+func (t *triggerScheduler) Run(ctx context.Context)  // 登记并维护条目，阻塞到 ctx 结束
 func (t *triggerScheduler) Refresh()                 // CC 或插件变化后调用，立即返回
 func (t *triggerScheduler) Status() []TriggerStatus  // 每条 CC 的检查状态
 
@@ -354,6 +362,7 @@ runtime:
 - 一次返回 25 条命中，三次检查依次受理 10、10、5 条。
 - 用假的一次性计划验证 `due`，内核不需要修改。
 - 边界脚本保证 `bridge/heartbeat` 不依赖 `bridge`、配置、平台和 Agent。
+- 两个来源共用一个内核时，一个停止不影响另一个。daemon 重启后换成新的内核。
 
 接入真实来源后，验证从检查到 Stand 处理的全程：
 
