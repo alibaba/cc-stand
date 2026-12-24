@@ -118,10 +118,17 @@ func (d *Dispatcher) Submit(ctx context.Context, ev eventinbox.Event, mode event
 // durable row again, so a rolled-back receipt or already settled row cannot
 // be delivered through this entry point.
 func (d *Dispatcher) DispatchStored(ctx context.Context, id int64) (Outcome, error) {
-	return d.dispatchStored(ctx, id, false)
+	return d.dispatchStored(ctx, id, false, nil)
 }
 
-func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool) (Outcome, error) {
+// DispatchUpdated 占住一行已落库的事件，先执行 update 更新它，再重读并交付。占住期间别处（启动重放、
+// 另一次提交）不会交付这一行，所以不会出现「旧内容正在处理，行却已经换成新内容」。
+// 别处正在交付时不执行 update，返回 Duplicate 且 Status 为空；update 返回错误时不交付，错误原样返回。
+func (d *Dispatcher) DispatchUpdated(ctx context.Context, id int64, update func() error) (Outcome, error) {
+	return d.dispatchStored(ctx, id, false, update)
+}
+
+func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool, update func() error) (Outcome, error) {
 	if d.inbox == nil || id <= 0 {
 		return Outcome{}, errors.New("dispatch: missing committed event")
 	}
@@ -131,6 +138,11 @@ func (d *Dispatcher) dispatchStored(ctx context.Context, id int64, replay bool) 
 		return Outcome{Duplicate: true}, nil
 	}
 	defer d.release(id)
+	if update != nil {
+		if err := update(); err != nil {
+			return Outcome{}, err
+		}
+	}
 	ev, found, err := d.inbox.Get(id)
 	if err != nil {
 		return Outcome{}, err
@@ -200,7 +212,7 @@ func (d *Dispatcher) Recover(ctx context.Context, notBefore time.Time) (int, err
 		if err := ctx.Err(); err != nil {
 			return delivered, err
 		}
-		outcome, err := d.dispatchStored(ctx, ev.ID, true)
+		outcome, err := d.dispatchStored(ctx, ev.ID, true, nil)
 		if err != nil {
 			slog.Warn("dispatch: redeliver event failed", "event", ev.ID, "source", ev.Source, "kind", ev.Kind, "error", err)
 			continue

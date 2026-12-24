@@ -367,3 +367,46 @@ func TestRecoverIgnoresEventSettledDuringEarlierDelivery(t *testing.T) {
 		t.Fatalf("delivered %d: %v", n, err)
 	}
 }
+
+func TestDispatchUpdatedOwnsTheRowWhileUpdatingIt(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	put := func(payload string, mode eventinbox.PutMode) eventinbox.Event {
+		t.Helper()
+		ev, _, err := in.Put(eventinbox.Event{Source: "s", Kind: "k", SourceKey: "one", Payload: []byte(payload)}, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	id := put(`"old"`, eventinbox.PutOnce).ID
+	var got []string
+	inHandler, finish := make(chan struct{}), make(chan struct{})
+	d.Handle("s", "k", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		got = append(got, string(ev.Payload))
+		if len(got) == 1 {
+			close(inHandler)
+			<-finish
+		}
+		return Outcome{}, nil
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = d.Recover(t.Context(), time.Time{}) }()
+	<-inHandler
+	// 重放正在处理这一行：不更新，也不交付。
+	outcome, err := d.DispatchUpdated(t.Context(), id, func() error { t.Error("updated a row being delivered"); return nil })
+	if err != nil || !outcome.Duplicate || outcome.Status != "" {
+		t.Fatalf("outcome = %+v, %v", outcome, err)
+	}
+	close(finish)
+	<-done
+
+	refused := errors.New("refused")
+	if _, err := d.DispatchUpdated(t.Context(), id, func() error { return refused }); !errors.Is(err, refused) || len(got) != 1 {
+		t.Fatalf("err = %v, delivered %v", err, got)
+	}
+	outcome, err = d.DispatchUpdated(t.Context(), id, func() error { put(`"new"`, eventinbox.PutAgain); return nil })
+	if err != nil || outcome.Status != eventinbox.StatusDone || len(got) != 2 || got[1] != `"new"` {
+		t.Fatalf("outcome = %+v, %v, delivered %v", outcome, err, got)
+	}
+}
