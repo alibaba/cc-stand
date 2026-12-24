@@ -246,7 +246,9 @@ func commitCaller() string {
 	var names []string
 	for {
 		frame, more := frames.Next()
-		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") {
+		// mutateItem 是 Store 内部共用的一层，跳过它，标签才留得下真正的调用方。
+		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") &&
+			frame.Function[at+len("/cc-stand/"):] != "bridge.(*Store).mutateItem" {
 			names = append(names, frame.Function[at+len("/cc-stand/"):])
 		}
 		if !more || len(names) == 4 {

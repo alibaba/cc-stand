@@ -495,19 +495,6 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 			}
 			continue
 		}
-		// Startup migration normally retires these before Engine recovery. Keep
-		// legacy markers authoritative even on an inconsistent historical record;
-		// a new message envelope must not revive an old workflow or its actions.
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				retireLegacyMissionItem(i, time.Now().UTC())
-			}); err != nil {
-				slog.Error("recover legacy mission retirement failed", "item", item.ID, "error", err)
-			} else {
-				n++
-			}
-			continue
-		}
 		if item.TalkID != "" && item.ActionPlan == nil {
 			continue
 		} // Durable talk intents are recovered by pollTalks.
@@ -5613,6 +5600,15 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 	e.pollMu.RLock()
 	policyErr := e.subscriptionMessagePolicy(item)
 	e.pollMu.RUnlock()
+	if errors.Is(policyErr, errContinuationClosed) {
+		e.updateItem(itemID, func(i *InboxItem) {
+			if !isTerminalStatus(i.Status) {
+				i.Status, i.UpdatedAt = StatusIgnored, time.Now()
+				i.Decision = &Decision{Action: "ignore", Reasoning: "这次委托已经回传，停止重复处理"}
+			}
+		})
+		return nil
+	}
 	if policyErr != nil {
 		e.updateItem(itemID, func(i *InboxItem) {
 			if !isTerminalStatus(i.Status) {
@@ -7258,9 +7254,6 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 		return "", fmt.Errorf("inbox item %q not found", itemID)
 	}
 
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return "", fmt.Errorf("旧版事项已停止，请新建请求")
-	}
 	if err := e.listenRefusal(itemID); err != nil {
 		return "", err
 	}
@@ -7488,9 +7481,6 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 		return nil, fmt.Errorf("inbox item %q not found", itemID)
 	}
 
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return nil, fmt.Errorf("旧版事项已停止，请新建请求")
-	}
 	if err := e.listenRefusal(itemID); err != nil {
 		return nil, err
 	}
@@ -10337,9 +10327,6 @@ func (e *Engine) markDeliveredInputThrough(itemID string, startRevision int64, m
 func (e *Engine) ResetDeliveryCursors(itemID string) {
 	e.pollMu.RLock()
 	updated, err := e.store.MutateItem(itemID, func(i *InboxItem) {
-		if i.LegacyMissionRetired || i.MissionLink != nil {
-			return
-		}
 		i.UserInterrupted = false
 		i.DeliveredMsgCount = 0
 		i.DeliveredInstrCount = 0

@@ -38,7 +38,7 @@
    无论账龄。
 3. **full-state 保存不删归档行**：`writeFullStateTx` 不再 `DELETE FROM inbox`，只 upsert
    在内存中的行；内存缺席不再等于删除（仓库中不存在合法的 inbox 行删除路径）。
-   kv / cursors / missions 仍全量驻留内存，保留 DELETE+重写语义。一次性 state.json
+   kv / cursors / mission_records 仍全量驻留内存，保留 DELETE+重写语义。一次性 state.json
    迁移仍在事务内先清空 inbox 表，保持 `verifyMigrationTx` 的精确集合校验。
 4. **内存是驻留条目的权威**：合并读取时先读磁盘再用内存副本覆盖同 ID 行。
 5. **Proxy provider 身份不随逐出丢失**：Store 持有从全量 SQLite Inbox 启动流中提取的去重

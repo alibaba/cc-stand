@@ -39,6 +39,49 @@ func newTestInbox(t *testing.T) *eventinbox.Inbox {
 	})
 }
 
+func TestDelayedEventRequiresClaimAndDeferredDeliveryKeepsPayload(t *testing.T) {
+	in := newTestInbox(t)
+	d := New(in)
+	calls := 0
+	d.Handle("source", "wake", func(_ context.Context, ev eventinbox.Event) (Outcome, error) {
+		calls++
+		if string(ev.Payload) != `{"value":1}` {
+			t.Fatal("deferred payload lost")
+		}
+		if calls == 1 {
+			return Outcome{}, ErrDeferred
+		}
+		return Outcome{Ref: "round"}, nil
+	})
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+	out, err := d.Submit(ctx, eventinbox.Event{Source: "source", Kind: "wake", SourceKey: "request", NotBeforeMS: at.UnixMilli(),
+		Payload: []byte(`{"value":1}`)}, eventinbox.PutOnce)
+	if err != nil || out.Status != eventinbox.StatusScheduled || calls != 0 {
+		t.Fatalf("premature delivery: %s %v", out.Status, err)
+	}
+	ev, ok, err := in.ByKey("source", "request")
+	if err != nil || !ok {
+		t.Fatal("scheduled event missing")
+	}
+	if _, err := d.DispatchStored(ctx, ev.ID); err != nil || calls != 0 {
+		t.Fatal("call bypassed due time")
+	}
+	ids, err := in.ReleaseDue(at, time.Hour, 2)
+	if err != nil || len(ids) != 1 {
+		t.Fatal("claim failed")
+	}
+	if _, err := d.DispatchStored(ctx, ids[0]); !errors.Is(err, ErrDeferred) {
+		t.Fatalf("got %v", err)
+	}
+	if n, err := d.Recover(ctx, time.Time{}); err != nil || n != 1 {
+		t.Fatalf("recovery: %d %v", n, err)
+	}
+	if got, err := d.DispatchStored(ctx, ev.ID); err != nil || !got.Duplicate || got.Status != eventinbox.StatusDone || got.Ref != "round" || calls != 2 {
+		t.Fatal("completed event ran twice")
+	}
+}
+
 func TestSubmitPersistsThenDeliversAndRecordsTheOutcome(t *testing.T) {
 	inbox := newTestInbox(t)
 	d := New(inbox)

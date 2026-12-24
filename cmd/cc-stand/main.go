@@ -106,6 +106,10 @@ func main() {
 		runExecution(os.Args[2:])
 	case "ignore":
 		runIgnore(os.Args[2:])
+	case "continuation":
+		if err := runContinuationCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
 	case "mission":
 		runMission(os.Args[2:])
 	case "history":
@@ -876,6 +880,7 @@ headless console (client of a running server, no browser needed):
   ignore       mark an inbox item as ignored (used by proxy agent)
   mission      manage shared subscription working records
   handoff      point a waiting condition at the message that satisfies it (used by proxy agent)
+  continuation Stand 接力、回传与一次性定时唤醒
   history      query conversation history for a subscription (used by proxy agent)
   rich         list/read/search rich media refs (used by proxy agent)
   notify       push a browser notification to the user (used by proxy agent)

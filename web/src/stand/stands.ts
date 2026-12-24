@@ -31,6 +31,11 @@ export type Stand = {
 
 /** 全局 Stand 即树的根节点 */
 export const globalStandId = "root"
+
+export function standChatId(scope: string) {
+  const prefix = "standchat_"
+  return scope.startsWith(prefix) ? scope.slice(prefix.length) : undefined
+}
 /** 出现在 Stand 列表中的专职 Stand：排除全局 Stand 与还没起名的本对话的 Stand。 */
 export function isNamedStand(stand: Pick<Stand, "global" | "placeholder">) {
   return !stand.global && !stand.placeholder

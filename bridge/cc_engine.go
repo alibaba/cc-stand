@@ -355,6 +355,9 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
 	}
 	sub := deriveCCSub(base, b)
+	if item.continuationInternalOnly() {
+		sub.AgentRole, sub.OwnerName = dingconfig.AgentRoleStandard, ""
+	}
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
 	sub.Lane = itemLane(item)
 	if item.Listen != nil {
@@ -578,11 +581,14 @@ func buildCCMemorySnapshot(conversationDir, workDir string) string {
 // ccActionAllowed 检查 CC 轮次的对外动作是否在这条 CC 的边界内。
 // 轮次属于某条 CC 但这条 CC 已经查不到时，一律拒绝，不按旧订阅放行。
 func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
+	if item.continuationInternalOnly() {
+		return errContinuationInternal
+	}
 	if item == nil || item.CCID == "" {
 		return nil
 	}
 	rule, ok := CCRule{}, false
-	if b, found := e.ccBinding(item.CCID); found && b.rule.Source.Ref != "" {
+	if b, found := e.ccBinding(item.CCID); item.Continuation == nil && found && b.rule.Source.Ref != "" {
 		rule, ok = b.rule, true
 	}
 	if !ok {
@@ -594,6 +600,9 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 			return fmt.Errorf("cc %s no longer exists; this round cannot act externally", item.CCID)
 		}
 		rule = stored
+	}
+	if item.Continuation != nil && !item.Continuation.To.matches(rule) {
+		return errContinuationChanged
 	}
 	for _, a := range actions {
 		if !rule.allows(a) {
@@ -725,6 +734,8 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
 		return ccBinding{}, ccRoundLegacy, ""
+	case item != nil && item.Continuation != nil && !item.Continuation.To.matches(b.rule):
+		return b, ccRoundBlocked, "原接力通道已变更"
 	case b.broken != "":
 		return b, ccRoundBlocked, b.broken
 	}
@@ -790,6 +801,17 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 }
 
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
+	if item.Continuation != nil {
+		// 接力包含其他 Stand 的工作资料，不把它写成本人指令，也不将交接正文复制到每日日志。
+		label := "内部委托"
+		switch item.Continuation.Kind {
+		case continuationResult:
+			label = "接力回传"
+		case continuationWake:
+			label = "定时唤醒"
+		}
+		return fmt.Sprintf("- %s %s → %s\n", now.Format("15:04"), label, item.Status)
+	}
 	name := firstNonEmpty(sub.Name, sub.ID)
 	line := fmt.Sprintf("- %s 「%s」%d 条消息 → %s", now.Format("15:04"), name, len(item.AllMessages()), item.Status)
 	if item.ChatSession != "" {

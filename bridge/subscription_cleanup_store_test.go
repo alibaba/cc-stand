@@ -317,9 +317,6 @@ func TestSubscriptionCleanupProcessingArchiveIndexesAndNoResurrection(t *testing
 		if _, err := f.store.db.db.Exec("INSERT INTO todo_intent_index VALUES(?,?,?,?,?,?)", sid+"-item", "a", sid+"-intent", "hash", "sent", "resource"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.store.db.db.Exec("INSERT INTO mission_link_index VALUES(?,?,?)", sid+"-link", sid+"-item", "mission"); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := f.store.db.db.Exec("INSERT INTO token_usage VALUES(?,?,?,?,?,?,?)", "test", "session", sid, sid+"-item", sid, 1, `{"status":"completed"}`); err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +342,7 @@ func TestSubscriptionCleanupProcessingArchiveIndexesAndNoResurrection(t *testing
 	if len(f.store.LastActiveAtBySubscription()) != 1 {
 		t.Fatal("stale activity projection")
 	}
-	for _, table := range []string{"todo_intent_index", "action_plan_index", "mission_link_index", "reaction_pending_index", "program_notifications", "token_usage"} {
+	for _, table := range []string{"todo_intent_index", "action_plan_index", "reaction_pending_index", "program_notifications", "token_usage"} {
 		var n int
 		if err := f.store.db.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s count=%d err=%v", table, n, err)

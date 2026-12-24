@@ -28,6 +28,9 @@ import (
 type Status string
 
 const (
+	// 显式延迟的输入先进入 scheduled。到期领取与取消只能成功一个。
+	StatusScheduled Status = "scheduled"
+	StatusCancelled Status = "cancelled"
 	// StatusPending：已接收，还没交给处理链。
 	StatusPending Status = "pending"
 	// StatusHeld：已交给处理链，但还在内存里（消息的聚合窗、等下一条触发消息一起处理的上下文），
@@ -40,7 +43,7 @@ const (
 )
 
 // Finished 报告这个状态是不是终态。
-func (s Status) Finished() bool { return s == StatusDone || s == StatusFailed }
+func (s Status) Finished() bool { return s == StatusDone || s == StatusFailed || s == StatusCancelled }
 
 // PutMode 决定来源侧标识已经存在时怎么办。
 type PutMode int
@@ -64,6 +67,9 @@ type Event struct {
 	SourceKey string `json:"source_key"`
 	// Scope 是范围键：这个事件「关于哪件事」。同一个范围上的事件由处理链排队。
 	Scope string `json:"scope"`
+	// NotBeforeMS 为零时立即派发。RequestHash 由来源对请求语义计算，清理正文后仍可检查同键冲突。
+	NotBeforeMS int64  `json:"not_before_ms,omitempty"`
+	RequestHash string `json:"-"`
 	// Actor 是发起人：本人、某个对端、某条规则。只作记录，不参与路由。
 	Actor   string          `json:"actor,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
@@ -77,6 +83,9 @@ type Event struct {
 
 // ErrInvalid：事件缺少必填项。
 var ErrInvalid = errors.New("eventinbox: invalid event")
+
+// ErrConflict 表示同一个幂等标识被用于不同请求。
+var ErrConflict = errors.New("eventinbox: request conflict")
 
 // Conn 借出 state.db 的写连接；release 归还。借出期间不能再次借出（同一把锁）。
 type Conn func() (db *sql.DB, release func(), err error)
@@ -102,14 +111,19 @@ func CreateSchemaTx(tx *sql.Tx) error {
  source TEXT NOT NULL, kind TEXT NOT NULL, source_key TEXT NOT NULL, scope TEXT NOT NULL,
  actor TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
- created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ not_before_ms INTEGER NOT NULL DEFAULT 0, request_hash TEXT NOT NULL DEFAULT '');
  CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_key ON events(source, source_key);
  CREATE INDEX IF NOT EXISTS idx_events_status ON events(status, id);
  CREATE INDEX IF NOT EXISTS idx_events_scope ON events(scope);`)
-	return err
+	if err != nil {
+		return err
+	}
+	return ensureDeliveryColumnsTx(tx)
 }
 
-const selectColumns = "id, source, kind, source_key, scope, actor, payload, status, outcome, error, created_at, updated_at"
+const coreColumns = "id, source, kind, source_key, scope, actor, payload, status, outcome, error, created_at, updated_at"
+const selectColumns = coreColumns + ", not_before_ms, request_hash"
 
 func scan(row interface{ Scan(...any) error }) (Event, error) {
 	var (
@@ -117,7 +131,7 @@ func scan(row interface{ Scan(...any) error }) (Event, error) {
 		payload, status  string
 		created, updated int64
 	)
-	if err := row.Scan(&ev.ID, &ev.Source, &ev.Kind, &ev.SourceKey, &ev.Scope, &ev.Actor, &payload, &status, &ev.Outcome, &ev.Error, &created, &updated); err != nil {
+	if err := row.Scan(&ev.ID, &ev.Source, &ev.Kind, &ev.SourceKey, &ev.Scope, &ev.Actor, &payload, &status, &ev.Outcome, &ev.Error, &created, &updated, &ev.NotBeforeMS, &ev.RequestHash); err != nil {
 		return Event{}, err
 	}
 	if payload != "" {
@@ -162,46 +176,67 @@ func (in *Inbox) Put(ev Event, mode PutMode) (Event, bool, error) {
 
 // PutTx joins the caller's state.db transaction. It never acquires another
 // connection or commits. The caller must only dispatch after a successful commit.
-func (in *Inbox) PutTx(ctx context.Context, tx *sql.Tx, ev Event, mode PutMode) (stored Event, created bool, err error) {
+func (in *Inbox) PutTx(ctx context.Context, tx *sql.Tx, ev Event, mode PutMode) (Event, bool, error) {
 	ev.Source, ev.Kind = strings.TrimSpace(ev.Source), strings.TrimSpace(ev.Kind)
 	ev.SourceKey, ev.Scope = strings.TrimSpace(ev.SourceKey), strings.TrimSpace(ev.Scope)
 	if ev.Source == "" || ev.Kind == "" {
 		return Event{}, false, fmt.Errorf("%w: source and kind are required", ErrInvalid)
 	}
 	if ev.SourceKey == "" {
-		if ev.SourceKey, err = newSourceKey(); err != nil {
+		key, err := newSourceKey()
+		if err != nil {
 			return Event{}, false, err
 		}
+		ev.SourceKey = key
 	}
 	now := in.now().UnixMilli()
+	ev.Status = StatusPending
+	if ev.NotBeforeMS > 0 {
+		ev.Status = StatusScheduled
+	}
 	existing, scanErr := scan(tx.QueryRowContext(ctx, "SELECT "+selectColumns+" FROM events WHERE source=? AND source_key=?", ev.Source, ev.SourceKey))
 	switch {
 	case errors.Is(scanErr, sql.ErrNoRows):
-		result, err := tx.ExecContext(ctx, `INSERT INTO events (source, kind, source_key, scope, actor, payload, status, created_at, updated_at)
- VALUES (?,?,?,?,?,?,?,?,?)`, ev.Source, ev.Kind, ev.SourceKey, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, now)
+		result, err := tx.ExecContext(ctx, `INSERT INTO events (source, kind, source_key, scope, actor, payload, status, created_at, updated_at, not_before_ms, request_hash)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?)`, ev.Source, ev.Kind, ev.SourceKey, ev.Scope, ev.Actor, string(ev.Payload), string(ev.Status), now, now, ev.NotBeforeMS, ev.RequestHash)
 		if err != nil {
 			return Event{}, false, err
 		}
 		if ev.ID, err = result.LastInsertId(); err != nil {
 			return Event{}, false, err
 		}
-		ev.Status, ev.Outcome, ev.Error = StatusPending, "", ""
-		ev.CreatedAt, ev.UpdatedAt = time.UnixMilli(now), time.UnixMilli(now)
-		stored, created = ev, true
+		ev.CreatedAt = time.UnixMilli(now)
 	case scanErr != nil:
 		return Event{}, false, scanErr
+	case existing.RequestHash != ev.RequestHash:
+		return Event{}, false, ErrConflict
 	case mode == PutOnce:
 		return existing, false, nil
 	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE events SET kind=?, scope=?, actor=?, payload=?, status=?, outcome='', error='', updated_at=? WHERE id=?`,
-			ev.Kind, ev.Scope, ev.Actor, string(ev.Payload), string(StatusPending), now, existing.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET kind=?, scope=?, actor=?, payload=?, status=?, outcome='', error='', not_before_ms=?, updated_at=? WHERE id=?`,
+			ev.Kind, ev.Scope, ev.Actor, string(ev.Payload), string(ev.Status), ev.NotBeforeMS, now, existing.ID); err != nil {
 			return Event{}, false, err
 		}
-		ev.ID, ev.Status, ev.Outcome, ev.Error = existing.ID, StatusPending, "", ""
-		ev.CreatedAt, ev.UpdatedAt = existing.CreatedAt, time.UnixMilli(now)
-		stored, created = ev, true
+		ev.ID = existing.ID
+		ev.CreatedAt = existing.CreatedAt
 	}
-	return stored, created, nil
+	ev.Outcome, ev.Error = "", ""
+	ev.UpdatedAt = time.UnixMilli(now)
+	return ev, true, nil
+}
+
+// ByKey 根据来源的稳定标识读回一行，不重投。
+func (in *Inbox) ByKey(source, key string) (Event, bool, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer release()
+	ev, err := scan(db.QueryRow("SELECT "+selectColumns+" FROM events WHERE source=? AND source_key=?", source, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	return ev, err == nil, err
 }
 
 // Get 读一行。
@@ -303,6 +338,57 @@ func (in *Inbox) Unfinished() ([]Event, error) {
 	return out, rows.Err()
 }
 
+// PendingIDs 查指定来源中超过一次短暂交付窗口的 pending 行。
+// 不重新投递 held 行，避免刷新其他通道的聚合计时器。
+func (in *Inbox) PendingIDs(source string, since, before time.Time, limit int) ([]int64, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := db.Query(`SELECT id FROM events WHERE source=? AND status='pending'
+ AND max(created_at,not_before_ms)>=? AND updated_at<=? ORDER BY id LIMIT ?`, source, since.UnixMilli(), before.UnixMilli(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ForSource 返回一个来源的全部未到期等待和最近的活动。不读其他来源的正文。
+func (in *Inbox) ForSource(source string, recent int) ([]Event, error) {
+	db, release, err := in.conn()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rows, err := db.Query("SELECT "+selectColumns+` FROM events
+ WHERE source=? AND (status='scheduled' OR id IN
+ (SELECT id FROM events WHERE source=? AND status<>'scheduled' ORDER BY updated_at DESC,id DESC LIMIT ?))
+ ORDER BY updated_at DESC,id DESC`, source, source, recent)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var events []Event
+	for rows.Next() {
+		ev, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, rows.Err()
+}
+
 // Counts 按状态统计行数，供状态页和诊断使用。
 func (in *Inbox) Counts() (map[Status]int, error) {
 	db, release, err := in.conn()
@@ -336,7 +422,7 @@ func (in *Inbox) Prune(finishedBefore, unfinishedBefore time.Time) (deleted, exp
 	}
 	defer release()
 	if !unfinishedBefore.IsZero() {
-		result, err := db.Exec(`UPDATE events SET status=?, error=?, updated_at=?, payload='' WHERE status IN (?,?) AND created_at<?`,
+		result, err := db.Exec(`UPDATE events SET status=?, error=?, updated_at=?, payload='' WHERE status IN (?,?) AND max(created_at,not_before_ms)<?`,
 			string(StatusFailed), "expired before it was processed", in.now().UnixMilli(), string(StatusPending), string(StatusHeld), unfinishedBefore.UnixMilli())
 		if err != nil {
 			return 0, 0, err
@@ -348,8 +434,8 @@ func (in *Inbox) Prune(finishedBefore, unfinishedBefore time.Time) (deleted, exp
 		expired = int(n)
 	}
 	if !finishedBefore.IsZero() {
-		result, err := db.Exec(`DELETE FROM events WHERE status IN (?,?) AND updated_at<?`,
-			string(StatusDone), string(StatusFailed), finishedBefore.UnixMilli())
+		result, err := db.Exec(`DELETE FROM events WHERE status IN (?,?,?) AND updated_at<?`,
+			string(StatusDone), string(StatusFailed), string(StatusCancelled), finishedBefore.UnixMilli())
 		if err != nil {
 			return 0, expired, err
 		}
@@ -388,7 +474,17 @@ func (in *Inbox) DeleteScope(scope string) (int, error) {
 // Finish each SELECT before the callback writes through the same transaction.
 func MigrateSourceTx(tx *sql.Tx, source, scope string, visit func(*Event) error) error {
 	const size = 128
-	query := "SELECT " + selectColumns + " FROM events WHERE source=? AND id>?"
+	// Schema 11 的 IM 受理凭证在消息归档升级时导入，此时接力字段尚未创建。
+	// 新库上的重命名仍要让调用方看到完整事件。
+	columns := selectColumns
+	var hasTiming bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name='not_before_ms')").Scan(&hasTiming); err != nil {
+		return err
+	}
+	if !hasTiming {
+		columns = coreColumns + ", 0, ''"
+	}
+	query := "SELECT " + columns + " FROM events WHERE source=? AND id>?"
 	if scope != "" {
 		query += " AND scope=? AND status IN ('pending','held')"
 	}

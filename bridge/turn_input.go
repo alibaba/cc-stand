@@ -32,7 +32,17 @@ func buildIncomingUserMessage(sub dingconfig.SubscriptionConfig, item *InboxItem
 	return buildIncomingUserMessageWithMission(sub, item, MissionTurnContext{}, recentOutboundOpt...)
 }
 
+// 接力只投影已验证的业务关联。私有轮次、地址指纹、权限凭证均不交给模型。
+type continuationTurnInput struct {
+	Kind            string `json:"kind"`
+	ID              string `json:"id"`
+	ReturningTo     string `json:"return_to,omitempty"`
+	MissionID       string `json:"mission_id,omitempty"`
+	OriginalRequest string `json:"original_request,omitempty"`
+}
+
 type proxyTurnInput struct {
+	Continuation         *continuationTurnInput    `json:"stand_continuation,omitempty"`
 	InternalMessage      *SubscriptionMessage      `json:"internal_message,omitempty"`
 	Protocol             string                    `json:"protocol"`
 	BridgeState          proxyTurnBridgeState      `json:"bridge_state"`
@@ -199,6 +209,10 @@ func buildIncomingUserMessageWithMission(sub dingconfig.SubscriptionConfig, item
 		m := publicSubscriptionMessage(*item.SubscriptionMessage)
 		input.InternalMessage = &m
 	}
+	if link := item.Continuation; link != nil {
+		input.Continuation = &continuationTurnInput{Kind: link.Kind, ID: link.ID, ReturningTo: link.ReturnID,
+			MissionID: link.MissionID, OriginalRequest: sanitizePromptString(link.OriginalRequest)}
+	}
 	input.RecentOutbound = buildProxyRecentOutbound(recentOutboundOpt...)
 	input.ConversationMessages = buildProxyConversationMessages(sub, item, msgs, newMsgs)
 	if rules := strings.TrimSpace(sub.ExecutionRules); rules != "" {
@@ -211,6 +225,10 @@ func buildIncomingUserMessageWithMission(sub dingconfig.SubscriptionConfig, item
 	appendProxyInstructionDirectives(&input, item, newInstrs)
 	appendProxyExecutionInput(&input, sub, item, newExecResults, newExecProgress, hasLegacyExecutionResult)
 	switch {
+	case item.continuationInternalOnly():
+		input.addDirective("turn_boundary", "bridge", "本轮是内部接力。核实后用 continuation reply --in-reply-to <stand_continuation.return_to> --stdin 回传一次最终结果，再 ignore 结束本轮。若还需等待，可以登记 continuation wake 后 ignore，唤醒时再核实。不允许 reply、act、subs message 或直接外发。")
+	case item.Continuation != nil:
+		input.addDirective("turn_boundary", "bridge", "这是已关联的接力结果或一次性唤醒。按原委托核对进度，决定下一步；到点不代表条件已满足。不要机械回传，不要重复已执行或结果未知的动作。需要外发仍按本轮权限和发送策略执行。")
 	case item.ControlOnly:
 		input.addDirective("turn_boundary", "bridge", "当前是 control_only 控制台内部轮次；只需直接输出控制台答复，不要调用任何当前订阅的对外命令，也不要查找或传递内部轮次键。")
 	case item.ConsoleOrigin:

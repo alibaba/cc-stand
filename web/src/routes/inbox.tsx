@@ -60,15 +60,15 @@ export function InboxPage() {
     if (mission) setSide("missions")
     else if (rule) setSide("delegation")
   }, [mission, rule])
-  // 链接里的 side 参数打开 CC 或动态；换到不带它的地址时收起
+  // 从动态进入关联事项时 URL 会去掉 side，仍须保留详情面板。
   const lastSideParam = React.useRef(sideParam)
   React.useEffect(() => {
     if (sideParam) {
       setSide(sideParam === "activity" ? "missions" : "delegation")
       if (sideParam === "activity") setActivityKind(undefined)
-    } else if (lastSideParam.current) setSide(null)
+    } else if (lastSideParam.current && !mission && !rule) setSide(null)
     lastSideParam.current = sideParam
-  }, [sideParam])
+  }, [sideParam, mission, rule])
 
   const openMission = (id: string) => {
     if (!params.subscriptionId) return
