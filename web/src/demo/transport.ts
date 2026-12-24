@@ -143,7 +143,7 @@ function treeEntries(state: DemoState, dir: string) {
   return [...children].filter((path) => path !== conversationsDir).sort().map((path) => treeEntry(state, path))
 }
 
-// 改名和移动：把 from 及其下的路径换到 to 下，Stand 的 id 不变。
+// 重命名和移动：把 from 及其下的路径换到 to 下，Stand 的 id 不变。
 function relocate(state: DemoState, from: string, to: string) {
   const rebase = (path: string) => path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
   state.files = Object.fromEntries(Object.entries(state.files).map(([path, file]) => [rebase(path), file]))

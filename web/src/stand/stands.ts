@@ -146,6 +146,12 @@ export const useSidebarLayout = create<{
   setStandsHeight: (standsHeight) => set({ standsHeight }),
 }), { name: "cc-stand-sidebar-layout" }))
 
+/** 知识库「本页大纲」停靠在右边还是收起（收起后按需以浮层打开）。只改显示，存在本机。 */
+export const useOutlineDock = create<{ docked: boolean; setDocked: (docked: boolean) => void }>()(persist((set) => ({
+  docked: true,
+  setDocked: (docked) => set({ docked }),
+}), { name: "cc-stand-outline-dock" }))
+
 // 三处左侧栏（对话、知识库、Stand）共用一个宽度：写到根节点的 --spacing-app-sidebar 上
 if (typeof document !== "undefined") {
   const applySidebarWidth = ({ width }: { width: number | null }) => {
@@ -168,6 +174,36 @@ export const useTabMemory = create<{
     set({ last: { ...get().last, [tab]: { pathname, search } } })
   },
 }), { name: "cc-stand-tab-memory", storage: createJSONStorage(() => sessionStorage) }))
+
+/** 知识库「已打开」：本窗口打开过、还没关掉的文件，像 VS Code 的「打开的编辑器」。按窗口记。 */
+export const useOpenDocs = create<{
+  paths: string[]
+  collapsed: boolean
+  /** 「已打开」拖出来的高度；没拖过时按内容高、最多占三成 */
+  height: number | null
+  setHeight: (height: number | null) => void
+  add: (path: string) => void
+  close: (path: string) => void
+  closeAll: () => void
+  rebase: (from: string, to: string) => void
+  setCollapsed: (collapsed: boolean) => void
+}>()(persist((set, get) => ({
+  paths: [],
+  collapsed: false,
+  height: null,
+  setHeight: (height) => set({ height }),
+  add: (path) => { if (!get().paths.includes(path)) set({ paths: [...get().paths, path] }) },
+  close: (path) => set({ paths: get().paths.filter(item => item !== path) }),
+  closeAll: () => set({ paths: [] }),
+  rebase: (from, to) => set({ paths: get().paths.map(item => item === from ? to : item.startsWith(`${from}/`) ? to + item.slice(from.length) : item) }),
+  setCollapsed: (collapsed) => set({ collapsed }),
+}), { name: "cc-stand-open-docs", storage: createJSONStorage(() => sessionStorage) }))
+
+/** 知识库目录树展开了哪些文件夹：切走再回来保持原样。按窗口记。 */
+export const useKnowledgeTreeView = create<{ expanded: string[]; setExpanded: (expanded: string[]) => void }>()(persist((set) => ({
+  expanded: [],
+  setExpanded: (expanded) => set({ expanded }),
+}), { name: "cc-stand-knowledge-tree", storage: createJSONStorage(() => sessionStorage) }))
 
 /** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）。不属于后端数据。 */
 export const useStandView = create<{

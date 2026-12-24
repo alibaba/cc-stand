@@ -1,35 +1,31 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { SidebarWidthHandle } from "@/components/sidebar/resize-handle"
+import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { ResizeHandle, SidebarWidthHandle } from "@/components/sidebar/resize-handle"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
-import { ChevronRight, Clock, FilePlus, FileText, Folder, FolderInput, FolderPlus, LibraryBig, Pencil, Plus, UserRound } from "lucide-react"
+import { Activity, ChevronRight, CopyX, FilePlus, FileText, Folder, FolderPlus, LibraryBig, ListTree, PanelRightClose, Pencil, Plus, UserRound, X } from "lucide-react"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
-import { ApiError } from "@/api/client"
-import { useSaveTreeFile, useTreeDir, useTreeFile, useTreeRecent, type TreeEntry } from "@/api/stands"
+import { ApiError, api } from "@/api/client"
+import { useMoveTreeNode, useRenameTreeNode, useSaveTreeFile, useTreeDir, useTreeFile, useTreeRecent, type TreeEntry } from "@/api/stands"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
-import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
 import { errorToast } from "@/lib/error-toast"
+import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
 import { GlobalBadge } from "./CcStand"
 import { KnowledgeActionDialog, type KnowledgeAction } from "./KnowledgeDialogs"
 import { folderLabel, whenLabel } from "./knowledge"
 import { ABOUT_YOU_PATH, ancestorPaths, baseName, entryLabel, isMarkdownPath, parentPath, rebasePath } from "./paths"
 import type { Stand } from "./stands"
+import { useKnowledgeTreeView, useOpenDocs, useOutlineDock } from "./stands"
+import { KnowledgeEditor, type KnowledgeEditorHandle } from "./KnowledgeEditor"
 import { useStands } from "./api"
-import { pageFrame, pageBody, sidebarRow, pageTitle } from "./layout"
+import { pageBody, sidebarRow, pageTitle } from "./layout"
 
-// 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「最近」改过的文档；
+// 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「动态」：最近改过的文档；
 // 选中项放在 URL 的 path 参数里（相对 workspace 根目录，"/" 是根目录），以 .md 结尾的是文档。
 
 const documentTitle = (path: string) => entryLabel(path, baseName(path).replace(/\.md$/i, ""))
-
-/** 路径所在的 Stand：目录最深的那个 */
-function owningStand(path: string, stands: Stand[]) {
-  return stands.filter(stand => stand.path === "" || path === stand.path || path.startsWith(`${stand.path}/`))
-    .sort((a, b) => b.path.length - a.path.length)[0]
-}
 
 export function KnowledgePage() {
   const search = useSearch({ strict: false }) as { path?: string }
@@ -38,49 +34,271 @@ export function KnowledgePage() {
   const path = (search.path ?? "").replace(/^\/+|\/+$/g, "")
   const [action, setAction] = useState<KnowledgeAction | null>(null)
   const open = (next: string) => void navigate({ to: "/knowledge", search: { path: next || "/" } })
+  // 重命名（点标题）、拖动移动之后，当前看的东西跟着换到新路径
+  const relocated = (from: string, to: string) => {
+    useOpenDocs.getState().rebase(from, to)
+    const next = rebasePath(path, from, to)
+    if (next !== path) open(next)
+  }
+  // 打开的文件记进「已打开」
+  const addOpen = useOpenDocs((state) => state.add)
+  useEffect(() => { if (!recent && isMarkdownPath(path)) addOpen(path) }, [recent, path, addOpen])
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex-row">
-      <nav aria-label="知识库目录" className="max-h-[40dvh] shrink-0 overflow-y-auto bg-surface-muted/35 px-2 pb-2 pt-3 sm:max-h-none sm:w-app-sidebar sm:pb-24">
+      <nav aria-label="知识库目录" className="flex max-h-[40dvh] shrink-0 flex-col bg-surface-muted/35 px-2 pt-3 sm:max-h-none sm:w-app-sidebar">
         {/* 路由默认把不带参数的链接当成任何参数的前缀：要求参数完全一致才算当前页 */}
-        <Link to="/knowledge" search={{}} activeOptions={{ exact: true, includeSearch: true }} className={sidebarRow}>
-          <Clock className="size-4 shrink-0 text-text-muted" aria-hidden />最近
+        <Link to="/knowledge" search={{}} activeOptions={{ exact: true, includeSearch: true }} className={cn(sidebarRow, "mb-1")}>
+          <Activity className="size-4 shrink-0 text-text-muted" aria-hidden />动态
         </Link>
-        <Link to="/knowledge" search={{ path: "/" }} className={`mb-2 ${sidebarRow}`}>
-          <LibraryBig className="size-4 shrink-0 text-text-muted" aria-hidden />全部
-        </Link>
-        <KnowledgeTree selected={recent ? undefined : path} />
+        {/* 像 VS Code 资源管理器：「已打开」和「全部」是两个带标题的分区，中间一条分隔线 */}
+        <OpenEditors current={recent ? undefined : path} onOpen={open} />
+        <div className="-mx-2 flex min-h-0 flex-1 flex-col border-t border-border/70">
+          {/* 目录树的标题就是「全部」：点名字看整个知识库，右边新建，建在当前选中的文件夹里 */}
+          <div className="group/all flex shrink-0 items-center px-2 pt-1.5">
+            <Link to="/knowledge" search={{ path: "/" }}
+              className="flex flex-1 items-center gap-1.5 rounded px-2 py-1 text-xs font-medium text-text-subtle hover:text-text-primary aria-[current=page]:text-text-primary">
+              <LibraryBig className="size-3.5 shrink-0" aria-hidden />全部
+            </Link>
+            <NewButtons parent={recent ? "" : isMarkdownPath(path) ? parentPath(path) : path} onAction={setAction} />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 sm:pb-24">
+            <KnowledgeTree selected={recent ? undefined : path} onRelocated={relocated} onAction={setAction} />
+          </div>
+        </div>
       </nav>
       {/* 左侧栏宽度拖动条，和对话页共用一个宽度 */}
       <div className="relative hidden w-0 shrink-0 sm:block"><SidebarWidthHandle /></div>
       {recent ? <KnowledgeRecent />
-        : isMarkdownPath(path) ? <KnowledgeDocumentView key={path} path={path} onAction={setAction} />
-          : <KnowledgeFolderView key={path} path={path} onAction={setAction} />}
-      <KnowledgeActionDialog action={action} onClose={() => setAction(null)} onCreated={open}
-        onRelocated={(from, to) => {
-          const next = rebasePath(path, from, to)
-          if (next !== path) open(next)
-        }} />
+        : isMarkdownPath(path) ? <KnowledgeDocumentView key={path} path={path} onAction={setAction} onRelocated={relocated} />
+          : <KnowledgeFolderView key={path} path={path} onRelocated={relocated} />}
+      <KnowledgeActionDialog action={action} onClose={() => setAction(null)} onCreated={open} />
     </section>
   )
 }
 
 /** 左侧目录树：每个文件夹展开时才读它的一层；当前选中项的上层自动展开 */
-function KnowledgeTree({ selected }: { selected?: string }) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(ancestorPaths(selected ?? "")))
+function KnowledgeTree({ selected, onRelocated, onAction }: {
+  selected?: string; onRelocated: (from: string, to: string) => void; onAction: (action: KnowledgeAction) => void
+}) {
+  // 展开了哪些文件夹记在窗口里：切到别的 tab 再回来，树还是原样
+  const stored = useKnowledgeTreeView((state) => state.expanded)
+  const setStored = useKnowledgeTreeView((state) => state.setExpanded)
+  const expanded = useMemo(() => new Set(stored), [stored])
+  // 只在换到另一项时展开它的上层；之后手动收起上层不会被立刻又展开
   useEffect(() => {
-    setExpanded(current => {
-      const missing = ancestorPaths(selected ?? "").filter(path => !current.has(path))
-      return missing.length ? new Set([...current, ...missing]) : current
-    })
-  }, [selected])
-  const toggle = useCallback((path: string) => setExpanded(current => {
-    const next = new Set(current)
+    const current = new Set(useKnowledgeTreeView.getState().expanded)
+    const missing = ancestorPaths(selected ?? "").filter(path => !current.has(path))
+    if (missing.length) setStored([...current, ...missing])
+  }, [selected, setStored])
+  const toggle = useCallback((path: string) => {
+    const next = new Set(useKnowledgeTreeView.getState().expanded)
     if (!next.delete(path)) next.add(path)
-    return next
-  }), [])
-  return <TreeChildren path="" selected={selected} expanded={expanded} onToggle={toggle} />
+    setStored([...next])
+  }, [setStored])
+  const move = useMoveTreeNode()
+  // 和 VS Code 一样把文件、文件夹拖到另一个文件夹（或 Stand）上就移过去；多选了就一起移。
+  // 放到自己、自己里面或原处的跳过
+  const drop = useCallback(async (froms: string[], to: string) => {
+    const moving = froms.filter(from => from && from !== to && parentPath(from) !== to && !to.startsWith(`${from}/`))
+    let moved = 0
+    for (const from of moving) {
+      try {
+        const res = await move.mutateAsync({ path: from, new_parent: to })
+        onRelocated(from, res.path)
+        moved++
+      } catch (error) {
+        errorToast(`移动 ${baseName(from)} 失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (moved) toast.success(`已移到${to ? folderLabel(baseName(to)) : "全部"}${moved > 1 ? `（${moved} 项）` : ""}`)
+    setPicked([])
+  }, [move, onRelocated])
+
+  // 多选：Cmd/Ctrl 点选加减，Shift 从上次点的那项连选到这项（按树上看得到的顺序），Esc 取消
+  const [picked, setPicked] = useState<string[]>([])
+  const anchor = useRef<string | undefined>(selected)
+  const root = useRef<HTMLDivElement>(null)
+  const pick = useCallback((path: string, event: React.MouseEvent) => {
+    const multi = event.metaKey || event.ctrlKey
+    if (!multi && !event.shiftKey) {
+      setPicked([])
+      anchor.current = path
+      return false
+    }
+    event.preventDefault()
+    if (event.shiftKey) {
+      const order = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-tree-path]") ?? [], el => el.dataset.treePath!)
+      const from = order.indexOf(anchor.current ?? path)
+      const to = order.indexOf(path)
+      const range = from < 0 ? [path] : order.slice(Math.min(from, to), Math.max(from, to) + 1)
+      setPicked(current => multi ? [...new Set([...current, ...range])] : range)
+      return true
+    }
+    setPicked(current => {
+      const base = current.length ? current : selected && selected !== path ? [selected] : []
+      return base.includes(path) ? base.filter(item => item !== path) : [...base, path]
+    })
+    anchor.current = path
+    return true
+  }, [selected])
+  // 右键菜单：点在哪一项上就对那一项，点在空白处就对整个知识库
+  const [menu, setMenu] = useState<{ x: number; y: number; entry: Pick<TreeEntry, "kind" | "name" | "path"> } | null>(null)
+  const openMenu = useCallback((event: React.MouseEvent, entry: Pick<TreeEntry, "kind" | "name" | "path">) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenu({ x: event.clientX, y: event.clientY, entry })
+  }, [])
+  const [renaming, setRenaming] = useState<string>()
+  const selection = useMemo(() => ({ picked: new Set(picked), pick, openMenu, renaming, setRenaming, onRelocated }),
+    [picked, pick, openMenu, renaming, onRelocated])
+  return (
+    <TreeSelection.Provider value={selection}>
+      <div ref={root} className="min-h-24" onKeyDown={(event) => { if (event.key === "Escape") setPicked([]) }}
+        onContextMenu={(event) => openMenu(event, { kind: "folder", name: "", path: "" })}>
+        <TreeChildren path="" selected={selected} expanded={expanded} onToggle={toggle} onDrop={drop} />
+      </div>
+      {menu && <TreeMenu {...menu} onAction={onAction} onRename={setRenaming} onClose={() => setMenu(null)} />}
+    </TreeSelection.Provider>
+  )
 }
+
+/** 「已打开」：本窗口打开过的文件，像 VS Code 的「打开的编辑器」；可折叠，单个关掉，或全部关掉 */
+function OpenEditors({ current, onOpen }: { current?: string; onOpen: (path: string) => void }) {
+  const { paths, collapsed, close, closeAll, setCollapsed, height, setHeight } = useOpenDocs()
+  const list = useRef<HTMLUListElement>(null)
+  if (!paths.length) return null
+  const closeOne = (path: string) => {
+    close(path)
+    if (path !== current) return
+    // 关掉的是正在看的：跳到旁边一个，都关了就回到它所在的文件夹
+    const rest = paths.filter(item => item !== path)
+    const index = paths.indexOf(path)
+    onOpen(rest[Math.min(index, rest.length - 1)] ?? parentPath(path))
+  }
+  return (
+    <section aria-label="已打开" className="group/open -mx-2 flex min-h-0 shrink-0 flex-col border-t border-border/70 px-2 pt-1.5">
+      <div className="flex items-center pr-1">
+        <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
+          className="flex flex-1 items-center gap-1 px-2 py-1 text-xs font-medium text-text-subtle hover:text-text-primary">
+          <ChevronRight className={cn("size-3 transition-transform", !collapsed && "rotate-90")} aria-hidden />
+          已打开<span className="tabular-nums text-text-subtle">{paths.length}</span>
+        </button>
+        <button type="button" title="全部关闭" aria-label="全部关闭" onClick={() => { closeAll(); if (current && isMarkdownPath(current)) onOpen(parentPath(current)) }}
+          className="rounded p-1 text-text-muted opacity-0 hover:bg-surface-muted hover:text-text-primary focus-visible:opacity-100 group-hover/open:opacity-100">
+          <CopyX className="size-3.5" aria-hidden />
+        </button>
+      </div>
+      {!collapsed && <ul ref={list} style={height ? { height } : undefined}
+        className={cn("-mx-2 min-h-0 overflow-y-auto px-2", !height && "max-h-[30dvh]")}>
+        {paths.map(path => (
+          <li key={path} className={cn("group/doc -mx-2 flex min-h-8 items-center pr-2", current === path ? "bg-primary-soft" : "hover:bg-surface-muted")}>
+            <Link to="/knowledge" search={{ path }} aria-current={current === path ? "page" : undefined} title={path}
+              onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeOne(path) } }}
+              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 pl-8 text-sm text-text-secondary outline-none aria-[current=page]:font-medium aria-[current=page]:text-text-primary">
+              <FileText className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+              <span className="truncate">{documentTitle(path)}</span>
+              <span className="truncate text-[11px] text-text-subtle">{parentPath(path) ? folderLabel(baseName(parentPath(path))) : ""}</span>
+            </Link>
+            <button type="button" title="关闭" aria-label={`关闭${documentTitle(path)}`} onClick={() => closeOne(path)}
+              className={cn("rounded p-0.5 text-text-muted hover:text-text-primary group-hover/doc:opacity-100 focus-visible:opacity-100",
+                current === path ? "opacity-100" : "opacity-0")}>
+              <X className="size-3.5" aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>}
+      {/* 「已打开」和目录树之间的分割线：上下拖，双击还原 */}
+      {!collapsed && <ResizeHandle orientation="horizontal" label="调整已打开的高度" className="-mb-1 h-2 shrink-0 px-1"
+        onResize={(delta) => setHeight(Math.max(32, Math.min(window.innerHeight * 0.7, (height ?? list.current?.offsetHeight ?? 0) + delta)))}
+        onReset={() => setHeight(null)} />}
+    </section>
+  )
+}
+
+/** 新建文件、文件夹、Stand 三个小图标 */
+function NewButtons({ parent, onAction }: { parent: string; onAction: (action: KnowledgeAction) => void }) {
+  const where = parent ? `在 ${folderLabel(baseName(parent))} 里` : ""
+  const icon = "grid size-6 shrink-0 place-items-center rounded text-text-muted hover:bg-surface-muted hover:text-text-primary"
+  return (
+    <div className="flex shrink-0 items-center opacity-70 group-hover/all:opacity-100">
+      <button type="button" className={icon} title={`${where}新建文件`} aria-label="新建文件" onClick={() => onAction({ type: "file", parent })}><FilePlus className="size-3.5" aria-hidden /></button>
+      <button type="button" className={icon} title={`${where}新建文件夹`} aria-label="新建文件夹" onClick={() => onAction({ type: "folder", parent })}><FolderPlus className="size-3.5" aria-hidden /></button>
+      <button type="button" className={icon} title={`${where}新建 Stand`} aria-label="新建 Stand" onClick={() => onAction({ type: "stand", parent })}><Plus className="size-3.5" aria-hidden /></button>
+    </div>
+  )
+}
+
+/** 目录树的右键菜单 */
+function TreeMenu({ x, y, entry, onAction, onRename, onClose }: {
+  x: number; y: number; entry: Pick<TreeEntry, "kind" | "name" | "path">
+  onAction: (action: KnowledgeAction) => void; onRename: (path: string) => void; onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>("button")?.focus()
+    const close = (event: Event) => { if (!ref.current?.contains(event.target as Node)) onClose() }
+    window.addEventListener("pointerdown", close, true)
+    window.addEventListener("scroll", onClose, true)
+    window.addEventListener("blur", onClose)
+    return () => {
+      window.removeEventListener("pointerdown", close, true)
+      window.removeEventListener("scroll", onClose, true)
+      window.removeEventListener("blur", onClose)
+    }
+  }, [onClose])
+  const reveal = async () => {
+    onClose()
+    try { await api.post("/api/tree/reveal", { path: entry.path }) } catch (error) { errorToast(error instanceof Error ? error.message : "打不开") }
+  }
+  const folder = entry.kind !== "file"
+  const fixed = entry.path === "" || entry.path === ABOUT_YOU_PATH
+  const items: ({ label: string; run: () => void } | "-")[] = [
+    ...(folder ? [
+      { label: "新建文件", run: () => onAction({ type: "file", parent: entry.path }) },
+      { label: "新建文件夹", run: () => onAction({ type: "folder", parent: entry.path }) },
+      { label: "新建 Stand", run: () => onAction({ type: "stand", parent: entry.path }) },
+      "-" as const,
+    ] : []),
+    { label: "在访达中显示", run: () => void reveal() },
+    { label: "复制路径", run: () => { void navigator.clipboard?.writeText(entry.path || "/"); toast.success("已复制路径") } },
+    ...(fixed ? [] : ["-" as const, { label: "重命名", run: () => onRename(entry.path) }]),
+  ]
+  return (
+    <div ref={ref} role="menu" aria-label="目录操作"
+      style={{ left: Math.min(x, window.innerWidth - 200), top: Math.min(y, window.innerHeight - items.length * 32 - 16) }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") { event.preventDefault(); onClose(); return }
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+        event.preventDefault()
+        const buttons = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus()
+      }}
+      className="fixed z-50 min-w-44 rounded-lg bg-surface p-1 shadow-lg ring-1 ring-border/50">
+      {items.map((item, index) => item === "-" ? <div key={index} role="separator" className="my-1 h-px bg-border/60" /> : (
+        <button key={item.label} type="button" role="menuitem" onClick={() => { onClose(); item.run() }}
+          className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-text-secondary outline-none hover:bg-surface-muted focus:bg-surface-muted">
+          {item.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const TreeSelection = createContext<{
+  picked: Set<string>
+  pick: (path: string, event: React.MouseEvent) => boolean
+  openMenu: (event: React.MouseEvent, entry: Pick<TreeEntry, "kind" | "name" | "path">) => void
+  /** 正在目录上就地重命名的那一项 */
+  renaming?: string
+  setRenaming: (path?: string) => void
+  onRelocated: (from: string, to: string) => void
+}>({ picked: new Set(), pick: () => false, openMenu: () => {}, setRenaming: () => {}, onRelocated: () => {} })
+
+const DRAG_TYPE = "application/x-cc-stand-tree-path"
+
+
 
 function EntryIcon({ entry, className = "size-4" }: { entry: Pick<TreeEntry, "kind" | "path" | "name" | "id">; className?: string }) {
   const stand = useStands().find(({ id }) => id === entry.id)
@@ -93,37 +311,118 @@ function EntryIcon({ entry, className = "size-4" }: { entry: Pick<TreeEntry, "ki
 const entryName = (entry: Pick<TreeEntry, "kind" | "path" | "name">) =>
   entry.kind === "file" ? documentTitle(entry.path) : entry.kind === "folder" ? folderLabel(entry.name) : entry.name
 
-function TreeChildren({ path, selected, expanded, onToggle }: {
-  path: string; selected?: string; expanded: Set<string>; onToggle: (path: string) => void
+type TreeDrop = (froms: string[], to: string) => void
+
+function TreeChildren({ path, selected, expanded, onToggle, onDrop, depth = 0 }: {
+  path: string; selected?: string; expanded: Set<string>; onToggle: (path: string) => void; onDrop: TreeDrop; depth?: number
 }) {
   const dir = useTreeDir(path)
   if (dir.isLoading) return <p className="px-2.5 py-1 text-xs text-text-muted">读取中…</p>
   if (dir.error) return <p className="px-2.5 py-1 text-xs text-destructive">读取失败</p>
-  if (!dir.entries.length) return <p className="px-2.5 py-1 text-xs text-text-muted">还没有内容</p>
+  // 和 VS Code 一样：文件夹展开后发现是空的，就不再显示箭头、也不能再展开；只有最外层空着时说一句
+  if (!dir.entries.length) return path ? null : <p className="px-2.5 py-1 text-xs text-text-muted">还没有内容</p>
   return (
     <ul>
-      {dir.entries.map(entry => {
-        const isOpen = entry.kind !== "file" && expanded.has(entry.path)
-        return (
-          <li key={entry.path}>
-            <div className="flex min-w-0 items-center">
-              {entry.kind !== "file" && (
-                <button type="button" aria-label={`${isOpen ? "收起" : "展开"}${entry.name}`} aria-expanded={isOpen} onClick={() => onToggle(entry.path)}
-                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-muted">
-                  <ChevronRight className={cn("size-3.5", isOpen && "rotate-90")} aria-hidden />
-                </button>
-              )}
-              <Link to="/knowledge" search={{ path: entry.path }} aria-current={selected === entry.path ? "page" : undefined}
-                title={entry.path} className={cn(sidebarRow, "flex-1", entry.kind === "file" && "ml-6")}>
-                <EntryIcon entry={entry} className="size-3.5" />
-                <span className="truncate">{entryName(entry)}</span>
-              </Link>
-            </div>
-            {isOpen && <div className="pl-3"><TreeChildren path={entry.path} selected={selected} expanded={expanded} onToggle={onToggle} /></div>}
-          </li>
-        )
-      })}
+      {dir.entries.map(entry => <TreeRow key={entry.path} entry={entry} selected={selected} expanded={expanded} onToggle={onToggle} onDrop={onDrop} depth={depth} />)}
     </ul>
+  )
+}
+
+function TreeRow({ entry, selected, expanded, onToggle, onDrop, depth }: {
+  entry: TreeEntry; selected?: string; expanded: Set<string>; onToggle: (path: string) => void; onDrop: TreeDrop; depth: number
+}) {
+  const [over, setOver] = useState(false)
+  const { picked, pick, openMenu, renaming, setRenaming, onRelocated } = useContext(TreeSelection)
+  const isPicked = picked.has(entry.path)
+  const folder = entry.kind !== "file"
+  // 没展开过不去读；读过一次（展开过）就知道是不是空的
+  const children = useTreeDir(entry.path, false)
+  const empty = entry.kind !== "file" && children.isSuccess && children.entries.length === 0
+  const isOpen = entry.kind !== "file" && !empty && expanded.has(entry.path)
+  return (
+    <li>
+      {/* 和 VS Code 一样整行高亮：一条铺满侧栏宽，层级只用左边距表示 */}
+      <div style={{ paddingLeft: `${0.25 + depth * 0.75}rem` }}
+        className={cn("-mx-2 flex min-h-8 min-w-0 items-center pr-2", renaming !== entry.path && "focus-within:ring-1 focus-within:ring-inset focus-within:ring-primary/40",
+          selected === entry.path ? "bg-primary-soft text-text-primary" : isPicked ? "bg-primary-soft/50" : "hover:bg-surface-muted",
+          over && "bg-primary-soft ring-1 ring-inset ring-primary/40")}>
+        {entry.kind !== "file" && !empty && (
+          <button type="button" aria-label={`${isOpen ? "收起" : "展开"}${entry.name}`} aria-expanded={isOpen} onClick={() => onToggle(entry.path)}
+            className="grid size-6 shrink-0 cursor-pointer place-items-center text-text-muted outline-none hover:text-text-primary">
+            <ChevronRight className={cn("size-3.5", isOpen && "rotate-90")} aria-hidden />
+          </button>
+        )}
+        {renaming === entry.path ? <TreeRenameInput entry={entry} onDone={() => setRenaming(undefined)} onRelocated={onRelocated} /> : (
+        <Link to="/knowledge" search={{ path: entry.path }} aria-current={selected === entry.path ? "page" : undefined}
+          title={entry.path} data-tree-path={entry.path} aria-selected={isPicked || undefined}
+          className={cn("flex min-h-8 min-w-0 flex-1 items-center gap-2 pl-1 text-sm text-text-secondary outline-none aria-[current=page]:font-medium aria-[current=page]:text-text-primary", (entry.kind === "file" || empty) && "ml-6")}
+          onClick={(event) => { if (pick(entry.path, event)) event.preventDefault() }}
+          onContextMenu={(event) => openMenu(event, entry)}
+          onKeyDown={(event) => {
+            // F2 重命名（和 VS Code、Windows 一样；Mac 上回车在这里是打开，不占用）
+            if (event.key === "F2" && entry.path !== ABOUT_YOU_PATH) { event.preventDefault(); setRenaming(entry.path) }
+          }}
+          draggable={entry.path !== ABOUT_YOU_PATH}
+          onDragStart={(event) => {
+            // 拖的是多选里的一项就整组一起拖
+            const paths = isPicked ? [...picked].filter(path => path !== ABOUT_YOU_PATH) : [entry.path]
+            event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(paths))
+            event.dataTransfer.effectAllowed = "move"
+          }}
+          onDragOver={folder ? (event) => {
+            if (!event.dataTransfer.types.includes(DRAG_TYPE)) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = "move"
+            setOver(true)
+          } : undefined}
+          onDragLeave={folder ? () => setOver(false) : undefined}
+          onDrop={folder ? (event) => {
+            event.preventDefault()
+            setOver(false)
+            const raw = event.dataTransfer.getData(DRAG_TYPE)
+            onDrop(raw.startsWith("[") ? JSON.parse(raw) as string[] : [raw], entry.path)
+          } : undefined}>
+          <EntryIcon entry={entry} className="size-3.5" />
+          <span className="truncate">{entryName(entry)}</span>
+        </Link>
+        )}
+      </div>
+      {isOpen && <TreeChildren path={entry.path} selected={selected} expanded={expanded} onToggle={onToggle} onDrop={onDrop} depth={depth + 1} />}
+    </li>
+  )
+}
+
+/** 目录上就地重命名：回车或离开保存，Esc 放弃；文件不带 .md 编辑 */
+function TreeRenameInput({ entry, onDone, onRelocated }: {
+  entry: TreeEntry; onDone: () => void; onRelocated: (from: string, to: string) => void
+}) {
+  const rename = useRenameTreeNode()
+  const file = entry.kind === "file"
+  const original = file ? entry.name.replace(/\.md$/i, "") : entry.name
+  const [value, setValue] = useState(original)
+  const done = useRef(false)
+  const commit = () => {
+    if (done.current) return
+    done.current = true
+    const next = value.trim()
+    if (!next || next === original) return onDone()
+    rename.mutate({ path: entry.path, new_name: file ? `${next}.md` : next }, {
+      onSuccess: (res) => { toast.success("已重命名"); onRelocated(entry.path, res.path); onDone() },
+      onError: (error) => { errorToast(`重命名失败：${error instanceof Error ? error.message : String(error)}`); onDone() },
+    })
+  }
+  return (
+    <span className={cn("flex min-h-8 min-w-0 flex-1 items-center gap-2 pl-1", file && "ml-6")}>
+      <EntryIcon entry={entry} className="size-3.5" />
+      <input autoFocus aria-label={file ? "文件名" : "名称"} value={value} disabled={rename.isPending}
+        onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()} onBlur={commit}
+        onKeyDown={(event) => {
+          if (isIMEComposing(event)) return
+          if (event.key === "Enter") { event.preventDefault(); commit() }
+          if (event.key === "Escape") { event.preventDefault(); done.current = true; onDone() }
+        }}
+        className="min-w-0 flex-1 rounded-sm bg-background px-1 text-sm outline-none ring-1 ring-primary/60" />
+    </span>
   )
 }
 
@@ -132,7 +431,7 @@ function KnowledgeRecent() {
   return (
     <section aria-labelledby="knowledge-recent" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div className={pageBody}>
-        <h1 id="knowledge-recent" className={`mb-6 ${pageTitle}`}>最近</h1>
+        <h1 id="knowledge-recent" className={`mb-6 ${pageTitle}`}>动态</h1>
         {recent.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
           : recent.files.length === 0 ? <p className="text-sm text-text-muted">还没有文档。Stand 写下的记忆、你放进来的资料都会出现在这里。</p> : (
             <ul className="space-y-0.5">
@@ -157,40 +456,99 @@ function KnowledgeRecent() {
 }
 
 /** 在哪：从根到当前位置，每一级可点 */
-function Location({ path }: { path: string }) {
+// 当前位置：像 VS Code 编辑器顶上的路径。第一段是它归属的 Stand（目录最深的那个，点了去 Stand），
+// 后面是 Stand 目录下的各层文件夹，一段一段点
+function Location({ path, onRelocated }: { path: string; onRelocated?: (from: string, to: string) => void }) {
+  const stands = useStands()
+  const owner = owningStand(path, stands)
+  const crumbs = ancestorPaths(path).filter(crumb => !owner || crumb.length > owner.path.length)
   return (
-    <nav aria-label="当前位置" className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-text-subtle">
-      <Link to="/knowledge" search={{ path: "/" }} className="hover:text-primary">全部</Link>
-      {ancestorPaths(path).map(crumb => (
+    <nav aria-label="当前位置" className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-text-muted">
+      {owner && (
+        <Link to="/stands/$standId" params={{ standId: owner.id }} className="inline-flex min-w-0 items-center gap-1 hover:text-primary">
+          <StandAvatar name={owner.name} character={owner.character} className="size-4" />
+          <span className="truncate">{owner.name}</span>{owner.global && <GlobalBadge />}
+        </Link>
+      )}
+      {crumbs.map((crumb, index) => (
         <Fragment key={crumb}>
-          <span aria-hidden>/</span>
-          {crumb === path ? <span className="truncate">{baseName(crumb)}</span>
-            : <Link to="/knowledge" search={{ path: crumb }} className="truncate hover:text-primary">{baseName(crumb)}</Link>}
+          {(owner || index > 0) && <ChevronRight className="size-3 shrink-0 text-text-subtle" aria-hidden />}
+          {crumb === path && onRelocated && path !== ABOUT_YOU_PATH ? <RenameCrumb path={path} onRelocated={onRelocated} />
+            : crumb === path ? <span className="truncate text-text-secondary">{isMarkdownPath(crumb) ? baseName(crumb) : folderLabel(baseName(crumb))}</span>
+            : <Link to="/knowledge" search={{ path: crumb }} className="truncate hover:text-primary">{folderLabel(baseName(crumb))}</Link>}
         </Fragment>
       ))}
     </nav>
   )
 }
 
-/** 属于哪个 Stand：点了到它的页面 */
-function StandLine({ stand }: { stand: Stand }) {
-  return (
-    <Link to="/stands/$standId" params={{ standId: stand.id }} className="inline-flex min-w-0 items-center gap-1.5 text-xs text-text-muted hover:text-primary">
-      <StandAvatar name={stand.name} character={stand.character} className="size-5" />
-      <span className="truncate">{stand.name}</span>{stand.global && <GlobalBadge />}<span aria-hidden>›</span>
-    </Link>
+/** 路径所在的 Stand：目录最深的那个 */
+function owningStand(path: string, stands: Stand[]) {
+  return stands.filter(stand => stand.path === "" || path === stand.path || path.startsWith(`${stand.path}/`))
+    .sort((a, b) => b.path.length - a.path.length)[0]
+}
+
+/** 标题就是名字：点一下直接改，回车或离开保存，Esc 放弃（文档不带 .md 显示，存的时候补上） */
+/** 就地重命名：回车或离开保存，Esc 放弃（文档不带 .md 编辑，存的时候补上） */
+function useInlineRename(path: string, kind: TreeEntry["kind"], onRelocated: (from: string, to: string) => void) {
+  const rename = useRenameTreeNode()
+  const [value, setValue] = useState<string | null>(null)
+  const name = baseName(path)
+  const editableName = kind === "file" ? name.replace(/\.md$/i, "") : name
+  const commit = () => {
+    const next = value?.trim()
+    setValue(null)
+    if (!next || next === editableName) return
+    rename.mutate({ path, new_name: kind === "file" ? `${next}.md` : next }, {
+      onSuccess: (res) => {
+        toast.success("已重命名")
+        onRelocated(path, res.path)
+      },
+      onError: (error) => errorToast(`重命名失败：${error instanceof Error ? error.message : String(error)}`),
+    })
+  }
+  const input = (className: string) => value === null ? null : (
+    <input autoFocus aria-label={kind === "file" ? "文件名" : "名称"} value={value} disabled={rename.isPending}
+      onChange={(event) => setValue(event.target.value)} onBlur={commit} onFocus={(event) => event.target.select()}
+      onKeyDown={(event) => {
+        if (isIMEComposing(event)) return
+        if (event.key === "Enter") { event.preventDefault(); commit() }
+        if (event.key === "Escape") setValue(null)
+      }}
+      className={cn("min-w-0 rounded bg-surface-muted px-1 outline-none ring-1 ring-primary/40", className)} />
+  )
+  return { start: () => setValue(editableName), input }
+}
+
+/** 路径最后一段就是文件名：点它就地重命名 */
+function RenameCrumb({ path, onRelocated }: { path: string; onRelocated: (from: string, to: string) => void }) {
+  const kind: TreeEntry["kind"] = isMarkdownPath(path) ? "file" : "folder"
+  const { start, input } = useInlineRename(path, kind, onRelocated)
+  return input("w-56 text-xs text-text-primary") ?? (
+    <button type="button" title="点击重命名" onClick={start}
+      className="-mx-1 cursor-text truncate rounded px-1 text-text-secondary hover:bg-surface-muted">
+      {kind === "file" ? baseName(path) : folderLabel(baseName(path))}
+    </button>
   )
 }
 
-function RelocateButtons({ entry, onAction }: { entry: Pick<TreeEntry, "kind" | "name" | "path">; onAction: (action: KnowledgeAction) => void }) {
-  return <>
-    <Button type="button" variant="ghost" size="sm" onClick={() => onAction({ type: "rename", entry })}><Pencil className="size-3.5" aria-hidden />改名</Button>
-    <Button type="button" variant="ghost" size="sm" onClick={() => onAction({ type: "move", entry })}><FolderInput className="size-3.5" aria-hidden />移动</Button>
-  </>
+/** 文件夹页的标题：点一下就地重命名 */
+function EditableTitle({ id, path, kind, title, onRelocated }: {
+  id: string; path: string; kind: TreeEntry["kind"]; title: string; onRelocated: (from: string, to: string) => void
+}) {
+  const { start, input } = useInlineRename(path, kind, onRelocated)
+  return input(cn(pageTitle, "-mx-1 flex-1")) ?? (
+    <h1 id={id} className={cn(pageTitle, "min-w-0 flex-1")}>
+      <button type="button" title="点击重命名" onClick={start}
+        className="-mx-1 max-w-full cursor-text truncate rounded px-1 text-left hover:bg-surface-muted">
+        {title}
+      </button>
+    </h1>
+  )
 }
 
 /** 一个文件夹（或 Stand 的目录）里的一层内容，可以在这里新建 */
-function KnowledgeFolderView({ path, onAction }: { path: string; onAction: (action: KnowledgeAction) => void }) {
+function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated: (from: string, to: string) => void }) {
   const dir = useTreeDir(path)
   const stands = useStands()
   const stand = stands.find(item => item.path === path)
@@ -200,20 +558,14 @@ function KnowledgeFolderView({ path, onAction }: { path: string; onAction: (acti
     <section aria-labelledby="knowledge-folder" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div className={`space-y-4 ${pageBody}`}>
         <header className="space-y-2">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <h1 id="knowledge-folder" className={pageTitle}>{title}</h1>
-            <div className="flex shrink-0 flex-wrap gap-1">
-              <Button type="button" variant="ghost" size="sm" disabled={!!dir.error} onClick={() => onAction({ type: "file", parent: path })}><FilePlus className="size-3.5" aria-hidden />新建文档</Button>
-              <Button type="button" variant="ghost" size="sm" disabled={!!dir.error} onClick={() => onAction({ type: "folder", parent: path })}><FolderPlus className="size-3.5" aria-hidden />新建文件夹</Button>
-              <Button type="button" variant="ghost" size="sm" disabled={!!dir.error} onClick={() => onAction({ type: "stand", parent: path })}><Plus className="size-3.5" aria-hidden />新建 Stand</Button>
-              {path !== "" && <RelocateButtons entry={{ kind: stand ? "stand" : "folder", name: baseName(path), path }} onAction={onAction} />}
-            </div>
-          </div>
-          {stand && <StandLine stand={stand} />}
           {path !== "" && <Location path={path} />}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            {path === "" ? <h1 id="knowledge-folder" className={pageTitle}>{title}</h1>
+              : <EditableTitle id="knowledge-folder" path={path} kind={stand ? "stand" : "folder"} title={title} onRelocated={onRelocated} />}
+          </div>
         </header>
         {dir.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
-          : missing ? <p className="text-sm text-text-muted">这个文件夹不存在，可能已被改名或移走。</p>
+          : missing ? <p className="text-sm text-text-muted">这个文件夹不存在，可能已被重命名或移走。</p>
             : dir.error ? <p role="alert" className="text-sm text-destructive">读取失败：{dir.error instanceof Error ? dir.error.message : String(dir.error)}</p>
               : dir.entries.length === 0 ? <p className="text-sm text-text-muted">还没有内容</p> : (
                 <ul aria-label="文件夹内容" className="space-y-0.5">
@@ -234,11 +586,10 @@ function KnowledgeFolderView({ path, onAction }: { path: string; onAction: (acti
   )
 }
 
-function KnowledgeDocumentView({ path, onAction }: { path: string; onAction: (action: KnowledgeAction) => void }) {
+function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: (action: KnowledgeAction) => void; onRelocated: (from: string, to: string) => void }) {
   const article = useRef<HTMLElement>(null)
   const file = useTreeFile(path)
   const save = useSaveTreeFile()
-  const stand = owningStand(path, useStands())
   // 文件还不存在：刚定下路径的新文档，直接进编辑，第一次保存时建出来
   const missing = file.error instanceof ApiError && file.error.status === 404
   const markdown = file.data?.content ?? ""
@@ -247,7 +598,9 @@ function KnowledgeDocumentView({ path, onAction }: { path: string; onAction: (ac
   const [draft, setDraft] = useState("")
   const [headings, setHeadings] = useState<{ title: string; level: number; element: HTMLHeadingElement }[]>([])
   const [active, setActive] = useState(0)
-  const [outlineOpen, setOutlineOpen] = useState(false)
+  const docked = useOutlineDock((state) => state.docked)
+  const setDocked = useOutlineDock((state) => state.setDocked)
+  const editor = useRef<KnowledgeEditorHandle>(null)
   if (missing && !editing) setEditing(true)
 
   useLayoutEffect(() => {
@@ -259,7 +612,22 @@ function KnowledgeDocumentView({ path, onAction }: { path: string; onAction: (ac
       return { title: element.textContent ?? "", level: Math.max(0, Number(element.tagName.slice(1)) - 2), element }
     }))
   }, [markdown, editing])
-  const showOutline = !editing && headings.length >= 2
+  // 大纲停靠在右边时，查看和编辑都保留这一栏（不然进编辑时正文会突然变宽）；编辑时列草稿里的标题，点了跳到那一行。
+  // 收起后不占宽度，从标题栏的「大纲」按钮以浮层打开，浮层里可以再停靠回去。
+  const draftHeadings = editing ? sourceHeadings(draft) : []
+  const hasOutline = (editing ? draftHeadings.length : Math.max(headings.length, sourceHeadings(markdown).length)) >= 2
+  const startEditing = () => {
+    if (editing || file.isLoading || file.error) return
+    setDraft(markdown)
+    setEditing(true)
+  }
+  const outlineItems = editing
+    ? draftHeadings.map(({ title: heading, level, offset }) => ({ title: heading, level, go: () => editor.current?.jumpTo(offset) }))
+    : headings.map(({ title: heading, level, element }, index) => ({ title: heading, level, go: () => {
+      element.scrollIntoView({ block: "start" })
+      element.focus({ preventScroll: true })
+      setActive(index)
+    } }))
 
   const saveDraft = () => save.mutate({ path, content: draft, ifMatch: file.data?.etag }, {
     onSuccess: () => {
@@ -276,72 +644,100 @@ function KnowledgeDocumentView({ path, onAction }: { path: string; onAction: (ac
     },
   })
 
+  // 和本地编辑器一样三栏：左边目录，中间文档铺满，右边大纲贴边、整高、可收起
   return (
-    <div className={`${pageFrame} grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] ${showOutline ? "lg:grid-cols-[minmax(0,1fr)_12rem]" : ""} lg:grid-rows-1 lg:gap-x-8`}>
-      <article ref={article} aria-labelledby="knowledge-document" className="row-start-2 min-h-0 min-w-0 overflow-y-auto lg:col-start-1 lg:row-start-1">
-        <div className="space-y-4 pb-36 pt-6 sm:pt-8">
-          <header className="space-y-2">
-            <div className="flex items-start justify-between gap-3">
-              <h1 id="knowledge-document" className={pageTitle}>{title}</h1>
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <article ref={article} aria-labelledby="knowledge-document" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        {/* 顶上一条贴住不动：路径和编辑/保存，像编辑器的标签栏；滚动正文时也在 */}
+        <div className="sticky top-0 z-10 bg-background/95 backdrop-blur">
+          <div className="flex min-h-11 w-full items-center justify-between gap-3 px-6 sm:px-10">
+              {path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
               {editing ? (
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="text-xs text-text-subtle">⌘S 保存 · Esc 取消</span>
                   {!missing && <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>取消</Button>}
                   <Button type="button" size="sm" disabled={save.isPending} onClick={saveDraft}>保存</Button>
                 </div>
               ) : (
-                <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                  {path !== ABOUT_YOU_PATH && <RelocateButtons entry={{ kind: "file", name: baseName(path), path }} onAction={onAction} />}
-                  <Button type="button" variant="ghost" size="sm" disabled={file.isLoading || !!file.error}
-                    onClick={() => { setDraft(markdown); setEditing(true) }}>
-                    <Pencil className="size-3.5" aria-hidden />编辑
-                  </Button>
-                </div>
+                <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={file.isLoading || !!file.error}
+                  title="编辑（双击正文也可以）" onClick={startEditing}>
+                  <Pencil className="size-3.5" aria-hidden />编辑
+                </Button>
               )}
-            </div>
-            {path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : stand && <StandLine stand={stand} />}
-            <Location path={path} />
-          </header>
+          </div>
+        </div>
+        <div className="w-full space-y-4 px-6 pb-16 pt-2 sm:px-10">
+          {/* 文件名已经在顶上的路径里，这里不再重复一个大标题；读屏仍然从这里知道是哪篇 */}
+          <h1 id="knowledge-document" className="sr-only">{title}</h1>
           {editing ? (
-            <FullscreenRuleEditor key={path} label={title} ariaLabel={`编辑${title}`} value={draft} onChange={setDraft} rows={14} />
+            <KnowledgeEditor key={path} ref={editor} ariaLabel={`编辑${title}`} value={draft} onChange={setDraft} onSave={saveDraft}
+              onCancel={missing ? undefined : () => setEditing(false)} />
           ) : file.isLoading ? (
             <p className="text-sm text-text-muted">读取中…</p>
           ) : file.error ? (
             <p role="alert" className="text-sm text-destructive">读取失败：{file.error instanceof Error ? file.error.message : String(file.error)}</p>
           ) : markdown.trim() ? (
-            <div data-doc-body className="prose prose-sm break-words text-text-secondary dark:prose-invert [&_table]:block [&_table]:overflow-x-auto">
+            <div data-doc-body onDoubleClick={startEditing}
+              className="prose prose-sm max-w-none break-words text-text-secondary dark:prose-invert [&_table]:block [&_table]:overflow-x-auto">
               <Markdown remarkPlugins={[remarkGfm]}>{markdown}</Markdown>
             </div>
-          ) : <p className="text-sm text-text-muted">还没写</p>}
+          ) : <button type="button" onClick={startEditing} className="text-sm text-text-muted hover:text-primary">还没写，点这里开始写</button>}
         </div>
       </article>
-      {showOutline && (
-        <aside className="row-start-1 min-w-0 pt-3 lg:col-start-2 lg:overflow-y-auto lg:pb-24 lg:pt-8">
-          <h2 className="mb-3 hidden text-xs font-semibold lg:block">本页大纲</h2>
-          <button type="button" aria-expanded={outlineOpen} aria-controls="knowledge-outline"
-            onClick={() => setOutlineOpen((open) => !open)}
-            className="inline-flex items-center gap-1.5 rounded py-1 text-sm text-text-muted hover:text-primary lg:hidden">
-            <ChevronRight className={`size-3.5 ${outlineOpen ? "rotate-90" : ""}`} aria-hidden />本页大纲
-          </button>
-          <nav id="knowledge-outline" aria-label="本页大纲" className={outlineOpen ? "block" : "hidden lg:block"}>
-            <ol className="space-y-0.5 pb-2">
-              {headings.map(({ title: heading, level, element }, index) => (
-                <li key={index} style={{ paddingInlineStart: `${Math.min(level, 3) * 0.65}rem` }}>
-                  <button type="button" aria-current={active === index ? "location" : undefined}
-                    onClick={() => {
-                      element.scrollIntoView({ block: "start" })
-                      element.focus({ preventScroll: true })
-                      setActive(index)
-                      setOutlineOpen(false)
-                    }}
-                    className="block w-full cursor-pointer rounded-md px-1.5 py-1 text-left text-xs leading-5 text-text-muted hover:text-primary aria-[current=location]:font-medium aria-[current=location]:text-primary">
-                    {heading}
-                  </button>
-                </li>
-              ))}
-            </ol>
-          </nav>
+      {hasOutline && (docked ? (
+        <aside aria-label="大纲" className="hidden w-60 shrink-0 flex-col border-l border-border/60 bg-surface-muted/35 lg:flex">
+          <div className="flex h-11 shrink-0 items-center justify-between pl-4 pr-2">
+            <h2 className="text-xs font-medium text-text-subtle">大纲</h2>
+            <button type="button" title="收起大纲" aria-label="收起大纲" onClick={() => setDocked(false)}
+              className="rounded p-1 text-text-muted hover:bg-surface-muted hover:text-text-primary">
+              <PanelRightClose className="size-4" aria-hidden />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-8">
+            <OutlineList items={outlineItems} active={editing ? -1 : active} />
+          </div>
         </aside>
-      )}
+      ) : (
+        <div className="hidden w-10 shrink-0 flex-col items-center border-l border-border/60 bg-surface-muted/35 pt-2 lg:flex">
+          <button type="button" title="展开大纲" aria-label="展开大纲" onClick={() => setDocked(true)}
+            className="rounded p-1.5 text-text-muted hover:bg-surface-muted hover:text-text-primary">
+            <ListTree className="size-4" aria-hidden />
+          </button>
+        </div>
+      ))}
     </div>
   )
+}
+
+/** 大纲条目：点了跳到那一节（编辑时跳到那一行） */
+function OutlineList({ items, active }: { items: { title: string; level: number; go: () => void }[]; active: number }) {
+  return (
+    <nav aria-label="本页大纲">
+      <ol className="space-y-px">
+        {items.map(({ title, level, go }, index) => (
+          <li key={index}>
+            <button type="button" aria-current={active === index ? "location" : undefined} onClick={go}
+              style={{ paddingInlineStart: `${0.5 + Math.min(level, 3) * 0.75}rem` }}
+              className="block w-full cursor-pointer truncate rounded-md py-1 pr-2 text-left text-[13px] leading-5 text-text-secondary hover:bg-surface-muted aria-[current=location]:bg-primary-soft aria-[current=location]:text-text-primary">
+              {title}
+            </button>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  )
+}
+
+/** 从 Markdown 原文里找小标题（跳过代码块），和查看时的大纲同一套缩进：二级标题不缩进。 */
+function sourceHeadings(text: string) {
+  const result: { title: string; level: number; offset: number }[] = []
+  let fenced = false
+  let offset = 0
+  for (const line of text.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+    const match = fenced ? null : /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
+    if (match) result.push({ title: match[2], level: Math.max(0, match[1].length - 2), offset })
+    offset += line.length + 1
+  }
+  return result
 }

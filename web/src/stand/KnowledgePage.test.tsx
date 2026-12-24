@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
@@ -8,9 +8,18 @@ import { ApiError, api } from "@/api/client"
 import type { RecentFile, StandInfo, TreeEntry } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import { KnowledgePage } from "./KnowledgePage"
+import { useKnowledgeTreeView, useOpenDocs } from "./stands"
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
+// CodeMirror 在 jsdom 里没法打字；页面逻辑（读、存、取消、冲突）用一个同名同标签的输入框替身来测
+vi.mock("./KnowledgeEditor", async () => {
+  const React = await import("react")
+  return {
+    KnowledgeEditor: React.forwardRef(({ value, onChange, ariaLabel }: { value: string; onChange: (value: string) => void; ariaLabel: string }, _ref) =>
+      React.createElement("textarea", { "aria-label": ariaLabel, value, onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange(event.target.value) })),
+  }
+})
 
 // Stand 的名字就是它的目录名
 const stands: StandInfo[] = [
@@ -109,6 +118,9 @@ const file = (path: string): TreeEntry => ({ kind: "file", name: path.split("/")
 const tree = () => within(screen.getByRole("navigation", { name: "知识库目录" }))
 
 beforeEach(() => {
+  sessionStorage.clear()
+  useKnowledgeTreeView.setState({ expanded: [] })
+  useOpenDocs.setState({ paths: [], collapsed: false })
   // 路由每次导航后会调 window.scrollTo，jsdom 没实现
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
 })
@@ -122,7 +134,7 @@ describe("recent documents", () => {
     ] })
     mount("/knowledge")
 
-    expect(await screen.findByRole("heading", { name: "最近", level: 1 })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "动态", level: 1 })).toBeInTheDocument()
     const first = await screen.findByRole("link", { name: /^2026-12-16/ })
     expect(first).toHaveAttribute("href", `/knowledge?path=${encodeURIComponent("team/评审助手/memory/2026-12-16.md")}`)
     // memory 目录在界面上叫「记忆」
@@ -131,18 +143,18 @@ describe("recent documents", () => {
     expect(get).toHaveBeenCalledWith("/api/tree/recent?limit=30")
   })
 
-  it("marks 最近 as the current page when no path is given", async () => {
+  it("marks 动态 as the current page when no path is given", async () => {
     backend()
     mount("/knowledge")
-    await screen.findByRole("heading", { name: "最近", level: 1 })
-    expect(tree().getByRole("link", { name: "最近" })).toHaveAttribute("aria-current", "page")
+    await screen.findByRole("heading", { name: "动态", level: 1 })
+    expect(tree().getByRole("link", { name: "动态" })).toHaveAttribute("aria-current", "page")
   })
 
-  it.each(["/knowledge?path=%2F", "/knowledge?path=notes"])("does not mark 最近 as the current page at %s", async (url) => {
+  it.each(["/knowledge?path=%2F", "/knowledge?path=notes"])("does not mark 动态 as the current page at %s", async (url) => {
     backend({ dirs: { notes: [] } })
     mount(url)
     await screen.findByRole("navigation", { name: "知识库目录" })
-    expect(tree().getByRole("link", { name: "最近" })).not.toHaveAttribute("aria-current")
+    expect(tree().getByRole("link", { name: "动态" })).not.toHaveAttribute("aria-current")
   })
 
   it("explains the empty state when nothing has been written yet", async () => {
@@ -169,11 +181,11 @@ describe("folders", () => {
     expect(rows.map(row => row.textContent)).toEqual(["teamStand", "记忆文件夹", "notes文件夹", "关于你", "README"])
     expect(rows[0]).toHaveAttribute("href", "/knowledge?path=team")
     expect(rows[3]).toHaveAttribute("href", "/knowledge?path=USER.md")
-    for (const name of ["新建文档", "新建文件夹", "新建 Stand"]) expect(screen.getByRole("button", { name })).toBeEnabled()
-    // 根目录不能改名、移动；也不算「最近」
-    expect(screen.queryByRole("button", { name: "改名" })).not.toBeInTheDocument()
+    for (const name of ["新建文件", "新建文件夹", "新建 Stand"]) expect(screen.getByRole("button", { name })).toBeEnabled()
+    // 根目录不能重命名、移动；也不算「动态」
+    expect(screen.queryByRole("button", { name: "重命名" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "移动" })).not.toBeInTheDocument()
-    expect(tree().getByRole("link", { name: "最近" })).not.toHaveAttribute("aria-current")
+    expect(tree().getByRole("link", { name: "动态" })).not.toHaveAttribute("aria-current")
   })
 
   it("lists a Stand's directory under the Stand's name with a link to the Stand", async () => {
@@ -184,15 +196,12 @@ describe("folders", () => {
     const rows = within(await screen.findByRole("list", { name: "文件夹内容" })).getAllByRole("link")
     expect(rows.map(row => row.textContent)).toEqual(["记忆文件夹", "AGENTS"])
     expect(rows[1]).toHaveAttribute("href", `/knowledge?path=${encodeURIComponent("team/评审助手/AGENTS.md")}`)
-    for (const name of ["新建文档", "新建文件夹", "新建 Stand", "改名", "移动"]) expect(screen.getByRole("button", { name })).toBeEnabled()
-    const header = within(screen.getByRole("heading", { level: 1 }).closest("header")!)
-    expect(header.getByRole("link", { name: "评审助手" })).toHaveAttribute("href", "/stands/review")
+    for (const name of ["新建文件", "新建文件夹", "新建 Stand"]) expect(screen.getByRole("button", { name })).toBeEnabled()
+    // 重命名就是点标题
+    expect(within(screen.getByRole("heading", { level: 1 })).getByRole("button", { name: "评审助手" })).toBeInTheDocument()
+    // 路径在顶上：第一段是归属的 Stand，它目录下面没有更多层
     const location = within(screen.getByRole("navigation", { name: "当前位置" }))
-    expect(location.getByRole("link", { name: "全部" })).toHaveAttribute("href", "/knowledge?path=%2F")
-    expect(location.getByRole("link", { name: "team" })).toHaveAttribute("href", "/knowledge?path=team")
-    // 当前这一级不是链接
-    expect(location.queryByRole("link", { name: "评审助手" })).not.toBeInTheDocument()
-    expect(location.getByText("评审助手")).toBeInTheDocument()
+    expect(location.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["/stands/review"])
   })
 
   it("expands the ancestors of the selected folder in the tree and loads a folder when it is expanded", async () => {
@@ -208,16 +217,18 @@ describe("folders", () => {
 
     await user.click(tree().getByRole("button", { name: "展开notes" }))
     await waitFor(() => expect(get).toHaveBeenCalledWith("/api/tree?path=notes"))
-    expect(await tree().findByText("还没有内容")).toBeInTheDocument()
+    // 和 VS Code 一样：展开发现是空的，箭头去掉、不再提示「还没有内容」
+    await waitFor(() => expect(tree().queryByRole("button", { name: /notes$/ })).not.toBeInTheDocument())
+    expect(tree().getByRole("link", { name: "notes" })).toBeInTheDocument()
+    expect(tree().queryByText("还没有内容")).not.toBeInTheDocument()
   })
 
-  it("says a missing folder is gone and blocks creating inside it", async () => {
+  it("says a missing folder is gone", async () => {
     backend({ dirs })
     mount("/knowledge?path=gone")
 
-    expect(await screen.findByText("这个文件夹不存在，可能已被改名或移走。")).toBeInTheDocument()
+    expect(await screen.findByText("这个文件夹不存在，可能已被重命名或移走。")).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
-    for (const name of ["新建文档", "新建文件夹", "新建 Stand"]) expect(screen.getByRole("button", { name })).toBeDisabled()
   })
 
   it("reports other read failures as errors", async () => {
@@ -235,7 +246,7 @@ describe("folders", () => {
     const { post, putWithMeta } = backend({ dirs })
     const { user, router } = mount("/knowledge?path=notes")
 
-    await user.click(await screen.findByRole("button", { name: "新建文档" }))
+    await user.click(await screen.findByRole("button", { name: "新建文件" }))
     const dialog = await screen.findByRole("dialog", { name: "新建文件" })
     expect(dialog).toHaveTextContent("建在：notes")
     await user.type(within(dialog).getByRole("textbox", { name: "文件名" }), "发布计划")
@@ -295,7 +306,7 @@ describe("folders", () => {
 })
 
 describe("documents", () => {
-  const dirs = { "": [folder("notes"), file("USER.md")], notes: [file("notes/plan.md")] }
+  const dirs = { "": [folder("notes"), folder("archive"), file("USER.md")], notes: [file("notes/plan.md")] }
   const files = { "notes/plan.md": "# 计划\n\n## 目标\n\n周五发布\n\n## 风险\n\n暂无", "USER.md": "我是产品经理" }
   const planUrl = "/api/tree/file?path=notes%2Fplan.md"
 
@@ -308,8 +319,9 @@ describe("documents", () => {
     expect(screen.getByText("周五发布")).toBeInTheDocument()
     const outline = within(screen.getByRole("navigation", { name: "本页大纲" }))
     expect(outline.getAllByRole("button").map(button => button.textContent)).toEqual(["计划", "目标", "风险"])
-    expect(screen.getByRole("button", { name: "改名" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "移动" })).toBeInTheDocument()
+    // 文件名只在顶上路径的最后一段，点它重命名
+    expect(within(screen.getByRole("navigation", { name: "当前位置" })).getByRole("button", { name: "plan.md" })).toHaveAttribute("title", "点击重命名")
+    expect(screen.queryByRole("button", { name: "移动" })).not.toBeInTheDocument()
   })
 
   it("saves an edit with the ETag it read in If-Match", async () => {
@@ -426,17 +438,17 @@ describe("documents", () => {
     expect(await screen.findByText("我是产品经理")).toBeInTheDocument()
     expect(screen.getByText("所有 Stand 共用")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "编辑" })).toBeEnabled()
-    expect(screen.queryByRole("button", { name: "改名" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "移动" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /USER\.md/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /全局 Stand/ })).not.toBeInTheDocument()
-    expect(tree().getByRole("link", { name: "关于你" })).toHaveAttribute("aria-current", "page")
+    // 目录树和「已打开」里各有一条，都标成当前
+    for (const link of tree().getAllByRole("link", { name: "关于你" })) expect(link).toHaveAttribute("aria-current", "page")
   })
 
   it("only treats the USER.md at the root as 关于你", async () => {
     backend({ dirs, files: { "notes/USER.md": "另一份" } })
     mount("/knowledge?path=notes%2FUSER.md")
     expect(await screen.findByRole("heading", { name: "USER", level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "改名" })).toBeInTheDocument()
+    expect(within(screen.getByRole("navigation", { name: "当前位置" })).getByRole("button", { name: "USER.md" })).toBeInTheDocument()
     expect(screen.queryByText("所有 Stand 共用")).not.toBeInTheDocument()
   })
 
@@ -450,9 +462,9 @@ describe("documents", () => {
     backend({ dirs, files: { [path]: "内容" } })
     mount(`/knowledge?path=${encodeURIComponent(path)}`)
     await screen.findByText("内容")
-    const header = within(screen.getByRole("heading", { level: 1 }).closest("header")!)
-    // 「在哪」那一行的链接都指向知识库；指向 Stand 页的只有归属这一条
-    const owner = await waitFor(() => header.getAllByRole("link").filter(link => link.getAttribute("href")?.startsWith("/stands/")))
+    const location = within(await screen.findByRole("navigation", { name: "当前位置" }))
+    // 顶上的路径里指向 Stand 页的只有第一段，就是归属的 Stand
+    const owner = await waitFor(() => location.getAllByRole("link").filter(link => link.getAttribute("href")?.startsWith("/stands/")))
     expect(owner).toHaveLength(1)
     expect(owner[0]).toHaveAccessibleName(name)
     expect(owner[0]).toHaveAttribute("href", href)
@@ -462,46 +474,120 @@ describe("documents", () => {
     const { post } = backend({ dirs, files })
     const { user, router } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "改名" }))
-    const dialog = await screen.findByRole("dialog", { name: "改名" })
-    const name = within(dialog).getByRole("textbox", { name: "文件名" })
-    // 文件名不带 .md 显示，存的时候补上
+    // 点标题就地重命名；文件名不带 .md 显示，存的时候补上
+    await user.click(await screen.findByRole("button", { name: "plan.md" }))
+    const name = screen.getByRole("textbox", { name: "文件名" })
     expect(name).toHaveValue("plan")
     await user.clear(name)
-    await user.type(name, "roadmap")
-    await user.click(within(dialog).getByRole("button", { name: "确定" }))
+    await user.type(name, "roadmap{Enter}")
 
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/rename", { path: "notes/plan.md", new_name: "roadmap.md" }))
     await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/roadmap.md" }))
-    expect(toast.success).toHaveBeenCalledWith("已改名")
+    expect(toast.success).toHaveBeenCalledWith("已重命名")
   })
 
   it("moves a document to another folder and follows it", async () => {
     const { post } = backend({ dirs, files })
-    const { user, router } = mount("/knowledge?path=notes%2Fplan.md")
+    const { router } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "移动" }))
-    const dialog = await screen.findByRole("dialog", { name: "移动" })
-    const target = within(dialog).getByRole("combobox", { name: "目标目录" })
-    expect(target).toHaveValue("notes")
-    await user.clear(target)
-    await user.type(target, "/archive/")
-    await user.click(within(dialog).getByRole("button", { name: "确定" }))
+    // 在目录树里把文档拖到另一个文件夹上
+    await screen.findByRole("button", { name: "plan.md" })
+    const data = new Map<string, string>()
+    const dataTransfer = { setData: (type: string, value: string) => data.set(type, value), getData: (type: string) => data.get(type) ?? "", get types() { return [...data.keys()] }, effectAllowed: "", dropEffect: "" }
+    fireEvent.dragStart(await tree().findByRole("link", { name: "plan" }), { dataTransfer })
+    const archive = tree().getByRole("link", { name: "archive" })
+    fireEvent.dragOver(archive, { dataTransfer })
+    fireEvent.drop(archive, { dataTransfer })
 
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/move", { path: "notes/plan.md", new_parent: "archive" }))
     await waitFor(() => expect(router.state.location.search).toEqual({ path: "archive/plan.md" }))
     expect(toast.success).toHaveBeenCalledWith("已移到archive")
   })
 
+  it("打开过的文件列在「已打开」里，关掉正在看的那个就跳到旁边一个", async () => {
+    backend({ dirs: { ...dirs, "": [folder("notes"), file("a.md"), file("USER.md")] }, files: { ...files, "a.md": "A" } })
+    const { user, router } = mount("/knowledge?path=a.md")
+    await screen.findByText("A")
+    await user.click(tree().getByRole("link", { name: "关于你" }))
+    await screen.findByText("我是产品经理")
+    const open = within(screen.getByRole("region", { name: "已打开" }))
+    expect(open.getAllByRole("link").map(link => link.textContent)).toEqual(["a", "关于你"])
+    await user.click(open.getByRole("button", { name: "关闭关于你" }))
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "a.md" }))
+    expect(open.getAllByRole("link")).toHaveLength(1)
+  })
+
+  it("收起当前文档所在的文件夹后不会被自动展开回来", async () => {
+    backend({ dirs, files })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByRole("heading", { name: "plan", level: 1 })
+    await user.click(await tree().findByRole("button", { name: "收起notes" }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(tree().getByRole("button", { name: "展开notes" })).toHaveAttribute("aria-expanded", "false")
+    expect(tree().queryByRole("link", { name: "plan" })).not.toBeInTheDocument()
+  })
+
+  it("在目录上就地重命名，不弹窗", async () => {
+    const { post } = backend({ dirs, files })
+    const { user, router } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByRole("heading", { name: "plan", level: 1 })
+    fireEvent.contextMenu(await tree().findByRole("link", { name: "plan" }))
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "重命名" }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    const name = tree().getByRole("textbox", { name: "文件名" })
+    expect(name).toHaveValue("plan")
+    await user.clear(name)
+    await user.type(name, "roadmap{Enter}")
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/rename", { path: "notes/plan.md", new_name: "roadmap.md" }))
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/roadmap.md" }))
+  })
+
+  it("目录树右键菜单：在访达中显示、在文件夹里新建", async () => {
+    const { post } = backend({ dirs, files })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByRole("heading", { name: "plan", level: 1 })
+    fireEvent.contextMenu(await tree().findByRole("link", { name: "plan" }))
+    const menu = screen.getByRole("menu", { name: "目录操作" })
+    expect(within(menu).queryByRole("menuitem", { name: "新建文件" })).not.toBeInTheDocument()
+    await user.click(within(menu).getByRole("menuitem", { name: "在访达中显示" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/reveal", { path: "notes/plan.md" }))
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+
+    fireEvent.contextMenu(tree().getByRole("link", { name: "archive" }))
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "新建文件" }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+  })
+
+  it("Cmd 点选多项后一起拖到文件夹里", async () => {
+    const { post } = backend({ dirs: { ...dirs, "": [folder("notes"), folder("archive"), file("a.md"), file("b.md"), file("USER.md")] }, files })
+    mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByRole("heading", { name: "plan", level: 1 })
+    const a = await tree().findByRole("link", { name: "a" })
+    const b = tree().getByRole("link", { name: "b" })
+    fireEvent.click(a, { metaKey: true })
+    fireEvent.click(b, { metaKey: true })
+    expect(a).toHaveAttribute("aria-selected", "true")
+    expect(b).toHaveAttribute("aria-selected", "true")
+    const data = new Map<string, string>()
+    const dataTransfer = { setData: (type: string, value: string) => data.set(type, value), getData: (type: string) => data.get(type) ?? "", get types() { return [...data.keys()] }, effectAllowed: "", dropEffect: "" }
+    fireEvent.dragStart(b, { dataTransfer })
+    const archive = tree().getByRole("link", { name: "archive" })
+    fireEvent.dragOver(archive, { dataTransfer })
+    fireEvent.drop(archive, { dataTransfer })
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/move", { path: "b.md", new_parent: "archive" }))
+    // 当前打开的 notes/plan.md 也在多选里（Cmd 点第一下时带上当前这篇），一起移
+    expect(post).toHaveBeenCalledWith("/api/tree/move", { path: "a.md", new_parent: "archive" })
+    expect(post).toHaveBeenCalledWith("/api/tree/move", { path: "notes/plan.md", new_parent: "archive" })
+  })
+
   it("does not call the backend when the name is unchanged", async () => {
     const { post } = backend({ dirs, files })
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "改名" }))
-    const dialog = await screen.findByRole("dialog", { name: "改名" })
-    await user.click(within(dialog).getByRole("button", { name: "确定" }))
+    await user.click(await screen.findByRole("button", { name: "plan.md" }))
+    await user.type(screen.getByRole("textbox", { name: "文件名" }), "{Enter}")
 
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "改名" })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "文件名" })).not.toBeInTheDocument())
     expect(post).not.toHaveBeenCalled()
   })
 })
