@@ -65,7 +65,7 @@ export function References({ notes, refs }: { notes: string[]; refs: BubbleRef[]
 // 对话页里靠右；和 Stand 的对话里它是对方，靠左，也不能把话发给对方。
 export function RoundBubble({ item, processItem, signature, agentName, refs = [], onOpenMission, align = "right", bare = false }: {
   item: InboxItem
-  /** 不显示头像、名字和时间那一行（浮窗里，标题已经说明是谁） */
+  /** 不显示头像和名字，只留时间（浮窗里，标题已经说明是谁） */
   bare?: boolean
   processItem?: InboxItem
   signature?: ReactNode
@@ -102,10 +102,10 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
 
   return (
     <article aria-label="Stand 处理气泡" className={cn("w-full max-w-xl space-y-1.5", align === "right" ? "ml-auto" : "mr-auto")}>
-      {!bare && <header className={cn("flex items-center gap-2 text-xs text-text-muted", align === "right" && "justify-end")}>
-        {signature}
+      <header className={cn("flex items-center gap-2 text-xs text-text-muted", align === "right" && "justify-end")}>
+        {!bare && signature}
         <time dateTime={item.updated_at} className="tabular-nums">{formatTime(item.updated_at)}</time>
-      </header>}
+      </header>
       <div className={cn("space-y-2 rounded-2xl border px-4 py-3", align === "right" ? "rounded-tr-md" : "rounded-tl-md",
         failed ? "border-destructive/30 bg-surface" : toYou ? "border-primary/25 bg-surface" : "border-border/60 bg-surface-muted/40")}>
         {working ? (
