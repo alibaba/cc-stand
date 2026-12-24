@@ -51,7 +51,7 @@ func (c crashConnector) Connect(context.Context) (driver.Conn, error) {
 	}
 	inner, ok := conn.(sqliteConn)
 	if !ok {
-		conn.Close()
+		_ = conn.Close()
 		return nil, errors.New("bridge: SQLite 驱动缺少崩溃注入需要的接口")
 	}
 	return &crashConn{sqliteConn: inner, log: c.log}, nil

@@ -144,7 +144,7 @@ func (s *Store) admitMissionListening(ctx context.Context, base dingconfig.Subsc
 	if err != nil {
 		return nil, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	progress, err := ensureProgress(ctx, tx, s.archiveRefLocked(base.ID))
 	if err != nil {
 		return nil, false, err
@@ -462,7 +462,7 @@ func (s *Store) blockMissionDelivery(ctx context.Context, itemID, reason string)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	size, err := s.db.persistInboxItem(tx, itemID, item)
 	if err != nil {
 		return nil, err

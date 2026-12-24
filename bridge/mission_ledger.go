@@ -192,7 +192,7 @@ func readMissionLedger(ctx context.Context, q missionQuerier, missionID string) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	ledger := missionLedger{}
 	for rows.Next() {
 		entry := MissionLedgerEntry{MissionID: missionID}
@@ -466,7 +466,7 @@ func (s *Store) mutateMission(ctx context.Context, turn missionTurn, id string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	record, err := readMissionRecord(ctx, tx, id)
 	if err != nil {
 		return nil, nil, err
