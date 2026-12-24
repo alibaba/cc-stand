@@ -777,6 +777,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/handoff/", s.json(s.handleHandoff))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
+	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
+	mux.HandleFunc("/api/continuations/", s.json(s.handleContinuationActivity))
 	mux.HandleFunc("/api/internal/program-notify", s.json(s.handleProgramNotify))
 	mux.HandleFunc("/api/talk", s.json(s.handleTalk))
 	mux.HandleFunc("/api/talk/start", s.json(s.handleTalk))
@@ -1848,35 +1851,14 @@ func (s *Server) handleDWSFix(w http.ResponseWriter, r *http.Request) (any, erro
 		logDir := filepath.Join(cfg.Runtime.DataDir, "logs")
 		_ = os.MkdirAll(logDir, 0o755)
 		s.daemonMu.Lock()
-		if s.daemonRunning {
-			s.daemonMu.Unlock()
-			result["daemon"] = "restarted"
-		} else {
-			ctx, newCancel := context.WithCancel(context.Background())
-			s.daemonCancel = newCancel
-			s.daemonRunning = true
-			s.daemonHealth.Store(true)
-			s.daemonGen++
-			daemonGen := s.daemonGen
-			pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-			_ = os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644)
-			if s.schedules != nil {
-				if err := s.schedules.Start(); err != nil {
-					newCancel()
-					s.daemonCancel = nil
-					s.daemonRunning = false
-					s.daemonHealth.Store(false)
-					s.daemonMu.Unlock()
-					_ = os.Remove(pidFile)
-					return nil, err
-				}
+		if !s.daemonRunning {
+			if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+				s.daemonMu.Unlock()
+				return nil, err
 			}
-			reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
-
-			s.daemonMu.Unlock()
-			go s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
-			result["daemon"] = "restarted"
 		}
+		s.daemonMu.Unlock()
+		result["daemon"] = "restarted"
 	}
 
 	after := s.resolvedDWSStatus(r.Context())
@@ -3363,9 +3345,6 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	case "reprocess":
 		if item.SteeredTo != "" {
 			return nil, httpError{status: http.StatusConflict, msg: "这条消息已用于引导，请在当前轮次继续"}
-		}
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			return nil, httpError{status: 409, msg: "旧版事项已停止，请新建内部消息"}
 		}
 		sub, ok := s.engine.subscriptionForItem(item)
 		if !ok {
@@ -4930,6 +4909,25 @@ func (s *Server) StartDaemon() (any, error) {
 		}
 		return map[string]any{"status": "running", "pid": os.Getpid()}, nil
 	}
+	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
+	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
+	bundledCtx, bundledCancel := context.WithTimeout(context.Background(), time.Minute)
+	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
+		slog.Warn("bundled DWS ensure failed", "error", err)
+	} else if res.Action != "skip" {
+		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
+	}
+	bundledCancel()
+	if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+		return nil, err
+	}
+	s.Broadcast("schedule_status_changed", nil)
+	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+}
+
+// launchDaemonLocked 登记并启动新一代 daemon，所有启动入口都走这里。
+// 调用方持有 daemonMu，并已确认没有在运行。
+func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	s.daemonCancel = cancel
@@ -4938,41 +4936,33 @@ func (s *Server) StartDaemon() (any, error) {
 	s.daemonHealth.Store(true)
 	s.daemonGen++
 	daemonGen := s.daemonGen
-	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
-	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
-	bundledCtx, bundledCancel := context.WithTimeout(ctx, time.Minute)
-	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
-		slog.Warn("bundled DWS ensure failed", "error", err)
-	} else if res.Action != "skip" {
-		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
-	}
-	bundledCancel()
-	pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
-		s.daemonCancel = nil
-		s.daemonDone = nil
-		s.daemonRunning = false
-		s.daemonHealth.Store(false)
-		return nil, err
-	}
-	if s.schedules != nil {
-		if err := s.schedules.Start(); err != nil {
+	defer func() {
+		if err != nil {
+			cancel()
 			s.daemonCancel = nil
 			s.daemonDone = nil
 			s.daemonRunning = false
 			s.daemonHealth.Store(false)
+		}
+	}()
+	pidFile := filepath.Join(dataDir, "daemon.pid")
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
+		return err
+	}
+	if s.schedules != nil {
+		if err := s.schedules.Start(); err != nil {
 			_ = os.Remove(pidFile)
-			return nil, err
+			return err
 		}
 	}
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
+	stopHeartbeat := s.engine.startHeartbeat(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, stopHeartbeat)
 	}()
-	s.Broadcast("schedule_status_changed", nil)
-	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+	return nil
 }
 
 func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -5023,7 +5013,7 @@ func (s *Server) stopDaemon() bool {
 	return true
 }
 
-func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle) {
+func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle, stopHeartbeat func()) {
 	runtimeConfig := s.engine.runtimeConfigSnapshot()
 	messageEvents := s.engine.startMessageEvents(ctx, runtimeConfig.DataDir)
 	defer s.engine.stopMessageEvents(messageEvents)
@@ -5035,6 +5025,8 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer stopHeartbeat()
+	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
 	lastPluginTriggerReconcile := time.Time{}

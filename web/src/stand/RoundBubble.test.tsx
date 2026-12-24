@@ -51,6 +51,20 @@ it("shows what the Stand said and the result, with the process folded away", asy
   expect(screen.getByText("处理过程 round-1")).toBeVisible()
 })
 
+it("合并后没有内容时不留空气泡，有记录时只留一行可展开的提示", async () => {
+  const user = mount(<>
+    <RoundBubble item={round({ status: "superseded" })} />
+    <RoundBubble item={round({ id: "merged", status: "superseded", instructions: [{ content: "补充说明" }] })}
+      signature={<span>全局 Stand</span>} />
+  </>)
+  expect(screen.queryByRole("article")).toBeNull()
+  expect(screen.queryByText("全局 Stand")).toBeNull()
+  expect(screen.queryByText("处理过程")).toBeNull()
+  expect(screen.getByText("处理过程 merged")).not.toBeVisible()
+  await user.click(screen.getByText("已并入新轮次"))
+  expect(screen.getByText("处理过程 merged")).toBeVisible()
+})
+
 it("opens every process when 外观 says 展开", () => {
   useProcessView.setState({ expanded: true })
   mount(<>

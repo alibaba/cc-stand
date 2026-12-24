@@ -12,6 +12,9 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
+// MissionInternalMaxBodyBytes bounds JSON received through the CLI and HTTP APIs.
+const MissionInternalMaxBodyBytes int64 = 256 << 10
+
 // MissionRecord is shared working memory, not an executable workflow.
 // Routing snapshots and idempotency metadata are never projected to an Agent.
 type MissionRecord struct {
@@ -50,6 +53,8 @@ type SubscriptionMessage struct {
 	Status                InboxStatus `json:"status,omitempty"`
 	ID                    string      `json:"id"`
 	From                  string      `json:"from"`
+	FromStandID           string      `json:"from_stand_id,omitempty"`
+	ToStandID             string      `json:"to_stand_id,omitempty"`
 	To                    string      `json:"to"`
 	Content               string      `json:"content"`
 	MissionID             string      `json:"mission_id,omitempty"`
@@ -322,7 +327,7 @@ func (s *Store) persistSubscriptionMessage(ctx context.Context, item *InboxItem,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := item.SubscriptionMessage
-	if !s.missionTurnCurrentLocked(m.From, sourceItemID, revision) && !s.finalPlanReportCurrentLocked(m, sourceItemID, revision, finalPlanHash) {
+	if item.Continuation == nil && !s.missionTurnCurrentLocked(m.From, sourceItemID, revision) && !s.finalPlanReportCurrentLocked(m, sourceItemID, revision, finalPlanHash) {
 		return nil, false, errors.New("stale_turn")
 	}
 	old, err := s.rehydrateItemLocked(item.ID)
@@ -340,8 +345,14 @@ func (s *Store) persistSubscriptionMessage(ctx context.Context, item *InboxItem,
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	// 普通消息在这里核验发起轮次。接力已在事件入箱时核验，此处只从待交付事件认领。
+	if item.Continuation != nil {
+		if err := verifyContinuationDeliveryTx(tx, item); err != nil {
+			return nil, false, err
+		}
+	}
 	var updatedRecord *MissionRecord
-	if m.MissionID != "" {
+	if m.MissionID != "" && (item.Continuation == nil || item.Continuation.Hops <= maxContinuationHops) {
 		r, err := readMissionRecord(ctx, tx, m.MissionID)
 		if err != nil {
 			return nil, false, err

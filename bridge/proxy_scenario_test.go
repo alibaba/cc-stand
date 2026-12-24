@@ -393,7 +393,12 @@ func runProxyEpisodeScenario(t *testing.T, scenario proxyScenario) {
 	}
 	agent := &stubAgent{steerable: active, behaviors: behaviors}
 	engine, sub := newRoundTestEngine(t, agent)
-	engine.SetBatchWindow(20 * time.Millisecond)
+	// Multiple before_start inputs describe one batch. Do not let the real
+	// timer fire between two SQLite commits on a slow or race-enabled runner.
+	batchBeforeStart := !active && len(scenario.Events) > 1
+	if batchBeforeStart {
+		engine.SetBatchWindow(time.Hour)
+	}
 	sub.Source = dingconfig.SourceConfig{Type: proxyScenarioSourceType(scenario), Target: "conversation-test"}
 	sub.SendPolicy = proxyScenarioSendPolicy(scenario)
 	sub.TriggerScope = "all"
@@ -427,6 +432,9 @@ func runProxyEpisodeScenario(t *testing.T, scenario proxyScenario) {
 			SenderOpenID:   event.SenderOpenID,
 			Content:        event.Content,
 		})
+	}
+	if batchBeforeStart {
+		flushProfileIngress(t, engine, sub)
 	}
 
 	waitFor(t, 2*time.Second, func() bool {

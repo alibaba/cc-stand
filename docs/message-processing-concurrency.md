@@ -1,5 +1,9 @@
 # 消息处理与并发架构
 
+### Stand 接力
+
+接力到达时在目标处理键上排独立轮次。即使目标是接管 CC，收到的普通 IM 也不会并入接力轮、打断接力或领养到它的 Action Plan。新输入另开轮按原队列执行。原地 steer、等待中的 `reply --continue` 与到点自唤醒的语义相互独立。执行结果和进度轮必须保留原 CC 和内部回传限制，但不重复认领原内部消息。详见[接力设计](stand-continuation-design.md)。
+
 ### 2026-08-05：stale Turn 控制信号收敛（L2）
 
 隐式 `reply/act` 的 revision/plan CAS 失败仍严格拒绝旧动作，且不创建 ActionPlan、ActionAttempt 或
@@ -578,8 +582,8 @@ system prompt 的稳定规则：
 
 这种分层让 Agent 自主理解群聊语义，但不把身份、并发和副作用正确性交给提示词碰运气。
 
-控制台默认排队、显式引导的原子迁移与重复操作规则见
-[控制台消息排队与显式引导](console-queue-guidance-design.md)。
+控制台发送时优先引导同路活动轮次，未能转入时继续排队。原子迁移与重复操作规则见
+[控制台消息排队与引导](console-queue-guidance-design.md)。
 
 ## 人工操作的优先级
 

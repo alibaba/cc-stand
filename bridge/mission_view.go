@@ -432,7 +432,7 @@ func missionRepliesFrom(ctx context.Context, q missionQuerier, missionID string,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var data []byte
 		if err := rows.Scan(&data); err != nil {

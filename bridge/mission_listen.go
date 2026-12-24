@@ -140,7 +140,7 @@ func (s *Store) admitMissionListening(ctx context.Context, base dingconfig.Subsc
 	if err != nil {
 		return nil, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	progress, err := ensureProgress(ctx, tx, s.archiveRefLocked(base.ID))
 	if err != nil {
 		return nil, false, err
@@ -227,7 +227,7 @@ func takeWaitingMissionMessages(ctx context.Context, tx *sql.Tx, progress messag
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var messages []platformapi.Message
 	for rows.Next() {
 		var raw []byte
@@ -358,7 +358,7 @@ func missionCreatedByRound(ctx context.Context, q missionQuerier, itemID string)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -464,7 +464,7 @@ func (s *Store) blockMissionDelivery(ctx context.Context, itemID, reason string)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	size, err := s.db.persistInboxItem(tx, itemID, item)
 	if err != nil {
 		return nil, err

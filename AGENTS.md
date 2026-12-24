@@ -85,6 +85,8 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/event-pipeline-design.md`：事件收件箱、派发器与处理键——外部触发怎样变成轮次、
   轮次按什么排队、Stand 对话的范围、叠加 CC 的通道、Proxy 会话绑定值、管理操作的检查点、
   启动重放与失败模式。新增事件源或开轮次的入口前先读它。
+- `docs/plugin-heartbeat-design.md`：统一调度框架与事件源契约（#93，框架已实现、尚未接入来源）——调度内核、
+  `TriggerSource` 接口、CC 与调度的衔接、失败降频、单次命中上限，以及定时 CC 和消息平台的接入位置。
 - `docs/poll-cursor-design.md`：`PollOnce`、`poll_cursor`、`sync_cursor`、滑动窗口、
   消息摄取可靠性。
 - `docs/trigger-matcher-design.md`：订阅结构化触发条件 `trigger_match`——组与条件的
@@ -153,6 +155,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
 - `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC，以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
+- `docs/knowledge-base-design.md`：4.0 知识库设计（#36/#37/#38/#41）——以 Workspace 本地 Git 仓库承载 Markdown 正文、文本搜索、版本历史、修改建议、`merge-tree` 预合并、路径隔离提交与 `.gitignore` 排除，SQLite 记录资料引用、实际查阅版本与修改建议状态；Stand 按 Agentic Search 自主查阅（先提交再从提交读取）并在草稿展示工具查阅记录，修改存为 `refs/cc-stand/proposals/` 下的提交、经本人确认后写入（含手动从改稿触发），单篇文档变化以独立 owner 接入 #93/#97 调度内核（文件级有效修订 SHA + `Wake`）并沿用 #82 独立通道；权限归口 #74，调优另开 Issue 走可插拔插件。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
 - `docs/shared-acp-design.md`：四个 ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
 - `docs/agent-adapter-integration.md`：当前十五个 Agent 的 transport/session 能力清单、

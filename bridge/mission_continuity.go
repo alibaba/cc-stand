@@ -845,7 +845,7 @@ func (s *Store) missionsFromMessage(ctx context.Context, subID, messageID, excep
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var refs []MissionRef
 	for rows.Next() {
 		var ref MissionRef
@@ -908,7 +908,7 @@ func scanMissionRecords(rows *sql.Rows, err error) ([]MissionRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var records []MissionRecord
 	for rows.Next() {
 		r, err := scanMissionRecord(rows)

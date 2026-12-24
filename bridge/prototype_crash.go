@@ -51,7 +51,7 @@ func (c crashConnector) Connect(context.Context) (driver.Conn, error) {
 	}
 	inner, ok := conn.(sqliteConn)
 	if !ok {
-		conn.Close()
+		_ = conn.Close()
 		return nil, errors.New("bridge: SQLite 驱动缺少崩溃注入需要的接口")
 	}
 	return &crashConn{sqliteConn: inner, log: c.log}, nil
@@ -254,7 +254,9 @@ func commitCaller() string {
 	var names []string
 	for {
 		frame, more := frames.Next()
-		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") && !strings.HasSuffix(frame.Function, ").missionPeek") {
+		// mutateItem 是 Store 内部共用的一层，跳过它，标签才留得下真正的调用方；missionPeek 同理。
+		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") &&
+			frame.Function[at+len("/cc-stand/"):] != "bridge.(*Store).mutateItem" && !strings.HasSuffix(frame.Function, ").missionPeek") {
 			names = append(names, frame.Function[at+len("/cc-stand/"):])
 		}
 		if !more || len(names) == 4 {

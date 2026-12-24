@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -84,6 +85,11 @@ func (w *workspace) List(path string) ([]Entry, error) {
 		}
 		entryAbs, err := w.resolveExisting(entryRel)
 		if err != nil {
+			// 断链、循环或指向树外的符号链接只跳过它自己，不让整个目录列不出来。
+			if dirEntry.Type()&os.ModeSymlink != 0 {
+				slog.Warn("tree: skip unusable symlink", "path", entryRel, "error", err)
+				continue
+			}
 			return nil, err
 		}
 		entryInfo, err := os.Stat(entryAbs)
@@ -270,8 +276,20 @@ func (w *workspace) Rename(path, newName string) (Entry, error) {
 	if err := rejectReservedSource(rel); err != nil {
 		return Entry{}, err
 	}
-	if err := w.repairStandID(abs); err != nil {
+	if err := w.rejectSymlink(rel); err != nil {
 		return Entry{}, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return Entry{}, pathError(err, path)
+	}
+	if info.IsDir() {
+		if err := w.repairStandID(abs); err != nil {
+			return Entry{}, err
+		}
+	} else if filepath.Ext(newName) != ".md" {
+		// 去掉后缀的文件不再出现在树里，等于把它弄丢。
+		return Entry{}, fmt.Errorf("%w: a file must keep the .md extension", ErrInvalidPath)
 	}
 	newRel := joinRel(filepath.Dir(rel), newName)
 	if filepath.Dir(rel) == "." {
@@ -306,6 +324,9 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 	if rel == "" {
 		return Entry{}, fmt.Errorf("%w: cannot move root", ErrInvalidPath)
 	}
+	if err := w.rejectSymlink(rel); err != nil {
+		return Entry{}, err
+	}
 	info, err := os.Stat(abs)
 	if err != nil {
 		return Entry{}, pathError(err, path)
@@ -335,8 +356,10 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 	if top := reservedTop(newRel); top != "" && top != reservedTop(rel) {
 		return Entry{}, fmt.Errorf("%w: cannot move into %s", ErrInvalidPath, ConversationsDir)
 	}
-	if err := w.repairStandID(abs); err != nil {
-		return Entry{}, err
+	if info.IsDir() {
+		if err := w.repairStandID(abs); err != nil {
+			return Entry{}, err
+		}
 	}
 	if err := w.repairStandChain(parentAbs); err != nil {
 		return Entry{}, err
@@ -352,6 +375,18 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 		return Entry{}, fmt.Errorf("tree: move %s: %w", rel, err)
 	}
 	return w.entryAt(newRel)
+}
+
+// rejectSymlink 不让符号链接本身被改名、移动：路径解析后指向的是链接背后的真实文件或目录，动的会是它。
+func (w *workspace) rejectSymlink(rel string) error {
+	info, err := os.Lstat(filepath.Join(w.root, rel))
+	if err != nil {
+		return pathError(err, rel)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s is a symbolic link", ErrInvalidPath, rel)
+	}
+	return nil
 }
 
 func (w *workspace) Recent(limit int) ([]RecentFile, error) {

@@ -250,6 +250,12 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 			return err
 		}
 		defer release()
+		if !owner && e.store.ItemSnapshot(turn.ItemID).continuationInternalOnly() {
+			return errContinuationInternal
+		}
+		if strings.HasPrefix(req.InReplyTo, continuationIDPrefix) {
+			return errContinuationDenied
+		}
 		req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 		source, sourceOK := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
 		target, targetOK := e.subscriptionWithConfigLockHeld(req.To)
@@ -340,8 +346,8 @@ func (e *Engine) subscriptionMessageAuthorized(ctx context.Context, m *Subscript
 
 // Called with the config read lease held, including at the action claim.
 func (e *Engine) subscriptionMessagePolicy(item *InboxItem) error {
-	if item.MissionLink != nil || item.LegacyMissionRetired {
-		return errors.New("旧版事项已停止，请新建请求")
+	if item.Continuation != nil {
+		return e.checkContinuationRound(item)
 	}
 	m := item.SubscriptionMessage
 	if m == nil {
@@ -407,8 +413,14 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 		return result
 	}
 	records := page.Records
-	if item != nil && item.SubscriptionMessage != nil && item.SubscriptionMessage.MissionID != "" {
-		current, err := e.store.MissionRecord(ctx, item.SubscriptionMessage.MissionID)
+	var currentID string
+	if item != nil && item.Continuation != nil {
+		currentID = item.Continuation.MissionID
+	} else if item != nil && item.SubscriptionMessage != nil {
+		currentID = item.SubscriptionMessage.MissionID
+	}
+	if currentID != "" {
+		current, err := e.store.MissionRecord(ctx, currentID)
 		if err == nil {
 			records = append([]MissionRecord{*current}, records...)
 		}

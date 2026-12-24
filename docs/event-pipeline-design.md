@@ -34,6 +34,12 @@
 - **派发器**（`bridge/dispatch`）：把事件交给登记的处理方，并持有全局并发闸（`dispatch.Gate`，即 `runtime.max_concurrent_sessions`）。提交 = 先落库、再在提交方的协程里同步交付，返回值就是交付结果，所以接口的返回（建出的轮次）和改造前一致，也没有新增的排队延迟。
 - **处理方**（`bridge/events.go`）：每类事件一个。只有这里调用开轮次的函数。
 
+### Stand 接力和定时交付
+
+`stand` 事件只携带已验证的委托、回传或一次性自唤醒，见[接力设计](stand-continuation-design.md)。来源轮次的权限、版本检查与事件接收共用写事务；提交后才让派发器交付。处理方按固定通道开新轮次，不能重选默认 Stand。迟到重放按稳定请求标识去重。旧 `subs message` 仍与目标轮次同事务提交，两条协议不能互相冒用回传关系。
+
+一次性延迟事件先以 `scheduled` 持久化。在 daemon 运行且启用定时能力时，到期由派发器领取并转成 `pending`。未到期不参与普通启动重放，也不会因为登记得早而过期。取消只能赢在领取前，和领取互斥。超过恢复窗口按预定时间计算。接力的请求指纹独立于可以清除的事件正文，同键异内容必须返回冲突。
+
 ### 事件的种类
 
 | 来源 | 类型 | 写入方 | 处理方做什么 |
@@ -43,6 +49,7 @@
 | `console` | `instruction` | `POST /api/…` 对某个对话下指令 | 建一个控制台发起的轮次 |
 | `console` | `stand_chat` | `POST /api/stands/{id}/chat` | 在这个 Stand 的对话范围上建一个轮次 |
 | `console` | `proactive` | 手动主动发起 | 建一个主动发起的轮次 |
+| `stand` | `delegate` / `result` / `wake` | 已验证的 Proxy 或本人 | 只向原先选定的 CC 或独立 Stand 对话开一个内部轮次，结果严格回到原 CC |
 | `cron` | `proactive` | 定时任务到期 | 同上，轮次上带定时任务的来源记录 |
 | `plugin` | `proactive` | 插件触发器（日历、待办）对账命中 | 同上，轮次上带插件触发的来源记录；在触发 CC 所属 Stand 的对话范围上开轮次，同一个去重键只开一轮 |
 | `system` | `proactive` | 新对话建好后的开场指令 | 同上 |
@@ -99,13 +106,13 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 
 ## 不变量
 
-1. **事件源不直接开轮次。** 开新轮次的函数（`acceptMessage`、`openConsoleRound`、`openStandChatRound`、`openProactiveRound`、`startStackedCCRound`）只从 `bridge/events.go` 的处理方可达；`scripts/check-cc-stand-boundary.sh` 检查调用点。
+1. **事件源不直接开轮次。** 开新轮次的函数（`acceptMessage`、`openConsoleRound`、`openStandChatRound`、`openProactiveRound`、`startStackedCCRound`、`openContinuationRound`）只从 `bridge/events.go` 的处理方可达；`scripts/check-cc-stand-boundary.sh` 检查调用点。
 2. **事件落库之后才交付。** 处理方被调用时，事件行已经提交。
 3. **处理方可以重放。** 同一行事件再交付一次不产生第二个轮次：消息靠对话的消息索引（`round_message_ids`）和叠加 CC 轮次的确定 id 去重；其余事件靠轮次上记的 `event_id` 找回已经开出的轮次。
 4. **同一处理键上任何时刻至多一个轮次在处理；不同处理键互不等待。** 全局并发上限独立于此，由并发闸守住。
 5. **Proxy 会话的绑定值是处理键。** CLI 原样带回，服务端据此只在发起调用的那条通道上找活动轮次；同一对话上并行的通道不会互相解析到对方的轮次，绑定文件也各用各的。
 6. **平台专用的流程只遍历 `config.yaml` 里的对话。** Stand 对话的范围不在其中，轮询、补历史、账号修复、对话合并、清理都碰不到它。
-7. **`bridge/eventinbox`、`bridge/dispatch`、`bridge/checkpoint` 不依赖 `bridge`、配置、平台或 Agent。** 边界脚本检查 import。
+7. **`bridge/eventinbox`、`bridge/dispatch`、`bridge/checkpoint`、`bridge/heartbeat` 不依赖 `bridge`、配置、平台或 Agent。** 边界脚本检查 import。
 8. [消息处理与并发架构](message-processing-concurrency.md) 的全部不变量保持不变：轮次内的 revision CAS、capability 栅栏、发送关口、人工操作优先都没有改动。
 
 ## 范围键、通道与处理键
@@ -121,6 +128,10 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 | 和 Stand 的对话 | `standchat_<stand id>` | 在「我自己」对话的队列里排队 |
 
 Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 文件里的 `proxy_subscription_id` 是处理键。叠加 CC 通道的绑定文件名为 `tool-context.<CC id>.json`，和范围自己那条通道的 `tool-context.json` 分开。服务端凡是把绑定值当对话 id 用的地方（读配置、交接标识记账、跨对话消息的发起方）先取出范围键。
+
+控制台的 instruction 和 stand_chat 事件各自保留建出的轮次作为事件回执。
+交给 worker 前，若同路 Proxy 可以接收引导，输入并入活动轮次，源轮次标记为 superseded。
+事件重放仍按源轮次去重，详见[控制台消息排队与引导](console-queue-guidance-design.md)。
 
 ### Stand 对话的范围
 
@@ -160,7 +171,7 @@ daemon 周期任务里的 `PruneEvents` 做同样的过期和删除。运行中�
 | 场景 | 行为 |
 |---|---|
 | 事件落库失败（状态库已关闭、磁盘错误） | 提交返回错误，不交付。轮询把错误记日志；控制台接口把错误返回给调用方 |
-| 处理方返回错误 | 事件记为 `failed`，错误原样返回提交方；不重放 |
+| 处理方返回错误 | 业务错误记为 `failed`，错误原样返回提交方，启动时不重放。已提交的接力发生暂时性写入失败时保留 `pending`，由重启恢复或 daemon 重试。插件来源改由[统一调度框架](plugin-heartbeat-design.md)提交后，下次检查会换成当时的内容、重新交付同一行，次数有上限 |
 | 事件落库后、交付完成前进程退出 | 下次启动重新交付（重放窗口内） |
 | 消息在聚合窗或待领养上下文里时进程退出 | 事件是 `held`，下次启动重新放回对话的 worker；已经落到轮次上的消息由消息索引挡住，不会处理第二次 |
 | 交付成功但状态没记上 | 下次启动多重放一次，按不变量 3 幂等 |
@@ -184,7 +195,7 @@ daemon 周期任务里的 `PruneEvents` 做同样的过期和删除。运行中�
 - 事件源的统一契约（让平台、日历、待办等以同一种方式写入收件箱并登记要关注的对象）。目前处理方按来源和类型硬登记在 `bridge/events.go`。
 - 审批结果作为事件。现在审批、拒绝仍是对轮次的直接操作。
 - 轮次和动作（Round 状态机、Action Plan 引擎）仍在 `bridge` 包内，没有拆成子包。
-- 定时任务迁为周期 CC；由 Agent 创建的一次性等待。
+- 定时任务迁为周期 CC。一次性到点唤醒使用 `stand/wake`，暂不执行脚本探测。
 
 ## 验证
 

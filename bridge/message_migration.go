@@ -65,7 +65,7 @@ func (s *Store) openMessageArchive(cfg *dingconfig.Config, existing bool) error 
 		return err
 	}
 	switch version {
-	case sqliteSchemaVersion:
+	case sqliteSchemaVersion, sqliteV12SchemaVersion:
 		if mark != "complete" {
 			return errors.New("missing message archive authority marker")
 		}
@@ -122,7 +122,7 @@ func (s *Store) publishMessageSchema() error {
 	if err = verifyArchiveReferences(tx); err != nil {
 		return err
 	}
-	r, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteSchemaVersion, metaSchemaVersion, sqliteV11SchemaVersion)
+	r, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteV12SchemaVersion, metaSchemaVersion, sqliteV11SchemaVersion)
 	if err != nil {
 		return err
 	}

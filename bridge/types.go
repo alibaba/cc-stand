@@ -140,19 +140,19 @@ type OwnerCommand struct {
 // InboxItem 是一个处理轮次（round）：5 秒滚动窗内的一批消息共享一次
 // proxy 决策和至多一次 execution。Message 保留首条消息以兼容旧数据。
 type InboxItem struct {
-	TalkReturnID         string                `json:"talk_return_id,omitempty"`
-	TalkID               string                `json:"talk_id,omitempty"`
-	TalkGeneration       uint64                `json:"talk_generation,omitempty"`
-	SubscriptionMessage  *SubscriptionMessage  `json:"subscription_message,omitempty"`
-	LegacyMissionRetired bool                  `json:"legacy_mission_retired,omitempty"`
-	ID                   string                `json:"id"`
-	SubscriptionID       string                `json:"subscription_id"`
-	Subscription         string                `json:"subscription"`
-	Status               InboxStatus           `json:"status"`
-	CreatedAt            time.Time             `json:"created_at"`
-	UpdatedAt            time.Time             `json:"updated_at"`
-	Message              platformapi.Message   `json:"message"`
-	Messages             []platformapi.Message `json:"messages,omitempty"`
+	TalkReturnID        string                `json:"talk_return_id,omitempty"`
+	TalkID              string                `json:"talk_id,omitempty"`
+	TalkGeneration      uint64                `json:"talk_generation,omitempty"`
+	SubscriptionMessage *SubscriptionMessage  `json:"subscription_message,omitempty"`
+	Continuation        *Continuation         `json:"continuation,omitempty"`
+	ID                  string                `json:"id"`
+	SubscriptionID      string                `json:"subscription_id"`
+	Subscription        string                `json:"subscription"`
+	Status              InboxStatus           `json:"status"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+	Message             platformapi.Message   `json:"message"`
+	Messages            []platformapi.Message `json:"messages,omitempty"`
 	// TriggerReactions contains only reactions successfully added by the
 	// automatic trigger path, including the concrete emoji selected for random.
 	TriggerReactions []TriggerReaction `json:"trigger_reactions,omitempty"`
@@ -169,30 +169,17 @@ type InboxItem struct {
 	OwnerCommand *OwnerCommand `json:"owner_command,omitempty"`
 	// SteeredTo records an atomic transfer of queued owner input. The source
 	// remains an audit record and must never be processed again.
-	SteeredTo string `json:"steered_to,omitempty"`
-	// MissionLink preserves attribution for retired coordinator-created rounds.
-	// Its presence blocks replay even if the retirement marker is missing;
-	// new internal messages use SubscriptionMessage instead.
-	MissionLink *MissionLink `json:"mission_link,omitempty"`
-	// MissionHoldKind preserves the retired coordinator's scheduling fence for
-	// historical decoding. New subscription messages never set or consume it.
-	MissionHoldKind string `json:"mission_hold_kind,omitempty"`
-	// MissionContextProjected and the assignment/revision fields below are
-	// historical projection evidence only. New records use participant access
-	// and current Turn authority, not the retired assignment/report protocol.
-	MissionContextProjected        bool                    `json:"mission_context_projected,omitempty"`
-	MissionProjectedAssignmentRefs []string                `json:"mission_projected_assignment_refs,omitempty"`
-	MissionProjectionRevision      int64                   `json:"mission_projection_revision,omitempty"`
-	Source                         dingconfig.SourceConfig `json:"source"`
-	Mode                           string                  `json:"mode"`
-	SendPolicy                     string                  `json:"send_policy"`
-	Decision                       *Decision               `json:"decision,omitempty"`
-	ExecutionResult                string                  `json:"execution_result,omitempty"`
-	ReplyDraft                     string                  `json:"reply_draft,omitempty"`
-	ReplyQuote                     bool                    `json:"reply_quote,omitempty"`
-	ReplyAtOpenIDs                 []string                `json:"reply_at_open_ids,omitempty"`
-	ReplyExplicitAt                bool                    `json:"reply_explicit_at,omitempty"`
-	SentAt                         *time.Time              `json:"sent_at,omitempty"`
+	SteeredTo       string                  `json:"steered_to,omitempty"`
+	Source          dingconfig.SourceConfig `json:"source"`
+	Mode            string                  `json:"mode"`
+	SendPolicy      string                  `json:"send_policy"`
+	Decision        *Decision               `json:"decision,omitempty"`
+	ExecutionResult string                  `json:"execution_result,omitempty"`
+	ReplyDraft      string                  `json:"reply_draft,omitempty"`
+	ReplyQuote      bool                    `json:"reply_quote,omitempty"`
+	ReplyAtOpenIDs  []string                `json:"reply_at_open_ids,omitempty"`
+	ReplyExplicitAt bool                    `json:"reply_explicit_at,omitempty"`
+	SentAt          *time.Time              `json:"sent_at,omitempty"`
 	// ReactionSentAt records a successful explicit react/react-text side effect
 	// during the current ProcessRound invocation. The round remains open so a
 	// later reply/execute/ignore can take precedence; if no later terminal action
@@ -311,9 +298,9 @@ type InboxItem struct {
 }
 
 // fixedInput 的轮次归属在开出时就定了，只处理开它的那些消息，不接收对话的新输入：
-// 叠加 CC 的轮次和多听轮次。
+// 叠加 CC 的轮次、多听轮次、执行体上报的轮次和 Stand 接力轮次。
 func (i *InboxItem) fixedInput() bool {
-	return i != nil && (i.CCStacked || i.Listen != nil || i.MissionEvent != nil)
+	return i != nil && (i.CCStacked || i.Listen != nil || i.MissionEvent != nil || i.Continuation != nil)
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方
@@ -416,7 +403,7 @@ func (i *InboxItem) AllMessages() []platformapi.Message {
 type State struct {
 	PlatformSelfInfo map[string]*platformapi.SelfInfo `json:"platform_self_info,omitempty"`
 	Talks            map[string]*TalkRecord           `json:"talks,omitempty"`
-	// Records are small shared working memory. Like legacy missions, their
+	// Records are small shared working memory. Their
 	// resident snapshots participate in full-state migration/rollback.
 	MissionRecords              map[string]*MissionRecord             `json:"mission_records,omitempty"`
 	Sessions                    map[string]string                     `json:"sessions"`
@@ -433,7 +420,6 @@ type State struct {
 	SelfInfo                    *platformapi.SelfInfo                 `json:"self_info,omitempty"`
 	ProfileSelfInfo             map[string]*platformapi.SelfInfo      `json:"profile_self_info,omitempty"`
 	Inbox                       map[string]*InboxItem                 `json:"inbox"`
-	Missions                    map[string]*MissionAggregate          `json:"missions,omitempty"`
 }
 
 // SubscriptionIngestIssueCrossOrgUnauthorized marks a conversation that DWS
