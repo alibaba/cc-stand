@@ -159,7 +159,6 @@ export function Sidebar({
   }, [itemsBySub])
 
   const shouldShowSub = React.useCallback((sub: Subscription): boolean => {
-    if (sub.owner_name) return false
     if (sendPolicyFilter !== "all" && sub.send_policy !== sendPolicyFilter)
       return false
     if (conversationType !== "all" && sub.source.type !== conversationType)

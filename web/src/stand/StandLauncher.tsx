@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
 import { Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
-import { useSubscriptions } from "@/api/queries"
 import { CcStandMark } from "@/components/cc-stand-mark"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
@@ -18,7 +17,7 @@ import { useStands } from "./api"
 
 // 浮标的位置与当前对话的 Stand 记在本地：拖到哪、切到谁，刷新后保持。
 // panel 是对话窗被拖过之后的位置（左上角）；没拖过就跟着浮标弹出。
-type LauncherState = { standId?: string; side: "left" | "right"; bottom: number; panel?: { x: number; y: number } }
+type LauncherState = { standId?: string; open?: boolean; side: "left" | "right"; bottom: number; panel?: { x: number; y: number } }
 const storageKey = "cc-stand-launcher"
 const fabSize = 56
 const edge = 16
@@ -58,10 +57,12 @@ export const useStandLauncherControl = create<{
 // 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
 // 旁边的按钮也可以和当前 Stand 重新开始。
 export function StandLauncher() {
-  const [open, setOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [draft, setDraft] = useState("")
   const [launcher, setLauncher] = useState(loadLauncher)
+  // 开着还是关着、在和哪个 Stand 说，都和位置一起记在本机：换页面、刷新后保持原样
+  const open = !!launcher.open
+  const setOpen = (value: boolean) => setLauncher((state) => ({ ...state, open: value }))
   const externalSignal = useStandLauncherControl((state) => state.signal)
   const externalStandId = useStandLauncherControl((state) => state.targetStandId)
 
@@ -83,7 +84,6 @@ export function StandLauncher() {
   const panelDrag = useRef<{ offsetX: number; offsetY: number } | null>(null)
   const stands = useStands()
   const rememberStand = useStandView((state) => state.rememberStand)
-  const ownConversation = useSubscriptions().data?.find((subscription) => subscription.owner_name)
   const globalStand = stands.find(({ global }) => global)
   const choices = [...(globalStand ? [globalStand] : []), ...stands.filter(isNamedStand)]
   const current = choices.find(({ id }) => id === launcher.standId) ?? globalStand
@@ -214,6 +214,8 @@ export function StandLauncher() {
       <DialogContent showClose={false} style={panelStyle}
         // 打开时直接能打字，不把焦点（和焦点框）放在切换按钮上
         onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus() }}
+        // 点页面别处（换页面、点导航）不关；只有点浮标或按 Esc 才收起
+        onInteractOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           if (!menuOpen) return
           event.preventDefault()
@@ -262,10 +264,6 @@ export function StandLauncher() {
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-1.5 pb-0.5 text-xs">
                 <Link to="/stands" role="menuitem" onClick={() => setOpen(false)} className="text-text-secondary hover:text-primary">管理 Stand</Link>
-                {ownConversation && (
-                  <Link to="/subscriptions/$subscriptionId" params={{ subscriptionId: ownConversation.id }} role="menuitem" onClick={() => setOpen(false)}
-                    className="text-text-secondary hover:text-primary">我自己</Link>
-                )}
               </div>
             </div>
           </>}
