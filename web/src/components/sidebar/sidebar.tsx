@@ -5,7 +5,8 @@ import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { sidebarRow } from "@/stand/layout"
 import { useStands } from "@/stand/api"
-import { isNamedStand } from "@/stand/stands"
+import { isNamedStand, useSidebarLayout } from "@/stand/stands"
+import { ResizeHandle, SidebarWidthHandle } from "./resize-handle"
 import { GlobalBadge } from "@/stand/CcStand"
 import { NewStandDialog } from "@/stand/NewStandDialog"
 import { AddConversationDialog } from "@/stand/AddConversationDialog"
@@ -187,6 +188,15 @@ export function Sidebar({
     setStandsCollapsedState(collapsed)
   }
   const hasConversations = (subscriptions.data?.length ?? 0) > 0
+  // 拖出来的 Stand 列表高度；没拖过时最多占四成高，超出滚动。宽度见 SidebarWidthHandle
+  const layout = useSidebarLayout()
+  const asideRef = React.useRef<HTMLElement>(null)
+  const standsRef = React.useRef<HTMLDivElement>(null)
+  const resizeStands = (delta: number) => {
+    const current = layout.standsHeight ?? standsRef.current?.offsetHeight ?? 0
+    const max = (asideRef.current?.offsetHeight ?? 800) - 200
+    layout.setStandsHeight(Math.round(Math.min(max, Math.max(64, current + delta))))
+  }
 
   // 再次点击当前订阅时，按时间从晚到早定位待处理消息
   const handleSubClick = (subId: string) => {
@@ -370,8 +380,9 @@ export function Sidebar({
 
   return (
     <aside
+      ref={asideRef}
       className={cn(
-        "flex shrink-0 flex-col bg-surface-muted/35",
+        "relative flex shrink-0 flex-col bg-surface-muted/35",
         stackedOnMobile
           ? "min-h-0 w-full sm:w-app-sidebar"
           : "w-app-sidebar",
@@ -410,9 +421,14 @@ export function Sidebar({
         </Link>
       </nav>
 
-      {/* Stand 列表在对话之前，可以折叠 */}
+      <SidebarWidthHandle />
+
+      {/* Stand 列表在对话之前，可以折叠；高度可拖，超出滚动 */}
       {stands.length > 0 && (
-        <div className="shrink-0 px-2 pt-3">
+        <div ref={standsRef}
+          style={!standsCollapsed && layout.standsHeight ? { height: layout.standsHeight } : undefined}
+          className={cn("min-h-0 shrink-0 flex-col px-2 pt-3", !standsCollapsed && !layout.standsHeight && "max-h-[40%]",
+            stackedOnMobile && !mobileExpanded ? "hidden sm:flex" : "flex")}>
           <div className="flex items-center justify-between pr-2">
             <button type="button" aria-expanded={!standsCollapsed} onClick={() => setStandsCollapsed(!standsCollapsed)}
               className="flex items-center gap-1 px-2 pb-1 text-xs font-medium text-text-subtle hover:text-text-primary">
@@ -422,7 +438,7 @@ export function Sidebar({
             {/* 新建 Stand：建好后到它的概览 */}
             <NewStandDialog compact onCreated={(id) => void navigate({ to: "/stands/$standId", params: { standId: id } })} />
           </div>
-          {!standsCollapsed && <div className="space-y-0.5">
+          {!standsCollapsed && <div className="-mx-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2">
             {stands.map((stand) => (
               // 对话 tab 里点 Stand 直接进它的对话；概览在左上角 Stand 入口
               <Link key={stand.id} to="/stand-chats/$standId" params={{ standId: stand.id }}
@@ -439,6 +455,11 @@ export function Sidebar({
             ))}
           </div>}
         </div>
+      )}
+      {stands.length > 0 && !standsCollapsed && (
+        <ResizeHandle orientation="horizontal" label="调整 Stand 列表高度" onResize={resizeStands}
+          onReset={() => useSidebarLayout.setState({ standsHeight: null })}
+          className={cn("h-2 shrink-0 px-3", stackedOnMobile ? "hidden sm:block" : "block")} />
       )}
 
       {/* 订阅列表 */}

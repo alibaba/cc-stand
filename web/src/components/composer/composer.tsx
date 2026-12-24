@@ -16,6 +16,7 @@ import { Textarea } from "@/components/ui/input"
 import { QueuedMessages, type QueuedAgentMessage } from "./queued-messages"
 import { StandPicker, type Recipient } from "./stand-picker"
 import { ImagePreviews } from "./image-previews"
+import { useSendStandChat } from "@/stand/chat"
 
 const DIRECT_UNDO_MS = 1500
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
@@ -25,20 +26,26 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
  * - Enter：交给 Stand，优先补充当前任务，仍在排队时可手动调整方向
  * - Shift+Enter：换行（保持 IM 肌肉记忆）
  * - ⌘/Ctrl+Enter：直发对方，1.5s 本地撤销窗
+ * 和 Stand 的对话也用它（传 stand）：只有「发送」，没有 @ 和直发。
  */
 export function UnifiedComposer({
   subscription,
+  stand,
   activeItem,
   queuedMessages = [],
-  agentOnly = false,
+  agentOnly: agentOnlyProp = false,
 }: {
-  subscription: Subscription
+  subscription?: Subscription
+  /** 和这个 Stand 的对话：话发给它，不属于任何钉钉对话 */
+  stand?: { id: string; name: string }
   /** 默认通道的活跃轮次，仅用于输入提示。各排队项持有独立的引导目标 */
   activeItem: InboxItem | null
   queuedMessages?: QueuedAgentMessage[]
   agentOnly?: boolean
 }) {
-  const toAgent = "交给 Stand"
+  const agentOnly = agentOnlyProp || !!stand
+  const toAgent = stand ? "发送" : "交给 Stand"
+  const scopeId = stand ? `stand:${stand.id}` : subscription?.id ?? ""
   const inputId = React.useId()
   const [text, setText] = React.useState("")
   const [recipient, setRecipient] = React.useState<Recipient>()
@@ -49,11 +56,13 @@ export function UnifiedComposer({
   const [pendingDirect, setPendingDirect] = React.useState<ConsoleMessageInput | null>(null)
   const directTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
-  const currentSubscription = React.useRef(subscription.id)
-  currentSubscription.current = subscription.id
+  const currentSubscription = React.useRef(scopeId)
+  currentSubscription.current = scopeId
 
-  const agentTurn = useStartAgentTurn(subscription.id)
-  const direct = useDirectSend(subscription.id)
+  const subscriptionTurn = useStartAgentTurn(subscription?.id ?? "")
+  const standTurn = useSendStandChat(stand?.id ?? "")
+  const agentTurn = stand ? standTurn : subscriptionTurn
+  const direct = useDirectSend(subscription?.id ?? "")
 
   // 切订阅时丢弃未提交状态
   React.useEffect(() => {
@@ -63,7 +72,7 @@ export function UnifiedComposer({
     setRecipient(undefined)
     setPicking(false)
     if (directTimer.current) clearTimeout(directTimer.current)
-  }, [subscription.id])
+  }, [scopeId])
 
   React.useEffect(
     () => () => {
@@ -96,7 +105,7 @@ export function UnifiedComposer({
   const submitToAgent = () => {
     const content = text.trim()
     if (!hasInput || frozen || picking) return
-    const submittedTo = subscription.id
+    const submittedTo = scopeId
     const message = recipient ? { content, target: recipient.target, ...(images.length && { images }) } : images.length ? { content, images } : content
     agentTurn.mutate(message, {
       onSuccess: item => {
@@ -105,7 +114,9 @@ export function UnifiedComposer({
         setRecipient(undefined)
         setImages([])
         const queued = item?.status === "queued" && (recipient ? item.console_target_task_id : activeItem)
-        toast.success(item?.steered_to ? "已补充到当前任务" : queued ? "已加入队列" : "已交给 Stand")
+        if (item?.steered_to) toast.success("已补充到当前任务")
+        else if (queued) toast.success("已加入队列")
+        else if (!stand) toast.success("已交给 Stand")
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -116,7 +127,7 @@ export function UnifiedComposer({
     if (!hasInput || frozen || recipient || picking || agentOnly) return
     // 1.5s 撤销窗：超时才真正出手
     const message = { content, images }
-    const submittedTo = subscription.id
+    const submittedTo = scopeId
     setPendingDirect(message)
     setText("")
     setImages([])
@@ -193,7 +204,7 @@ export function UnifiedComposer({
               textarea.current?.focus()
             }
           }}>
-          {picking && !agentOnly && <StandPicker subscriptionId={subscription.id} choose={choice => {
+          {picking && !agentOnly && subscription && <StandPicker subscriptionId={subscription.id} choose={choice => {
             const at = mentionAt.current
             if (at !== null) setText(text.slice(0, at) + text.slice(at + 1))
             setRecipient(choice)
@@ -233,7 +244,9 @@ export function UnifiedComposer({
               addImages(files)
             }}
             placeholder={
-              agentOnly
+              stand
+                ? activeItem ? `${stand.name} 正在处理，这时发的话会并进这一轮` : `给${stand.name}发消息…`
+                : agentOnly
                 ? "跟全局 Stand 说…"
                 : (recipient ? recipient.target.task_id : activeItem)
                 ? "补充当前任务…"
@@ -276,7 +289,7 @@ export function UnifiedComposer({
               aria-label={toAgent}
               title={agentOnly || recipient ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
             >
-              <Bot className="h-3.5 w-3.5" aria-hidden />
+              {stand ? <Send className="h-3.5 w-3.5" aria-hidden /> : <Bot className="h-3.5 w-3.5" aria-hidden />}
               {toAgent}
             </Button>
           </div>

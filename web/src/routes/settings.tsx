@@ -1,5 +1,6 @@
 import * as React from "react"
 import { fetchResponse } from "@/api/transport"
+import { api } from "@/api/client"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -86,6 +87,7 @@ const SETTINGS_TABS = [
   { id: "notifications", label: "通知" },
   { id: "signature", label: "署名" },
   { id: "appearance", label: "外观" },
+  { id: "storage", label: "存储" },
   { id: "about", label: "关于" },
 ] as const
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"]
@@ -147,6 +149,7 @@ export function SettingsPage({ embedded = false, initialSection }: { embedded?: 
               {id === "notifications" && <NotificationSettings />}
               {id === "signature" && <ReplyDisclaimerCard />}
               {id === "appearance" && <AppearanceCard />}
+              {id === "storage" && <StorageCard />}
               {id === "about" && <div className="space-y-4">
                 <h2 className="text-sm font-medium text-text-primary">关于 cc-stand</h2>
                 <ServiceInfoCard />
@@ -221,7 +224,6 @@ export function ServiceInfoCard() {
   const rows = [
     ["版本", status.data?.version || "dev"],
     ["地址", serviceUrl.origin],
-    ["数据目录", status.data?.data_dir || "-"],
   ]
 
   React.useEffect(() => {
@@ -1668,24 +1670,45 @@ function AppearanceCard() {
   const setRail = useNavLayout((state) => state.setRail)
   const expanded = useProcessView((state) => state.expanded)
   const setExpanded = useProcessView((state) => state.setExpanded)
-  const row = "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm"
+  // 和通知、署名等设置同一种行：左边名字和一句说明，右边控件，行间一条细线
   return (
-    <div className="space-y-2">
-      <div className={row}>
-        <span className="pt-1.5">导航位置</span>
+    <div className="divide-y divide-border/60">
+      <SettingRow label="导航位置" description="主导航放在顶部还是左侧">
         <Segmented aria-label="导航位置" value={rail ? "rail" : "top"} onChange={(value) => setRail(value === "rail")}
           options={[{ value: "top", label: "顶部" }, { value: "rail", label: "左侧" }]} />
-      </div>
-      <div className={row}>
-        <span className="min-w-0 flex-1 space-y-0.5 pt-1.5">
-          <span className="block">处理过程</span>
-          <span className="block text-xs text-text-muted">
-            每一轮 Stand 的思考、运行的命令和工具调用，默认收在气泡的「处理过程」里，点开才看；选「展开」就每一轮直接摊开。
-          </span>
-        </span>
+      </SettingRow>
+      <SettingRow label="处理过程" description="Stand 回复里的处理过程默认收起还是展开">
         <Segmented aria-label="处理过程" value={expanded ? "expanded" : "collapsed"} onChange={(value) => setExpanded(value === "expanded")}
           options={[{ value: "collapsed", label: "收起" }, { value: "expanded", label: "展开" }]} />
+      </SettingRow>
+    </div>
+  )
+}
+
+function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{label}</p>
+        {description && <p className="mt-0.5 text-xs text-text-muted">{description}</p>}
       </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  )
+}
+
+/** 存储：数据都在本机这个目录里 */
+function StorageCard() {
+  const status = useStatus()
+  const dir = status.data?.data_dir
+  const openDataDir = () => api.post("/api/data-dir/open").catch((error: unknown) => errorToast(error instanceof Error ? error.message : "打不开数据目录"))
+  return (
+    <div className="divide-y divide-border/60">
+      <SettingRow label="数据目录" description={dir || "读取中…"}>
+        <Button variant="secondary" size="sm" disabled={!dir} onClick={() => void openDataDir()}>
+          <FolderOpen className="size-3.5" aria-hidden />打开文件夹
+        </Button>
+      </SettingRow>
     </div>
   )
 }

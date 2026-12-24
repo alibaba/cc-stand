@@ -232,7 +232,7 @@ export function StandLauncher() {
             <ChevronDown className={cn("size-3.5 shrink-0 text-text-muted transition-transform", menuOpen && "rotate-180")} aria-hidden />
           </button>
           {current && (
-            <button type="button" aria-label="开新对话" title="开新对话：之前的内容不再显示，它从头开始" disabled={newChat.isPending || busy || !items.length}
+            <button type="button" aria-label="新对话" title="新对话：之前的内容不再显示，它从头开始" disabled={newChat.isPending || busy || !items.length}
               onClick={() => newChat.mutate(current.id, { onError: (error) => errorToast(`没开成：${error.message}`) })}
               className="ml-auto grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary disabled:cursor-default disabled:opacity-40">
               <SquarePen className="size-4" aria-hidden />

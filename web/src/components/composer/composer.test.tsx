@@ -11,6 +11,7 @@ const { turn, direct } = vi.hoisted(() => ({
 }))
 vi.mock("@/api/queries", () => ({ useStartAgentTurn: () => turn, useDirectSend: () => direct }))
 vi.mock("./queued-messages", () => ({ QueuedMessages: () => null }))
+vi.mock("@/stand/chat", () => ({ useSendStandChat: () => turn }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }))
 
@@ -201,4 +202,15 @@ it("切走对话清空点名，独立 Stand 不提供选人", () => {
   expect(screen.queryByText(/@日程/)).not.toBeInTheDocument()
   rerender(<UnifiedComposer subscription={sub} activeItem={null} agentOnly />)
   expect(screen.queryByRole("button", { name: "@Stand" })).not.toBeInTheDocument()
+})
+
+it("和 Stand 对话时只有发送：没有 @ 和直发，话发给这个 Stand", () => {
+  render(<UnifiedComposer stand={{ id: "s1", name: "评审助手" }} activeItem={null} />)
+  const box = screen.getByRole("textbox", { name: "发送" })
+  expect(box).toHaveAttribute("placeholder", "给评审助手发消息…")
+  expect(screen.queryByRole("button", { name: "直发对方" })).not.toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "@Stand" })).not.toBeInTheDocument()
+  fireEvent.change(box, { target: { value: "看下这个" } })
+  fireEvent.keyDown(box, { key: "Enter" })
+  expect(turn.mutate).toHaveBeenCalledWith("看下这个", expect.anything())
 })
