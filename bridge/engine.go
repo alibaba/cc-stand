@@ -268,6 +268,8 @@ type Engine struct {
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
 	events eventPipeline
+	// missionChanged 叫醒正在长轮询的执行体和值守进程（见 mission_run.go）。
+	missionChanged missionSignal
 
 	cfg         *dingconfig.Config
 	store       *Store
@@ -2059,6 +2061,9 @@ func (e *Engine) UpdateConfig(mutate func(cfg *dingconfig.Config) error, persist
 	e.store.publishArchiveSources(next)
 	e.publishPlatforms(candidates)
 	revokeRemovedProxyContextFiles(old, e.cfg)
+	if subscriptionReenabled(old, e.cfg) {
+		go e.recoverMissionEvents(context.Background()) // 停用期间的上报没有起轮次
+	}
 	return e.cfg.Clone(), nextETag, nil
 }
 
@@ -6793,6 +6798,12 @@ func (e *Engine) internalReply(ctx context.Context, itemID, content string, forc
 	if implicitTurn && item.UserInterrupted {
 		return "", fmt.Errorf("inbox item %q was interrupted; late proxy replies are rejected", itemID)
 	}
+	if source := e.missionEventSource(item); source != nil && messageID == "" {
+		messageID = source.ID
+		if source.OpenMessageID != "" && source.SenderOpenID != "" { // 平台没给全标识时引用不了也 @ 不了，照常回复
+			quote, explicitQuote, atSender = true, true, sub.Source.Type == "group"
+		}
+	}
 	if continueTurn {
 		if sub.SendPolicy != dingconfig.SendPolicyAuto && sub.SendPolicy != dingconfig.SendPolicyAlways {
 			return "", fmt.Errorf("reply --continue requires an auto or always Proxy subscription")
@@ -7782,7 +7793,7 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	}
 	capability := rt.turnCapability
 	rt.turnMu.Unlock()
-	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability, Listening: item.Listen != nil}, nil
+	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability, Listening: item.missionScope() != nil}, nil
 }
 
 func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability string) bool {

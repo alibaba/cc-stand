@@ -214,6 +214,9 @@ type InboxItem struct {
 	// immutable, model-authored plan payload. In particular, approval must not
 	// rewrite ContinueTurn after the card has been presented for review.
 	ActionPlanApproved bool `json:"action_plan_approved,omitempty"`
+	// ApprovedByAgent：批准的请求证明不了来自本人（没有本人令牌，也不是同源控制台）。只影响事项的
+	// 「本人经手过」，不影响能不能发。
+	ApprovedByAgent bool `json:"approved_by_agent,omitempty"`
 	// UserInterrupted 表示用户主动中断了本轮（等同 Esc）。
 	// ProcessRound 优先尊重它：即使 agent 在中断信号到达前又改了 status
 	//（如恰好调用 execute 把状态改回 processing），也不再自动重入。
@@ -298,6 +301,8 @@ type InboxItem struct {
 	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
 	// Listen：多听轮次的标记（见 mission_listen.go）；其余轮次为空。
 	Listen *MissionListen `json:"listen,omitempty"`
+	// MissionEvent：事项事件轮次的标记（见 mission_event.go）；其余轮次为空。
+	MissionEvent *MissionEvent `json:"mission_event,omitempty"`
 	// ChatSession：Stand 对话的轮次属于哪个会话（见 stand_chat.go）；其余轮次为空。
 	ChatSession string `json:"chat_session,omitempty"`
 	// EventID：这个轮次由事件收件箱里的哪一行事件开出（见 events.go）。同一事件重新交付时
@@ -308,7 +313,7 @@ type InboxItem struct {
 // fixedInput 的轮次归属在开出时就定了，只处理开它的那些消息，不接收对话的新输入：
 // 叠加 CC 的轮次和多听轮次。
 func (i *InboxItem) fixedInput() bool {
-	return i != nil && (i.CCStacked || i.Listen != nil)
+	return i != nil && (i.CCStacked || i.Listen != nil || i.MissionEvent != nil)
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方

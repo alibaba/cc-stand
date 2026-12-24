@@ -59,6 +59,12 @@ type requestFacts struct {
 	request *http.Request
 }
 
+// requestIsOwner：这次请求能证明是本人发的——带本人令牌或来自同源控制台，且没有任何 Agent 身份。
+func (s *Server) requestIsOwner(r *http.Request) bool {
+	f := requestFacts{server: s, request: r}
+	return !f.TurnCapability() && !f.AgentIdentity() && (f.OwnerCredential() || f.SameOriginConsole())
+}
+
 func (f requestFacts) capability() string {
 	return strings.TrimSpace(f.request.Header.Get(ProxyTurnCapabilityHeader))
 }

@@ -17,8 +17,8 @@ import (
 	"time"
 )
 
-// 测试二进制换个环境变量再执行一次自己，就成了假 dws、脚本 Stand，或者「谁也不该启动」的绊线。
-// 三样都只读写自己那次运行的临时目录。
+// 测试二进制换个环境变量再执行一次自己，就成了假 dws、脚本 Stand、假执行体，或者「谁也不该启动」的绊线。
+// 几样都只读写自己那次运行的临时目录。
 
 const (
 	c0HelperEnv = "C0_HELPER"
@@ -65,7 +65,7 @@ func (m c0Message) dws() map[string]any {
 	return out
 }
 
-// c0Step 是脚本 Stand 在一轮里跑的一条 cc-stand 命令。Save 把返回里的 id 或 seq 存成变量，
+// c0Step 是脚本 Stand 在一轮里跑的一条 cc-stand 命令。Save 把返回里的 id、session_id 或 seq 存成变量，
 // 之后的步骤用 ${名字} 取。
 type c0Step struct {
 	Args  []string
@@ -92,6 +92,10 @@ func runC0Helper() bool {
 		err = c0FakeDWS(dir, os.Args[1:])
 	case "stand":
 		err = c0ScriptedStand(dir)
+	case "executor":
+		err = c0HandoffExecutor(dir)
+	case "worker":
+		err = c0DelegatedExecutor(dir)
 	case "tripwire":
 		err = c0AppendLine(filepath.Join(dir, "executor.log"), strings.Join(os.Args[1:], " "))
 		if err == nil {
@@ -221,10 +225,34 @@ func c0ScriptedStand(dir string) error {
 			messageID = m.MessageID
 		}
 	}
+	for _, d := range input.TurnDirectives.Directives {
+		if d.Kind == "proactive_instruction" {
+			messageID = c0ConsoleKey // 本人在控制台说的话，消息 ID 是现编的
+		}
+	}
+	var missions c0MissionInput
+	if len(input.MissionContext) != 0 {
+		if err := json.Unmarshal(input.MissionContext, &missions); err != nil {
+			return err
+		}
+	}
+	// 没有新消息的那几种轮次，脚本按引出它的内容找：执行体的上报，或者委托执行的结果。
+	if missions.Event != nil {
+		messageID = c0EventKey(missions.Event.Text)
+	}
 	vars := map[string]string{}
 	varsPath := filepath.Join(dir, "vars.json")
 	if err := c0ReadJSON(varsPath, &vars); err != nil {
 		return err
+	}
+	for _, ev := range input.ExecutionEvents.Events {
+		messageID = c0EventKey(ev.Content)
+	}
+	// ${waiting} 取自这一轮的输入，不从测试那边拿：最近一条还在等的事项条件。
+	for _, m := range missions.Missions {
+		for _, wait := range m.View.Waiting {
+			vars["waiting"] = strconv.FormatInt(wait.Seq, 10)
+		}
 	}
 	resume := c0Arg(os.Args[1:], "--resume")
 	session := resume
@@ -271,14 +299,15 @@ func c0ScriptedStand(dir string) error {
 			continue
 		}
 		var saved struct {
-			ID  string `json:"id"`
-			Seq int64  `json:"seq"`
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+			Seq       int64  `json:"seq"`
 		}
 		if err := json.Unmarshal(out, &saved); err != nil {
 			return fmt.Errorf("save %s: %w", step.Save, err)
 		}
-		vars[step.Save] = saved.ID
-		if saved.ID == "" {
+		vars[step.Save] = saved.ID + saved.SessionID
+		if vars[step.Save] == "" {
 			vars[step.Save] = strconv.FormatInt(saved.Seq, 10)
 		}
 		data, err := json.Marshal(vars)
@@ -299,6 +328,27 @@ type c0Turn struct {
 	Prompt  string `json:"prompt"`
 }
 
+// c0MissionInput 是脚本 Stand 从 mission_context 里看的那几样。
+type c0MissionInput struct {
+	Event *struct {
+		Seq  int64  `json:"seq"`
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	} `json:"event"`
+	Missions []struct {
+		ID   string `json:"id"`
+		View struct {
+			Waiting []struct {
+				Seq int64 `json:"seq"`
+			} `json:"waiting"`
+		} `json:"view"`
+	} `json:"missions"`
+}
+
+const c0ConsoleKey = "console"
+
+func c0EventKey(text string) string { return "event:" + text }
+
 // c0Input 只取测试要断言的部分；mission_context 原样留着。
 type c0Input struct {
 	Protocol             string          `json:"protocol"`
@@ -310,6 +360,11 @@ type c0Input struct {
 			Content   string `json:"content"`
 		} `json:"messages"`
 	} `json:"conversation_messages"`
+	ExecutionEvents struct {
+		Events []struct {
+			Content string `json:"content"`
+		} `json:"events"`
+	} `json:"execution_events"`
 	TurnDirectives struct {
 		Directives []struct {
 			Kind string `json:"kind"`

@@ -357,8 +357,9 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 	sub := deriveCCSub(base, b)
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
 	sub.Lane = itemLane(item)
-	if item.Listen != nil {
+	if item.Listen != nil || e.missionEventNeedsApproval(item) {
 		// 自动发送是本人对「命中触发条件的消息」的委托；多听轮次处理的是没命中的，一律等批准。
+		// 由它引出的内容还没经过本人的手时，执行体之后的上报也一样，「always」也不例外。
 		sub.SendPolicy = dingconfig.SendPolicyApproval
 	}
 	return sub, true

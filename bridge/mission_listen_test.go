@@ -360,7 +360,7 @@ func TestMissionDeliveryRechecksOwnershipAtClaim(t *testing.T) {
 		name, reason string
 		broke, mend  func(*continuityFixture, MissionRecord)
 	}{
-		{name: "mission ended", reason: "所听的事项都已结束",
+		{name: "mission ended", reason: "这一轮要说的事项都已结束",
 			broke: func(f *continuityFixture, r MissionRecord) {
 				f.owner("archive", MissionRecordRequest{ID: r.ID, Reason: "cancelled"})
 			},

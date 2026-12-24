@@ -171,12 +171,16 @@ func describeWrite(query string, args []driver.NamedValue) string {
 	}
 	switch table {
 	case "mission_ledger":
+		if strings.HasPrefix(strings.TrimSpace(query), "UPDATE") {
+			return table + "(round)" // 登记起了哪一轮；参数里只有 ID，每次都不同
+		}
 		return table + "(" + text(1) + ")"
 	case "inbox":
 		var item struct {
 			Status   string            `json:"status"`
 			Approved bool              `json:"action_plan_approved"`
 			Listen   *json.RawMessage  `json:"listen"`
+			Event    *json.RawMessage  `json:"mission_event"`
 			Attempts []json.RawMessage `json:"action_attempts"`
 		}
 		if json.Unmarshal([]byte(text(1)), &item) != nil {
@@ -185,6 +189,9 @@ func describeWrite(query string, args []driver.NamedValue) string {
 		parts := []string{item.Status}
 		if item.Listen != nil {
 			parts = append(parts, "listen")
+		}
+		if item.Event != nil {
+			parts = append(parts, "event")
 		}
 		if item.Approved {
 			parts = append(parts, "approved")
@@ -240,13 +247,14 @@ func (l *commitLog) committed(writes []string) {
 }
 
 // commitCaller 是提交处往外数的几层 cc-stand 函数名，不含行号，改几行代码不会让标签失效。
+// missionPeek 是两种长轮询共用的一层，跳过它才看得出是续租还是等回答。
 func commitCaller() string {
 	pcs := make([]uintptr, 64)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
 	var names []string
 	for {
 		frame, more := frames.Next()
-		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") {
+		if at := strings.LastIndex(frame.Function, "/cc-stand/"); at >= 0 && !strings.HasSuffix(frame.File, "prototype_crash.go") && !strings.HasSuffix(frame.Function, ").missionPeek") {
 			names = append(names, frame.Function[at+len("/cc-stand/"):])
 		}
 		if !more || len(names) == 4 {

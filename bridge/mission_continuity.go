@@ -21,6 +21,8 @@ type MissionCommandResult struct {
 	Seq       int64  `json:"seq,omitempty"`
 	Status    string `json:"status"`
 	Reason    string `json:"reason,omitempty"`
+	HandoffID string `json:"handoff_id,omitempty"`
+	Code      string `json:"code,omitempty"` // 接手码明文，只在本人操作的返回里出现一次
 }
 
 type MissionRef struct {
@@ -36,9 +38,14 @@ var missionOwnerOperations = map[string]checkpoint.Operation{
 	"settle":    checkpoint.OpMissionSettle,
 	"satisfy":   checkpoint.OpMissionConditionSatisfy,
 	"retract":   checkpoint.OpMissionAnswerRetract,
+	"instruct":  checkpoint.OpMissionInstruct,
+	"rehandoff": checkpoint.OpMissionHandoff,
+	"code":      checkpoint.OpMissionHandoff,
+	"release":   checkpoint.OpMissionHandoff,
+	"watch":     checkpoint.OpMissionWatch,
 }
 
-var missionWriteOperations = []string{"start", "update", "archive", "reopen", "note", "expect", "answer"}
+var missionWriteOperations = []string{"start", "update", "archive", "reopen", "note", "expect", "answer", "submit"}
 
 func missionOperationWrites(op string) bool {
 	_, owner := missionOwnerOperations[op]
@@ -84,7 +91,7 @@ func (e *Engine) changeMission(ctx context.Context, op string, req MissionRecord
 		change.source = &message
 	}
 	var result *MissionCommandResult
-	updated, _, err := e.store.mutateMission(ctx, missionTurn{req.ProxySubscriptionID, turn.ItemID, turn.Revision}, req.ID, func(m *missionTx) error {
+	updated, err := e.mutateMissionLocked(ctx, missionTurn{req.ProxySubscriptionID, turn.ItemID, turn.Revision}, req.ID, func(m *missionTx) error {
 		change.missionTx = m
 		var err error
 		result, err = change.apply(op, req)
@@ -108,11 +115,11 @@ func missionWriteAccess(r *MissionRecord, item *InboxItem, op, subID string) err
 	if r.OriginCCID != "" && (item == nil || item.CCID != r.OriginCCID) {
 		return errors.New("mission_cc_required")
 	}
-	if item != nil && item.Listen != nil {
+	if scope := item.missionScope(); scope != nil {
 		if op == "reopen" {
 			return errMissionListenRefused
 		}
-		if !item.Listen.covers(r.ID) {
+		if !slices.Contains(scope, r.ID) {
 			return errors.New("mission_not_in_round")
 		}
 	}
@@ -153,6 +160,18 @@ func (c *missionChange) apply(op string, req MissionRecordRequest) (*MissionComm
 		return c.satisfy(req)
 	case "retract":
 		return c.retract(req)
+	case "submit":
+		return c.submit(req)
+	case "instruct":
+		return c.instruct(req)
+	case "rehandoff":
+		return c.rehandoff()
+	case "code":
+		return c.newCode()
+	case "release":
+		return c.release(req)
+	case "watch":
+		return c.watch(req)
 	default:
 		return nil, errors.New("unknown mission operation")
 	}
@@ -311,7 +330,7 @@ func (c *missionChange) expect(req MissionRecordRequest) (*MissionCommandResult,
 	default:
 		return nil, errors.New("invalid wait_for")
 	}
-	eventID := c.eventID("expect", wait.Who, wait.UserID, text)
+	eventID := c.eventID("expect", wait.Who, wait.UserID, strconv.FormatInt(req.Instruction, 10), text)
 	if old := c.ledger.event(eventID); old != nil {
 		return &MissionCommandResult{Seq: old.Seq, Status: c.conditionStatus(old.Seq)}, nil
 	}
@@ -328,6 +347,12 @@ func (c *missionChange) expect(req MissionRecordRequest) (*MissionCommandResult,
 	}
 	data := c.data()
 	data.Text, data.Expects, data.WaitFor = text, missionExpectsCondition, &wait
+	if req.Instruction != 0 {
+		if basis := c.ledger.entry(req.Instruction); basis == nil || basis.Kind != missionKindInstruction {
+			return nil, errors.New("instruction_not_found")
+		}
+		data.Ref = req.Instruction
+	}
 	for _, m := range missionTriggerMessages(c.item) {
 		data.TriggerIDs = append(data.TriggerIDs, m.ID)
 	}
@@ -372,7 +397,8 @@ func (c *missionChange) drop(seq int64) (*MissionCommandResult, error) {
 	return &MissionCommandResult{Seq: seq, Status: "dismissed"}, nil
 }
 
-// answer 是 Stand 指认本轮的一条群消息让某个等待条件成立。发起人说的直接生效，别人说的只能交给本人。
+// answer 是 Stand 指认本轮的一条群消息回答了执行体的提问，或者让某个等待条件成立。发起人说的直接
+// 生效，别人说的只能交给本人。执行体的提问还可以由它按已有的信息自己答；等待条件不行。
 func (c *missionChange) answer(req MissionRecordRequest) (*MissionCommandResult, error) {
 	if c.owner {
 		return nil, errors.New("use satisfy")
@@ -381,10 +407,13 @@ func (c *missionChange) answer(req MissionRecordRequest) (*MissionCommandResult,
 	if condition == nil {
 		return nil, errors.New("question_not_found")
 	}
+	seq, isCondition := condition.question.Seq, condition.question.Expects == missionExpectsCondition
 	if req.SelfAnswer {
-		return nil, errors.New("condition_self_answer")
+		if isCondition {
+			return nil, errors.New("condition_self_answer")
+		}
+		return c.selfAnswer(condition, req)
 	}
-	seq := condition.question.Seq
 	// 同一条消息对同一个条件只算一次：重复提交返回第一次的结果，被本人撤回或否决过的也一样。
 	eventID := strings.Join([]string{missionKindAnswer, c.record.ID, strconv.FormatInt(seq, 10), req.MessageID}, ":")
 	if old := c.ledger.event(eventID); old != nil {
@@ -398,30 +427,88 @@ func (c *missionChange) answer(req MissionRecordRequest) (*MissionCommandResult,
 		return nil, errors.New("already_answered")
 	}
 	// 条件要先于满足它的那句话存在。
-	if condition.question.ByRound == c.round() || slices.Contains(condition.question.TriggerIDs, message.ID) {
+	if isCondition && (condition.question.ByRound == c.round() || slices.Contains(condition.question.TriggerIDs, message.ID)) {
 		return nil, errors.New("condition_same_round")
 	}
 	speaker := strings.TrimSpace(message.SenderUserID)
 	who := condition.question.WaitFor.Who
-	if !req.Unsure && (!c.record.requesterIs(speaker) || who == missionWaitOwner || who == missionWaitExternal) {
+	if !req.Unsure && (!c.record.requesterIs(speaker) || isCondition && (who == missionWaitOwner || who == missionWaitExternal)) {
 		return nil, errors.New("answer_needs_unsure")
 	}
 	data := c.data()
 	data.Ref, data.Message = seq, missionQuote(message)
-	kind, status := missionKindAnswer, "answered"
 	if req.Unsure {
-		kind, status, data.Reason = missionKindPending, "pending", "unsure"
+		data.Reason = "unsure"
+	} else if data.Reason, err = c.answerNeedsOwner(speaker, []platformapi.Message{message}); err != nil {
+		return nil, err
+	}
+	return c.answered(data, eventID)
+}
+
+// selfAnswer 是 Stand 自己答执行体的提问，要写出答的是什么。
+func (c *missionChange) selfAnswer(condition *missionCondition, req MissionRecordRequest) (*MissionCommandResult, error) {
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return nil, errors.New("mission text is required")
+	}
+	if utf8.RuneCountInString(text) > missionNoteMaxRunes {
+		return nil, errors.New("mission note is too long")
+	}
+	seq := condition.question.Seq
+	eventID := c.eventID("self_answer", strconv.FormatInt(seq, 10), text)
+	if old := c.ledger.event(eventID); old != nil {
+		return answerReplay(condition, old), nil
+	}
+	if !condition.open() {
+		return nil, errors.New("already_answered")
+	}
+	data := c.data()
+	data.Ref, data.Text = seq, text
+	if req.Unsure {
+		data.Reason = "unsure"
 	} else {
-		waiting, err := c.missionsWaitingOn(speaker)
-		if err != nil {
+		var err error
+		if data.Reason, err = c.answerNeedsOwner("", missionTriggerMessages(c.item)); err != nil {
 			return nil, err
 		}
-		if waiting > 1 {
-			kind, status, data.Reason = missionKindPending, "pending", "several_missions_waiting"
+	}
+	return c.answered(data, eventID)
+}
+
+// answerNeedsOwner：本人看过才算的几种情况。speaker 为空表示 Stand 自己答的。
+func (c *missionChange) answerNeedsOwner(speaker string, messages []platformapi.Message) (string, error) {
+	grant, refused, err := c.grant()
+	if err != nil {
+		return "", err
+	}
+	if refused == "" && grant.AnswerBinding == answerBindingConfirm {
+		return "confirm_all", nil
+	}
+	if refused == "" && grant.ConfirmAgentSent && agentOrUnlabelled(messages) {
+		return "agent_sent", nil
+	}
+	if speaker == "" {
+		return "", nil
+	}
+	waiting, err := c.missionsWaitingOn(speaker)
+	if err != nil || waiting <= 1 {
+		return "", err
+	}
+	return "several_missions_waiting", nil
+}
+
+// answered 落一条回答：不用本人看的，值守开着时还要过一次预算；没过就转给本人。
+func (c *missionChange) answered(data MissionLedgerData, eventID string) (*MissionCommandResult, error) {
+	kind, status := missionKindAnswer, "answered"
+	data.Expects = c.ledger.entry(data.Ref).Expects
+	if data.Reason == "" {
+		var err error
+		if data.Reason, err = c.exchange(&data); err != nil {
+			return nil, err
 		}
 	}
-	if kind == missionKindPending {
-		data.Purpose = missionPurposeAnswer
+	if data.Reason != "" {
+		kind, status, data.Purpose = missionKindPending, "pending", missionPurposeAnswer
 	}
 	entry, err := c.append(kind, eventID, data)
 	if err != nil {
@@ -445,7 +532,8 @@ func answerReplay(condition *missionCondition, old *MissionLedgerEntry) *Mission
 	return result
 }
 
-// archive 结束一件事。开着长期跟进时 Stand 的结束只记成提议，由本人定。
+// archive 结束一件事。这三种情况下 Stand 的结束只记成提议，由本人定：开着长期跟进；值守没有关着；
+// 引出这一轮的话是 Agent 代发、或者没有标明，而 CC 要求这种话先经本人。
 func (c *missionChange) archive(req MissionRecordRequest) (*MissionCommandResult, error) {
 	if req.Reason != "" && req.Reason != "done" && req.Reason != "cancelled" {
 		return nil, errors.New("invalid archive reason")
@@ -453,7 +541,15 @@ func (c *missionChange) archive(req MissionRecordRequest) (*MissionCommandResult
 	if c.record.ArchivedAt != nil {
 		return nil, nil
 	}
-	if c.owner || c.record.Follow == nil {
+	direct := c.owner || c.record.Follow == nil && c.record.Watch == nil
+	if direct && !c.owner && c.record.OriginCCID != "" {
+		grant, refused, err := c.grant()
+		if err != nil {
+			return nil, err
+		}
+		direct = refused != "" || !grant.ConfirmAgentSent || !agentOrUnlabelled(missionTriggerMessages(c.item))
+	}
+	if direct {
 		return nil, c.end(req.Reason, 0)
 	}
 	proposal := c.ledger.endProposal()
@@ -477,8 +573,17 @@ func (c *missionChange) end(reason string, proposal int64) error {
 	c.record.ArchivedAt, c.record.Follow = &at, nil
 	data := c.data()
 	data.State, data.Reason, data.Ref = missionStateArchived, reason, proposal
-	_, err := c.append(missionKindStateChanged, "", data)
-	return err
+	if _, err := c.append(missionKindStateChanged, "", data); err != nil {
+		return err
+	}
+	ended := handoffDone
+	if reason == handoffCancelled {
+		ended = handoffCancelled
+	}
+	if h := openHandoff(c.handoffs); h != nil {
+		return c.closeHandoff(h, ended, c.by())
+	}
+	return c.watchHandoffClosed(ended)
 }
 
 // reopen 不恢复长期跟进，要本人再开。
@@ -586,18 +691,26 @@ func (c *missionChange) peopleChanged(change string, person MissionPerson) (*Mis
 	return &MissionCommandResult{Seq: entry.Seq, Status: change}, nil
 }
 
-// settle 是本人对一条待确认的裁决：采纳或否决一句候选回答，同意或否决一条结束提议。
+// settle 是本人对一条待确认的裁决：采纳或否决一句候选回答、一份待确认的说明，同意或否决一条结束提议；
+// 对一份结果只能「不用汇报」。
 func (c *missionChange) settle(req MissionRecordRequest) (*MissionCommandResult, error) {
 	adopt := req.Change == "adopt"
 	if !adopt && req.Change != "dismiss" {
 		return nil, errors.New("invalid change")
 	}
 	pending := c.ledger.entry(req.Seq)
-	if pending == nil || pending.Kind != missionKindPending {
+	if pending == nil || pending.Kind != missionKindPending && (pending.Kind != missionKindResult || adopt) {
 		return nil, errors.New("pending_not_found")
 	}
 	data := c.data()
-	if pending.Purpose == missionPurposeArchive {
+	if pending.Kind == missionKindResult || pending.Purpose == missionPurposeInstruction {
+		if c.ledger.settled(pending.Seq) {
+			return nil, errors.New("pending_settled")
+		}
+		if adopt {
+			return c.adoptInstruction(pending, req.Text)
+		}
+	} else if pending.Purpose == missionPurposeArchive {
 		if open := c.ledger.endProposal(); open == nil || open.Seq != pending.Seq {
 			return nil, errors.New("pending_settled")
 		}
@@ -616,7 +729,8 @@ func (c *missionChange) settle(req MissionRecordRequest) (*MissionCommandResult,
 			if !condition.open() {
 				return nil, errors.New("already_answered")
 			}
-			data.Ref, data.Adopted, data.Message = pending.Ref, pending.Seq, pending.Message
+			data.Ref, data.Adopted, data.Message, data.Text = pending.Ref, pending.Seq, pending.Message, pending.Text
+			data.Expects = condition.question.Expects
 			entry, err := c.append(missionKindAnswer, "", data)
 			if err != nil {
 				return nil, err
@@ -632,7 +746,7 @@ func (c *missionChange) settle(req MissionRecordRequest) (*MissionCommandResult,
 	return &MissionCommandResult{Seq: entry.Seq, Status: "dismissed"}, nil
 }
 
-// satisfy 是本人直接点「已满足」，不用指明哪条消息。
+// satisfy 是本人直接点「已满足」，不用指明哪条消息；用在执行体的提问上就是本人作答，要写答的是什么。
 func (c *missionChange) satisfy(req MissionRecordRequest) (*MissionCommandResult, error) {
 	condition := c.ledger.condition(req.Question)
 	if condition == nil {
@@ -642,7 +756,11 @@ func (c *missionChange) satisfy(req MissionRecordRequest) (*MissionCommandResult
 		return nil, errors.New("already_answered")
 	}
 	data := c.data()
-	data.Ref, data.Text = req.Question, truncatePromptRunes(strings.TrimSpace(req.Text), missionNoteMaxRunes)
+	data.Ref, data.Expects = req.Question, condition.question.Expects
+	data.Text = truncatePromptRunes(strings.TrimSpace(req.Text), missionNoteMaxRunes)
+	if data.Text == "" && condition.question.Expects == missionExpectsAnswer {
+		return nil, errors.New("mission text is required")
+	}
 	entry, err := c.append(missionKindAnswer, "", data)
 	if err != nil {
 		return nil, err
@@ -756,18 +874,29 @@ func (s *Store) conversationMissions(ctx context.Context, subID string, endedSin
 	}
 	var out []missionWithLedger
 	for _, r := range append(records, ended...) {
-		ledger, err := readMissionLedger(ctx, s.db.db, r.ID)
+		m, err := withLedger(ctx, s.db.db, r)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, missionWithLedger{record: r, ledger: ledger})
+		out = append(out, m)
 	}
 	return out, nil
 }
 
 type missionWithLedger struct {
-	record MissionRecord
-	ledger missionLedger
+	record   MissionRecord
+	ledger   missionLedger
+	handoffs []*MissionHandoff
+}
+
+func withLedger(ctx context.Context, q missionQuerier, r MissionRecord) (missionWithLedger, error) {
+	m := missionWithLedger{record: r}
+	var err error
+	if m.ledger, err = readMissionLedger(ctx, q, r.ID); err != nil {
+		return m, err
+	}
+	m.handoffs, err = readMissionHandoffs(ctx, q, r.ID)
+	return m, err
 }
 
 func readEndedMissions(ctx context.Context, q missionQuerier, subID string, since time.Time) ([]MissionRecord, error) {

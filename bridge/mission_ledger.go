@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/eventinbox"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -40,23 +42,43 @@ const (
 	missionKindFollowChanged   = "follow_changed"
 	missionKindMembersChanged  = "members_changed"
 	missionKindBlocked         = "blocked"
+
+	missionKindInstruction      = "instruction"
+	missionKindHandoffSubmitted = "handoff_submitted"
+	missionKindHandoffClaimed   = "handoff_claimed"
+	missionKindHandoffClosed    = "handoff_closed"
+	missionKindProgress         = "progress"
+	missionKindCheckpoint       = "checkpoint"
+	missionKindEffectIntent     = "effect_intent"
+	missionKindEffectDone       = "effect_done"
+	missionKindResult           = "result"
+	missionKindLateResult       = "late_result"
+	missionKindWatchChanged     = "watch_changed"
+	missionKindRunStarted       = "run_started"
+	missionKindRunFetched       = "run_fetched"
+	missionKindRunEnded         = "run_ended"
 )
 
 const (
-	missionByStand  = "stand"
-	missionByOwner  = "owner"
-	missionByBridge = "bridge"
+	missionByStand    = "stand"
+	missionByOwner    = "owner"
+	missionByAgent    = "agent" // 批准来自证明不了是本人的请求
+	missionByBridge   = "bridge"
+	missionByExecutor = "executor"
 
-	missionExpectsCondition = "condition"
+	missionExpectsCondition = "condition" // 等待条件：对话里等一句话成立
+	missionExpectsAnswer    = "answer"    // 执行体的提问
 
-	missionPurposeAnswer  = "answer"
-	missionPurposeArchive = "archive"
+	missionPurposeAnswer      = "answer"
+	missionPurposeArchive     = "archive"
+	missionPurposeInstruction = "instruction"
 
 	missionStateArchived = "archived"
 	missionStateReopened = "reopened"
 
 	missionViaReply  = "reply"
 	missionViaListen = "listen"
+	missionViaEvent  = "mission_event"
 
 	missionWaitRequester = "requester"
 	missionWaitMember    = "member"
@@ -113,6 +135,10 @@ type MissionLedgerEntry struct {
 	CreatedAt time.Time `json:"created_at"`
 	MissionLedgerData
 
+	// HandoffID、RoundItemID 是列，不在 data 里：前者和 eventID 一起去重，后者标出这条上报引出了哪一轮。
+	HandoffID   string `json:"handoff_id,omitempty"`
+	RoundItemID string `json:"round_item_id,omitempty"`
+
 	eventID    string
 	bodyDigest string
 }
@@ -143,6 +169,31 @@ type MissionLedgerData struct {
 	Status   string     `json:"status,omitempty"`
 	Approval string     `json:"approval,omitempty"`
 	SentAt   *time.Time `json:"sent_at,omitempty"`
+
+	// 说明
+	EffectiveBy string         `json:"effective_by,omitempty"`
+	Basis       []MissionQuote `json:"basis,omitempty"`
+
+	// 执行体的上报
+	Effect string             `json:"effect,omitempty"`
+	Repos  []MissionRepoState `json:"repos,omitempty"`
+	Dir    string             `json:"dir,omitempty"`
+
+	// 回合：RunID 也标在执行体的每条上报上
+	RunID      string `json:"run_id,omitempty"`
+	Origin     string `json:"origin,omitempty"`
+	Recovers   string `json:"recovers,omitempty"`
+	FromSeq    int64  `json:"from_seq,omitempty"`
+	ToSeq      int64  `json:"to_seq,omitempty"`
+	LeaseID    string `json:"lease_id,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Empty      bool   `json:"empty,omitempty"`
+
+	// 值守。Exchange 标出这一条算一次自动来回，以及有没有真人参与
+	Watch    *MissionWatch `json:"watch,omitempty"`
+	Exchange string        `json:"exchange,omitempty"`
+	Reviewed []int64       `json:"reviewed,omitempty"`
 }
 
 func createMissionLedgerSchema(tx *sql.Tx) error {
@@ -152,7 +203,14 @@ func createMissionLedgerSchema(tx *sql.Tx) error {
  data TEXT NOT NULL, round_item_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
  PRIMARY KEY(mission_id,seq)
 ) WITHOUT ROWID;
-CREATE UNIQUE INDEX IF NOT EXISTS mission_ledger_event ON mission_ledger(handoff_id,event_id) WHERE event_id<>'';`)
+CREATE UNIQUE INDEX IF NOT EXISTS mission_ledger_event ON mission_ledger(handoff_id,event_id) WHERE event_id<>'';
+CREATE TABLE IF NOT EXISTS mission_handoffs (
+ handoff_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, ordinal INTEGER NOT NULL, open INTEGER NOT NULL,
+ code_digest TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, UNIQUE(mission_id,ordinal)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mission_handoffs_open ON mission_handoffs(mission_id) WHERE open=1;
+CREATE UNIQUE INDEX IF NOT EXISTS mission_handoffs_code ON mission_handoffs(code_digest) WHERE code_digest<>'';
+CREATE TABLE IF NOT EXISTS execution_grants (cc_id TEXT PRIMARY KEY, data TEXT NOT NULL);`)
 	return err
 }
 
@@ -188,7 +246,7 @@ type missionQuerier interface {
 }
 
 func readMissionLedger(ctx context.Context, q missionQuerier, missionID string) (missionLedger, error) {
-	rows, err := q.QueryContext(ctx, "SELECT seq,kind,event_id,body_digest,data,created_at FROM mission_ledger WHERE mission_id=? ORDER BY seq", missionID)
+	rows, err := q.QueryContext(ctx, "SELECT seq,kind,handoff_id,event_id,body_digest,data,round_item_id,created_at FROM mission_ledger WHERE mission_id=? ORDER BY seq", missionID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +255,7 @@ func readMissionLedger(ctx context.Context, q missionQuerier, missionID string) 
 	for rows.Next() {
 		entry := MissionLedgerEntry{MissionID: missionID}
 		var data, createdAt string
-		if err := rows.Scan(&entry.Seq, &entry.Kind, &entry.eventID, &entry.bodyDigest, &data, &createdAt); err != nil {
+		if err := rows.Scan(&entry.Seq, &entry.Kind, &entry.HandoffID, &entry.eventID, &entry.bodyDigest, &data, &entry.RoundItemID, &createdAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(data), &entry.MissionLedgerData); err != nil {
@@ -216,9 +274,9 @@ func insertMissionLedgerTx(ctx context.Context, tx *sql.Tx, entry *MissionLedger
 	if err != nil {
 		return err
 	}
-	return tx.QueryRowContext(ctx, `INSERT INTO mission_ledger(mission_id,seq,kind,event_id,body_digest,data,created_at)
-SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,?,? FROM mission_ledger WHERE mission_id=? RETURNING seq`,
-		entry.MissionID, entry.Kind, entry.eventID, entry.bodyDigest, string(data), entry.CreatedAt.UTC().Format(time.RFC3339Nano), entry.MissionID).Scan(&entry.Seq)
+	return tx.QueryRowContext(ctx, `INSERT INTO mission_ledger(mission_id,seq,kind,handoff_id,event_id,body_digest,data,created_at)
+SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,? FROM mission_ledger WHERE mission_id=? RETURNING seq`,
+		entry.MissionID, entry.Kind, entry.HandoffID, entry.eventID, entry.bodyDigest, string(data), entry.CreatedAt.UTC().Format(time.RFC3339Nano), entry.MissionID).Scan(&entry.Seq)
 }
 
 func (l missionLedger) last() *MissionLedgerEntry {
@@ -228,9 +286,11 @@ func (l missionLedger) last() *MissionLedgerEntry {
 	return &l[len(l)-1]
 }
 
-func (l missionLedger) event(eventID string) *MissionLedgerEntry {
+func (l missionLedger) event(eventID string) *MissionLedgerEntry { return l.handoffEvent("", eventID) }
+
+func (l missionLedger) handoffEvent(handoffID, eventID string) *MissionLedgerEntry {
 	for i := range l {
-		if eventID != "" && l[i].eventID == eventID {
+		if eventID != "" && l[i].HandoffID == handoffID && l[i].eventID == eventID {
 			return &l[i]
 		}
 	}
@@ -363,7 +423,7 @@ func missionListening(r *MissionRecord, ledger missionLedger, now time.Time) (li
 	if r.Follow != nil {
 		return true, false
 	}
-	if len(ledger.openConditions()) == 0 {
+	if len(ledger.openConditions()) == 0 && ledger.openHandoffID() == "" {
 		return false, false
 	}
 	last := ledger.last()
@@ -432,16 +492,32 @@ type missionTx struct {
 	ledger      missionLedger
 	recordDirty bool
 	appended    bool
+
+	handoffs []*MissionHandoff // 这件事的历次交接，按次序；最后一条可能还没结束
+	rebound  bool              // 对话已经指向别处（改绑）
+	noSend   bool              // 对话规则变成不外发
+	inbox    *eventinbox.Inbox
+	raised   []int64 // 这次提交写下、提交之后要派发的事件
+	paused   string  // 这次提交让值守暂停的原因，提交之后通知本人
+}
+
+func (m *missionTx) dirty() bool {
+	return m.recordDirty || m.appended || slices.ContainsFunc(m.handoffs, func(h *MissionHandoff) bool { return h.dirty })
 }
 
 // append 同一个 eventID 只落一条；重放返回第一次的结果。
 func (m *missionTx) append(kind, eventID string, data MissionLedgerData) (*MissionLedgerEntry, error) {
-	if old := m.ledger.event(eventID); old != nil {
+	return m.appendTo("", kind, eventID, data)
+}
+
+// appendTo 追加一条属于某次交接的记录：执行体的上报、回合、交接本身的变化。
+func (m *missionTx) appendTo(handoffID, kind, eventID string, data MissionLedgerData) (*MissionLedgerEntry, error) {
+	if old := m.ledger.handoffEvent(handoffID, eventID); old != nil {
 		return old, nil
 	}
 	entry := MissionLedgerEntry{
 		MissionID: m.record.ID, Kind: kind, CreatedAt: m.now.UTC(), MissionLedgerData: data,
-		eventID: eventID, bodyDigest: missionDigest(data.Text),
+		HandoffID: handoffID, eventID: eventID, bodyDigest: missionDigest(data.Text),
 	}
 	if err := insertMissionLedgerTx(m.ctx, m.tx, &entry); err != nil {
 		return nil, err
@@ -475,12 +551,20 @@ func (s *Store) mutateMission(ctx context.Context, turn missionTurn, id string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	m := &missionTx{ctx: ctx, tx: tx, now: s.db.missionNow(), record: record, ledger: ledger}
+	m := &missionTx{ctx: ctx, tx: tx, now: s.db.missionNow(), record: record, ledger: ledger, inbox: s.EventInbox()}
+	if m.handoffs, err = readMissionHandoffs(ctx, tx, id); err != nil {
+		return nil, nil, err
+	}
 	if err := fn(m); err != nil {
 		return nil, nil, err
 	}
-	if !m.recordDirty && !m.appended {
+	if !m.dirty() {
 		return m.record, m.ledger, nil
+	}
+	for _, h := range m.handoffs {
+		if err := writeMissionHandoff(ctx, tx, h); err != nil {
+			return nil, nil, err
+		}
 	}
 	if m.recordDirty {
 		if err := writeMissionRecord(ctx, tx, m.record); err != nil {
@@ -563,6 +647,9 @@ func recordMissionOutboundTx(tx *sql.Tx, item *InboxItem, now time.Time) error {
 		approval := "auto"
 		if item.ActionPlanApproved {
 			approval = missionByOwner
+			if item.ApprovedByAgent {
+				approval = missionByAgent
+			}
 		}
 		entry := MissionLedgerEntry{MissionID: plan.MissionID, Kind: missionKindOutbound, CreatedAt: now.UTC(), eventID: eventID, MissionLedgerData: MissionLedgerData{
 			By: missionByBridge, Via: plan.MissionVia, ItemID: item.ID, PlanID: plan.PlanID, ActionID: attempt.ActionID,

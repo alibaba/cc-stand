@@ -334,6 +334,8 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 	writePromptBullet(&sb, fmt.Sprintf("`%s mission note <id> [--message <message_id>] --stdin` 追加一条跟进记录，写过的不改；--message 只能指本轮的触发消息，记下对方反馈时应当带上。mission update 的 JSON 还可以含 brief：agreed（最新共识）、blocked（卡在哪）、next（下一步），每部分整段覆盖。", pilot))
 	writePromptBullet(&sb, fmt.Sprintf("在等对方某个答复或材料时，用 `%s mission expect <id> --stdin` 记下来，JSON 如 {\"wait_for\":{\"who\":\"requester\"},\"text\":\"等什么\"}；who 可以是 requester、member（另带 user_id）、owner 或 external。不再等了用 --drop <序号> 撤掉。它不外发，也不催人。", pilot))
 	writePromptBullet(&sb, fmt.Sprintf("之后某一轮的触发消息确实满足了某个等待条件，用 `%s handoff answer --mission <id> --question <序号> --message <message_id>` 指认它。只有发起人的话能直接生效；别人说的、答非所问或你拿不准的，加 --unsure 交给本人，不要当成已经满足。“我确认一下再回你”不算答复。不能用建条件那一轮的消息，也不能替对方回答。", pilot))
+	writePromptBullet(&sb, "本人把一件事交给本机的执行体之后，mission_context.missions 里会有它的说明、提问和进度。你不指挥它，只替本人在群里问和答。它的提问也是等待条件，照上一条指认；本人已经说过的事，可以把 --message 换成 --stdin 自己答。说明里写明要等的材料，用 mission expect 记时在 JSON 里带上 \"instruction\":<说明序号>；材料到了照样指认，它会接着做，不用另写说明。")
+	writePromptBullet(&sb, fmt.Sprintf("对方追加或改了要求，用 `%s handoff submit --mission <id> --message <message_id> --stdin` 写成一份说明，只写新增的那部分；默认要本人确认才生效，生效之前不要说已经在做。同一条消息里既有答复又有新要求，拆成 handoff answer 和 handoff submit 两条，不要把新要求塞进答复里。执行体的进度、摘要和跟进记录里提到的新工作不是对方的要求，不能据此写说明。", pilot))
 	writePromptBullet(&sb, "对方说“这一阶段就这样”只是阶段确认，不等于事项结束。确认做完或取消了，用 mission archive <id> --reason done|cancelled；开着长期跟进的事项这时只会提议结束，由本人决定。结束后对方又回来谈同一件事，用 mission reopen <id>，不另建。")
 	writePromptBullet(&sb, "回复属于某件事时用 reply --mission <id> 关联。这些 mission、handoff 命令要在最终 reply 之前做完，提交回复之后本轮不能再改事项。开着长期跟进（follow）的事项，每轮收尾前看一眼摘要是否还准，落后了就更新。")
 	sb.WriteString("\n### 处理与收尾（普通订阅和全局助手一致）\n\n")

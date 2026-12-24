@@ -35,6 +35,8 @@ type MissionRecord struct {
 	Follow                *MissionFollow    `json:"follow,omitempty"`
 	Members               []MissionPerson   `json:"members,omitempty"`
 	Brief                 *MissionWorkBrief `json:"brief,omitempty"`
+	Watch                 *MissionWatch     `json:"watch,omitempty"`    // 前台值守；为空表示关着
+	Reserved              []string          `json:"reserved,omitempty"` // 本人保留的动作，不随值守开关变
 
 	// 只在 start 的返回里有：同一条消息已经建过的其他事项，不落库。
 	SameMessageMissions []MissionRef `json:"same_message_missions,omitempty"`
@@ -82,6 +84,8 @@ type MissionRecordRequest struct {
 	Question        int64                `json:"question,omitempty"`
 	Unsure          bool                 `json:"unsure,omitempty"`
 	SelfAnswer      bool                 `json:"self_answer,omitempty"`
+	Instruction     int64                `json:"instruction,omitempty"` // 等待条件出自哪份说明
+	MessageIDs      []string             `json:"message_ids,omitempty"` // 说明依据的消息
 
 	// 以下只供本人。
 	On           *bool          `json:"on,omitempty"`
@@ -89,6 +93,10 @@ type MissionRecordRequest struct {
 	Change       string         `json:"change,omitempty"`
 	Person       *MissionPerson `json:"person,omitempty"`
 	Seq          int64          `json:"seq,omitempty"`
+	DailyLimit   int            `json:"daily_limit,omitempty"`
+	StreakLimit  int            `json:"streak_limit,omitempty"`
+	Reserved     []string       `json:"reserved,omitempty"`
+	Reviewed     []int64        `json:"reviewed,omitempty"` // 开值守时在确认框里看过的说明
 }
 
 type MissionBriefRequest struct {
@@ -447,6 +455,11 @@ func cloneMissionRecord(record *MissionRecord) *MissionRecord {
 		brief := *record.Brief
 		c.Brief = &brief
 	}
+	if record.Watch != nil {
+		watch := *record.Watch
+		c.Watch = &watch
+	}
+	c.Reserved = append([]string(nil), record.Reserved...)
 	c.Members = append([]MissionPerson(nil), record.Members...)
 	return &c
 }

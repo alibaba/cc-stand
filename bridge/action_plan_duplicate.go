@@ -328,6 +328,9 @@ func (e *Engine) findSameTurnDeliveredReply(sub dingconfig.SubscriptionConfig, i
 				if conversation == "" || strings.TrimSpace(attempt.RemoteConversationID) != conversation {
 					continue
 				}
+				if !sameMissionReport(item, sibling) {
+					continue
+				}
 				if !sameTurnAnchor(anchor, planActionAnchor(plan, attempt.ActionID), sibling, triggered) {
 					continue
 				}
@@ -357,6 +360,19 @@ func (e *Engine) findSameTurnDeliveredReply(sub dingconfig.SubscriptionConfig, i
 		return *fallback, true
 	}
 	return sameTurnDuplicate{}, false
+}
+
+// sameMissionReport keeps the fallback from mistaking the successive rounds of one
+// mission for one turn: the executor's question, progress and result all quote the
+// message that started the mission. A round raised by an executor report is only the
+// same turn as another round raised by the same report. Rounds without such a mark
+// are judged as before.
+func sameMissionReport(item, sibling *InboxItem) bool {
+	ours, theirs := item.MissionEvent, sibling.MissionEvent
+	if ours == nil || theirs == nil {
+		return ours == theirs
+	}
+	return ours.MissionID == theirs.MissionID && ours.Seq == theirs.Seq
 }
 
 // deliveryCountsAsOutbound reports whether an attempt must be treated as "a reply

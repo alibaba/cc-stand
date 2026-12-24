@@ -25,10 +25,6 @@ type MissionListen struct {
 	At         int64    `json:"at"` // 起这一轮的时刻，毫秒；每小时的上限按它数
 }
 
-func (l *MissionListen) covers(missionID string) bool {
-	return l != nil && slices.Contains(l.MissionIDs, missionID)
-}
-
 // dispatchMissionListening 和叠加 CC 的分发在同一处：一条没命中触发条件的消息，如果有事项正在听
 // 说话的这个人，就在事项的来源 CC 名下起一轮。判断不出是不是本人发的，不听。
 func (e *Engine) dispatchMissionListening(base dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) {
@@ -251,29 +247,29 @@ func takeWaitingMissionMessages(ctx context.Context, tx *sql.Tx, progress messag
 	return messages, err
 }
 
-// missionListenRoutes 是多听轮次里能用的内部接口。这一轮由没命中触发条件的话引起，只能办所听的
-// 那几件事，所以按名单放行，名单之外一律拒绝。
+// missionListenRoutes 是多听轮次和事项事件轮次里能用的内部接口。前者由没命中触发条件的话引起，后者由
+// 执行体的上报引起，都只能办那几件事，所以按名单放行，名单之外一律拒绝。
 var errMissionListenRefused = errors.New("listen_round_command_refused")
 
 var missionListenRoutes = []string{
 	"/api/internal/reply", "/api/internal/ignore", "/api/internal/proxy/context", "/api/notify",
 	"/api/internal/mission/list", "/api/internal/mission/show", "/api/internal/mission/update",
 	"/api/internal/mission/note", "/api/internal/mission/expect", "/api/internal/mission/answer",
-	"/api/internal/mission/archive",
+	"/api/internal/mission/archive", "/api/internal/mission/submit",
 }
 
 func missionListenAllows(path string) bool { return slices.Contains(missionListenRoutes, path) }
 
 func (e *Engine) listenRefusal(itemID string) error {
-	if item := e.store.ItemSnapshot(itemID); item != nil && item.Listen != nil {
+	if item := e.store.ItemSnapshot(itemID); item.missionScope() != nil {
 		return errMissionListenRefused
 	}
 	return nil
 }
 
-// validateListenActions：多听轮次里由 Stand 提交的方案只能是回复，不能额外 @ 别人。
+// validateListenActions：多听轮次和事项事件轮次里由 Stand 提交的方案只能是回复，不能额外 @ 别人。
 func validateListenActions(item *InboxItem, request ActionPlanRequest, authorization ActionPlanAuthorization) error {
-	if item == nil || item.Listen == nil || authorization.HumanAuthorized {
+	if item.missionScope() == nil || authorization.HumanAuthorized {
 		return nil
 	}
 	for _, action := range request.Actions {
@@ -284,7 +280,8 @@ func validateListenActions(item *InboxItem, request ActionPlanRequest, authoriza
 	return nil
 }
 
-// linkReplyMission 在提交方案时定下这条回复关联到哪件事，多听轮次顺带检查动作在不在允许的范围内。
+// linkReplyMission 在提交方案时定下这条回复关联到哪件事，多听轮次和事项事件轮次顺带检查动作在不在允许的
+// 范围内。
 func (e *Engine) linkReplyMission(ctx context.Context, item *InboxItem, plan *ActionPlan, request ActionPlanRequest, authorization ActionPlanAuthorization) error {
 	if err := validateListenActions(item, request, authorization); err != nil {
 		return err
@@ -327,6 +324,8 @@ func (s *Store) resolveReplyMission(ctx context.Context, item *InboxItem, reques
 		if len(item.Listen.MissionIDs) == 1 {
 			fallback = item.Listen.MissionIDs[0]
 		}
+	} else if item.MissionEvent != nil {
+		fallback, via = item.MissionEvent.MissionID, missionViaEvent
 	} else if item.CCID != "" {
 		if fallback, err = missionCreatedByRound(ctx, s.db.db, item.ID); err != nil {
 			return "", "", err
@@ -338,7 +337,7 @@ func (s *Store) resolveReplyMission(ctx context.Context, item *InboxItem, reques
 		}
 		return fallback, via, nil
 	}
-	if item.Listen != nil && !item.Listen.covers(requested) {
+	if scope := item.missionScope(); scope != nil && !slices.Contains(scope, requested) {
 		return "", "", errors.New("mission_not_in_round")
 	}
 	record, err := readMissionRecord(ctx, s.db.db, requested)
@@ -374,10 +373,11 @@ func missionCreatedByRound(ctx context.Context, q missionQuerier, itemID string)
 	return ids[0], rows.Err()
 }
 
-// missionDeliveryRefusal 在认领发送时重查多听轮次的归属，不看是否已经批准：批准的是内容，
+// missionDeliveryRefusal 在认领发送时重查多听轮次和事项事件轮次的归属，不看是否已经批准：批准的是内容，
 // 不是此后无论发生什么都要发出去。调用方持有 pollMu 的读锁。
 func (e *Engine) missionDeliveryRefusal(item *InboxItem, actionID string) (string, error) {
-	if item.Listen == nil || item.ActionPlan == nil {
+	scope := item.missionScope()
+	if scope == nil || item.ActionPlan == nil {
 		return "", nil
 	}
 	// 读库里此刻的设置，不用 ccActionAllowed：来源 CC 有轮次在跑时，它看到的是那一轮开跑时固定下来的旧设置。
@@ -391,27 +391,30 @@ func (e *Engine) missionDeliveryRefusal(item *InboxItem, actionID string) (strin
 		}
 	}
 	sub, ok := e.subscriptionWithConfigLockHeld(item.SubscriptionID)
-	if !ok {
+	if !ok || !sub.IsEnabled() {
 		return "对话已不可用", nil
 	}
 	endpoint, open := missionEndpointRef(sub), 0
-	for _, id := range item.Listen.MissionIDs {
-		record, ledger, err := e.store.missionWithLedger(context.Background(), id)
+	for _, id := range scope {
+		mission, err := e.store.missionWithLedger(context.Background(), id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		if record.Endpoints[item.SubscriptionID] != endpoint {
+		if mission.record.Endpoints[item.SubscriptionID] != endpoint {
 			return "对话已改绑到别的群或账号", nil
 		}
-		if record.ArchivedAt == nil || ledger.endedBy(item.ID) {
+		if mission.record.ArchivedAt == nil || mission.ledger.endedBy(item.ID) {
 			open++
+		}
+		if reason := mission.ledger.missionEventRefusal(item.MissionEvent); reason != "" {
+			return reason, nil
 		}
 	}
 	if open == 0 {
-		return "所听的事项都已结束", nil
+		return "这一轮要说的事项都已结束", nil
 	}
 	return "", nil
 }
@@ -426,18 +429,17 @@ func (l missionLedger) endedBy(itemID string) bool {
 	return false
 }
 
-func (s *Store) missionWithLedger(ctx context.Context, id string) (*MissionRecord, missionLedger, error) {
+func (s *Store) missionWithLedger(ctx context.Context, id string) (missionWithLedger, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {
-		return nil, nil, ErrStoreClosed
+		return missionWithLedger{}, ErrStoreClosed
 	}
 	record, err := readMissionRecord(ctx, s.db.db, id)
 	if err != nil {
-		return nil, nil, err
+		return missionWithLedger{}, err
 	}
-	ledger, err := readMissionLedger(ctx, s.db.db, id)
-	return record, ledger, err
+	return withLedger(ctx, s.db.db, *record)
 }
 
 // blockMissionDelivery 退回草稿、清掉批准标记、写明原因，并在台账记一条 blocked：同一次提交。方案留着，
@@ -467,7 +469,7 @@ func (s *Store) blockMissionDelivery(ctx context.Context, itemID, reason string)
 	if err != nil {
 		return nil, err
 	}
-	missions := item.Listen.MissionIDs
+	missions := item.missionScope()
 	if item.ActionPlan.MissionID != "" {
 		missions = []string{item.ActionPlan.MissionID}
 	}

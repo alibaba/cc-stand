@@ -48,6 +48,14 @@ type c0World struct {
 
 	agentSends bool // 接下来的消息由说话人的 Agent 代发
 
+	// 第二段的几样，改了之后要重写配置、重新启动才生效。
+	everyMessage bool   // 触发条件覆盖群里的每一条消息，不要求 @
+	delegateTo   string // 打开现有的委托执行，执行目录是它
+	leaseSeconds int    // 值守租约多长，0 是默认的 90 秒
+	sendPolicy   string // 空着是请求批准
+	watches      []*c0Watch
+	halts        int // 假执行体已经停过几次，见 halted
+
 	crashing bool     // 这一段里 server 可能按安排崩溃，见 act
 	crashes  int      // 实际崩溃了几次
 	repairs  []string // 崩溃之后本人补做的操作
@@ -123,8 +131,12 @@ func newC0World(t *testing.T) *c0World {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"dws", "stand", "tripwire"} {
-		body := fmt.Sprintf("#!/bin/sh\nexport C0_HELPER=%s C0_DIR=%s C0_CLI=%s\nexec %s \"$@\"\n", mode, shellQuote(dir), shellQuote(ccStandBin), shellQuote(self))
+	for _, mode := range []string{"dws", "stand", "tripwire", "executor", "worker"} {
+		body := fmt.Sprintf("#!/bin/sh\nexport C0_HELPER=%s C0_DIR=%s C0_CLI=%s\n", mode, shellQuote(dir), shellQuote(ccStandBin))
+		if mode == "stand" || mode == "executor" || mode == "worker" { // 标记文件先写，等测试程序起来再写就晚了，见 kill
+			body += fmt.Sprintf(": >\"$C0_DIR/%s-$$.running\"\n", mode)
+		}
+		body += fmt.Sprintf("exec %s \"$@\"\n", shellQuote(self))
 		if err := os.WriteFile(filepath.Join(dir, mode), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -132,11 +144,17 @@ func newC0World(t *testing.T) *c0World {
 	w.writeConfig(filepath.Join(dir, "dws"))
 	t.Cleanup(func() {
 		w.t = t
+		w.stopExecutors()
 		w.kill()
 		if t.Failed() {
-			t.Logf("server output:\n%s", c0Tail(w.output.String(), 6000))
+			t.Logf("server output:\n%s", c0ServerTail(w.output.String()))
 			steps, _ := os.ReadFile(filepath.Join(dir, "steps.jsonl"))
 			t.Logf("stand steps:\n%s", c0Tail(string(steps), 6000))
+			execs, _ := os.ReadFile(filepath.Join(dir, "execs.jsonl"))
+			t.Logf("executors:\n%s", c0Tail(string(execs), 4000))
+			for i, watch := range w.watches {
+				t.Logf("watch %d:\n%s", i+1, c0Tail(watch.log(), 3000))
+			}
 		}
 	})
 	w.output = &bytes.Buffer{}
@@ -169,8 +187,27 @@ func c0Tail(s string, n int) string {
 	return s
 }
 
+// c0ServerTail 是 server 输出的末尾；它自己崩了的话，先给出为什么崩和崩在哪。
+func c0ServerTail(s string) string {
+	if at := strings.Index(s, "\ngoroutine "); at >= 0 {
+		return c0Tail(s[:at], 2000) + s[at:min(at+8000, len(s))]
+	}
+	return c0Tail(s, 6000)
+}
+
 func (w *c0World) writeConfig(dws string) {
 	w.t.Helper()
+	policy, keywords, executor := "disabled", `["{me}"]`, "bin: "+yamlQuote(filepath.Join(w.dir, "tripwire"))
+	if w.everyMessage {
+		keywords = "[]"
+	}
+	if w.delegateTo != "" {
+		policy, executor = "auto", "bin: "+yamlQuote(filepath.Join(w.dir, "worker"))+"\n    work_dir: "+yamlQuote(w.delegateTo)
+	}
+	send := "approval"
+	if w.sendPolicy != "" {
+		send = w.sendPolicy
+	}
 	body := fmt.Sprintf(`runtime:
   data_dir: %s
   listen_interval: 1s
@@ -186,7 +223,7 @@ agents:
   tripwire:
     type: qwen
     options:
-      qwen_bin: %s
+      qwen_%s
 default_proxy_agent: stand
 default_execution_agent: tripwire
 platforms:
@@ -202,14 +239,14 @@ subscriptions:
     source:
       type: group
       target: %s
-    send_policy: approval
-    execution_policy: disabled
+    send_policy: %s
+    execution_policy: %s
     trigger_scope: others
-    trigger_keywords: ["{me}"]
+    trigger_keywords: %s
 notifications:
   enabled: false
-`, yamlQuote(filepath.Join(w.dir, "data")), yamlQuote(w.addr), yamlQuote(filepath.Join(w.dir, "stand")), yamlQuote(filepath.Join(w.dir, "tripwire")),
-		yamlQuote(dws), c0Sub, c0GroupTitle, c0Group)
+`, yamlQuote(filepath.Join(w.dir, "data")), yamlQuote(w.addr), yamlQuote(filepath.Join(w.dir, "stand")), executor,
+		yamlQuote(dws), c0Sub, c0GroupTitle, c0Group, send, policy, keywords)
 	if err := os.WriteFile(w.config, []byte(body), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
@@ -237,6 +274,9 @@ func (w *c0World) start() {
 	w.output = &bytes.Buffer{}
 	w.cmd = exec.Command(ccStandBin, "server", "--config", w.config, "--data-dir", filepath.Join(w.dir, "data"), "--addr", w.addr)
 	w.cmd.Env = w.baseEnv()
+	if w.leaseSeconds > 0 {
+		w.cmd.Env = append(w.cmd.Env, fmt.Sprintf("CC_STAND_C0_LEASE_SECONDS=%d", w.leaseSeconds))
+	}
 	w.cmd.Dir = w.dir
 	out := &c0SyncWriter{buf: w.output}
 	w.cmd.Stdout, w.cmd.Stderr = out, out
@@ -263,7 +303,8 @@ func (w *c0World) kill() {
 	<-w.exited
 	w.cmd = nil
 	// server 被杀之后，它起的脚本 Stand 还会把剩下的命令跑完（全部连不上）。等它退出再继续，
-	// 免得它碰巧连上重启后的 server。
+	// 免得它碰巧连上重启后的 server。刚起来的那个可能还没来得及写标记文件，先等它一下。
+	time.Sleep(100 * time.Millisecond)
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if !w.standRunning() {
 			return
@@ -272,12 +313,14 @@ func (w *c0World) kill() {
 	w.t.Error("server 被杀之后脚本 Stand 一直没有退出")
 }
 
-// standRunning 按 PID 看脚本 Stand 还在不在：server 先死的话，它写标准输出时会被 SIGPIPE 结束，留下标记文件。
-func (w *c0World) standRunning() bool {
-	left, _ := filepath.Glob(filepath.Join(w.dir, "stand-*.running"))
+func (w *c0World) standRunning() bool { return w.helperRunning("stand") }
+
+// helperRunning 按 PID 看脚本 Stand 或假执行体还在不在：server 先死的话，它写标准输出时会被 SIGPIPE 结束，留下标记文件。
+func (w *c0World) helperRunning(mode string) bool {
+	left, _ := filepath.Glob(filepath.Join(w.dir, mode+"-*.running"))
 	for _, path := range left {
 		var pid int
-		if _, err := fmt.Sscanf(filepath.Base(path), "stand-%d.running", &pid); err != nil {
+		if _, err := fmt.Sscanf(filepath.Base(path), mode+"-%d.running", &pid); err != nil {
 			w.t.Fatal(err)
 		}
 		if syscall.Kill(pid, 0) == nil {
@@ -420,6 +463,11 @@ func (w *c0World) say(id string, from c0Person, text string, steps ...c0Step) c0
 	return m
 }
 
+type c0Attempt struct {
+	Status  string `json:"status"`
+	Blocked string `json:"delivery_blocked_reason"`
+}
+
 type c0Item struct {
 	ID                  string   `json:"id"`
 	Status              string   `json:"status"`
@@ -427,7 +475,13 @@ type c0Item struct {
 	ReplyDraft          string   `json:"reply_draft"`
 	Error               string   `json:"error"`
 	TriggeredMessageIDs []string `json:"triggered_message_ids"`
-	Listen              *struct {
+	MissionEvent        *struct {
+		MissionID string `json:"mission_id"`
+		HandoffID string `json:"handoff_id"`
+		Seq       int64  `json:"seq"`
+		Kind      string `json:"kind"`
+	} `json:"mission_event"`
+	Listen *struct {
 		UserID     string   `json:"user_id"`
 		MissionIDs []string `json:"mission_ids"`
 	} `json:"listen"`
@@ -437,10 +491,8 @@ type c0Item struct {
 		MissionID  string `json:"mission_id"`
 		MissionVia string `json:"mission_via"`
 	} `json:"action_plan"`
-	ActionAttempts []struct {
-		Status string `json:"status"`
-	} `json:"action_attempts"`
-	Message struct {
+	ActionAttempts []c0Attempt `json:"action_attempts"`
+	Message        struct {
 		ID string `json:"id"`
 	} `json:"message"`
 	Messages []struct {
@@ -455,6 +507,10 @@ func (i c0Item) carries(messageID string) bool {
 		}
 	}
 	return i.Message.ID == messageID
+}
+
+func (i c0Item) stopped() bool {
+	return i.Status != "processing" && i.Status != "queued" && i.Status != "pending"
 }
 
 func (w *c0World) inbox() []c0Item {
@@ -510,7 +566,7 @@ func (w *c0World) settled(messageID string) c0Item {
 			return false
 		}
 		got = rounds[0]
-		return got.Status != "processing" && got.Status != "queued" && got.Status != "pending" && !w.standRunning()
+		return got.stopped() && !w.standRunning()
 	})
 	return got
 }

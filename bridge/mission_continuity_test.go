@@ -174,17 +174,20 @@ func (f *continuityFixture) follow(id string, on bool) {
 
 func (f *continuityFixture) read(id string) (*MissionRecord, missionLedger) {
 	f.t.Helper()
-	record, ledger, err := f.e.store.missionWithLedger(context.Background(), id)
+	m, err := f.e.store.missionWithLedger(context.Background(), id)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return record, ledger
+	return &m.record, m.ledger
 }
 
 func (f *continuityFixture) view(id string) *MissionView {
 	f.t.Helper()
-	record, ledger := f.read(id)
-	view, err := f.e.missionView(context.Background(), record, ledger, false)
+	m, err := f.e.store.missionWithLedger(context.Background(), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	view, err := f.e.missionView(context.Background(), m, false, false)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -246,7 +249,7 @@ func (f *continuityFixture) sends() int {
 	data, _ := os.ReadFile(f.calls)
 	n := 0
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, "message send") {
+		if strings.Contains(line, "message send") || strings.Contains(line, "message reply") {
 			n++
 		}
 	}
@@ -668,6 +671,11 @@ func TestMissionOwnerOperationsRefuseAgentTurns(t *testing.T) {
 		"settle":    {Seq: 2, Change: "adopt"},
 		"satisfy":   {Question: seq},
 		"retract":   {Question: seq},
+		"instruct":  {Text: "接着做"},
+		"rehandoff": {},
+		"code":      {},
+		"release":   {},
+		"watch":     {Change: "on"},
 	}
 	if len(requests) != len(missionOwnerOperations) {
 		t.Fatalf("cover every owner operation: %d of %d", len(requests), len(missionOwnerOperations))

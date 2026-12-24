@@ -1560,6 +1560,10 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		listen.MissionIDs = append([]string(nil), item.Listen.MissionIDs...)
 		cp.Listen = &listen
 	}
+	if item.MissionEvent != nil {
+		event := *item.MissionEvent
+		cp.MissionEvent = &event
+	}
 	cp.MissionProjectedAssignmentRefs = append([]string(nil), item.MissionProjectedAssignmentRefs...)
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)

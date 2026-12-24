@@ -775,6 +775,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/missions", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
+	mux.HandleFunc("/api/internal/handoff/", s.json(s.handleHandoff))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
 	mux.HandleFunc("/api/internal/program-notify", s.json(s.handleProgramNotify))
 	mux.HandleFunc("/api/talk", s.json(s.handleTalk))
@@ -909,6 +910,7 @@ func (s *Server) Handler() http.Handler {
 				if n := s.engine.RecoverEvents(context.Background()); n > 0 {
 					slog.Info("redelivered unfinished events from previous process", "count", n)
 				}
+				s.engine.recoverMissionEvents(context.Background())
 			}()
 		})
 		handler.ServeHTTP(w, r)
@@ -3275,6 +3277,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		ctx, cancel := operationContext()
 		defer cancel()
+		ctx = withApprovalSource(ctx, s.requestIsOwner(r))
 		return map[string]string{"status": "ok"}, s.engine.ApproveExpected(ctx, id, body.PlanID)
 	case "reply":
 		if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
@@ -3288,6 +3291,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		ctx, cancel := operationContext()
 		defer cancel()
+		ctx = withApprovalSource(ctx, s.requestIsOwner(r))
 		return map[string]string{"status": "ok"}, s.engine.Reply(ctx, id, body.Content)
 	case "interrupt":
 		return map[string]string{"status": "ok"}, s.engine.InterruptItem(id)

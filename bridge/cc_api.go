@@ -45,6 +45,9 @@ func (s *Server) handleCC(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, rest := splitAPIPath(r.URL.Path, "/api/cc/")
+	if id != "" && rest == "grant" {
+		return s.handleCCGrant(r, id)
+	}
 	if id == "" || rest != "" {
 		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
 	}
@@ -77,6 +80,7 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 			s.fallBackToOwnStand(old.Source)
 		}
 		s.reloadCCs()
+		s.engine.reconcileHandoffs(r.Context())
 		return map[string]string{"status": "ok"}, nil
 	default:
 		return nil, methodNotAllowed()
@@ -166,6 +170,7 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 		s.fallBackToOwnStand(old.Source)
 	}
 	s.reloadCCs()
+	s.engine.reconcileHandoffs(r.Context())
 	s.Broadcast("cc_changed", map[string]any{"id": id})
 	return stored, nil
 }

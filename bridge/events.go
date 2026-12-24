@@ -19,13 +19,15 @@ import (
 //
 // 一切会开出新轮次的外部触发，都先成为事件收件箱里的一行，再由派发器交给这里的处理方：
 //
-//	事件源（消息平台轮询、控制台、定时、插件触发、程序自己）── submit*() ──▶ 收件箱 ──▶ 派发器 ──▶ handle*Event()
+//	事件源（消息平台轮询、控制台、定时、插件触发、执行体的上报、程序自己）── submit*() ──▶ 收件箱 ──▶ 派发器 ──▶ handle*Event()
 //
 // 约束（scripts/check-cc-stand-boundary.sh 检查）：
 //   - 开新轮次的几个函数（acceptMessage、openConsoleRound、openStandChatRound、openProactiveRound）
 //     只在本文件的 handle*Event 里调用。事件源一侧只调用 submit*()，不直接启动处理。
+//     事项事件轮次由 admitMissionEvent 建，它的处理方在 mission_event.go，行和台账同一次提交，
+//     所以不走 submit*()。
 //   - 处理方对同一事件必须可以重放：进程退出时没结束的事件，下次启动会重新交付。
-//     消息靠对话已有的消息去重；其余靠轮次上记的 EventID。
+//     消息靠对话已有的消息去重；执行体的上报靠台账记下的轮次；其余靠轮次上记的 EventID。
 //
 // 不经过这里的轮次：执行结果与进度的后续轮次、对已有轮次追加引导时溢出的新轮次、跨对话消息的
 // 投递、撤回与直发的记录。它们是已有轮次或已提交动作的延续，由轮次和动作那一层自己持久化并恢复。
@@ -37,12 +39,14 @@ const (
 	eventSourceCron    = "cron"    // 定时任务到期
 	eventSourcePlugin  = "plugin"  // 插件触发器（日历、待办）对账命中
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
+	eventSourceMission = "mission" // 一次交接的执行体上报
 
 	// 事件类型。
-	eventKindMessage     = "message"     // 对话里的一条消息
-	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
-	eventKindStandChat   = "stand_chat"  // 本人对某个 Stand 说的一句话
-	eventKindProactive   = "proactive"   // 主动发起的一轮（手动、定时、插件触发、本人在对话里发的命令、开场指令）
+	eventKindMessage      = "message"       // 对话里的一条消息
+	eventKindInstruction  = "instruction"   // 本人对某个对话下的一条指令
+	eventKindStandChat    = "stand_chat"    // 本人对某个 Stand 说的一句话
+	eventKindMissionEvent = "mission_event" // 执行体提了问、报了进度、交了结果
+	eventKindProactive    = "proactive"     // 主动发起的一轮（手动、定时、插件触发、本人在对话里发的命令、开场指令）
 
 	// eventReplayWindow：启动时只重新交付这段时间内接收的未结束事件，更早的记为过期。
 	// 和轮询补历史的上限（profileCatchupMaxWindow）一致：停机更久之后，不再对旧事件自动开轮次。
@@ -68,6 +72,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
+		d.Handle(eventSourceMission, eventKindMissionEvent, e.handleMissionEvent)
 		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceSystem} {
 			d.Handle(source, eventKindProactive, e.handleProactiveEvent)
 		}

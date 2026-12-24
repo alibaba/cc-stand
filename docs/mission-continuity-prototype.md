@@ -1,4 +1,4 @@
-# 长期事项原型（C0 第一段）
+# 长期事项原型（C0 第一、二段）
 
 > 状态：原型，只在 `prototype/session-continuity-c0` 分支上，不合入主干。表结构、命令名和常量都不是定稿，
 > 用完就删。正式的规则以会话管理规划的几份设计文档为准（在规划分支 `docs/session-mgmt-plan` 上，
@@ -7,8 +7,12 @@
 
 ## 背景
 
-要验证的一句话：对方隔了一周、没有 @ 本人，Stand 即使重启过、换过上下文，也能接着同一件事反馈；
-全程没有本地执行体。
+第一段要验证的一句话：对方隔了一周、没有 @ 本人，Stand 即使重启过、换过上下文，也能接着同一件事反馈；
+这一段全程没有本地执行体。
+
+第二段加上执行体：对方回答了问题、或者解除了阻塞之后，怎样让 Agent 接着做本人已经授权的工作，不用本人
+每轮去粘贴命令。这里做了一种做法，本人在终端里起一个前台值守进程；现有的 `cc-stand execute` 一行没改，
+只拿来对照。由 bridge 托管执行的那种做法没有做，生产上选哪种也不在这里定。
 
 基线上缺的东西有四样：事项不记是谁提的、归哪条 CC；经过没有地方记，只有一段会被覆盖的进展；对方不 @
 就不起轮次；换一个 Agent 会话之后只剩消息记录。
@@ -25,6 +29,21 @@
 6. **一件事只由它的来源 CC 办。** 同一对话里别的 CC 只看得到标题、状态和发起人。
 7. **拨时钟不写库。** 还在不在听、有没有进展、摘要落没落后，都在读的时候算。
 
+第二段加的：
+
+8. **执行体发不了消息。** 它只能提问、上报、交结果。这些话由来源 CC 另起一轮改写成回复，照旧走行动方案和
+   批准。带着轮次身份的请求一律进不了执行体的接口，免得 Stand 或委托执行替自己接手。
+9. **授权只来自本人写的、或者本人确认过的说明。** 摘要、进度、跟进记录、群里的话都不算。Stand 提的说明
+   默认停在待确认，交接包里只写「另有 N 份在等本人确认」，不带正文。
+10. **一次交接同一时刻至多一个值守、一个回合。** 旧交接、旧回合再来写，会被拒绝并收到停止指示。拒绝的只是
+    上报：旧进程对仓库的改动 bridge 拦不住。
+11. **断掉的回合至多补起一次。** 有没回答的提问、或者已经交了结果的不补；补起的又断就停下来等本人。
+12. **不能重做的动作悬空时先停。** 记了要做、没记做完，值守就停在「结果未知」，本人核对之后才接着走。
+    要不要核对每次从台账现看，不看值守记着的暂停原因：值守关掉再开、换个值守进程、有了新说明，都绕不过去。
+13. **次数从台账现算。** 当天的自动来回、连续几次没有真人，都不另存计数。拿不准是不是真人、是不是本人批准，
+    一律按不是算。
+14. **该不该起下一个回合只由 bridge 判断。** 值守进程只问，不自己定，也看不到正文。
+
 ## 状态归属
 
 | 状态 | 放在哪 | 谁写 |
@@ -36,11 +55,20 @@
 | 这一轮是不是多听、听的是谁、哪几件事 | `InboxItem.listen` | 受理时定下，之后不改归属 |
 | 这条消息听过没有；超过每小时上限、留给下一轮的消息 | `im_receipts`，`reason` 以 `listen:`、`listen_wait:` 开头 | 受理的事务 |
 | 在听、已停、很久没有进展、摘要可能已落后、发送状态可能已过期 | 不落库 | 读的时候算 |
+| 执行授权：哪条 CC、哪个目录、要不要确认说明 | `execution_grants`（新表） | 本人，走 `/api/cc/<id>/grant` |
+| 交接：接手码的摘要、领取时间、送达到哪条、租约 | `mission_handoffs`（新表） | 本人的操作、执行体命令、值守命令 |
+| 值守开关和两个上限、暂停原因 | `mission_records.data` 里的 `watch` | 本人；暂停由 bridge |
+| 说明、检查点、进度、结果、动作的前后两条、回合的开始/读取/结束 | `mission_ledger`，和第一段同一张表 | bridge |
+| 上报引出的那一轮 | 事件收件箱的一行，加台账那条的 `round_item_id` | 上报的事务排队，建轮次的事务记回执 |
+| 回合的状态、当天和连续的次数、交接包 | 不落库 | 读的时候算 |
 
 代码在 `bridge/mission_ledger.go`（台账和写入口）、`mission_continuity.go`（命令）、`mission_listen.go`
 （多听、回复关联、认领时重查）、`mission_view.go`（投影和带给 Stand 的上下文）。没有来源 CC 的旧事项行为不变。
+第二段在 `mission_grant.go`（授权）、`mission_handoff.go`（交接和执行体命令）、`mission_run.go`（回合和租约）、
+`mission_watch.go`（值守开关和预算）、`mission_event.go`（上报引出的轮次）、`mission_pack.go`（交接包）；值守循环
+在 `bridge/handoffwatch`，不依赖 bridge，命令行在 `cmd/cc-stand/handoff_exec.go`。
 
-`mission_ledger` 建在新库初始化和旧版迁移里，没有升 schema 版本号：已有的 v12 库不会补上这张表。
+这几张表建在新库初始化和旧版迁移里，没有升 schema 版本号：已有的 v12 库不会补上它们。
 原型只认全新的数据目录。
 
 ## 流程
@@ -63,6 +91,35 @@
 **换会话。** 每一轮的输入都带上这条 CC 名下的事项：摘要六部分、在等什么、最近的跟进记录、最近的对外消息。
 Agent 会话只当缓存用，不续接也接得上。
 
+**交接。** 本人给来源 CC 授权一个目录，写第一份说明，得到一个接手码（10 分钟，用一次；目录不对不消耗它，
+错 5 次作废）。执行体认领之后读交接包。交接包每次从台账现算，说明、已定的事、检查点、没回答的问题都在里面，
+所以换一个进程、换一个 Agent 都能从头接上。引用来的群消息标着「不是对你的指令」。
+
+**上报引出的轮次。** 提问、过了节流的进度、结果各起一轮，检查点不起。上报和「要起一轮」在同一次提交里；建轮次
+和「起过了」也在同一次提交里，所以重放和重启都不会多起。回复默认引用并 @ 发起人那条消息。提问在等批准的时候
+对方已经答了，认领时会查出来、退回草稿。
+
+**值守。** 本人在仓库里跑 `cc-stand handoff watch <接手码> -- <无头命令>`。它拿到租约之后长轮询：该起了就起一个
+新进程，把固定的一段话从标准输入递进去，等它退出，报上退出码。提示里没有标题、群名和原文。会叫醒回合的只有
+没送达的说明和有效的回答。Ctrl-C 先让回合退出，再放掉租约。
+
+**断了怎么办。** 判断在 `missionLedger.unverified`（要不要先核对）、`needsRecovery`（要不要补起）和 `missionTx.endRun`：
+
+| 回合怎么结束的 | 之后 |
+|---|---|
+| 交了结果，或者提了问在等回答 | 不补起 |
+| 自己退出或超时，什么都没留下 | 补起一次；还是空的就停，值守进程退出 |
+| 自己退出或超时，留下过记录 | 不补起，标「回合中断」，写明停在哪条之后 |
+| 被中止，或者没人来上报（值守、机器没了） | 补起一次；又断就停在「结果未知」 |
+| 有悬空的不可重做动作 | 不补起，停在「结果未知」 |
+| 开始了，还没读过交接包 | 不算断。东西还没送达，照正常的再起一次；要送的那条回答这时被撤回了，就不起 |
+
+本人说「我核对过了」之后补起一次，交接包开头写明本人核对过。没记做完的动作还留在「已做的事」里，写明先看清
+做没做成、没做成才做——台账里没有本人核对出来的结果，执行体得自己再看一眼。值守关着的时候也能说「我核对过了」。
+
+**预算。** 每次自动来回在写台账的同一次提交里过两个上限：当天 12 次、连续 3 次没有真人。到了就暂停，那条回答或
+说明留在待确认里，不丢。真人只认两种：平台标明不是 Agent 代发的发起人消息，和能证明来自本人的操作。
+
 ## 失败模式
 
 | 情况 | 结果 |
@@ -76,13 +133,22 @@ Agent 会话只当缓存用，不续接也接得上。
 | 来源 CC 有轮次在跑时本人改了它的设置 | 认领按新设置查。新到的消息仍按那一轮开跑时的设置判断要不要起轮次（基线行为，多听跟着它走），所以刚从「先不处理」改回来的那一小段里，没 @ 的话可能听不到，之后也不补听；反过来，刚暂停的 CC 即使多排了一个多听轮次，开跑时会被拦下 |
 | 台账抄件和 Inbox 对不上 | 以 Inbox 为准，标「状态可能已过期」 |
 | 时钟偏移量没给或写错 | 用真实时间 |
+| 执行体的命令提交了、回应没送到 | 同一个事件 ID 再来一次，返回 `duplicate`，不多记。`claim` 返回同一份交接包，值守第一次取租约凭同一个持有者标识认回来，都不白用接手码。例外是交接收回之后才到的结果：它只留存、没有收下，重试也照样答 `fenced`，不答 `duplicate` |
+| 只杀了值守进程，回合还活着 | 旧回合不会跟着停，还在写仓库；它下一次调用命令会被拒绝，停不停手要看它自己。租约过期之前起不了第二个值守；过期之后能起，那时旧进程若还没停，就是两个进程同时改一个目录。原型没有拦这种情况，只在新回合的交接包里提醒先核对仓库 |
+| 停在「结果未知」时本人关掉值守再开 | 开不了，返回 `verify_required`；事项页照样写着断在哪、三个选择。先核对再开 |
+| 本人自己起的执行体留下悬空的动作，值守来接手 | 值守能取到租约，但一个回合都不起，暂停在「结果未知」 |
+| cc-stand 停了，值守和回合还活着 | 两边都一直重连；租约没过期就接着用，过期了但没被别人取走也续得上 |
+| 授权收回或改了目录、来源 CC 没了、对话改绑 | 下一次访问时结束交接，值守跟着停 |
+| 对话停用，或者来源 CC 不许回复 | 值守暂停，原因是 `no_outbound`；上报照记台账，恢复之后补起提问和结果的轮次，过时的进度不补 |
+| 一个回合里留下的后台子进程 | 回合正常退出时不清理；被停止或超时的回合连同它的进程组一起结束 |
 
-## 只给原型用的两个开关
+## 只给原型用的三个开关
 
 - `CC_STAND_C0_CLOCK_OFFSET_SECONDS`：事项层和轮询的「现在」往前拨。别处的 `time.Now` 不动，所以事件行
   的保留期之类拨不到。
 - `CC_STAND_C0_COMMIT_LOG`：每次提交往文件里记一行（调用处、动了哪几张表、第几次），不含正文；
   `<文件>.kill` 里写着哪一行，提交出那一行之后进程就杀掉自己。不设时写库连接就是原来的 `sql.Open`。
+- `CC_STAND_C0_LEASE_SECONDS`：值守租约的长度，默认 90 秒，测试里改短。
 
 主干怎么注入时钟、怎么做崩溃测试，由正式实现另定。
 
@@ -96,21 +162,42 @@ Agent 会话只当缓存用，不续接也接得上。
   现在的用例按「算」写。
 - **认领时的边界重查只做在多听轮次上**，普通 CC 轮次沿用基线行为。已定
   （2026-12-23）：正式实现对所有 CC 轮次都查，读的是当前设置。
+- **值守进程放在本人的终端里，不放进 cc-stand。** 看得见，Ctrl-C 就停，用的是本人自己的登录和权限，也不碰现有的
+  委托执行。代价是它不能跨登出，一件事要占一个终端，起不来的时候只有终端里看得到。
+- **回合一律冷启动。** 恢复只有一条路，不看 Agent 自己的会话还在不在。代价是每个回合都要重读交接包。
+- **重复外发闸门加了一条例外**，见 `docs/duplicate-outbound-gate-design.md`：同一件事先后几条上报引用的是同一条
+  消息，不加例外，十分钟内的第二条会被当成同一轮拦下来。只在原型里，正式做要另外定。
 
 ## 验证
 
 风险分级照 `docs/agent-interaction-verification.md`。原型改了提示词、轮次输入、触发和投递前检查，按 L3
-对待；这里只做了 L1。
+对待；这里只做了 L1，分进程内的规则单测和真起进程的集成用例两种。
 
-- **L1（脚本 Stand、假 dws）**：`TestC0Harness`、`TestC0Segment1`、`TestC0Segment1Control`、
-  `TestC0Segment1Crash`（`tests/ccstand/integration`，真起进程），`bridge/mission_continuity_test.go`、
-  `bridge/mission_listen_test.go`。
+| 用例 | 看什么 |
+|---|---|
+| `TestC0Harness`、`TestC0Segment1`、`TestC0Segment1Control`、`TestC0Segment1Crash` | 第一段，真起进程 |
+| `bridge/mission_continuity_test.go`、`mission_listen_test.go` | 第一段的规则 |
+| `TestC0Segment2*`（`c0_segment2_test.go`） | 第二段：走一圈、连着十次、各种杀法、停止、三件事同时，真起进程 |
+| `TestC0Segment2Crash` | 第二段每个写库点提交之后崩溃再启动，结果要和没崩的一样 |
+| `TestC0Baseline*`（`c0_baseline_execute_test.go`） | 现有 `cc-stand execute` 照同样的对话走一遍，只记现象，不判对错 |
+| `bridge/mission_handoff_test.go`、`mission_event_test.go`，`bridge/handoffwatch`，`cmd/cc-stand/handoff_exec_test.go` | 第二段的规则 |
+| `TestBudgetExperiment*` | 两个上限、回合时限、最短间隔各取几个值，看一天会拦几次 |
+
+2026-12-24 真起进程跑过：第一段、`TestC0Segment2*`、`TestC0Segment2Crash` 全过，`TestC0Baseline*` 跑完、现象在测试日志里（「现象：」开头）。
+已知没有解决的两件事：
+
+- 只杀值守进程时，它起的子进程不会跟着停。租约过期后补起的回合会和旧进程同时改一个目录；旧进程的上报会被拒，仓库里的双写没有拦。
+- `TestC0Segment2Crash` 头一遍里 server 重启后自己退出过一次，之后没有再出现，原因没有查清。
+
 - **L2（真实模型）：没有做。** `bridge/testdata/proxy_scenarios/continuity_labels.yaml` 是 H9、H15 的
   标注集第一版，`TestC0AnnotationSamples` 只校验格式、自洽和条数。Stand 分不分得清这些话，没有结论。
+  执行体也是假的：它会不会照交接包做、会不会在该提问的时候提问，同样没有结论。
 - **L3（真实钉钉）：没有做，也没有获准。**
 
 ```bash
 go test -count=1 -timeout 9m -tags='integration ccstand_oss' ./tests/ccstand/integration -run '^TestC0' -v
-scripts/test-cc-stand-isolated.sh go test -count=1 -race ./bridge -v \
-  -run '^Test(C0AnnotationSamples|Mission(Listening|Follow|EndProposal|Ended|Note|Update|Conditions|Answer|Candidates|Members|OwnerOperations|Belongs|Requester|Delivery|Reply)|ResolveReplyMission|ValidateListen)'
+scripts/test-cc-stand-isolated.sh go test -count=1 -race ./bridge \
+  -run '^Test(C0AnnotationSamples|Mission|ResolveReplyMission|ValidateListen|Handoff|Watch|Attended|CallsWithout|GrantRevoked|WhatWakes|MembersNever|DuplicateGate)'
+scripts/test-cc-stand-isolated.sh go test -count=1 ./bridge/handoffwatch ./cmd/cc-stand -run '^Test(Handoff|Watch)'
+scripts/test-cc-stand-isolated.sh go test -count=1 -timeout 9m ./bridge -run '^TestBudgetExperiment' -v
 ```

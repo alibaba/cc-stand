@@ -51,7 +51,15 @@ type MissionView struct {
 	FollowupsNote string               `json:"followups_note,omitempty"`
 	Followups     []MissionLedgerEntry `json:"followups,omitempty"`
 	Replies       []MissionReply       `json:"replies,omitempty"`
-	Ledger        []MissionLedgerEntry `json:"ledger,omitempty"` // 只给本人
+
+	// 交给执行体的那一半，见 mission_handoff_view.go。
+	Pending []MissionPendingInstruction `json:"pending,omitempty"`
+
+	// 以下只给本人。
+	Handoff  *MissionHandoffView  `json:"handoff,omitempty"`
+	Watch    *MissionWatchView    `json:"watch,omitempty"`
+	Reserved []string             `json:"reserved,omitempty"`
+	Ledger   []MissionLedgerEntry `json:"ledger,omitempty"`
 }
 
 type MissionWaiting struct {
@@ -60,12 +68,14 @@ type MissionWaiting struct {
 	Text       string             `json:"text"`
 	Since      time.Time          `json:"since"`
 	By         string             `json:"by"`
+	Expects    string             `json:"expects"`
 	Candidates []MissionCandidate `json:"candidates,omitempty"`
 }
 
 type MissionCandidate struct {
 	Seq     int64         `json:"seq"`
 	Reason  string        `json:"reason,omitempty"`
+	Text    string        `json:"text,omitempty"` // Stand 自己答的那句，没有原话可引
 	Message *MissionQuote `json:"message,omitempty"`
 }
 
@@ -137,27 +147,37 @@ type MissionTurnEntry struct {
 }
 
 // missionView 现算一件事的投影。conversationPaused 由调用方按它手里的配置给出。
-func (e *Engine) missionView(ctx context.Context, r *MissionRecord, ledger missionLedger, conversationPaused bool) (*MissionView, error) {
-	replies, err := e.store.missionReplies(ctx, r.ID, ledger)
+func (e *Engine) missionView(ctx context.Context, m missionWithLedger, conversationPaused, rebound bool) (*MissionView, error) {
+	r := &m.record
+	replies, err := e.store.missionReplies(ctx, r.ID, m.ledger)
 	if err != nil {
 		return nil, err
 	}
-	now := e.store.missionNow()
-	v := &MissionView{Status: missionStatus(r, ledger), Follow: r.Follow, Members: r.Members, Replies: replies}
+	v := newMissionView(r, m.ledger, m.handoffs, replies, e.store.missionNow())
+	if r.ArchivedAt == nil {
+		v.markOrigin(e, r, conversationPaused)
+		err = v.stopOrigin(ctx, e.store, r, m.ledger, rebound)
+	}
+	return v, err
+}
+
+func newMissionView(r *MissionRecord, ledger missionLedger, handoffs []*MissionHandoff, replies []MissionReply, now time.Time) *MissionView {
+	v := &MissionView{Status: missionStatus(r, ledger, handoffs, now), Follow: r.Follow, Members: r.Members, Replies: replies, Reserved: r.Reserved}
 	_, stopped := missionListening(r, ledger, now)
 	for _, c := range ledger.openConditions() {
-		waiting := MissionWaiting{Seq: c.question.Seq, Text: c.question.Text, Since: c.question.CreatedAt, By: c.question.By}
+		waiting := MissionWaiting{Seq: c.question.Seq, Text: c.question.Text, Since: c.question.CreatedAt, By: c.question.By, Expects: c.question.Expects}
 		if c.question.WaitFor != nil {
 			waiting.WaitFor = *c.question.WaitFor
 		}
 		for _, p := range c.candidates {
-			waiting.Candidates = append(waiting.Candidates, MissionCandidate{Seq: p.Seq, Reason: p.Reason, Message: p.Message})
+			waiting.Candidates = append(waiting.Candidates, MissionCandidate{Seq: p.Seq, Reason: p.Reason, Text: p.Text, Message: p.Message})
 		}
 		v.Waiting = append(v.Waiting, waiting)
 	}
+	v.addHandoff(r, ledger, handoffs, now)
 	if r.ArchivedAt == nil {
 		v.stop(r, ledger, stopped, missionNoProgress(r, ledger, now))
-		v.markOrigin(e, r, conversationPaused)
+		v.stopHandoff(r, ledger, handoffs, now)
 	}
 	v.Summary = v.summary(r, ledger, stopped)
 	for i := range ledger {
@@ -168,18 +188,7 @@ func (e *Engine) missionView(ctx context.Context, r *MissionRecord, ledger missi
 	if len(v.Followups) != 0 {
 		v.FollowupsNote = missionFollowupsNote
 	}
-	return v, nil
-}
-
-func missionStatus(r *MissionRecord, ledger missionLedger) string {
-	switch {
-	case r.ArchivedAt != nil:
-		return missionStatusEnded
-	case len(ledger.openConditions()) != 0:
-		return missionStatusWaiting
-	default:
-		return missionStatusStand
-	}
+	return v
 }
 
 func (v *MissionView) markOrigin(e *Engine, r *MissionRecord, conversationPaused bool) {
@@ -246,6 +255,9 @@ func (w MissionWaiting) text() string {
 	case who == "":
 		who = w.WaitFor.UserID
 	}
+	if w.Expects == missionExpectsAnswer {
+		return fmt.Sprintf("执行体在等%s回答：%s（从 %s 起）", who, w.Text, w.Since.Local().Format("2006-01-02 15:04"))
+	}
 	return fmt.Sprintf("在等%s：%s（从 %s 起）", who, w.Text, w.Since.Local().Format("2006-01-02 15:04"))
 }
 
@@ -255,7 +267,14 @@ func missionEntryText(entry *MissionLedgerEntry) string {
 		missionKindPending: "待本人确认", missionKindDismissed: "否决或撤掉", missionKindFollowup: "跟进记录",
 		missionKindOutbound: "对外消息", missionKindStateChanged: "结束或重开", missionKindFollowChanged: "改长期跟进",
 		missionKindMembersChanged: "改人员", missionKindBlocked: "没有发出",
+		missionKindInstruction: "说明", missionKindHandoffSubmitted: "交接", missionKindHandoffClaimed: "认领", missionKindHandoffClosed: "交接结束",
+		missionKindProgress: "进度", missionKindCheckpoint: "检查点", missionKindEffectIntent: "要做一个不能重来的动作", missionKindEffectDone: "动作做完了",
+		missionKindResult: "交了结果", missionKindLateResult: "交接结束之后才到的结果", missionKindWatchChanged: "改值守",
+		missionKindRunStarted: "回合开始", missionKindRunFetched: "回合读取", missionKindRunEnded: "回合结束",
 	}[entry.Kind]
+	if entry.Expects == missionExpectsAnswer {
+		kind = map[string]string{missionKindQuestion: "执行体提问", missionKindAnswer: "回答"}[entry.Kind]
+	}
 	text := entry.Text
 	if text == "" && entry.Message != nil {
 		text = entry.Message.Excerpt
@@ -309,8 +328,11 @@ func (v *MissionView) blocked(ledger missionLedger, listenStopped bool) []string
 	for _, w := range v.Waiting {
 		lines = append(lines, w.text())
 		if n := len(w.Candidates); n != 0 {
-			lines = append(lines, fmt.Sprintf("有 %d 句候选回答等本人确认（条件 %d）", n, w.Seq))
+			lines = append(lines, fmt.Sprintf("有 %d 句候选回答等本人确认（%s %d）", n, map[bool]string{true: "提问", false: "条件"}[w.Expects == missionExpectsAnswer], w.Seq))
 		}
+	}
+	if n := len(v.Pending); n != 0 {
+		lines = append(lines, fmt.Sprintf("%d 份说明在等本人确认", n))
 	}
 	if ledger.endProposal() != nil {
 		lines = append(lines, "结束提议等本人定")
@@ -332,14 +354,20 @@ func (v *MissionView) blocked(ledger missionLedger, listenStopped bool) []string
 
 // missionSummaryStale 只看摘要写下之后台账多了什么；update 自己抄的那几版不算。
 func missionSummaryStale(ledger missionLedger, seq int64) string {
-	answers, followups, outbound := 0, 0, 0
+	answers, satisfied, instructions, results, followups, outbound := 0, 0, 0, 0, 0, 0
 	for i := range ledger {
 		if ledger[i].Seq <= seq {
 			continue
 		}
 		switch {
-		case ledger[i].Kind == missionKindAnswer:
+		case ledger[i].Kind == missionKindAnswer && ledger[i].Expects == missionExpectsAnswer:
 			answers++
+		case ledger[i].Kind == missionKindAnswer:
+			satisfied++
+		case ledger[i].Kind == missionKindInstruction:
+			instructions++
+		case ledger[i].Kind == missionKindResult:
+			results++
 		case ledger[i].Kind == missionKindFollowup && ledger[i].Part == "":
 			followups++
 		}
@@ -353,7 +381,7 @@ func missionSummaryStale(ledger missionLedger, seq int64) string {
 	for _, part := range []struct {
 		n    int
 		name string
-	}{{answers, "条件满足"}, {outbound, "对外消息"}, {followups, "跟进记录"}} {
+	}{{answers, "回答"}, {satisfied, "条件满足"}, {instructions, "说明"}, {results, "结果"}, {outbound, "对外消息"}, {followups, "跟进记录"}} {
 		if part.n != 0 {
 			added = append(added, fmt.Sprintf("%d 条%s", part.n, part.name))
 		}
@@ -394,9 +422,13 @@ func (s *Store) missionReplies(ctx context.Context, missionID string, ledger mis
 	if s.db == nil {
 		return nil, ErrStoreClosed
 	}
+	return missionRepliesFrom(ctx, s.db.db, missionID, ledger)
+}
+
+func missionRepliesFrom(ctx context.Context, q missionQuerier, missionID string, ledger missionLedger) ([]MissionReply, error) {
 	items := map[string]*InboxItem{}
 	var order []string
-	rows, err := s.db.db.QueryContext(ctx, `SELECT data FROM inbox WHERE json_extract(data,'$.action_plan.mission_id')=? ORDER BY json_extract(data,'$.created_at'),id`, missionID)
+	rows, err := q.QueryContext(ctx, `SELECT data FROM inbox WHERE json_extract(data,'$.action_plan.mission_id')=? ORDER BY json_extract(data,'$.created_at'),id`, missionID)
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +499,7 @@ func missionAttempt(item *InboxItem, planID, actionID string) *ActionAttempt {
 // 那个标识 4.0 不进轮次输入。
 func (v *MissionView) forStand() *MissionView {
 	c := *v
-	c.Ledger = nil
+	c.Ledger, c.Handoff, c.Watch, c.Reserved = nil, nil, nil, nil
 	if n := len(c.Followups); n > missionViewFollowups {
 		c.Followups = c.Followups[n-missionViewFollowups:]
 	}
@@ -483,7 +515,13 @@ func (v *MissionView) forStand() *MissionView {
 			c.Waiting[i].Candidates[j].Message = c.Waiting[i].Candidates[j].Message.withoutAgentSent()
 		}
 	}
-	c.Stopped = slices.Clone(c.Stopped)
+	c.Pending = slices.Clone(c.Pending)
+	for i := range c.Pending {
+		c.Pending[i].Text, c.Pending[i].Basis = truncatePromptRunes(c.Pending[i].Text, missionViewFollowupRunes), nil
+	}
+	// 值守的事不给 Stand 看：它不该因为开着值守就换一种说法。
+	c.Marks = slices.DeleteFunc(slices.Clone(c.Marks), func(mark string) bool { return mark == missionMarkWatchPaused })
+	c.Stopped = slices.DeleteFunc(slices.Clone(c.Stopped), func(s MissionStopped) bool { return s.Kind == missionMarkWatchPaused })
 	for i := range c.Stopped {
 		c.Stopped[i].Message = c.Stopped[i].Message.withoutAgentSent()
 	}
@@ -529,8 +567,12 @@ func (m *MissionTurnEntry) clean(clean func(string) string) {
 		w := &v.Waiting[i]
 		w.Text, w.WaitFor.Name, w.Candidates = clean(w.Text), clean(w.WaitFor.Name), slices.Clone(w.Candidates)
 		for j := range w.Candidates {
-			w.Candidates[j].Message = quote(w.Candidates[j].Message)
+			w.Candidates[j].Text, w.Candidates[j].Message = clean(w.Candidates[j].Text), quote(w.Candidates[j].Message)
 		}
+	}
+	v.Pending = slices.Clone(v.Pending)
+	for i := range v.Pending {
+		v.Pending[i].Text = clean(v.Pending[i].Text)
 	}
 	v.Stopped = slices.Clone(v.Stopped)
 	for i := range v.Stopped {
@@ -574,6 +616,9 @@ func (q *MissionQuote) withoutAgentSent() *MissionQuote {
 // CC 只看到标题、状态和发起人；别的对话的参与者只看到原有字段。
 func missionForReader(r MissionRecord, subID, ccID string, owner bool) (MissionRecord, bool) {
 	r = publicMissionRecord(r)
+	if !owner {
+		r.Watch, r.Reserved = nil, nil
+	}
 	if owner || r.OriginCCID == "" || r.OriginSubscriptionID == subID && r.OriginCCID == ccID {
 		return r, owner || r.OriginCCID != ""
 	}
@@ -596,17 +641,18 @@ func (e *Engine) missionTurnEntries(ctx context.Context, subID, endpoint string,
 	if item == nil || item.CCID == "" {
 		return nil, false, nil
 	}
-	all, err := e.store.conversationMissions(ctx, subID, e.store.missionNow().Add(-missionListenWindow))
+	now, scope := e.store.missionNow(), item.missionScope()
+	all, err := e.store.conversationMissions(ctx, subID, now.Add(-missionListenWindow))
 	if err != nil {
 		return nil, true, err
 	}
 	own, other := 0, 0
 	for i := range all {
-		r, ledger := &all[i].record, all[i].ledger
-		if r.OriginCCID == "" || r.Endpoints[subID] != endpoint || item.Listen != nil && !item.Listen.covers(r.ID) {
+		r := &all[i].record
+		if r.OriginCCID == "" || r.Endpoints[subID] != endpoint || scope != nil && !slices.Contains(scope, r.ID) {
 			continue
 		}
-		entry := MissionTurnEntry{ID: r.ID, Goal: truncatePromptRunes(r.Goal, 1200), Status: missionStatus(r, ledger), EndedAt: r.ArchivedAt, Listening: item.Listen != nil}
+		entry := MissionTurnEntry{ID: r.ID, Goal: truncatePromptRunes(r.Goal, 1200), Status: missionStatus(r, all[i].ledger, all[i].handoffs, now), EndedAt: r.ArchivedAt, Listening: item.Listen != nil}
 		if r.Requester != nil {
 			person := r.Requester.MissionPerson
 			entry.Requester = &person
@@ -625,7 +671,7 @@ func (e *Engine) missionTurnEntries(ctx context.Context, subID, endpoint string,
 				truncated = true
 				continue
 			}
-			view, err := e.missionView(ctx, r, ledger, false)
+			view, err := e.missionView(ctx, all[i], false, false)
 			if err != nil {
 				return nil, true, err
 			}
@@ -637,19 +683,19 @@ func (e *Engine) missionTurnEntries(ctx context.Context, subID, endpoint string,
 }
 
 func (e *Engine) missionDetailView(ctx context.Context, r *MissionRecord, owner bool) (*MissionView, error) {
-	r, ledger, err := e.store.missionWithLedger(ctx, r.ID)
+	m, err := e.store.missionWithLedger(ctx, r.ID)
 	if err != nil {
 		return nil, err
 	}
 	sub, ok := e.subscriptionWithConfigLockHeld(r.OriginSubscriptionID)
-	view, err := e.missionView(ctx, r, ledger, !ok || !sub.IsEnabled())
+	view, err := e.missionView(ctx, m, !ok || !sub.IsEnabled(), !ok || m.record.Endpoints[sub.ID] != missionEndpointRef(sub))
 	if err != nil {
 		return nil, err
 	}
 	if !owner {
 		return view.forStand(), nil
 	}
-	view.Ledger = ledger
+	view.Ledger = m.ledger
 	return view, nil
 }
 
@@ -659,4 +705,13 @@ func (e *Engine) addMissionTurnEntries(ctx context.Context, result *MissionTurnC
 		slog.Error("mission: read turn context", "subscription", subID, "error", err)
 	}
 	result.Missions, result.Truncated = entries, result.Truncated || truncated
+	if item == nil || item.MissionEvent == nil {
+		return
+	}
+	mission, err := e.store.missionWithLedger(ctx, item.MissionEvent.MissionID)
+	if err != nil {
+		slog.Error("mission: read executor report", "mission", item.MissionEvent.MissionID, "error", err)
+		return
+	}
+	result.Event = mission.missionEventInput(item.MissionEvent)
 }

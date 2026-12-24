@@ -148,7 +148,7 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			return nil, errors.New("mission content is too large")
 		}
 		if !owner {
-			if item := e.store.ItemSnapshot(turn.ItemID); item != nil && item.Listen != nil {
+			if item := e.store.ItemSnapshot(turn.ItemID); item.missionScope() != nil {
 				return nil, errMissionListenRefused
 			}
 		}
@@ -226,7 +226,8 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			}
 		}
 		return detail, nil
-	case "update", "archive", "reopen", "note", "expect", "answer", "follow", "members", "requester", "settle", "satisfy", "retract":
+	case "update", "archive", "reopen", "note", "expect", "answer", "follow", "members", "requester", "settle", "satisfy", "retract",
+		"submit", "instruct", "rehandoff", "code", "release", "watch":
 		return e.changeMission(ctx, operation, req, turn, owner)
 	default:
 		return nil, errors.New("unknown mission operation")

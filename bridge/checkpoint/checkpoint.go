@@ -47,6 +47,10 @@ const (
 	OpMissionSettle           Operation = "mission.pending.settle"          // 采纳或否决候选回答、结束提议
 	OpMissionConditionSatisfy Operation = "mission.condition.satisfy"       // 直接把等待条件记为已满足
 	OpMissionAnswerRetract    Operation = "mission.answer.retract"          // 撤回已经生效的回答
+	OpMissionInstruct         Operation = "mission.instruct"                // 写一份直接生效的说明
+	OpMissionHandoff          Operation = "mission.handoff"                 // 重新交接、重发接手码、收回交接
+	OpMissionWatch            Operation = "mission.watch"                   // 开关、恢复值守，改它的上限
+	OpCCGrant                 Operation = "cc.grant"                        // 给来源 CC 执行授权、改或撤销
 	OpPluginInstall           Operation = "plugin.install"                  // 安装插件并授权
 	OpPluginWrite             Operation = "plugin.write"                    // 改插件的启停、权限与白名单
 	OpPluginDelete            Operation = "plugin.delete"                   // 卸载插件
@@ -94,6 +98,10 @@ var policies = map[Operation]Policy{
 	OpMissionSettle:           OwnerOnly,
 	OpMissionConditionSatisfy: OwnerOnly,
 	OpMissionAnswerRetract:    OwnerOnly,
+	OpMissionInstruct:         OwnerOnly,
+	OpMissionHandoff:          OwnerOnly,
+	OpMissionWatch:            OwnerOnly,
+	OpCCGrant:                 OwnerOnly,
 	OpPluginInstall:           OwnerOnly,
 	OpPluginWrite:             OwnerOnly,
 	OpPluginDelete:            OwnerOnly,

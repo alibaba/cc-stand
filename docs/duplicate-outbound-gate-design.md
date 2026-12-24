@@ -59,6 +59,14 @@
    attempt 的参考时刻落在窗口 `W` 内。用于覆盖 origin 链缺失的历史 item 与恢复路径
    （`OriginItemID` 在事件缺 origin 时留空、不猜）。
 
+   **执行体上报引出的轮次（仅会话接续原型，未经闸门负责人同意，不进生产）**：执行体的提问、进度和
+   结果各起一轮 Stand，三轮的回复按约定都引用发起人当初那条消息，和受理那一轮也是同一个锚点。照
+   上面这条兜底，十分钟内的第二句会被当成同一轮拦下来，执行体答得越快越容易撞上。原型里带
+   `MissionEvent` 的 item 只和「同一事项、同一台账序号」的 item 互认，一边有标记、一边没有的不算同一轮；
+   两边都没有标记的照旧，origin 链那一支不变。代价是：受理那一轮和随后的提问若说了同一句话，闸门不再
+   兜底。不接受这个例外时的退路是提问和进度不带引用。回归用例：`TestDuplicateGateTellsReportsApart`、
+   `TestMissionEventRounds`。
+
    **空锚点判据（此前未定义，现钉死）**：无锚点是受支持的常态——单聊普通回复按协议省略 anchor
    （`bridge/action_plan_reply.go` 的 `allowAnchorless`）。实现取「**空 ≠ 空**」：`sameTurnAnchor`
    要求 `ourAnchor != ""` 才比较，所以两条都无锚点的 attempt **不因锚点相同而命中**，兜底只剩

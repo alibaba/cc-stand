@@ -269,6 +269,7 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 		}
 		i.ActionPlan = cloneActionPlan(plan)
 		i.ActionPlanApproved = authorization.HumanAuthorized
+		i.ApprovedByAgent = authorization.HumanAuthorized && approvedByAgent(ctx)
 		i.ActionAttempts = make([]ActionAttempt, len(plan.Actions))
 		for index, action := range plan.Actions {
 			i.ActionAttempts[index] = ActionAttempt{
@@ -1199,7 +1200,7 @@ func (e *Engine) approveActionPlan(ctx context.Context, itemID, expectedPlanID s
 			return
 		}
 		i.Status = StatusProcessing
-		i.ActionPlanApproved = true
+		i.ActionPlanApproved, i.ApprovedByAgent = true, approvedByAgent(ctx)
 		i.Error = ""
 		i.UpdatedAt = time.Now()
 	})

@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	platformapi "github.com/alibaba/cc-stand/platform"
@@ -57,10 +59,31 @@ func (e *Engine) lookupActionMessages(item *InboxItem, ids []string) map[string]
 			missing = append(missing, id)
 		}
 	}
-	for id, message := range e.store.StoredMessages(item.SubscriptionID, missing) {
+	stored := e.store.StoredMessages(item.SubscriptionID, missing)
+	for id, message := range stored {
 		messages[id] = message
 	}
+	if len(stored) < len(missing) {
+		// 事项事件轮次没有触发消息，要引用的是发起人当初那条；历史里已经清掉时用事项上留的那份。
+		if source := e.missionEventSource(item); source != nil && slices.Contains(missing, source.ID) {
+			if _, exists := messages[source.ID]; !exists {
+				messages[source.ID] = *source
+			}
+		}
+	}
 	return messages
+}
+
+// missionEventSource 是事项事件轮次要引用的消息；别的轮次、没有发起人的事项返回 nil。
+func (e *Engine) missionEventSource(item *InboxItem) *platformapi.Message {
+	if item.MissionEvent == nil {
+		return nil
+	}
+	record, err := e.store.MissionRecord(context.Background(), item.MissionEvent.MissionID)
+	if err != nil || record.Requester == nil || record.Requester.Source.ID == "" {
+		return nil
+	}
+	return &record.Requester.Source
 }
 
 func (e *Engine) resolveActionMessage(item *InboxItem, messageID string) (platformapi.Message, error) {

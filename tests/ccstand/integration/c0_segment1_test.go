@@ -644,23 +644,12 @@ func (w *c0World) finalCount(approved int) {
 		w.t.Fatalf("Inbox 里已发送 %d 条，批准 %d 次", sent, approved)
 	}
 	w.readDB(func(db *sql.DB) {
-		rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table'")
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				w.t.Fatal(err)
-			}
-			for _, word := range []string{"handoff", "grant", "executor", "watch"} {
-				if strings.Contains(name, word) {
-					w.t.Fatalf("库里有这一段不该有的表 %s", name)
-				}
-			}
-		}
 		var n int
+		for _, table := range []string{"mission_handoffs", "execution_grants"} {
+			if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != 0 {
+				w.t.Fatalf("%s 里有 %d 行：%v", table, n, err)
+			}
+		}
 		if err := db.QueryRow(`SELECT COUNT(*) FROM mission_ledger WHERE handoff_id<>'' OR round_item_id<>'' OR kind LIKE 'run_%' OR kind IN ('instruction','progress','result','checkpoint')`).Scan(&n); err != nil || n != 0 {
 			w.t.Fatalf("台账里有交接或回合的记录：%d %v", n, err)
 		}
