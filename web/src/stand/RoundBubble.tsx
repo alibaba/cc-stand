@@ -18,18 +18,19 @@ import { useProcessView } from "./stands"
 export const hasPlanControls = (item: InboxItem) => Boolean(item.action_plan) && !replyDraftAction(item)
 
 /** 气泡里收着的「处理过程」：外观里选了展开、或要你在里面动手时默认展开 */
-export function ProcessFold({ item, processItem, onOpenMission, open, children }: {
+export function ProcessFold({ item, processItem, onOpenMission, open, children, label = "处理过程" }: {
   item: InboxItem
   processItem?: InboxItem
   onOpenMission?: (id: string) => void
   open?: boolean
   children?: ReactNode
+  label?: string
 }) {
   const expanded = useProcessView((state) => state.expanded)
   return (
     <details open={expanded || open || undefined} className="group text-xs text-text-muted">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-text-primary [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />处理过程
+        <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />{label}
       </summary>
       <div className="mt-2 border-l border-border/70 pl-2">
         {children ?? <ProcessTrace item={item} processItem={processItem} onOpenMission={onOpenMission} />}
@@ -86,6 +87,16 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
   const vars = { id: item.id, subscriptionId: item.subscription_id }
   const canSendOn = align === "right" && toYou && Boolean(text)
   const done = (label: string) => ({ onError: (error: Error) => errorToast(`${label}失败：${error.message}`) })
+
+  if (item.status === "superseded" && !text && !planControls && !refs.length) {
+    const trace = processItem ?? item
+    if (!trace.events?.length && !trace.instructions?.length) return null
+    return (
+      <div className={cn("max-w-xl", align === "right" ? "ml-auto" : "mr-auto")}>
+        <ProcessFold item={item} processItem={processItem} onOpenMission={onOpenMission} label={statusLabel(item.status)} />
+      </div>
+    )
+  }
 
   return (
     <article aria-label="Stand 处理气泡" className={cn("w-full max-w-xl space-y-1.5", align === "right" ? "ml-auto" : "mr-auto")}>
