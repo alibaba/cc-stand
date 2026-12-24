@@ -83,6 +83,7 @@ func newTriggerFixture(t *testing.T) *triggerFixture {
 	script := shared
 	script.PerCC, script.Group = true, triggerGroupScript
 	f.binding = map[string]TriggerBinding{"demo:a": shared, "demo:b": shared, "demo:script": script}
+	f.engine.heartbeat.Store(newEngineHeartbeat()) // 没有开始计时，要计时的测试自己 Run
 	f.sched = newTriggerScheduler(f.engine, f.pm, func(m PluginManifest, tr PluginTrigger) (TriggerBinding, bool) {
 		b, ok := f.binding[m.ID+":"+tr.ID]
 		return b, ok
@@ -902,6 +903,7 @@ func TestTriggerSchedulerRuns(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	go f.sched.heartbeat.Run(ctx)
 	go func() { defer close(done); f.sched.Run(ctx) }()
 
 	// 一个来源卡住不返回：其他检查照常，用户看得到它从什么时候开始。

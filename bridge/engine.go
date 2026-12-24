@@ -25,6 +25,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/acpsession"
 	"github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/bridge/dispatch"
+	"github.com/alibaba/cc-stand/bridge/heartbeat"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -269,6 +270,8 @@ type Engine struct {
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
 	events eventPipeline
+	// heartbeat 是各来源共用的调度内核，只在 daemon 运行期间有值（见 engine_heartbeat.go）。
+	heartbeat atomic.Pointer[heartbeat.Scheduler]
 
 	cfg         *dingconfig.Config
 	store       *Store
