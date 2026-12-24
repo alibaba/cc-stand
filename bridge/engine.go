@@ -6292,6 +6292,13 @@ func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content str
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
 	}
+	// 在发布排队状态、交给 worker 认领前尝试一次。引导事务会复核同路和目标状态，
+	// 成功时已广播两轮的更新，失败则保留原轮次照常排队。
+	if active := e.activeProxyItemIDForSubscription(processingKey(sub)); active != "" {
+		if err := e.SteerQueuedConsoleInstruction(item.ID, active); err == nil {
+			return e.store.ItemSnapshot(item.ID), nil
+		}
+	}
 	e.emit("inbox_created", item)
 	if e.skipProactiveProcessingForTest {
 		return item, nil
