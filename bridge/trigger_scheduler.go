@@ -110,21 +110,26 @@ type hitAttempt struct {
 // checkScope 限定要读哪些 CC；空字段不限。
 type checkScope struct{ pluginID, ccID string }
 
+// newTriggerScheduler 使用 Engine 当前的调度内核，要在 startHeartbeat 之后调用。
 func newTriggerScheduler(e *Engine, pm *PluginManager, bind BindTrigger) *triggerScheduler {
 	return &triggerScheduler{
 		engine: e, plugins: pm, bind: bind,
-		heartbeat: heartbeat.New(map[string]int{triggerGroupScript: maxConcurrentScripts}),
+		heartbeat: e.heartbeat.Load(),
 		refresh:   make(chan struct{}, 1), stopTimeout: triggerStopTimeout,
 		hits: map[string]hitState{},
 	}
 }
 
-// Run 开始检查，阻塞到 ctx 结束；返回前最多等 stopTimeout，之后才返回的检查和对账不再生效。
+// Run 登记并维护插件的条目，阻塞到 ctx 结束；计时和等待在途的检查由 Engine 的内核负责。
+// 停止时马上撤销自己的条目，再最多等对账 stopTimeout；之后才返回的检查和对账不再生效。
 func (t *triggerScheduler) Run(ctx context.Context) {
-	checks, reconciling := make(chan struct{}), make(chan struct{})
-	go func() { defer close(checks); t.heartbeat.Run(ctx) }()
+	if ctx.Err() != nil {
+		return // 启动时已经停止：取到的可能是下一次运行的内核，不能撤销那里的条目
+	}
+	reconciling := make(chan struct{})
 	go func() { defer close(reconciling); t.reconcileLoop(ctx) }()
 	<-ctx.Done()
+	t.withdraw() // 先撤销再等对账：内核可能还在为别的来源运行，等的时候不能继续检查
 	timer := time.NewTimer(t.stopTimeout)
 	defer timer.Stop()
 	select {
@@ -132,7 +137,14 @@ func (t *triggerScheduler) Run(ctx context.Context) {
 	case <-timer.C:
 		slog.Warn("trigger scheduler stopped while a reconcile has not returned")
 	}
-	<-checks // 它自己有时限
+}
+
+// withdraw 撤销自己的全部条目，在 ctx 取消之后调用。
+func (t *triggerScheduler) withdraw() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.known = nil
+	t.heartbeat.Sync(triggerHeartbeatOwner, nil)
 }
 
 func (t *triggerScheduler) reconcileLoop(ctx context.Context) {
@@ -162,7 +174,9 @@ func (t *triggerScheduler) Refresh() {
 func (t *triggerScheduler) Status() []TriggerStatus {
 	entries := map[string]heartbeat.Status{}
 	for _, st := range t.heartbeat.Status() {
-		entries[st.Key] = st
+		if st.Owner == triggerHeartbeatOwner {
+			entries[st.Key] = st
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -221,14 +235,18 @@ func (t *triggerScheduler) reconcile(ctx context.Context) error {
 		})
 	}
 
+	// 登记和停止时的撤销用同一把锁：撤销之前 ctx 已经取消，所以撤销之后不会再登记。
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	t.known = active
 	alive := map[string]bool{}
 	for _, a := range active {
 		alive[a.rule.ID] = true
 	}
 	maps.DeleteFunc(t.hits, func(ccID string, _ hitState) bool { return !alive[ccID] })
-	t.mu.Unlock()
 	t.heartbeat.Sync(triggerHeartbeatOwner, entries)
 	return nil
 }
