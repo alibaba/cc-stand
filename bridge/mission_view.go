@@ -400,7 +400,7 @@ func (s *Store) missionReplies(ctx context.Context, missionID string, ledger mis
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var data []byte
 		if err := rows.Scan(&data); err != nil {

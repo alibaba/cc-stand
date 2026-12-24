@@ -231,7 +231,7 @@ func takeWaitingMissionMessages(ctx context.Context, tx *sql.Tx, progress messag
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var messages []platformapi.Message
 	for rows.Next() {
 		var raw []byte
@@ -359,7 +359,7 @@ func missionCreatedByRound(ctx context.Context, q missionQuerier, itemID string)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
