@@ -197,8 +197,6 @@ describe("folders", () => {
     expect(rows.map(row => row.textContent)).toEqual(["记忆文件夹", "AGENTS"])
     expect(rows[1]).toHaveAttribute("href", `/knowledge?path=${encodeURIComponent("team/评审助手/AGENTS.md")}`)
     for (const name of ["新建文件", "新建文件夹", "新建 Stand"]) expect(screen.getByRole("button", { name })).toBeEnabled()
-    // 重命名就是点标题
-    expect(within(screen.getByRole("heading", { level: 1 })).getByRole("button", { name: "评审助手" })).toBeInTheDocument()
     // 路径在顶上：第一段是归属的 Stand，它目录下面没有更多层
     const location = within(screen.getByRole("navigation", { name: "当前位置" }))
     expect(location.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["/stands/review"])

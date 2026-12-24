@@ -20,7 +20,7 @@ import type { Stand } from "./stands"
 import { useKnowledgeTreeView, useOpenDocs, useOutlineDock } from "./stands"
 import { KnowledgeEditor, type KnowledgeEditorHandle } from "./KnowledgeEditor"
 import { useStands } from "./api"
-import { sidebarRow, pageTitle } from "./layout"
+import { sidebarRow } from "./layout"
 
 // 知识库就是 workspace 这棵树：Stand 的目录、普通文件夹和 Markdown 文档。左边逐层浏览，首页是「动态」：最近改过的文档；
 // 选中项放在 URL 的 path 参数里（相对 workspace 根目录，"/" 是根目录），以 .md 结尾的是文档。
@@ -432,7 +432,7 @@ function KnowledgeRecent() {
     <section aria-labelledby="knowledge-recent" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <KnowledgeBar><span className="text-xs text-text-muted">动态</span></KnowledgeBar>
       <div className={`${knowledgeGutter} pb-16 pt-2`}>
-        <h1 id="knowledge-recent" className={`mb-6 ${pageTitle}`}>动态</h1>
+        <h1 id="knowledge-recent" className="sr-only">动态</h1>
         {recent.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
           : recent.files.length === 0 ? <p className="text-sm text-text-muted">还没有文档。Stand 写下的记忆、你放进来的资料都会出现在这里。</p> : (
             <ul className="space-y-0.5">
@@ -548,21 +548,6 @@ function RenameCrumb({ path, onRelocated }: { path: string; onRelocated: (from: 
   )
 }
 
-/** 文件夹页的标题：点一下就地重命名 */
-function EditableTitle({ id, path, kind, title, onRelocated }: {
-  id: string; path: string; kind: TreeEntry["kind"]; title: string; onRelocated: (from: string, to: string) => void
-}) {
-  const { start, input } = useInlineRename(path, kind, onRelocated)
-  return input(cn(pageTitle, "-mx-1 flex-1")) ?? (
-    <h1 id={id} className={cn(pageTitle, "min-w-0 flex-1")}>
-      <button type="button" title="点击重命名" onClick={start}
-        className="-mx-1 max-w-full cursor-text truncate rounded px-1 text-left hover:bg-surface-muted">
-        {title}
-      </button>
-    </h1>
-  )
-}
-
 /** 一个文件夹（或 Stand 的目录）里的一层内容，可以在这里新建 */
 function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated: (from: string, to: string) => void }) {
   const dir = useTreeDir(path)
@@ -572,14 +557,10 @@ function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated:
   const title = path === "" ? "全部" : stand ? stand.name : folderLabel(baseName(path))
   return (
     <section aria-labelledby="knowledge-folder" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <KnowledgeBar>{path === "" ? <span className="text-xs text-text-muted">全部</span> : <Location path={path} />}</KnowledgeBar>
+      <KnowledgeBar>{path === "" ? <span className="text-xs text-text-muted">全部</span> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}</KnowledgeBar>
       <div className={`${knowledgeGutter} space-y-4 pb-16 pt-2`}>
-        <header>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            {path === "" ? <h1 id="knowledge-folder" className={pageTitle}>{title}</h1>
-              : <EditableTitle id="knowledge-folder" path={path} kind={stand ? "stand" : "folder"} title={title} onRelocated={onRelocated} />}
-          </div>
-        </header>
+        {/* 名字已经在顶上路径的最后一段（点它重命名），这里不再重复大标题 */}
+        <h1 id="knowledge-folder" className="sr-only">{title}</h1>
         {dir.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
           : missing ? <p className="text-sm text-text-muted">这个文件夹不存在，可能已被重命名或移走。</p>
             : dir.error ? <p role="alert" className="text-sm text-destructive">读取失败：{dir.error instanceof Error ? dir.error.message : String(dir.error)}</p>
