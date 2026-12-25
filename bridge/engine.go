@@ -6272,6 +6272,7 @@ func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (s
 
 type ProactiveOptions struct {
 	ownerCommand        *OwnerCommand
+	cc                  *CCRule // 插件触发：轮次归这条 CC
 	Source              string
 	ScheduleID          string
 	ScheduleDescription string
@@ -6321,7 +6322,15 @@ func isInstructionOnlyProactiveItem(item *InboxItem) bool {
 	return item != nil && len(item.AllMessages()) == 0 && len(item.Instructions) > 0
 }
 
-// isProactiveItem 判断是否为订阅者主动发起的消息（而非收到的对方消息）。
+// pluginEventMessagePrefix 是插件触发带来的正文的消息 id 前缀。正文来自日程、待办或外部系统，
+// 可能是别人写的：给 Agent 时角色是 plugin_event，不是 owner_instruction，不形成授权。
+const pluginEventMessagePrefix = "plugin-event-"
+
+func isPluginEventMessage(message platformapi.Message) bool {
+	return strings.HasPrefix(message.ID, pluginEventMessagePrefix)
+}
+
+// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的，或插件触发的。
 func isProactiveItem(item *InboxItem) bool {
 	if item != nil && item.SubscriptionMessage != nil {
 		return true
@@ -6330,7 +6339,7 @@ func isProactiveItem(item *InboxItem) bool {
 		return true
 	}
 	for _, message := range item.AllMessages() {
-		if strings.HasPrefix(message.ID, "proactive-") {
+		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) {
 			return true
 		}
 	}
@@ -6353,8 +6362,9 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	if opts.Source == "schedule" {
 		sender = "你（定时任务）"
 	}
-	if opts.Source == "plugin" {
-		sender = "你（插件触发）"
+	if opts.PluginTrigger != nil {
+		msgID = fmt.Sprintf("%s%d", pluginEventMessagePrefix, now.UnixNano())
+		sender = "插件触发"
 	}
 	msg := platformapi.Message{
 		ID:            msgID,
@@ -6365,6 +6375,10 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	}
 	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
 	item.EventID = eventID
+	if opts.cc != nil {
+		item.CCID, item.StandID, item.CCStacked = opts.cc.ID, opts.cc.StandID, true
+		item.SendPolicy = opts.cc.EffectiveSendPolicy()
+	}
 	if opts.ownerCommand != nil {
 		command := *opts.ownerCommand
 		item.OwnerCommand = &command

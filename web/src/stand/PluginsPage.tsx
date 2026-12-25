@@ -28,7 +28,7 @@ import { StandAvatar } from "@/components/stand-avatar"
 import { newCCId, useDeleteCC, usePutCC, type CCRule } from "@/api/stands"
 import { cn } from "@/lib/utils"
 import { pageBody, pageTitle } from "./layout"
-import { permissionRiskLabel, type PluginEntry } from "./plugins"
+import { permissionRiskLabel, pluginWatchProblem, type PluginEntry } from "./plugins"
 import { globalStandId, isNamedStand } from "./stands"
 import { useSendStandChat } from "./chat"
 import { useStandLauncherControl } from "./StandLauncher"
@@ -37,6 +37,7 @@ import {
   usePluginCcRules,
   usePluginRecipe,
   usePlugins,
+  usePluginWatches,
   useStands,
   useUninstallPlugin,
   useUpdatePlugin,
@@ -289,6 +290,17 @@ export function PluginsPage() {
                   <>
                     <dt className="text-text-muted">触发器</dt>
                     <dd>{confirming.triggers?.map((t) => t.name).join("、")}</dd>
+                  </>
+                )}
+                {confirming.triggers?.some((t) => t.command?.length) && (
+                  <>
+                    <dt className="text-text-muted">本机运行</dt>
+                    <dd className="space-y-0.5">
+                      <p>检查时会以你的身份在这台电脑上运行：</p>
+                      {confirming.triggers.filter((t) => t.command?.length).map((t) => (
+                        <code key={t.id} className="block break-all">{t.command?.join(" ")}</code>
+                      ))}
+                    </dd>
                   </>
                 )}
                 {Boolean(confirming.actions?.length) && (
@@ -606,23 +618,31 @@ function PluginCard({
   )
 }
 
-/** 绑定插件触发器到 CC（支持 lead_minutes / title_keywords 等 when_schema 参数） */
+const triggerNumberLabels: Record<string, string> = {
+  lead_minutes: "提前多少分钟触发",
+  delay_minutes: "结束后多少分钟触发",
+  grace_minutes: "逾期多少分钟后触发",
+}
+
+/** 绑定插件触发器到 CC（支持 when_schema 里的整数参数和 title_keywords） */
 function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null; onClose: () => void }) {
   const stands = useStands().filter((s) => s.global || isNamedStand(s))
   const { rules } = usePluginCcRules()
+  const watches = usePluginWatches(Boolean(plugin))
   const putCC = usePutCC()
   const deleteCC = useDeleteCC()
 
   const triggers = plugin?.triggers ?? []
   const [triggerId, setTriggerId] = useState("")
   const [standId, setStandId] = useState("")
-  const [leadMinutes, setLeadMinutes] = useState("30")
+  const [numbers, setNumbers] = useState<Record<string, string>>({})
   const [keywords, setKeywords] = useState("")
   const [prompt, setPrompt] = useState("")
 
   const currentTriggerId = triggerId || triggers[0]?.id || ""
   const currentStandId = standId || stands[0]?.id || "root"
   const currentTrigger = triggers.find((t) => t.id === currentTriggerId)
+  const numberFields = Object.entries(currentTrigger?.when_schema ?? {}).filter(([, field]) => field.type === "integer")
 
   const pluginRules = plugin
     ? rules.filter((r) => r.source.kind === "plugin" && r.source.ref.startsWith(`${plugin.id}:`))
@@ -632,9 +652,9 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
     event.preventDefault()
     if (!plugin || !currentTriggerId || !currentStandId) return
     const pluginParams: Record<string, unknown> = {}
-    if (currentTrigger?.when_schema?.lead_minutes) {
-      const n = Number(leadMinutes)
-      if (!Number.isNaN(n) && n >= 5) pluginParams.lead_minutes = n
+    for (const [key, field] of numberFields) {
+      const value = numbers[key] ?? String(field.default ?? "")
+      if (value.trim()) pluginParams[key] = Number(value)
     }
     if (currentTrigger?.when_schema?.title_keywords && keywords.trim()) {
       pluginParams.title_keywords = keywords.split(/[,，、\n]/).map((s) => s.trim()).filter(Boolean)
@@ -674,6 +694,7 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
                 const tName = triggers.find((t) => t.id === tid)?.name ?? tid
                 const stand = stands.find((s) => s.id === rule.stand_id)
                 const lead = rule.when?.plugin_params?.lead_minutes
+                const problem = pluginWatchProblem(watches.get(rule.id))
                 return (
                   <div key={rule.id} className="flex items-center justify-between gap-2 rounded-lg bg-surface-muted/45 px-3 py-2 text-xs">
                     <div className="min-w-0 flex-1">
@@ -681,6 +702,7 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
                         {tName}{lead ? `（提前 ${String(lead)} 分钟）` : ""} → {stand?.name ?? rule.stand_id}
                       </div>
                       {rule.prompt && <div className="mt-0.5 truncate text-text-muted">{rule.prompt}</div>}
+                      {problem && <div className="mt-0.5 break-words text-warning">{problem}</div>}
                     </div>
                     <Button
                       type="button"
@@ -711,12 +733,21 @@ function PluginTriggerCCDialog({ plugin, onClose }: { plugin: PluginEntry | null
               </select>
             </label>
 
-            {currentTrigger?.when_schema?.lead_minutes && (
-              <label className="block space-y-1">
-                <span className="text-xs text-text-muted">提前多少分钟触发（5 ～ 1440）</span>
-                <Input type="number" min={5} max={1440} value={leadMinutes} onChange={(e) => setLeadMinutes(e.target.value)} />
+            {numberFields.map(([key, field]) => (
+              <label key={key} className="block space-y-1">
+                <span className="text-xs text-text-muted">
+                  {triggerNumberLabels[key] ?? key}
+                  {field.min !== undefined && field.max !== undefined ? `（${field.min} ～ ${field.max}）` : ""}
+                </span>
+                <Input
+                  type="number"
+                  min={field.min}
+                  max={field.max}
+                  value={numbers[key] ?? String(field.default ?? "")}
+                  onChange={(e) => setNumbers((prev) => ({ ...prev, [key]: e.target.value }))}
+                />
               </label>
-            )}
+            ))}
 
             {currentTrigger?.when_schema?.title_keywords && (
               <label className="block space-y-1">
@@ -1120,22 +1151,21 @@ function GalleryDetailDialog({
 
             <div className="flex items-center gap-2">
               <Button type="button" size="sm" variant="ghost" onClick={onClose}>关闭</Button>
-              {plugin.official ? (
-                plugin.installed ? (
-                  plugin.page ? (
-                    <Link
-                      to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
-                      onClick={onClose}
-                      className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
-                    >
-                      打开{plugin.name}
-                    </Link>
-                  ) : null
-                ) : (
-                  <Button type="button" size="sm" onClick={() => onRequestInstall(plugin)}>
-                    安装并确认授权
-                  </Button>
-                )
+              {!plugin.installed && (plugin.official || plugin.manifest_path) ? (
+                // 官方插件，或者文件已经放进 plugins/ 的插件：可以直接由本人确认安装。
+                <Button type="button" size="sm" onClick={() => onRequestInstall(plugin)}>
+                  安装并确认授权
+                </Button>
+              ) : plugin.official ? (
+                plugin.page ? (
+                  <Link
+                    to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                    onClick={onClose}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    打开{plugin.name}
+                  </Link>
+                ) : null
               ) : (
                 <Button type="button" size="sm" disabled={sendChat.isPending} onClick={handleSendToStand}>
                   {sendChat.isPending ? "发送中..." : "交给全局 Stand"}

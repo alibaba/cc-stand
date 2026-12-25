@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/eventinbox"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
@@ -36,7 +38,7 @@ const (
 	eventSourceIM      = "im"      // 消息平台：对话里来了消息
 	eventSourceConsole = "console" // 控制台、CLI、TUI 里本人的操作
 	eventSourceCron    = "cron"    // 定时任务到期
-	eventSourcePlugin  = "plugin"  // 插件触发器（日历、待办）对账命中
+	eventSourcePlugin  = "plugin"  // 插件触发器检查命中（见 trigger_scheduler.go）
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
@@ -496,7 +498,6 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 	payload, err := encodeEventPayload(proactiveEventPayload{
 		SubscriptionID: sub.ID, Content: content, Source: opts.Source, ScheduleID: opts.ScheduleID,
 		ScheduleDescription: opts.ScheduleDescription, TriggeredAt: opts.TriggeredAt, OwnerCommand: opts.ownerCommand,
-		PluginTrigger: opts.PluginTrigger,
 	})
 	if err != nil {
 		return nil, err
@@ -525,21 +526,21 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	if err := json.Unmarshal(ev.Payload, &payload); err != nil {
 		return dispatch.Outcome{}, fmt.Errorf("decode proactive event: %w", err)
 	}
+	opts := ProactiveOptions{
+		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
+		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
+		PluginTrigger: payload.PluginTrigger,
+	}
 	sub, ok := dingconfig.SubscriptionConfig{}, false
-	if pt := payload.PluginTrigger; pt != nil {
-		// 插件触发在 Stand 对话的范围上开轮次：先确认 Stand 还在，并备好它的对话 CC
-		// （还没人和这个 Stand 说过话时它可能还没建）；配置在 CC 备好之后现取，不用提交时的快照。
-		ws, err := e.standChatWorkspace(pt.StandID)
-		if err != nil {
-			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand chat workspace unavailable"}, nil
-		}
-		e.ccs.chatMu.Lock()
-		_, err = e.ensureStandChatCC(ws, pt.StandID)
-		e.ccs.chatMu.Unlock()
+	if payload.PluginTrigger != nil {
+		target, rule, dropped, err := e.pluginTriggerTarget(*payload.PluginTrigger)
 		if err != nil {
 			return dispatch.Outcome{}, err
 		}
-		sub, ok = e.subscription(payload.SubscriptionID)
+		if dropped != "" {
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: eventDroppedPrefix + " " + dropped}, nil
+		}
+		sub, ok, opts.cc = target, true, &rule
 	} else if hinted := eventHintsFrom(ctx).sub; hinted != nil {
 		sub, ok = *hinted, true
 	} else {
@@ -557,32 +558,51 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
 		}
 	}
-	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
-		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
-		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
-		PluginTrigger: payload.PluginTrigger,
-	}, ev.ID)
+	item, err := e.openProactiveRound(sub, payload.Content, opts, ev.ID)
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}
 	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
 }
 
-// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器在
-// 这个 Stand 的对话范围上开主动发起轮次，轮次带插件触发的来源记录。同一个去重键只开一轮。
-func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch, prompt string) (*InboxItem, error) {
-	if _, err := e.standChatWorkspace(m.CC.StandID); err != nil {
-		return nil, err
+// pluginTriggerTarget 复核一次插件命中（可能是重放的旧事件），返回该处理它的 CC 和借用的范围配置。
+// dropped 不为空表示不该再开轮次：CC 或插件已停用、改了归属，由下次检查按现在的内容重新交付。
+// 状态暂时读不到时返回 dispatch.ErrDeferred，事件原样留着。
+func (e *Engine) pluginTriggerTarget(pt PluginTriggerSource) (sub dingconfig.SubscriptionConfig, rule CCRule, dropped string, err error) {
+	deferred := func(what string, err error) error {
+		return fmt.Errorf("%w: %s: %w", dispatch.ErrDeferred, what, err)
 	}
-	sub, ok := e.subscription(standChatScopeID(m.CC.StandID))
+	rule, found, err := e.store.GetCC(pt.CCID)
+	switch {
+	case err != nil:
+		return sub, rule, "", deferred("load plugin cc", err)
+	case !found || rule.State != CCStateActive:
+		return sub, rule, "plugin cc is gone or paused", nil
+	case rule.StandID != pt.StandID || rule.Source != (CCSource{Kind: CCSourcePlugin, Ref: pt.PluginID + ":" + pt.TriggerID}):
+		return sub, rule, "plugin cc changed", nil
+	}
+	pm := e.plugins.Load()
+	if pm == nil {
+		return sub, rule, "", deferred("authorize trigger", errTriggerStateUnavailable)
+	}
+	if _, _, _, err := pm.AuthorizeTrigger(pt.PluginID, pt.TriggerID, rule.StandID); triggerDenied(err) {
+		return sub, rule, "plugin trigger is not authorized", nil
+	} else if err != nil {
+		return sub, rule, "", deferred("authorize trigger", err)
+	}
+	ws, err := e.standChatWorkspace(rule.StandID)
+	if errors.Is(err, tree.ErrNotFound) {
+		return sub, rule, "stand is gone", nil
+	} else if err != nil {
+		return sub, rule, "", deferred("load stand", err)
+	}
+	// Stand 对话的范围只用来借账号和平台设置；轮次归这条 CC，不用对话 CC 的边界。
+	sub, ok := e.rawSubscription(standChatScopeID(rule.StandID))
 	if !ok {
-		return nil, fmt.Errorf("stand chat scope for %q is unavailable", m.CC.StandID)
+		return sub, rule, "", fmt.Errorf("stand chat scope for %q is unavailable", rule.StandID)
 	}
-	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, prompt, ProactiveOptions{
-		Source: "plugin",
-		PluginTrigger: &PluginTriggerSource{
-			StandID: m.CC.StandID, CCID: m.CC.ID, PluginID: m.PluginID, TriggerID: m.TriggerID,
-			EntityID: m.EntityID, EntityTitle: m.EntityTitle, OccurrenceTime: m.OccurrenceTime,
-		},
-	})
+	if stand, err := ws.Stand(rule.StandID); err == nil && stand.Name != "" {
+		sub.Name = "插件触发 · " + stand.Name
+	}
+	return sub, rule, "", nil
 }

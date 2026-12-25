@@ -3,190 +3,177 @@ package bridge
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-const pluginTriggerReconcileInterval = time.Minute
+// 插件一侧的事件源：日历、待办、脚本各实现一个 TriggerSource，只回答「现在有哪些命中」。
+// 什么时候检查、去重、入箱和重试由框架负责，见 trigger_scheduler.go 和 docs/plugin-heartbeat-design.md。
 
-// PluginTriggerMatch 表示一次由插件触发源对账命中的待派发事件。
-// 去重键包含 occurrence_time：日程改期后时间点改变，旧计划自动失效、新时间窗口重新触发。
-type PluginTriggerMatch struct {
-	DedupKey       string
-	CC             CCRule
-	PluginID       string
-	TriggerID      string
-	EntityID       string
-	EntityTitle    string
-	OccurrenceTime string
-	PromptContext  string
-}
+const (
+	defaultPluginCheckInterval = time.Minute
+	builtinTriggerCheckTimeout = 30 * time.Second
 
-type PluginTriggerDependencies struct {
-	ListTodos          func(ctx context.Context) ([]platformapi.TodoTask, error)
-	ListCalendarEvents func(ctx context.Context, start, end string) ([]platformapi.CalendarEvent, error)
-}
+	// afterEventGrace：到了「结束后 N 分钟」之后，多久之内还算命中。
+	afterEventGrace = 2 * time.Hour
+	// overdueMaxAge：逾期超过这么久的待办不再算命中，长时间停机后不为积压的待办各开一轮。
+	overdueMaxAge = 24 * time.Hour
+	// calendarEventSpan 是往前查日程时为日程本身时长留的余量。
+	calendarEventSpan = 4 * time.Hour
+)
 
-// ReconcilePluginTriggers 扫描全部启用中的插件来源 CC（source.kind = "plugin"），
-// 按平台实时日程与待办状态动态计算命中项，并用 SQLite plugin_trigger_runs 去重。
-func ReconcilePluginTriggers(
-	ctx context.Context,
-	store *Store,
-	pm *PluginManager,
-	deps PluginTriggerDependencies,
-	now time.Time,
-) ([]PluginTriggerMatch, error) {
-	if store == nil || pm == nil {
-		return nil, nil
+// newPluginTriggerBinder 返回插件触发器的检查方式：官方日历、待办按插件合成一次检查，
+// 其余声明了 command 的按脚本处理，每条 CC 各查各的。
+func newPluginTriggerBinder(e *Engine, pm *PluginManager) BindTrigger {
+	calendar := &calendarTriggerSource{list: func(ctx context.Context, start, end string) ([]platformapi.CalendarEvent, error) {
+		return e.ListCalendarEvents(ctx, "", start, end, 100)
+	}}
+	todos := &todoTriggerSource{list: func(ctx context.Context) ([]platformapi.TodoTask, error) {
+		undone := false
+		return e.ListTodos(ctx, "", &undone, 1, 100)
+	}}
+	return func(manifest PluginManifest, trigger PluginTrigger) (TriggerBinding, bool) {
+		binding := TriggerBinding{Interval: defaultPluginCheckInterval, Timeout: builtinTriggerCheckTimeout}
+		if sec := manifest.Runtime.IntervalSec; sec > 0 {
+			binding.Interval = time.Duration(sec) * time.Second
+		}
+		switch manifest.ID + ":" + trigger.ID {
+		case "calendar:before_event", "calendar:after_event":
+			binding.Source = calendar
+		case "todos:due_soon", "todos:overdue":
+			binding.Source = todos
+		default:
+			if len(trigger.Command) == 0 {
+				return TriggerBinding{}, false
+			}
+			binding.Source = &scriptTriggerSource{plugins: pm, command: trigger.Command}
+			binding.PerCC, binding.Group = true, triggerGroupScript
+			binding.Timeout = pluginScriptTimeout(trigger.TimeoutSec, manifest.Runtime.TimeoutSec)
+		}
+		return binding, true
 	}
-	rules, err := store.ListCC(CCFilter{SourceKind: CCSourcePlugin})
+}
+
+// calendarTriggerSource 查一次日程，回答所有日历 CC。
+type calendarTriggerSource struct {
+	list func(ctx context.Context, start, end string) ([]platformapi.CalendarEvent, error)
+}
+
+func (s *calendarTriggerSource) Check(ctx context.Context, now time.Time, watches []TriggerWatch) ([]TriggerHit, error) {
+	start, end := now.Add(-calendarLookback(watches)), now.Add(25*time.Hour)
+	events, err := s.list(ctx, start.Format(time.RFC3339), end.Format(time.RFC3339))
 	if err != nil {
-		return nil, err
+		return nil, builtinCheckError(ctx, "读取日程失败", err)
 	}
-	var activeRules []CCRule
-	for _, rule := range rules {
-		if rule.State != CCStateActive {
-			continue
-		}
-		activeRules = append(activeRules, rule)
-	}
-	if len(activeRules) == 0 {
-		return nil, nil
-	}
-
-	var (
-		cachedEvents []platformapi.CalendarEvent
-		eventsLoaded bool
-		cachedTodos  []platformapi.TodoTask
-		todosLoaded  bool
-		matches      []PluginTriggerMatch
-	)
-
-	for _, rule := range activeRules {
-		parts := strings.SplitN(rule.Source.Ref, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		pluginID, triggerID := parts[0], parts[1]
-		if _, _, _, err := pm.AuthorizeTrigger(pluginID, triggerID, rule.StandID); err != nil {
-			// 插件停用、待重审或 Stand 不在白名单时，按失败降级静默跳过，不删用户 CC
-			continue
-		}
-
-		switch rule.Source.Ref {
-		case "calendar:before_event":
-			if deps.ListCalendarEvents == nil {
+	var hits []TriggerHit
+	for _, w := range watches {
+		keywords := extractStringListParam(w.Params, "title_keywords")
+		for _, ev := range events {
+			if ev.IsAllDay || !matchesAnyKeyword(ev.Title, keywords) {
 				continue
 			}
-			if !eventsLoaded {
-				windowStart := now.Add(-5 * time.Minute).Format(time.RFC3339)
-				windowEnd := now.Add(25 * time.Hour).Format(time.RFC3339)
-				evs, err := deps.ListCalendarEvents(ctx, windowStart, windowEnd)
-				if err != nil {
-					return matches, err
-				}
-				cachedEvents = evs
-				eventsLoaded = true
-			}
-			lead := extractLeadMinutes(rule.When.PluginParams, 30)
-			keywords := extractStringListParam(rule.When.PluginParams, "title_keywords")
-			for _, ev := range cachedEvents {
-				if ev.IsAllDay || strings.TrimSpace(ev.ID) == "" || strings.TrimSpace(ev.Start) == "" {
+			var at time.Time // 日程的开始或结束时间；改期后它跟着变，会重新触发
+			var state string
+			switch w.TriggerID {
+			case "before_event":
+				at, err = time.Parse(time.RFC3339, ev.Start)
+				lead := time.Duration(extractIntParam(w.Params, "lead_minutes", 30, 5, 1440)) * time.Minute
+				if err != nil || at.Before(now) || at.Sub(now) > lead {
 					continue
 				}
-				startTime, err := time.Parse(time.RFC3339, ev.Start)
-				if err != nil {
+				state = "日程即将开始"
+			case "after_event":
+				at, err = time.Parse(time.RFC3339, ev.End)
+				if err != nil || at.Before(w.CreatedAt) {
 					continue
 				}
-				if !matchesAnyKeyword(ev.Title, keywords) {
+				delay := time.Duration(extractIntParam(w.Params, "delay_minutes", 5, 0, 240)) * time.Minute
+				if since := now.Sub(at.Add(delay)); since < 0 || since > afterEventGrace {
 					continue
 				}
-				delta := startTime.Sub(now)
-				if delta < 0 || delta > time.Duration(lead)*time.Minute {
-					continue
-				}
-				occ := startTime.UTC().Format(time.RFC3339)
-				dedupKey := fmt.Sprintf("%s|calendar:before_event|%s|%s", rule.ID, ev.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, ev.ID, occ, now)
-				if err != nil || !inserted {
-					continue
-				}
-				matches = append(matches, PluginTriggerMatch{
-					DedupKey:       dedupKey,
-					CC:             rule,
-					PluginID:       pluginID,
-					TriggerID:      triggerID,
-					EntityID:       ev.ID,
-					EntityTitle:    ev.Title,
-					OccurrenceTime: occ,
-					PromptContext: fmt.Sprintf(
-						"日程即将开始（%s ~ %s）：「%s」%s",
-						ev.Start, ev.End, ev.Title, formatOptionalDetail("，地点：", ev.Location),
-					),
-				})
-			}
-
-		case "todos:due_soon":
-			if deps.ListTodos == nil {
+				state = "日程已结束"
+			default:
 				continue
 			}
-			if !todosLoaded {
-				tasks, err := deps.ListTodos(ctx)
-				if err != nil {
-					return matches, err
-				}
-				cachedTodos = tasks
-				todosLoaded = true
-			}
-			lead := extractLeadMinutes(rule.When.PluginParams, 60)
-			for _, task := range cachedTodos {
-				if task.Done || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.DueAt) == "" {
-					continue
-				}
-				dueTime, err := time.Parse(time.RFC3339, task.DueAt)
-				if err != nil {
-					continue
-				}
-				delta := dueTime.Sub(now)
-				if delta < 0 || delta > time.Duration(lead)*time.Minute {
-					continue
-				}
-				occ := dueTime.UTC().Format(time.RFC3339)
-				dedupKey := fmt.Sprintf("%s|todos:due_soon|%s|%s", rule.ID, task.ID, occ)
-				inserted, err := store.MarkPluginTriggerFired(dedupKey, rule.ID, pluginID, triggerID, task.ID, occ, now)
-				if err != nil || !inserted {
-					continue
-				}
-				matches = append(matches, PluginTriggerMatch{
-					DedupKey:       dedupKey,
-					CC:             rule,
-					PluginID:       pluginID,
-					TriggerID:      triggerID,
-					EntityID:       task.ID,
-					EntityTitle:    task.Title,
-					OccurrenceTime: occ,
-					PromptContext:  fmt.Sprintf("待办临近截止（%s）：「%s」", task.DueAt, task.Title),
-				})
-			}
+			hits = append(hits, TriggerHit{
+				CCID: w.CCID, EntityID: ev.ID, Occurrence: at.UTC().Format(time.RFC3339), Title: ev.Title,
+				Context: fmt.Sprintf("%s（%s ~ %s）：「%s」%s", state, ev.Start, ev.End, ev.Title, formatOptionalDetail("，地点：", ev.Location)),
+			})
 		}
 	}
-
-	return matches, nil
+	return hits, nil
 }
 
-func extractLeadMinutes(params map[string]any, fallback int) int {
-	if params == nil {
-		return fallback
+// calendarLookback 是这组 CC 查日程时要往前看多久：盖住最大的「结束后」延迟、补触发时间和日程时长。
+func calendarLookback(watches []TriggerWatch) time.Duration {
+	lookback := 5 * time.Minute
+	for _, w := range watches {
+		if w.TriggerID == "after_event" {
+			delay := time.Duration(extractIntParam(w.Params, "delay_minutes", 5, 0, 240)) * time.Minute
+			lookback = max(lookback, delay+afterEventGrace+calendarEventSpan)
+		}
 	}
-	v, ok := params["lead_minutes"]
-	if !ok || v == nil {
-		return fallback
+	return lookback
+}
+
+// todoTriggerSource 查一次未完成的待办，回答所有待办 CC。
+type todoTriggerSource struct {
+	list func(ctx context.Context) ([]platformapi.TodoTask, error)
+}
+
+func (s *todoTriggerSource) Check(ctx context.Context, now time.Time, watches []TriggerWatch) ([]TriggerHit, error) {
+	tasks, err := s.list(ctx)
+	if err != nil {
+		return nil, builtinCheckError(ctx, "读取待办失败", err)
 	}
+	var hits []TriggerHit
+	for _, w := range watches {
+		for _, task := range tasks {
+			due, err := time.Parse(time.RFC3339, task.DueAt)
+			if err != nil || task.Done {
+				continue
+			}
+			var state string
+			switch w.TriggerID {
+			case "due_soon":
+				lead := time.Duration(extractIntParam(w.Params, "lead_minutes", 60, 5, 1440)) * time.Minute
+				if due.Before(now) || due.Sub(now) > lead {
+					continue
+				}
+				state = "待办临近截止"
+			case "overdue":
+				grace := time.Duration(extractIntParam(w.Params, "grace_minutes", 0, 0, 1440)) * time.Minute
+				if since := now.Sub(due.Add(grace)); due.Before(w.CreatedAt) || since < 0 || since > overdueMaxAge {
+					continue
+				}
+				state = "待办已超过截止时间且未完成"
+			default:
+				continue
+			}
+			hits = append(hits, TriggerHit{
+				CCID: w.CCID, EntityID: task.ID, Occurrence: due.UTC().Format(time.RFC3339), Title: task.Title,
+				Context: fmt.Sprintf("%s（%s）：「%s」", state, task.DueAt, task.Title),
+			})
+		}
+	}
+	return hits, nil
+}
+
+// builtinCheckError：超时交给框架说明，其余换成可以给用户看的说明。
+// 原始错误带着 dws 的输出，可能有凭据，不写日志；细节在日历、待办页面上能看到。
+func builtinCheckError(ctx context.Context, message string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return &TriggerError{Message: message, Err: err}
+}
+
+func extractIntParam(params map[string]any, key string, fallback, minVal, maxVal int) int {
 	var n int
-	switch raw := v.(type) {
+	switch raw := params[key].(type) {
 	case int:
 		n = raw
 	case int64:
@@ -196,13 +183,7 @@ func extractLeadMinutes(params map[string]any, fallback int) int {
 	default:
 		return fallback
 	}
-	if n < 5 {
-		return 5
-	}
-	if n > 1440 {
-		return 1440
-	}
-	return n
+	return min(max(n, minVal), maxVal)
 }
 
 func extractStringListParam(params map[string]any, key string) []string {
@@ -305,52 +286,43 @@ func validatePluginWhenParams(schema map[string]PluginWhenField, params map[stri
 	return nil
 }
 
-// reconcilePluginTriggersOnce 在 daemon 周期中对账全部启用中的插件触发器 CC，
-// 并将命中的触发事件投递给对应 Stand。无启用中的插件 CC 时 O(1) 返回，不调用 DWS。
-func (s *Server) reconcilePluginTriggersOnce(ctx context.Context, now time.Time) {
-	if s == nil || s.engine == nil || s.engine.Store() == nil {
-		return
-	}
+// ───────────────────────────── daemon 接入 ─────────────────────────────
+
+// startPluginTriggers 开始按时检查插件触发器，返回的函数等它退出。
+// 要在 startHeartbeat 之后、持有 daemonMu 时调用，取到的才是这一次运行的内核。
+func (s *Server) startPluginTriggers(ctx context.Context) (wait func()) {
 	pm := s.pluginManager()
-	deps := PluginTriggerDependencies{
-		ListTodos: func(c context.Context) ([]platformapi.TodoTask, error) {
-			undone := false
-			return s.engine.ListTodos(c, "", &undone, 1, 100)
-		},
-		ListCalendarEvents: func(c context.Context, start, end string) ([]platformapi.CalendarEvent, error) {
-			return s.engine.ListCalendarEvents(c, "", start, end, 100)
-		},
+	t := newTriggerScheduler(s.engine, pm, newPluginTriggerBinder(s.engine, pm))
+	s.triggers.Store(t)
+	done := make(chan struct{})
+	go func() { defer close(done); t.Run(ctx) }()
+	return func() {
+		<-done // 它自己有时限
+		s.triggers.CompareAndSwap(t, nil)
 	}
-	matches, err := ReconcilePluginTriggers(ctx, s.engine.Store(), pm, deps, now)
-	if err != nil {
-		slog.Warn("reconcile plugin triggers failed", "error", err)
-	}
-	s.dispatchPluginTriggerMatches(ctx, matches)
 }
 
-// dispatchPluginTriggerMatches 把命中的触发逐条提交事件收件箱（plugin/proactive，见 events.go），
-// 由派发器在对应 Stand 的对话范围上开主动发起轮次；先落库再交付，同一个去重键只开一轮。
-func (s *Server) dispatchPluginTriggerMatches(ctx context.Context, matches []PluginTriggerMatch) {
-	for _, m := range matches {
-		prompt := m.PromptContext
-		if instr := strings.TrimSpace(m.CC.Prompt); instr != "" {
-			prompt = fmt.Sprintf("%s\n\n触发要求：%s", prompt, instr)
-		}
-		if _, err := s.engine.submitPluginTrigger(ctx, m, prompt); err != nil {
-			slog.Warn("dispatch plugin trigger to stand failed",
-				"cc_id", m.CC.ID,
-				"stand_id", m.CC.StandID,
-				"plugin", m.PluginID,
-				"trigger", m.TriggerID,
-				"error", err,
-			)
-			continue
-		}
-		slog.Info("dispatched plugin trigger to stand",
-			"cc_id", m.CC.ID,
-			"stand_id", m.CC.StandID,
-			"plugin", m.PluginID,
-			"trigger", m.TriggerID,
-		)
+// refreshPluginTriggers 在 CC 或插件变化后通知重新核对要检查的条目；daemon 没在跑时什么也不做。
+func (s *Server) refreshPluginTriggers() {
+	if t := s.triggers.Load(); t != nil {
+		t.Refresh()
 	}
+}
+
+// pluginChanged 在插件安装、改动或卸载后调用。
+func (s *Server) pluginChanged(id string) {
+	s.refreshPluginTriggers()
+	s.Broadcast("plugins_changed", map[string]any{"id": id})
+}
+
+// handlePluginWatches 返回每条有效的插件 CC 的检查状态；daemon 没在跑时为空。
+func (s *Server) handlePluginWatches(r *http.Request) (any, error) {
+	if r.Method != http.MethodGet {
+		return nil, methodNotAllowed()
+	}
+	watches := []TriggerStatus{}
+	if t := s.triggers.Load(); t != nil {
+		watches = t.Status()
+	}
+	return map[string]any{"watches": watches}, nil
 }

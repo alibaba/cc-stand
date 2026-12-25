@@ -659,6 +659,18 @@ Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin
 
 Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
 
+### GET `/api/plugins/watches`
+
+返回每条有效的插件 CC 的检查状态，说明它为什么没有触发。CC 暂停、插件停用或没授权的不在列表里；daemon 没在运行时为空数组。
+
+Response:
+
+```json
+{"watches":[{"cc_id":"cc-xxx","last_success":"2026-12-25T10:00:00+08:00","next_check":"2026-12-25T10:01:00+08:00","last_error":"脚本执行失败（exit status 1）","backing_off":true,"pending_hits":3,"failed_hits":1,"last_hit_error":"..."}]}
+```
+
+除 `cc_id` 外，没有值的字段省略。`checking_from` 只在检查执行期间出现，这时没有 `next_check`。`pending_hits` 是超出单次上限、等下次检查处理的命中数；`failed_hits` 是重试后仍没能交给 Stand 的命中数。错误说明不含脚本原始输出和凭据。
+
 ### POST `/api/plugins/check`
 
 对本地插件目录（`{"dir": "..."}`）或单个清单文本（`{"id": "...", "manifest_yaml": "..."}`）执行无副作用静态校验，供控制台与全局 Stand 复用。
@@ -1263,6 +1275,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-25 | 新增 `GET /api/plugins/watches`；插件的 `triggers[]` 新增 `command`、`timeout_sec`；日历新增 `after_event`、待办新增 `overdue` 触发器；插件触发的轮次归触发它的 CC（`cc_id`、`stand_id`、`cc_stacked`），消息 id 以 `plugin-event-` 开头 |
 | 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |

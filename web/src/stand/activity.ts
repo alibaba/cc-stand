@@ -44,6 +44,8 @@ export type ActivityEntry = {
   trigger?: string
   /** 回复草稿的行动方案 id：在动态里直接发送时用 */
   planId?: string
+  /** 插件触发的轮次：触发它的外部内容。它不属于任何对话，没有可跳转的页面，在动态里展开看 */
+  pluginEvent?: string
   target: { inboxId: string } | { missionId: string } | { continuation: ContinuationActivity }
     | { routeId: string; ccId: string; retryable: boolean; retryAt?: number }
 }

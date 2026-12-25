@@ -23,7 +23,7 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 分期边界：
 
 - 一期落地聚焦插件底座（`#34`）、官方待办插件（`#44`）、官方日历插件（`#45`），以及基于 GitHub Topic 的插件发现与 Gallery 索引规范。
-- 后续阶段预留三类扩展口，本文明确其边界与约束，一期不提前实现重型基础设施：外部隔离运行时（CLI / HTTP / MCP Server）、有状态插件的独立持久化（例如人际图谱的独立 SQLite）、第三方沙箱页面与纯声明式主题风格包。
+- 后续阶段预留三类扩展口，本文明确其边界与约束，一期不提前实现重型基础设施：外部隔离运行时（CLI / HTTP / MCP Server）、有状态插件的独立持久化（例如人际图谱的独立 SQLite）、第三方沙箱页面与纯声明式主题风格包。其中 CLI 只先支持脚本触发器，动作仍只有内置的。
 
 ## 架构总览与基本原则
 
@@ -86,7 +86,8 @@ tags: [日历, 日程, 官方]
 runtime:
   kind: builtin              # 一期：builtin；后续扩展：cli | http | mcp
   capability: calendar       # kind=builtin 时绑定的 platform 接口能力
-  timeout_sec: 15            # 外部运行时单次调用超时上限（默认 15s，最大 30s）
+  timeout_sec: 15            # 单次运行时限的缺省值（最多 30 秒）
+  interval_sec: 60           # 触发器多久检查一次，10～3600，缺省 60
 
 permissions:
   - id: calendar.read
@@ -236,25 +237,26 @@ stateDiagram-v2
 - `CCSource.Kind` 新增常量 `CCSourcePlugin = "plugin"`，`CCSource.Ref` 格式为 `<plugin_id>:<trigger_id>`（例如 `calendar:before_event`、`todos:due_soon`）。
 - 插件来源的 CC 不允许设 `takeover = true`（接管 CC 只属于对话）。
 - `CCWhen` 扩展 `plugin_params map[string]any`，按 `plugin.yaml` 里对应触发器的 `when_schema` 做类型和边界校验（如 `lead_minutes` 限制在 5～1440 分钟）。
-- 动态触发对账（针对日历改时间等场景）：插件触发器不简单等价于固定 cron。由插件对应的触发源周期对账平台实时状态，按去重键 `(cc_id, external_entity_id, occurrence_time)` 计算是否命中触发窗口；当日程改期时，`occurrence_time` 变化，旧未触发计划自动失效、新时间窗口重新生效。
+- 触发后的轮次归这条 CC：由它选的 Stand 在它的工作子目录里处理，受它的允许动作和发送策略约束，不和本人与这个 Stand 的对话排队。触发带来的正文只当资料，不形成授权（见[事件收件箱](event-pipeline-design.md)「Stand 对话的范围」）。
+- 什么时候检查、去重、入箱、重试和状态展示由[统一调度框架](plugin-heartbeat-design.md)负责，插件只回答「现在有哪些命中」。日历、待办各查询一次平台、匹配全部 CC；`triggers[].command` 声明的脚本每条 CC 运行一次。
+- 按去重键 `(CC, 触发器, 外部对象, occurrence_time)` 只触发一次；日程改期时 `occurrence_time` 变化，旧时间点失效、按新时间重新触发。
 
 ```mermaid
 sequenceDiagram
     participant Platform as 平台日历（DWS / 飞书）
-    participant Source as 日历插件触发源
-    participant Bridge as bridge / CC Engine
+    participant Source as 日历来源
+    participant Engine as Engine 调度框架
     participant Stand as 目标 Stand
     participant User as 用户（动态 / 审批）
 
-    Source->>Platform: 周期拉取窗口内日程（platform.Calendar）
-    Platform-->>Source: 返回日程列表（含修改后的最新开始时间）
-    Source->>Source: 对比 lead_minutes 与已触发去重键
-    Note over Source: 日程改期后 occurrence_time 变更，按新时间窗口重算
-    Source->>Bridge: 发出插件触发事件（source=plugin:calendar:before_event）
-    Bridge->>Bridge: 四层权限检查 + 匹配 active CC
-    Bridge->>Stand: 派发一轮处理（携带日程上下文、prompt 与 CC 边界）
-    Stand-->>Bridge: 产出准备材料 / 草稿动作
-    Bridge->>User: 写入动态；若含 external_write 按 send_policy 进审批
+    Engine->>Source: 到期检查（当前有效的日历 CC）
+    Source->>Platform: 拉取窗口内日程（platform.Calendar）
+    Platform-->>Source: 返回日程列表（含修改后的最新时间）
+    Source-->>Engine: 满足条件的全部命中
+    Engine->>Engine: 去重，复核授权与 CC，写入事件收件箱
+    Engine->>Stand: 为触发它的 CC 开一轮（日程内容、交办说明与 CC 边界）
+    Stand-->>Engine: 产出准备材料 / 草稿动作
+    Engine->>User: 写入动态；对外动作按发送策略进审批
 ```
 
 ### 3. 动作与产物扩展
@@ -299,6 +301,7 @@ sequenceDiagram
 - `POST /api/plugins/{id}/install`（仅本人）：传入 `{ "granted_permissions": [...] }`，校验权限快照与当前 `plugin.yaml` 一致后落盘清单与官方 `RECIPE.md` 并激活，广播 `plugins_changed`。
 - `PUT /api/plugins/{id}`（仅本人）：修改 `enabled`、`stand_ids`（或重置为全部允许）、`granted_permissions`（重审确认），广播 `plugins_changed`。
 - `DELETE /api/plugins/{id}`（仅本人）：卸载插件，移除 `<data_dir>/plugins/<id>/` 与状态行（保留 `plugin-data/<id>/` 除非显式传 `purge_data=true`），广播 `plugins_changed`。
+- `GET /api/plugins/watches`：每条有效插件 CC 的检查状态，说明它为什么没有触发。
 - `POST /api/plugins/check`：对指定目录或清单内容做无副作用静态校验，供控制台与全局 Stand 复用。
 
 ## 首批插件落地约束（待办 #44 与日历 #45）
@@ -307,13 +310,13 @@ sequenceDiagram
   - 运行时：`builtin`，绑定 `platform.Tasks`（钉钉 DWS 复用既有待办能力，后续飞书按同一接口补实现）。
   - 权限：`todo.read`（只读）、`todo.write`（外发写）。
   - 页面：`/plugins/todos`（兼容 `/todos` 重定向），列表直接从平台实时读取，不把用户自己在钉钉建的待办复制到本地数据库；Stand 代建待办记录平台侧 ID 复用既有待办去重。
-  - 触发器：`due_soon`（待办快到期时）。
+  - 触发器：`due_soon`（待办快到期时）、`overdue`（待办已逾期时；只管 CC 建立之后才到期、且逾期不超过 24 小时的）。
   - 动作：`todo_create`、`todo_done`（`visibility: [model, app]`）。
 - 日历插件（`id: calendar`，对应 `#45`）
   - 平台契约扩展：在 `platform/capabilities.go` 新增窄接口 `platform.Calendar`（`ListCalendarEvents`、`CreateCalendarEvent`、`UpdateCalendarEvent`、`DeleteCalendarEvent`），先由 `platform/dingtalkdws` 实现，后续其他平台按能力可选实现。
   - 权限：`calendar.read`（只读）、`calendar.write`（外发写）。
   - 页面：`/plugins/calendar`（兼容 `/calendar` 重定向），实时拉取平台日程。
-  - 触发器：`before_event`（日程开始前 `lead_minutes` 分钟触发，日程改期时触发时间随之重算）。
+  - 触发器：`before_event`（日程开始前 `lead_minutes` 分钟触发，日程改期时触发时间随之重算）、`after_event`（日程结束后 `delay_minutes` 分钟触发；CC 建立之前就结束的不触发）。
   - 动作：`event_create`、`event_update`、`event_delete`（`visibility: [model, app]`）。
 
 ## 失败模式与降级

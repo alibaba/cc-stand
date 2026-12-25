@@ -85,3 +85,42 @@ cc-stand rich read --doc-node target-node --platform work-dingtalk --account tar
 
 设计不变量与验证范围见 [平台插件设计](../platform-plugin-design.md)。合成第二平台测试通过，
 不代表真实飞书已接入；新平台上线需要单独完成真实账号与投递验收。
+
+## 4.0 用户级插件：触发器
+
+上面说的是编译进程序的 Agent 和平台。4.0 另有放在 `<data_dir>/plugins/<id>/` 的用户级插件，
+可以在外部有变化时把事情交给某个 Stand。官方日历、待办插件自带触发器：
+
+| 触发器 | 什么时候触发 |
+|---|---|
+| 日程开始前 | 提前 N 分钟，改期后重新触发 |
+| 日程结束后 | 结束 N 分钟后；规则建立之前就结束的日程不触发 |
+| 待办快到期 | 提前 N 分钟 |
+| 待办已逾期 | 逾期后；只管规则建立之后才到期、且逾期不超过 24 小时的待办 |
+
+也可以自己写脚本触发器。在 `plugin.yaml` 里声明检查命令，cc-stand 按周期运行它：
+
+```yaml
+id: ci
+name: 流水线
+runtime: {kind: cli, interval_sec: 120}   # 10～3600 秒，缺省 60
+triggers:
+  - id: failed
+    name: 流水线失败时
+    command: [node, ./scripts/check.mjs]
+    timeout_sec: 10                       # 最多 30 秒
+```
+
+脚本从 stdin 收到 JSON（`params`、`cc_created_at`、`now` 等），向 stdout 输出命中：
+
+```json
+{"events":[{"entity_id":"build-42","occurrence_time":"第 2 次","title":"构建失败","context":"单测未通过"}]}
+```
+
+- 没有命中要输出 `{"events":[]}`，不能省略 `events`。总长不超过 64 KiB。
+- 每次返回当前满足条件的全部命中，重复的由 cc-stand 去掉。同一次变化的 `occurrence_time` 要保持不变，不写则同一个 `entity_id` 只触发一次。
+- 脚本以你的身份在这台电脑上运行，没有沙箱。安装前会列出它要运行的命令，来历不明的插件不要装。
+- 自己的数据写进环境变量 `CC_STAND_PLUGIN_DATA_DIR` 指向的目录。
+
+插件页的「配置触发器 CC」会显示规则没有触发的原因。检查连续失败时会放慢，修改规则后立即重试。
+每条规则每次最多处理 10 条命中，其余留到下次检查。cc-stand 停止期间错过的时间窗口不会补触发。

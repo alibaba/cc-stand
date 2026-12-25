@@ -478,6 +478,16 @@ describe("Stand overview tab", () => {
     expect(following.queryByText("收到新消息时")).not.toBeInTheDocument()
   })
 
+  it("lists plugin triggers handed to it", async () => {
+    backend({ cc: [...rules, { id: "cc_cal", stand_id: "ops", folder: "plugin-calendar", state: "active", source: { kind: "plugin", ref: "calendar:before_event" }, prompt: "列出要准备什么" }] })
+    mount("/stands/ops")
+
+    const following = within(await screen.findByRole("region", { name: /CC 给它的事/ }))
+    const link = await following.findByRole("link")
+    expect(hrefs([link])).toEqual(["/plugins"])
+    expect(link).toHaveTextContent("列出要准备什么")
+  })
+
   it("explains that a Stand without any CC will not handle messages", async () => {
     backend()
     mount("/stands/ops")

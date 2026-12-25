@@ -21,6 +21,31 @@ export type PluginTrigger = {
   description?: string
   requires_permission?: string
   when_schema?: Record<string, PluginWhenField>
+  /** 脚本触发器每次检查在本机运行的命令 */
+  command?: string[]
+}
+
+/** 一条插件 CC 的检查状态（GET /api/plugins/watches） */
+export type PluginWatchStatus = {
+  cc_id: string
+  last_success?: string
+  next_check?: string
+  last_error?: string
+  backing_off?: boolean
+  /** 超出单次上限、等下次检查再处理的命中数 */
+  pending_hits?: number
+  /** 重试后仍没能交给 Stand 的命中数 */
+  failed_hits?: number
+  last_hit_error?: string
+}
+
+/** 给本人看的检查问题；一切正常时为空 */
+export function pluginWatchProblem(status?: PluginWatchStatus): string {
+  if (!status) return ""
+  if (status.last_error) return `${status.last_error}${status.backing_off ? "，已放慢检查" : ""}`
+  if (status.last_hit_error) return `没能交给 Stand：${status.last_hit_error}`
+  if (status.pending_hits) return `本次命中较多，还有 ${status.pending_hits} 条等待处理`
+  return ""
 }
 
 export type PluginAction = {
