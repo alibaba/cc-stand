@@ -67,6 +67,10 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, httpError{status: http.StatusBadRequest, msg: "dir or manifest_yaml is required"}
 	}
 
+	if len(parts) == 1 && parts[0] == "watches" {
+		return s.handlePluginWatches(r)
+	}
+
 	// 官方内置插件业务接口：待办（#44）与日历（#45）
 	if parts[0] == "todos" {
 		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
@@ -127,7 +131,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		if err != nil {
 			return nil, pluginAPIError(err)
 		}
-		s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+		s.pluginChanged(pluginID)
 		return entry, nil
 	}
 
@@ -154,7 +158,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			if err != nil {
 				return nil, pluginAPIError(err)
 			}
-			s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+			s.pluginChanged(pluginID)
 			return entry, nil
 		case http.MethodDelete:
 			if err := s.checkManagement(r, checkpoint.OpPluginDelete); err != nil {
@@ -164,7 +168,7 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			if err := s.pluginManager().Uninstall(pluginID, purgeData); err != nil {
 				return nil, pluginAPIError(err)
 			}
-			s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
+			s.pluginChanged(pluginID)
 			return map[string]any{"ok": true, "id": pluginID, "purge_data": purgeData}, nil
 		default:
 			return nil, methodNotAllowed()

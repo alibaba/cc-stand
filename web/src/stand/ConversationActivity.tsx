@@ -105,7 +105,8 @@ function EntryAvatar({ entry, stands }: { entry: ActivityEntry; stands: Stand[] 
 /** 说明：哪个对话（全局页）· 谁 · 时间；不带触发条件 */
 function entryMeta(entry: ActivityEntry, stands: Stand[], conversationName?: (subscriptionId: string) => string) {
   const who = stands.length ? stands.map(stand => stand.name).join("、") : entry.kind === "mission" ? "事项" : undefined
-  return [conversationName?.(entry.subscriptionId), who, formatTime(entry.at)].filter(Boolean).join(" · ")
+  const from = entry.pluginEvent === undefined ? conversationName?.(entry.subscriptionId) : "插件触发"
+  return [from, who, formatTime(entry.at)].filter(Boolean).join(" · ")
 }
 
 function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
@@ -117,7 +118,7 @@ function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
 }) {
   const target = entry.target
   if ("routeId" in target) return null
-  if ("continuation" in target) return <span className={className}>{children}</span>
+  if ("continuation" in target || entry.pluginEvent !== undefined) return <span className={className}>{children}</span>
   if ("inboxId" in target) return <button type="button" className={className} onClick={() => onOpenReply({ inboxId: target.inboxId, subscriptionId: entry.subscriptionId })}>{children}</button>
   return <button type="button" className={className} onClick={() => onOpenMission({ missionId: target.missionId, subscriptionId: entry.subscriptionId })}>{children}</button>
 }
@@ -202,6 +203,16 @@ function ContinuationRow({ continuation, stands, title, conversationName, onOpen
   )
 }
 
+/** 触发这一轮的外部内容：可能是别人写的，和 Stand 的产出分开显示 */
+function PluginEventSource({ content, className }: { content: string; className?: string }) {
+  return (
+    <div className={cn("rounded-md bg-surface-muted/60 px-2.5 py-2 text-xs text-text-secondary", className)}>
+      <span className="text-text-muted">触发内容</span>
+      <p className="mt-0.5 whitespace-pre-wrap break-words">{content}</p>
+    </div>
+  )
+}
+
 function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
   entry: ActivityEntry
   onOpenReply: OpenReply
@@ -224,6 +235,24 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
     )
   }
   if ("continuation" in entry.target) return <ContinuationRow continuation={entry.target.continuation} title={entry.title} stands={stands} conversationName={conversationName} onOpenMission={onOpenMission} />
+  if (entry.pluginEvent !== undefined) {
+    return (
+      <li>
+        <details className="group rounded-md px-1 py-2 hover:bg-surface-muted/60">
+          <summary className="flex cursor-pointer list-none items-center gap-2.5 [&::-webkit-details-marker]:hidden">
+            <EntryAvatar entry={entry} stands={stands} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium group-open:whitespace-pre-wrap group-open:break-words">{entry.title}</span>
+              <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
+            </span>
+            <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{entry.outcome ?? activityStatusLabel[entry.status]}</span>
+            <ChevronRight className="size-3.5 shrink-0 text-text-muted group-open:rotate-90" aria-hidden />
+          </summary>
+          <PluginEventSource content={entry.pluginEvent} className="ml-10 mt-2" />
+        </details>
+      </li>
+    )
+  }
   return (
     <li>
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
@@ -265,9 +294,10 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
           <EntryAvatar entry={entry} stands={stands} />
           <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
         </span>
-        <span className="line-clamp-4 text-sm">{entry.title}</span>
+        <span className={cn("text-sm", entry.pluginEvent === undefined ? "line-clamp-4" : "whitespace-pre-wrap break-words")}>{entry.title}</span>
         {entry.detail && <span className="text-xs text-text-secondary">{entry.detail}</span>}
       </EntryLink>
+      {entry.pluginEvent !== undefined && <PluginEventSource content={entry.pluginEvent} />}
       {inboxId && entry.kind === "reply" && (
         <div className="flex justify-end gap-1">
           <Button variant="ghost" size="sm" disabled={ignore.isPending}

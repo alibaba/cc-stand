@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
-import type { PluginEntry } from "./plugins"
+import type { CCRule } from "@/api/stands"
+import type { PluginEntry, PluginWatchStatus } from "./plugins"
 import { PluginsPage } from "./PluginsPage"
 
 const officialPlugins: PluginEntry[] = [
@@ -67,8 +68,11 @@ const communityPlugin: PluginEntry = {
   permissions: [{ id: "graph.local", label: "写入 plugin-data/people-graph/", risk: "local_write" }],
 }
 
-function mountPlugins(plugins: PluginEntry[]) {
+function mountPlugins(plugins: PluginEntry[], cc: CCRule[] = [], watches: PluginWatchStatus[] = []) {
   vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path === "/api/plugins/watches") {
+      return { watches }
+    }
     if (path === "/api/plugins" || path.startsWith("/api/plugins?sort=")) {
       return { plugins }
     }
@@ -76,7 +80,7 @@ function mountPlugins(plugins: PluginEntry[]) {
       return { stands: [{ id: "root", name: "全局 Stand", path: "", parent_id: "", cc_count: 0 }] }
     }
     if (path.startsWith("/api/cc")) {
-      return { rules: [] }
+      return { cc }
     }
     if (path === "/api/plugins/todos/recipe") {
       return { id: "todos", recipe: "# 待办（cc-stand 官方插件）\n测试 RECIPE 内容" }
@@ -148,5 +152,44 @@ describe("PluginsPage Gallery", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "展开步骤" }))
     expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
+  })
+})
+
+const scriptPlugin: PluginEntry = {
+  id: "ci", name: "流水线", installed: true, enabled: true, status: "active",
+  triggers: [{
+    id: "failed", name: "流水线失败时", command: ["node", "./scripts/check.mjs"],
+    when_schema: { max_age_hours: { type: "integer", default: 24, min: 1, max: 72 } },
+  }],
+}
+
+describe("script triggers", () => {
+  it("installs a local plugin after listing the commands that will run on this machine", async () => {
+    const post = vi.spyOn(api, "post").mockResolvedValue({})
+    mountPlugins([{ ...scriptPlugin, installed: false, enabled: false, status: "available", manifest_path: "plugins/ci/plugin.yaml" }])
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件 流水线" }))
+    fireEvent.click(await screen.findByRole("button", { name: "安装并确认授权" }))
+    expect(await screen.findByText("node ./scripts/check.mjs")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "同意并安装" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/ci/install", { granted_permissions: [] }))
+  })
+
+  it("submits the declared number fields and shows why a rule is not firing", async () => {
+    const put = vi.spyOn(api, "put").mockResolvedValue({})
+    mountPlugins(
+      [scriptPlugin],
+      [{ id: "cc-1", stand_id: "root", folder: "ci", state: "active", source: { kind: "plugin", ref: "ci:failed" } }],
+      [{ cc_id: "cc-1", last_error: "脚本输出缺少 events 字段", backing_off: true }],
+    )
+    fireEvent.click(await screen.findByRole("button", { name: /配置触发器 CC/ }))
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText("脚本输出缺少 events 字段，已放慢检查")).toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByRole("spinbutton", { name: /max_age_hours/ }), { target: { value: "48" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加规则" }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/api\/cc\//),
+      expect.objectContaining({ when: { plugin_params: { max_age_hours: 48 } } }),
+    ))
   })
 })

@@ -191,7 +191,10 @@ esac
 // 旧的 daemon 已经停止，它的协程却在新的启动之后才开始跑。
 func TestLateDaemonLeavesTheNewHeartbeatAlone(t *testing.T) {
 	f := newTriggerFixture(t)
-	f.putCC("cc-1", "demo:a")
+	if _, err := f.pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.putCC("cc-1", "calendar:before_event")
 	oldCtx, cancelOld := context.WithCancel(context.Background())
 	stopOld := f.engine.startHeartbeat(oldCtx)
 	cancelOld()
@@ -199,13 +202,13 @@ func TestLateDaemonLeavesTheNewHeartbeatAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.server.stopDaemon()
-	current := f.engine.heartbeat.Load()
-	f.sched = newTriggerScheduler(f.engine, f.pm, f.sched.bind)
-	f.reconcile()
+	current, triggers := f.engine.heartbeat.Load(), f.server.triggers.Load()
+	f.sched = triggers
+	waitUntil(t, "the current daemon to register its entries", func() bool { return len(f.entryKeys()) == 1 })
 
 	f.server.runInProcessDaemon(oldCtx, 0, nil, stopOld)
-	newTriggerScheduler(f.engine, f.pm, f.sched.bind).Run(oldCtx)
-	if f.engine.heartbeat.Load() != current {
+	newTriggerScheduler(f.engine, f.pm, triggers.bind).Run(oldCtx)
+	if f.engine.heartbeat.Load() != current || f.server.triggers.Load() != triggers {
 		t.Fatal("the late daemon replaced the current heartbeat")
 	}
 	if keys := f.entryKeys(); len(keys) != 1 {

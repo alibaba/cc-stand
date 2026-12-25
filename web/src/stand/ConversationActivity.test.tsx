@@ -8,7 +8,7 @@ import type { CCRule, StandInfo } from "@/api/stands"
 import type { InboxItem, Subscription } from "@/types/api"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
-import type { ActivityEntry } from "./activity"
+import { useAllActivity, type ActivityEntry } from "./activity"
 import { ActivityList, ConversationActivity } from "./ConversationActivity"
 
 const stands: StandInfo[] = [
@@ -334,6 +334,32 @@ describe("ConversationActivity", () => {
     await user.click(screen.getByRole("button", { name: "语义匹配" }))
     expect(screen.queryByText("检查构建")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "重试" })).toBeVisible()
+  })
+
+  it("lists a plugin-triggered round only in the global feed, with its output and what triggered it", async () => {
+    const round = {
+      id: "round-plugin", subscription_id: "standchat_review", status: "pending_reply", stand_id: "review", cc_id: "cc_cal", cc_stacked: true,
+      reply_draft: "准备三份材料", created_at: at, updated_at: at, message: { id: "plugin-event-1", content: "日程即将开始：「产品评审」" },
+    } as InboxItem
+    vi.spyOn(api, "get").mockImplementation(async (path) => {
+      if (path === "/api/stands") return { stands }
+      if (path === "/api/cc") return { cc: [] }
+      if (path === "/api/subscriptions") return []
+      if (path === "/api/inbox") return [round]
+      if (path === "/api/continuations") return { entries: [] }
+      return { records: [] }
+    })
+    const Global = () => <ActivityList entries={useAllActivity()} onOpenReply={vi.fn()} onOpenMission={vi.fn()} conversationName={id => id} pendingCards />
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Global /></QueryClientProvider>)
+    expect(await screen.findByText("准备三份材料")).toBeInTheDocument()
+    expect(await screen.findByText(/^插件触发 · 评审助手/)).toBeInTheDocument()
+    expect(screen.getByText("日程即将开始：「产品评审」")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /准备三份材料/ })).not.toBeInTheDocument() // 没有对话页可跳
+
+    cleanup()
+    render(<QueryClientProvider client={client}><ConversationActivity subscriptionId="sub-a" onOpenMission={vi.fn()} /></QueryClientProvider>)
+    expect(await screen.findByText("还没有动态。")).toBeInTheDocument()
   })
 
   it("lists that conversation's rounds and focuses the round when one is opened", async () => {

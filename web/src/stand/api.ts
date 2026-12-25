@@ -15,7 +15,7 @@ import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./acti
 import { routeEntry } from "./routing"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
-import type { CalendarEvent, PluginEntry, TodoTask } from "./plugins"
+import type { CalendarEvent, PluginEntry, PluginWatchStatus, TodoTask } from "./plugins"
 
 // 页面读写 Stand、CC、动态的唯一入口。数据全部来自后端：Stand 与知识库是 /api/stands、/api/tree，
 // CC 是 /api/cc，动态由收件箱轮次（带着处理它的 Stand 和 CC）和事项现场拼成。
@@ -166,6 +166,11 @@ function continuationEntry(continuation: ContinuationActivity): ActivityEntry {
   }
 }
 
+/** 插件触发器开的轮次，正文来自外部 */
+function isPluginRound(item: InboxItem) {
+  return Boolean(item.message.id?.startsWith("plugin-event-"))
+}
+
 /** 动态：不传对话即全部对话。收件箱轮次和事项现场拼成同一种条目，按时间倒序；跨对话的事项只算一次 */
 export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntry[] } {
   const inbox = useInbox().data ?? noInbox
@@ -210,12 +215,14 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
       .filter(item => !subscriptionIds || inScope.has(item.from_scope) || inScope.has(item.to_scope))
       .map(continuationEntry)
     // 接力与真正需要审批的回复是不同的记录，不能让内部交办产生发送按钮。
-    const replies: ActivityEntry[] = inbox.filter(item => inScope.has(item.subscription_id)
+    // 插件触发的轮次不属于任何对话，只列在全局动态里。
+    const replies: ActivityEntry[] = inbox.filter(item => (inScope.has(item.subscription_id) || !subscriptionIds && isPluginRound(item))
       && (!item.continuation || item.action_plan || item.reply_draft && !item.continuation.return_id)).map(item => ({
       id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item),
       outcome: item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
       at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.action_plan?.plan_id,
       standIds: rounds[item.id]?.standIds ?? [], trigger: rounds[item.id]?.trigger || undefined, target: { inboxId: item.id },
+      pluginEvent: isPluginRound(item) ? item.message.content : undefined,
     }))
     const seen = new Set<string>()
     const missions: ActivityEntry[] = missionPages.flatMap((page, index) => (page.data?.records ?? [])
@@ -332,6 +339,17 @@ export function useUninstallPlugin() {
 
 export function usePluginCcRules() {
   return useCCList({ source_kind: "plugin" })
+}
+
+/** 插件 CC 的检查状态，按 CC id 取；打开配置弹窗时才查 */
+export function usePluginWatches(enabled: boolean) {
+  const watches = useQuery({
+    queryKey: [...standKeys.plugins, "watches"] as const,
+    queryFn: () => api.get<{ watches: PluginWatchStatus[] }>("/api/plugins/watches"),
+    enabled,
+    refetchInterval: 15_000,
+  }).data?.watches
+  return useMemo(() => new Map(watches?.map((status) => [status.cc_id, status])), [watches])
 }
 
 const noTodos: TodoTask[] = []

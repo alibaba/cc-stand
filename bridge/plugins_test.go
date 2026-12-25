@@ -1,16 +1,12 @@
 package bridge
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
-	"github.com/alibaba/cc-stand/dingconfig"
-	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 func TestPluginManagerSQLiteLifecycleReapprovalAndDataIsolation(t *testing.T) {
@@ -200,79 +196,6 @@ actions:
 `)
 	if bad.OK || len(bad.Errors) < 2 {
 		t.Fatalf("expected errors for path escape and undeclared perm, got %+v", bad)
-	}
-}
-
-func TestReconcilePluginTriggersCalendarRescheduleAndDedup(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir)
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	defer store.Close()
-
-	pm := NewPluginManager(dir, store)
-	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {
-		t.Fatalf("Install calendar: %v", err)
-	}
-
-	cc := CCRule{
-		ID:      "cc-cal-prep",
-		StandID: "stand_review",
-		Folder:  "meeting-prep",
-		State:   CCStateActive,
-		Source:  CCSource{Kind: CCSourcePlugin, Ref: "calendar:before_event"},
-		When: dingconfig.CCWhen{
-			PluginParams: map[string]any{
-				"lead_minutes":   30,
-				"title_keywords": []string{"评审"},
-			},
-		},
-		Prompt: "准备评审材料",
-	}
-	if _, err := store.PutCC(cc, time.Now()); err != nil {
-		t.Fatalf("PutCC: %v", err)
-	}
-
-	now := time.Date(2026, 12, 18, 17, 10, 0, 0, time.FixedZone("CST", 8*3600))
-	events := []platformapi.CalendarEvent{
-		{ID: "ev-1", Title: "产品评审会", Start: "2026-12-18T17:30:00+08:00", End: "2026-12-18T18:30:00+08:00"},
-		{ID: "ev-2", Title: "闲聊咖啡", Start: "2026-12-18T17:20:00+08:00", End: "2026-12-18T17:50:00+08:00"},
-	}
-	deps := PluginTriggerDependencies{
-		ListCalendarEvents: func(_ context.Context, _, _ string) ([]platformapi.CalendarEvent, error) {
-			return events, nil
-		},
-	}
-
-	// 第一次对账：仅命中带「评审」的 ev-1
-	matches, err := ReconcilePluginTriggers(context.Background(), store, pm, deps, now)
-	if err != nil {
-		t.Fatalf("ReconcilePluginTriggers 1: %v", err)
-	}
-	if len(matches) != 1 || matches[0].EntityID != "ev-1" {
-		t.Fatalf("expected 1 match for ev-1, got %+v", matches)
-	}
-
-	// 同一时间点重复对账：去重不重复触发
-	matches, err = ReconcilePluginTriggers(context.Background(), store, pm, deps, now.Add(2*time.Minute))
-	if err != nil {
-		t.Fatalf("ReconcilePluginTriggers 2: %v", err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("expected dedup to suppress repeat fire, got %+v", matches)
-	}
-
-	// 日程改期到 19:00：18:40 再次对账时因 occurrence_time 改变，自动重新触发！
-	events[0].Start = "2026-12-18T19:00:00+08:00"
-	events[0].End = "2026-12-18T20:00:00+08:00"
-	later := time.Date(2026, 12, 18, 18, 40, 0, 0, time.FixedZone("CST", 8*3600))
-	matches, err = ReconcilePluginTriggers(context.Background(), store, pm, deps, later)
-	if err != nil {
-		t.Fatalf("ReconcilePluginTriggers rescheduled: %v", err)
-	}
-	if len(matches) != 1 || matches[0].EntityID != "ev-1" {
-		t.Fatalf("expected rescheduled ev-1 to trigger again, got %+v", matches)
 	}
 }
 

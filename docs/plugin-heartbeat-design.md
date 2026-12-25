@@ -1,8 +1,8 @@
 # 统一调度框架与事件源契约（#93）
 
-**状态**：框架（第 3、4 节）已实现。内核随 daemon 启动，尚未接入来源 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
+**状态**：框架（第 3、4 节）和插件来源（第 5 节）已实现，日历、待办、脚本触发器都由它检查 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
 
-代码在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`。第 5 节的插件来源依赖 [#82](https://github.com/alibaba/cc-stand/pull/82) 的脚本触发器和插件运行时。
+框架在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`，插件来源在 `bridge/plugins_triggers.go` 和 `bridge/plugins_script.go`。
 
 ## 1. 目标
 

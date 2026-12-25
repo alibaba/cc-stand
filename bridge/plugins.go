@@ -55,6 +55,9 @@ type PluginTrigger struct {
 	Description        string                     `yaml:"description,omitempty" json:"description,omitempty"`
 	RequiresPermission string                     `yaml:"requires_permission,omitempty" json:"requires_permission,omitempty"`
 	WhenSchema         map[string]PluginWhenField `yaml:"when_schema,omitempty" json:"when_schema,omitempty"`
+	// Command 是脚本触发器每次检查要运行的命令：插件目录里的相对路径，或 PATH 里的命令名。
+	Command    []string `yaml:"command,omitempty" json:"command,omitempty"`
+	TimeoutSec int      `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginActionParam struct {
@@ -93,6 +96,8 @@ type PluginRuntime struct {
 	Kind       string `yaml:"kind" json:"kind"` // builtin | cli | http | mcp
 	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"`
 	TimeoutSec int    `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
+	// IntervalSec 是触发器多久检查一次，缺省 60 秒。
+	IntervalSec int `yaml:"interval_sec,omitempty" json:"interval_sec,omitempty"`
 }
 
 type PluginManifest struct {
@@ -250,6 +255,15 @@ func officialPluginCatalog() []PluginManifest {
 						"lead_minutes": {Type: "integer", Default: 60, Min: intPtr(5), Max: intPtr(1440)},
 					},
 				},
+				{
+					ID:                 "overdue",
+					Name:               "待办已逾期时",
+					Description:        "待办超过截止时间仍未完成时触发 Stand 跟进",
+					RequiresPermission: "todo.read",
+					WhenSchema: map[string]PluginWhenField{
+						"grace_minutes": {Type: "integer", Default: 0, Min: intPtr(0), Max: intPtr(1440)},
+					},
+				},
 			},
 			Actions: []PluginAction{
 				{
@@ -295,6 +309,16 @@ func officialPluginCatalog() []PluginManifest {
 					RequiresPermission: "calendar.read",
 					WhenSchema: map[string]PluginWhenField{
 						"lead_minutes":   {Type: "integer", Default: 30, Min: intPtr(5), Max: intPtr(1440)},
+						"title_keywords": {Type: "string_list"},
+					},
+				},
+				{
+					ID:                 "after_event",
+					Name:               "日程结束后",
+					Description:        "在日程结束后指定分钟数触发 Stand 整理纪要和待办；日程改期时触发随之重算",
+					RequiresPermission: "calendar.read",
+					WhenSchema: map[string]PluginWhenField{
+						"delay_minutes":  {Type: "integer", Default: 5, Min: intPtr(0), Max: intPtr(240)},
 						"title_keywords": {Type: "string_list"},
 					},
 				},
@@ -452,6 +476,7 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 todos:due_soon：待办临近截止时间前（默认提前 60 分钟，可按 lead_minutes 调整）触发目标 Stand 跟进。
+- 触发器 todos:overdue：待办超过截止时间仍未完成时触发（可用 grace_minutes 宽限）；只管 CC 建立之后才逾期、且逾期不超过 24 小时的待办。
 - 动作 todos:todo_create / todos:todo_done：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建或完成待办。
 
 ## 权限与数据边界
@@ -476,6 +501,7 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 calendar:before_event：在日程开始前指定分钟数（默认 30 分钟，支持 title_keywords 过滤）触发 Stand 准备材料；日程改期后，旧时间点自动失效、新时间窗口重新触发。
+- 触发器 calendar:after_event：在日程结束后指定分钟数（默认 5 分钟，支持 title_keywords 过滤）触发 Stand 整理纪要和待办；CC 建立之前就结束的日程不触发。
 - 动作 calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建、调整时间或取消日程。
 
 ## 权限与数据边界
@@ -508,6 +534,15 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 - 必填：api_version (cc-stand.plugin/v1)、id (^[a-z0-9][a-z0-9-]{0,31}$)、name
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
 - 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID
+
+## 脚本触发器
+- triggers[].command 是每次检查要运行的命令，例如 [node, ./scripts/check.mjs]；程序用插件目录里的相对路径或 PATH 里的命令名
+- runtime.interval_sec 是检查周期（10～3600 秒，缺省 60），timeout_sec 是单次时限（最多 30 秒，缺省 10）
+- 每条 CC 运行一次，不常驻。stdin 收到 JSON：plugin_id、trigger_id、cc_id、cc_created_at、now、params
+- stdout 输出 {"events":[{"entity_id","occurrence_time","title","context"}]}；没有命中输出 {"events":[]}，不能省略 events，总长不超过 64 KiB
+- 返回当前满足条件的全部命中，重复的由 cc-stand 去掉；cc_created_at 之前就发生的变化不要返回
+- occurrence_time 表示哪一次变化，同一次变化要保持不变，不能用当前时间；不写则同一个 entity_id 只触发一次
+- 脚本自己的数据写进环境变量 CC_STAND_PLUGIN_DATA_DIR 指向的目录
 `
 
 func (m *PluginManager) List(sortBy string) ([]PluginEntry, error) {
@@ -896,6 +931,10 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		}
 	}
 
+	if sec := manifest.Runtime.IntervalSec; sec != 0 && (sec < 10 || sec > 3600) {
+		errs = append(errs, "runtime.interval_sec 超出范围（10～3600）")
+	}
+
 	// 校验触发器
 	triggerSet := make(map[string]bool, len(manifest.Triggers))
 	for _, t := range manifest.Triggers {
@@ -908,6 +947,14 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		triggerSet[tid] = true
 		if req := strings.TrimSpace(t.RequiresPermission); req != "" && !permSet[req] {
 			errs = append(errs, fmt.Sprintf("触发器 %q 引用了未在 permissions 声明的权限 %q", tid, req))
+		}
+		if t.TimeoutSec < 0 || t.TimeoutSec > maxPluginScriptTimeoutSec {
+			errs = append(errs, fmt.Sprintf("触发器 %q 的 timeout_sec 超出范围（1～%d）", tid, maxPluginScriptTimeoutSec))
+		}
+		if len(t.Command) > 0 {
+			if _, err := resolvePluginCommand(pluginDir, t.Command); err != nil {
+				errs = append(errs, fmt.Sprintf("触发器 %q 的 command 非法：%v", tid, err))
+			}
 		}
 	}
 

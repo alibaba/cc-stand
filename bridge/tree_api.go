@@ -22,6 +22,7 @@ func (s *Server) reloadCCs() {
 	if s.engine != nil {
 		s.engine.reloadCCs()
 	}
+	s.refreshPluginTriggers()
 }
 
 func (s *Server) workspaceOrError() (tree.Workspace, error) {
