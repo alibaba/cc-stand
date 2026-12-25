@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 744" width="1160" height="744" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">cc-stand 4.0 知识库架构设计（Git 原生 · 首版主链路）</title>
-  <desc id="desc">Workspace 作为本地 Git 仓库承载 Markdown 正文、文本搜索、版本历史、Diff、修改建议、三方合并、撤销与 .gitignore 排除；SQLite 管理轻量业务状态（资料引用、查阅记录、修改建议状态）。Stand 按 Agentic Search 自主调用 list/search/read，查阅前先提交、再从提交中读出正文，并在审批草稿展示查阅版本（无记录写「没有通过知识工具查阅的记录」）。Stand 的修改存为 refs/cc-stand/proposals 下的 Git 提交，用 git merge-tree 预合并通过、经本人确认后再原子写入并 commit。单篇文档静默后由文档 CC 的 TriggerSource 按文件级有效修订 SHA 触发独立通道 CC（应用内保存可 Wake）。权限归口 #74，调优另开 Issue 走可插拔插件。</desc>
+  <desc id="desc">Workspace 作为本地 Git 仓库承载 Markdown 正文、文本搜索、版本历史、Diff、修改建议、三方合并、与撤销；SQLite 管理轻量业务状态（资料引用、查阅记录、修改建议状态）。Stand 按 Agentic Search 自主调用 list/search/read，查阅前先提交、再从提交中读出正文，并在审批草稿展示查阅版本（无记录写「没有通过知识工具查阅的记录」）。Stand 的修改存为 refs/cc-stand/proposals 下的 Git 提交，用 git merge-tree 预合并通过、经本人确认后再原子写入并 commit。单篇文档静默后由文档 CC 的 TriggerSource 按文件级有效修订 SHA 触发独立通道 CC（应用内保存可 Wake）。权限归口 #74，调优另开 Issue 走可插拔插件。</desc>
   <defs>
     <style>
       text { font-family: 'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',sans-serif; }
@@ -110,7 +110,7 @@
   <rect x="58" y="372" width="222" height="68" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
   <text x="72" y="395" class="card-title">Memory · 已有记忆</text>
   <text x="72" y="415" class="body">偏好与近期状态摘要</text>
-  <text x="72" y="431" class="muted">.gitignore 排除，不作共享资料</text>
+  <text x="72" y="431" class="muted">不记版本，不作共享资料</text>
 
   <rect x="58" y="452" width="222" height="86" rx="9" fill="#fff7ed" stroke="#fb923c" stroke-width="1.4" stroke-dasharray="5 3"/>
   <text x="72" y="474" class="card-title" style="fill:#9a3412">可选插件扩展（独立 Issue）</text>

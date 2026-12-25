@@ -75,11 +75,13 @@ type Server struct {
 	a2aExec   *agentExecutor
 	webFS     fs.FS
 	workspace tree.Workspace
+	versions  *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
 
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
 
 	openCodexProject    func(context.Context, string) error
+	openLocalFile       func(ctx context.Context, abs string, reveal bool) error
 	openSessionTerminal func(context.Context, string) error
 
 	// updateMu serializes reads/writes of the pending-update marker file.
@@ -160,6 +162,7 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		saveConfig:          saveConfig,
 		clients:             map[chan sseMessage]bool{},
 		openCodexProject:    launchCodexProject,
+		openLocalFile:       openLocalFile,
 		openSessionTerminal: launchSessionTerminal,
 		waitDaemonRestart:   func() { time.Sleep(200 * time.Millisecond) },
 		ownerControlToken:   ownerControlToken,
@@ -233,6 +236,9 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Warn("workspace tree unavailable", "error", wsErr)
 	} else {
 		s.workspace = ws
+		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
+			slog.Warn("knowledge versions unavailable", "error", err)
+		}
 	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
 		slog.Error("subscription ID migration failed closed", "error", err)
@@ -445,6 +451,7 @@ func (s *Server) Close() {
 			<-s.usageMaintenanceDone
 		}
 		s.stopDaemon()
+		s.versions.Close()
 		if s.engine != nil {
 			if err := s.engine.resetRuntimes(); err != nil {
 				s.cleanupCloseFailed.Store(true)
@@ -761,6 +768,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/subscriptions/", s.json(s.handleSubscriptionByID))
 	mux.HandleFunc("/api/tree", s.json(s.handleTree))
 	mux.HandleFunc("/api/tree/", s.json(s.handleTree))
+	mux.HandleFunc("/api/knowledge/", s.json(s.handleKnowledge))
 	mux.HandleFunc("/api/stands", s.json(s.handleStands))
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))

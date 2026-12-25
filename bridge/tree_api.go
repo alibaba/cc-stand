@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	pathpkg "path"
 	"strconv"
+	"strings"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
@@ -111,7 +113,11 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 			return nil, treeAPIError(err)
 		}
 		w.Header().Set("ETag", etag)
-		return map[string]any{"path": path, "content": string(content), "etag": etag}, nil
+		response := map[string]any{"path": path, "content": string(content), "etag": etag}
+		if s.versions.Unversioned(path) {
+			response["unversioned"] = true
+		}
+		return response, nil
 	case http.MethodPut:
 		if err := s.checkManagement(r, checkpoint.OpTreeFileWrite); err != nil {
 			return nil, err
@@ -122,14 +128,28 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 		}
-		etag, err := workspace.WriteFile(path, []byte(body.Content), r.Header.Get("If-Match"))
+		var etag string
+		write := func() (_ string, err error) {
+			etag, err = workspace.WriteFile(path, []byte(body.Content), r.Header.Get("If-Match"))
+			return path, err
+		}
+		var record *tree.Record
+		if actor := s.changeActor(r); actor == tree.ActorOwner && r.URL.Query().Get("draft") == "1" {
+			record, err = s.versions.TrackDraft(path, write)
+		} else {
+			record, err = s.versions.Track(path, "保存", actor, write)
+		}
 		if err != nil {
 			return nil, treeAPIError(err)
 		}
 		w.Header().Set("ETag", etag)
 		s.reloadCCs()
 		s.Broadcast("tree_changed", map[string]any{"paths": []string{path}})
-		return map[string]any{"path": path, "etag": etag}, nil
+		return struct {
+			Path string `json:"path"`
+			ETag string `json:"etag"`
+			versionReceipt
+		}{path, etag, versionReceiptOf(record)}, nil
 	default:
 		return nil, methodNotAllowed()
 	}
@@ -170,8 +190,18 @@ func (s *Server) handleTreeCreateNode(r *http.Request) (any, error) {
 			return nil, treeAPIError(err)
 		}
 		result, path = entry, entry.Path
+	case string(tree.KindFile):
+		entry, err := workspace.CreateFile(body.Parent, body.Name)
+		if err != nil {
+			return nil, treeAPIError(err)
+		}
+		record := s.versions.Add([]string{entry.Path}, "新建", s.changeActor(r))
+		result, path = struct {
+			tree.Entry
+			versionReceipt
+		}{entry, versionReceiptOf(record)}, entry.Path
 	default:
-		return nil, httpError{status: http.StatusBadRequest, msg: "kind must be stand or folder"}
+		return nil, httpError{status: http.StatusBadRequest, msg: "kind must be stand, folder or file"}
 	}
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Parent, path}})
@@ -196,13 +226,27 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 	}
-	entry, err := workspace.Move(body.Path, body.NewParent)
+	var entry tree.Entry
+	record, err := s.versions.Track(body.Path, "改名或移动", s.changeActor(r), func() (_ string, err error) {
+		from := treePath(body.Path)
+		err = s.relocate(workspace, from, treePath(body.NewParent+"/"+pathpkg.Base(from)), func() (err error) {
+			entry, err = workspace.Move(body.Path, body.NewParent)
+			return err
+		}, func() error {
+			_, err := workspace.Move(entry.Path, treePath(pathpkg.Dir(from)))
+			return err
+		})
+		return entry.Path, err
+	})
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, body.NewParent, entry.Path}})
-	return entry, nil
+	return struct {
+		tree.Entry
+		versionReceipt
+	}{entry, versionReceiptOf(record)}, nil
 }
 
 func (s *Server) handleTreeRename(r *http.Request) (any, error) {
@@ -223,13 +267,44 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 	}
-	entry, err := workspace.Rename(body.Path, body.NewName)
+	var entry tree.Entry
+	record, err := s.versions.Track(treeItemPath(workspace, body.Path), "改名或移动", s.changeActor(r), func() (_ string, err error) {
+		from := treePath(treeItemPath(workspace, body.Path))
+		err = s.relocate(workspace, from, treePath(pathpkg.Dir(from)+"/"+body.NewName), func() (err error) {
+			entry, err = workspace.Rename(body.Path, body.NewName)
+			return err
+		}, func() error {
+			_, err := workspace.Rename(entry.Path, pathpkg.Base(from))
+			return err
+		})
+		return entry.Path, err
+	})
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, entry.Path}})
-	return entry, nil
+	return struct {
+		tree.Entry
+		versionReceipt
+	}{entry, versionReceiptOf(record)}, nil
+}
+
+// treePath 把请求里的路径写成树里的样子：相对 workspace 根目录，根为 ""。
+func treePath(path string) string {
+	return strings.TrimPrefix(pathpkg.Clean("/"+path), "/")
+}
+
+// relocate 改名或移动树里的一项，用着它的 CC 一起改过去；undo 在 CC 没改成时把它放回原处。
+func (s *Server) relocate(workspace tree.Workspace, from, to string, move, undo func() error) error {
+	if s.engine == nil {
+		return move()
+	}
+	moved, err := s.engine.relocateCCFolders(workspace, from, to, move, undo)
+	for _, id := range moved {
+		s.Broadcast("cc_changed", map[string]any{"id": id})
+	}
+	return err
 }
 
 func treeAPIError(err error) error {
@@ -241,6 +316,8 @@ func treeAPIError(err error) error {
 		status = http.StatusNotFound
 	case errors.Is(err, tree.ErrExists), errors.Is(err, tree.ErrConflict):
 		status = http.StatusConflict
+	case errors.Is(err, tree.ErrVersions):
+		status = http.StatusServiceUnavailable
 	default:
 		return err
 	}

@@ -1,0 +1,609 @@
+package tree
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// 知识文档的版本，存在 <data_dir>/knowledge.git，工作树是 workspace/。
+//
+//   - Git 目录不放在 workspace/ 里：Agent 在 workspace/ 底下工作，会把含 .git 的目录当成同一个项目，
+//     多读上级 Stand 的 AGENTS.md，还会让不同 Stand 共用自动记忆。
+//   - 这个仓库只归 cc-stand 用，不读用户的 Git 配置：全局钩子、签名、换行转换都不该影响记版本。
+//   - 改动前后各记一版：外部编辑器改过、还没记下的内容不会因为一次保存或恢复而丢掉。
+//   - 记版本不能挡住别的事：Git 用自己的锁，一次操作里总共不超过 versionTimeout；workspace 的锁不等它。
+
+const (
+	versionsDirName = "knowledge.git"
+	versionTimeout  = 5 * time.Second
+	// 进程被强杀时 Git 会留下锁文件。只有 cc-stand 写这个仓库，超过这么久的就是残留的。
+	staleGitLock = 30 * time.Second
+	// 查一个版本属不属于这份文档时最多往回看多少版。
+	maxVersionWalk = 10000
+)
+
+// ErrVersions 表示版本库用不了或没记成，错误文本可以直接给用户看。
+var ErrVersions = errors.New("版本功能暂不可用")
+
+// Actor 是一次改动的作者。
+type Actor string
+
+const (
+	ActorOwner  Actor = "owner"    // 本人
+	ActorStand  Actor = "stand"    // 带全局管理身份的 Stand
+	actorSystem Actor = "cc-stand" // 改动前补记的内容，不知道是谁改的
+)
+
+// Record 说明一次改动有没有记下版本。
+type Record struct {
+	Commit string // 内容没变化时为空
+	Err    error  // 不为空表示改动已生效，但没记下版本
+}
+
+// Version 是一份文档的一个版本。
+type Version struct {
+	Commit  string    `json:"commit_sha"`
+	Time    time.Time `json:"committed_at"`
+	Author  Actor     `json:"author"`
+	Summary string    `json:"summary"`
+
+	path  string // 这一版时文档的路径
+	moved bool   // 这一版只是改名或移动
+}
+
+// Versions 给知识文档记版本，并发安全。nil 表示不记版本。
+type Versions struct {
+	root    string
+	gitDir  string
+	timeout time.Duration
+	lock    chan struct{} // 容量 1，拿到才能跑 Git
+	drafts  drafts        // 自动保存过、还没记成一版的文档
+	ready   bool          // 仓库已建好，索引和最近一版一致；拿着 lock 时读写
+}
+
+// NewVersions 返回 dataDir 的版本库；第一次用到时才建。
+func NewVersions(dataDir string) (*Versions, error) {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("tree: resolve data dir: %w", err)
+	}
+	return &Versions{
+		root: filepath.Join(abs, workspaceDirName), gitDir: filepath.Join(abs, versionsDirName),
+		timeout: versionTimeout, lock: make(chan struct{}, 1),
+		drafts: drafts{idle: draftIdle, most: draftMost},
+	}, nil
+}
+
+// Track 执行 change，并给 path（文件或目录）底下的知识文档在前后各记一版。change 返回改动后的路径。
+// 版本没记成不影响 change，只写在 Record 里；底下没有要记版本的文档时 Record 为 nil。
+func (v *Versions) Track(path, summary string, actor Actor, change func() (string, error)) (*Record, error) {
+	return v.track(path, summary, actor, change)
+}
+
+// TrackUnremove 执行一次撤销删除并记一版，放回来的文档接上删除之前的版本。放回哪里以 change 返回的为准；
+// 那里原来没有东西（有的话 change 会失败），所以不用像 Track 那样先记改动前的内容。
+func (v *Versions) TrackUnremove(actor Actor, change func() (string, error)) (*Record, error) {
+	path, err := change()
+	if err != nil || v == nil {
+		return nil, err
+	}
+	rel := v.realPath(path)
+	docs := v.docs(rel)
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	return s.record(s.commit(actor, "撤销删除"+movedNote(rel, rel), docs)), nil
+}
+
+// movedNote 写进提交信息，查历史时沿着它往回找。
+func movedNote(from, to string) string {
+	return "\n\nMoved-From: " + url.PathEscape(from) + "\nMoved-To: " + url.PathEscape(to)
+}
+
+// Add 把一批刚建好的文档记成一版。
+func (v *Versions) Add(paths []string, summary string, actor Actor) *Record {
+	if v == nil {
+		return nil
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	var docs []string
+	for _, path := range paths {
+		docs = append(docs, v.docs(v.realPath(path))...)
+	}
+	if len(docs) == 0 {
+		return nil
+	}
+	return s.record(s.commit(actor, summary, docs))
+}
+
+func (v *Versions) track(path, summary string, actor Actor, change func() (string, error)) (*Record, error) {
+	if v == nil {
+		_, err := change()
+		return nil, err
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	src := v.realPath(path)
+	before := v.docs(src)
+	s.snapshot(before)
+	changed, err := change()
+	if err != nil {
+		return nil, err
+	}
+	dst := v.realPath(changed)
+	paths := v.docs(dst)
+	if len(before) == 0 && len(paths) == 0 {
+		return nil, nil
+	}
+	if dst == src {
+		paths = append(paths, before...) // 删除时改动后已经没有了
+	} else {
+		paths = append(paths, s.tracked(src)...)
+	}
+	if dst != src {
+		summary += movedNote(src, dst)
+	}
+	commit := s.commit(actor, summary, paths)
+	return s.record(commit), nil
+}
+
+// Restore 把一份文档恢复成某个版本的内容，并记成新的一版。write 负责写盘和校验 ETag。
+// 恢复前没能记下当前内容时中止，不调用 write。
+func (v *Versions) Restore(path, commit string, actor Actor, write func(data []byte) error) (*Record, error) {
+	if v == nil {
+		return nil, ErrVersions
+	}
+	rel, err := v.docPath(path)
+	if err != nil {
+		return nil, err
+	}
+	if v.excluded(rel, false) {
+		return nil, fmt.Errorf("%w: %s has no versions", ErrInvalidPath, path)
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	s.snapshot(v.docs(rel))
+	version, err := s.find(rel, commit)
+	if err != nil {
+		return nil, err
+	}
+	data := s.git(nil, "cat-file", "blob", version.Commit+":"+version.path)
+	if s.err != nil {
+		return nil, s.err
+	}
+	if err := write(data); err != nil {
+		return nil, err
+	}
+	summary := "恢复到 " + version.Time.Local().Format("2006-01-02 15:04") + " 的版本"
+	return s.record(s.commit(actor, summary, v.docs(rel))), nil
+}
+
+// History 列一份文档的版本，新的在前，改名、移动之前的也算。versioned 为 false 表示这类文件不记版本。
+func (v *Versions) History(path string, limit int) (versions []Version, versioned bool, err error) {
+	if v == nil {
+		return nil, false, nil
+	}
+	rel, err := v.docPath(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if v.excluded(rel, false) {
+		return nil, false, nil
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	if v.drafts.take(rel, v.etag(rel)) {
+		s.commit(ActorOwner, draftSummary, []string{rel})
+	}
+	versions = s.history(rel, limit)
+	return versions, true, s.err
+}
+
+// Show 取一份文档某个版本的正文，以及它相对上一版的改动；改名、移动的版本没有改动。
+func (v *Versions) Show(path, commit string) (version Version, content, diff string, err error) {
+	if v == nil {
+		return Version{}, "", "", ErrVersions
+	}
+	rel, err := v.docPath(path)
+	if err != nil {
+		return Version{}, "", "", err
+	}
+	s := &gitSession{v: v}
+	defer s.close()
+	version, err = s.find(rel, commit)
+	if err != nil {
+		return Version{}, "", "", err
+	}
+	content = string(s.git(nil, "cat-file", "blob", version.Commit+":"+version.path))
+	if !version.moved {
+		diff = string(s.git(nil, "show", "--format=", "--no-renames", "--no-color", "--no-ext-diff", version.Commit, "--", version.path))
+	}
+	return version, content, diff, s.err
+}
+
+// docPath 是从请求里拿到的路径用的 realPath：绝对路径和越出 workspace/ 的直接拒绝。
+func (v *Versions) docPath(path string) (string, error) {
+	if _, err := cleanRel(path); err != nil {
+		return "", err
+	}
+	return v.realPath(path), nil
+}
+
+// realPath 把路径换成 workspace/ 里真实文件的位置：经符号链接改的是链接背后的文件，版本也记在它名下。
+func (v *Versions) realPath(path string) string {
+	rel, err := cleanRel(path)
+	if err != nil {
+		return path
+	}
+	root, err := filepath.EvalSymlinks(v.root)
+	if err != nil {
+		return filepath.ToSlash(rel)
+	}
+	if abs, err := filepath.EvalSymlinks(filepath.Join(root, rel)); err == nil && pathInside(root, abs) {
+		if real, err := filepath.Rel(root, abs); err == nil {
+			rel = real
+		}
+	}
+	return filepath.ToSlash(rel)
+}
+
+// excluded 判断一个路径是不是不记版本：运行时文件，以及不是 Markdown 的文件。
+func (v *Versions) excluded(rel string, dir bool) bool {
+	return runtimePath(v.root, rel, dir) || (!dir && filepath.Ext(rel) != ".md")
+}
+
+// Unversioned 判断一份文件是不是按规则不记版本的（工作指南、记忆等）。
+func (v *Versions) Unversioned(path string) bool {
+	return v != nil && v.excluded(v.realPath(path), false)
+}
+
+// docs 列出一个文件或目录底下要记版本的文档；不跟符号链接。
+func (v *Versions) docs(rel string) []string {
+	var out []string
+	root := filepath.Join(v.root, rel)
+	_ = filepath.WalkDir(root, func(abs string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		path, relErr := filepath.Rel(v.root, abs)
+		if relErr != nil {
+			return nil
+		}
+		path = filepath.ToSlash(path)
+		switch {
+		case entry.IsDir() && path != "." && v.excluded(path, true):
+			return filepath.SkipDir
+		case entry.Type().IsRegular() && !v.excluded(path, false):
+			out = append(out, path)
+		}
+		return nil
+	})
+	return out
+}
+
+// gitSession 是一次操作里的一串 Git 命令。第一条命令时才拿锁、建仓库、开始计时；
+// 任何一步失败就记在 err 里，后面的都不再执行。
+type gitSession struct {
+	v      *Versions
+	ctx    context.Context
+	cancel context.CancelFunc
+	locked bool
+	err    error
+}
+
+func (s *gitSession) open() bool {
+	if s.ctx != nil || s.err != nil {
+		return s.err == nil
+	}
+	s.ctx, s.cancel = context.WithTimeout(context.Background(), s.v.timeout)
+	select {
+	case s.v.lock <- struct{}{}:
+		s.locked = true
+	case <-s.ctx.Done():
+		s.fail(s.ctx.Err())
+		return false
+	}
+	s.removeStaleLocks()
+	if _, err := os.Stat(filepath.Join(s.v.gitDir, "HEAD")); err != nil || !s.v.ready {
+		s.v.ready = false
+		s.init()
+		s.v.ready = s.err == nil
+	}
+	return s.err == nil
+}
+
+func (s *gitSession) close() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.locked {
+		if s.err != nil {
+			s.v.ready = false // 可能停在写了索引、还没提交的地方；下次先还原
+		}
+		<-s.v.lock
+	}
+}
+
+// init 建仓库。每一步都能重复执行，中途退出后下次接着来。
+func (s *gitSession) init() {
+	if _, err := CheckGit(s.ctx); err != nil {
+		s.fail(err)
+		return
+	}
+	if _, err := s.exec(nil, "init", "--quiet", "--bare", "--template=", "--initial-branch=main", s.v.gitDir); err != nil {
+		s.fail(fmt.Errorf("git init: %w", err))
+		return
+	}
+	// 用户放进来的 .gitattributes 可能要求转换换行或走 LFS；版本必须和磁盘上的字节一致。
+	info := filepath.Join(s.v.gitDir, "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		s.fail(err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(info, "attributes"), []byte("* -text -ident -filter -working-tree-encoding\n"), 0o644); err != nil {
+		s.fail(err)
+		return
+	}
+	if _, err := s.run(nil, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		s.git(nil, "commit", "--quiet", "--allow-empty", "--message=建立版本库")
+	}
+	// 上次没提交成的内容不能混进这次的版本；它们还在磁盘上，下次改动那份文档时会补记。
+	s.git(nil, "read-tree", "--reset", "HEAD")
+}
+
+func (s *gitSession) removeStaleLocks() {
+	for _, name := range []string{"index.lock", "HEAD.lock", "config.lock", "refs/heads/main.lock"} {
+		path := filepath.Join(s.v.gitDir, name)
+		if info, err := os.Lstat(path); err == nil && time.Since(info.ModTime()) > staleGitLock {
+			slog.Warn("tree: remove stale git lock", "lock", name, "error", os.Remove(path))
+		}
+	}
+}
+
+// snapshot 在改动之前把 docs 现在的内容记下来：自动保存过的记在本人名下，其余的不知道是谁改的。
+func (s *gitSession) snapshot(docs []string) {
+	var mine, unknown []string
+	for _, doc := range docs {
+		if s.v.drafts.take(doc, s.v.etag(doc)) {
+			mine = append(mine, doc)
+		} else {
+			unknown = append(unknown, doc)
+		}
+	}
+	s.commit(actorSystem, "改动前的内容", unknown)
+	s.commit(ActorOwner, draftSummary, mine)
+}
+
+// commit 把 paths 现在的样子记成一版，不在了的记为删除；返回提交号，没有变化时为空。
+func (s *gitSession) commit(actor Actor, message string, paths []string) string {
+	if len(paths) == 0 || !s.open() {
+		return ""
+	}
+	// 直接写索引：不看 .gitignore，目录里另有 .git 时也照样记。
+	s.git([]byte(strings.Join(paths, "\x00")+"\x00"), "update-index", "--add", "--remove", "--replace", "-z", "--stdin")
+	if s.err != nil {
+		return ""
+	}
+	_, err := s.run(nil, "diff", "--cached", "--quiet")
+	var exit *exec.ExitError
+	if err == nil {
+		return ""
+	} else if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		s.fail(err)
+		return ""
+	}
+	s.git(nil, "commit", "--quiet", "--author="+string(actor)+" <"+string(actor)+"@localhost>", "--message="+message)
+	return strings.TrimSpace(string(s.git(nil, "rev-parse", "HEAD")))
+}
+
+// tracked 列出版本库里某个路径底下的文档。
+func (s *gitSession) tracked(rel string) []string {
+	return strings.FieldsFunc(string(s.git(nil, "ls-files", "-z", "--", rel)), func(r rune) bool { return r == 0 })
+}
+
+// history 沿着改名、移动的记录往回列版本。不用 git log --follow：它按内容相似猜，
+// 照同一个模板建的两份文档会被认成同一份。
+func (s *gitSession) history(rel string, limit int) []Version {
+	var out []Version
+	rev, relinked := "HEAD", false
+	for len(out) < limit {
+		raw := s.git(nil, "log", "-z", "--no-renames", "--name-status", "--max-count="+strconv.Itoa(limit-len(out)),
+			"--format=%x1e%H%x1f%aI%x1f%an%x1f%s%x1f%(trailers:key=Moved-From,valueonly,separator=)%x1f%(trailers:key=Moved-To,valueonly,separator=)",
+			rev, "--", rel)
+		if s.err != nil {
+			return nil
+		}
+		older := ""
+		for _, block := range strings.Split(string(raw), "\x1e")[1:] {
+			head, status, _ := strings.Cut(block, "\x00")
+			fields := strings.Split(head, "\x1f")
+			if len(fields) != 6 {
+				s.fail(fmt.Errorf("unexpected git log output"))
+				return nil
+			}
+			status = strings.TrimLeft(status, "\n")
+			if strings.HasPrefix(status, "D") {
+				if relinked {
+					relinked = false
+					continue // 删除后又撤销，还是同一份
+				}
+				return out // 再往前是曾经占用这个路径的另一份文档
+			}
+			version := Version{Commit: fields[0], Author: Actor(fields[2]), Summary: fields[3], path: rel}
+			version.Time, _ = time.Parse(time.RFC3339, fields[1])
+			older = movedFrom(rel, fields[4], fields[5])
+			version.moved = older != ""
+			out = append(out, version)
+			if older != "" {
+				relinked = older == rel
+				rev, rel = version.Commit+"^", older
+				break
+			}
+			if strings.HasPrefix(status, "A") {
+				return out
+			}
+		}
+		if older == "" {
+			return out
+		}
+	}
+	return out
+}
+
+// movedFrom 按一次移动的新旧位置，算出 rel 原来的路径；和这次移动无关时返回空。
+func movedFrom(rel, from, to string) string {
+	from, fromErr := url.PathUnescape(from)
+	to, toErr := url.PathUnescape(to)
+	if fromErr != nil || toErr != nil || from == "" || to == "" {
+		return ""
+	}
+	if rel == to {
+		return from
+	}
+	if rest, ok := strings.CutPrefix(rel, to+"/"); ok {
+		return from + "/" + rest
+	}
+	return ""
+}
+
+// find 在一份文档的历史里找一个版本；别的文档的提交不算。
+func (s *gitSession) find(rel, commit string) (Version, error) {
+	for _, version := range s.history(rel, maxVersionWalk) {
+		if version.Commit == commit {
+			return version, nil
+		}
+	}
+	if s.err != nil {
+		return Version{}, s.err
+	}
+	return Version{}, fmt.Errorf("%w: version %s", ErrNotFound, commit)
+}
+
+func (s *gitSession) record(commit string) *Record {
+	if s.err != nil {
+		slog.Warn("tree: version not recorded", "error", s.err)
+	}
+	return &Record{Commit: commit, Err: s.err}
+}
+
+func (s *gitSession) fail(err error) {
+	if s.err != nil {
+		return
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		err = errors.New("记录版本超时")
+	}
+	if !errors.Is(err, ErrVersions) {
+		err = fmt.Errorf("%w: %w", ErrVersions, err)
+	}
+	s.err = err
+}
+
+// git 跑一条命令并返回输出；失败记进 s.err。
+func (s *gitSession) git(stdin []byte, args ...string) []byte {
+	if !s.open() {
+		return nil
+	}
+	out, err := s.run(stdin, args...)
+	if err != nil {
+		s.fail(fmt.Errorf("git %s: %w", args[0], err))
+		return nil
+	}
+	return out
+}
+
+func (s *gitSession) run(stdin []byte, args ...string) ([]byte, error) {
+	return s.exec(stdin, append([]string{
+		"--literal-pathspecs", "--git-dir=" + s.v.gitDir, "--work-tree=" + s.v.root, "-c", "core.bare=false",
+		// macOS 上 Git 只改写参数里的文件名（合并组合字符），不改标准输入里的，两边会对不上。
+		"-c", "core.precomposeunicode=false",
+	}, args...)...)
+}
+
+func (s *gitSession) exec(stdin []byte, args ...string) ([]byte, error) {
+	cmd := gitCommand(s.ctx, args...)
+	cmd.Dir = s.v.root
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n"); line != "" {
+			return nil, fmt.Errorf("%s: %w", line, err)
+		}
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}
+
+// gitCommand 准备一条不受用户 Git 配置和环境变量影响的命令。
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	system := string(actorSystem)
+	cmd.Env = append(cmd.Env,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+		"GIT_AUTHOR_NAME="+system, "GIT_AUTHOR_EMAIL="+system+"@localhost",
+		"GIT_COMMITTER_NAME="+system, "GIT_COMMITTER_EMAIL="+system+"@localhost",
+	)
+	// 先让 Git 自己退出，它会清掉锁文件；不退再强杀。Windows 不支持 SIGTERM，直接结束。
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err == nil || errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+var gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)(\.\d+)*`)
+
+// CheckGit 检查本机的 git 能不能用来记版本，返回它的版本号。
+func CheckGit(ctx context.Context) (string, error) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return "", fmt.Errorf("%w: 没有找到 git，安装 2.38 或更新的版本后才能记录版本", ErrVersions)
+	}
+	// macOS 自带的 /usr/bin/git 在没装命令行工具时只是占位程序，一运行就弹安装窗口。
+	if runtime.GOOS == "darwin" && path == "/usr/bin/git" && exec.CommandContext(ctx, "/usr/bin/xcode-select", "-p").Run() != nil {
+		return "", fmt.Errorf("%w: 没有找到 git，在终端运行 xcode-select --install 安装后才能记录版本", ErrVersions)
+	}
+	out, err := gitCommand(ctx, "version").Output()
+	if err != nil {
+		return "", fmt.Errorf("%w: git version: %w", ErrVersions, err)
+	}
+	match := gitVersionPattern.FindStringSubmatch(string(out))
+	if match == nil {
+		return "", fmt.Errorf("%w: 认不出 git 的版本", ErrVersions)
+	}
+	major, _ := strconv.Atoi(match[1])
+	minor, _ := strconv.Atoi(match[2])
+	if major < 2 || (major == 2 && minor < 38) {
+		return match[0], fmt.Errorf("%w: git %s 太旧，升级到 2.38 或更新的版本后才能记录版本", ErrVersions, match[0])
+	}
+	return match[0], nil
+}

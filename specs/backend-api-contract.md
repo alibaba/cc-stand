@@ -450,7 +450,7 @@ Response: `InboxItem`
 Response:
 
 ```json
-{"entries":[{"kind":"folder","name":"资料","path":"资料"},{"kind":"stand","name":"评审","path":"评审","id":"stand-1"}]}
+{"entries":[{"kind":"file","name":"计划.md","path":"计划.md","modified_at":"2026-12-24T08:00:00Z"},{"kind":"folder","name":"资料","path":"资料"},{"kind":"stand","name":"评审","path":"评审","id":"stand-1"}]}
 ```
 
 ### GET `/api/tree/file?path=`
@@ -463,9 +463,79 @@ Response:
 {"path":"README.md","content":"# 文档","etag":"etag-1"}
 ```
 
-### PUT `/api/tree/file?path=`
+按规则不记版本的文件（见下面的版本回执）多一个 `"unversioned":true`，页面据此不显示「历史」。
+
+### 版本回执
+
+新建、保存、移动、重命名、导入、删除文档，给 Stand 改名，以及恢复版本的响应里，按需附带三个字段：
+
+- `version_recorded`：改动有没有记下版本。为 `false` 时改动本身已经生效。
+- `commit_sha`：记下的版本；内容没有变化时没有这个字段。
+- `commit_error`：没记下版本的原因，可以直接给用户看。
+
+不归版本管的文件（`AGENTS.md`、记忆、技能、`USER.md`、CC 工作子目录和 `conversations` 底下的文件）三个字段都没有。规则见 [知识库设计](../docs/knowledge-base-design.md)。
+
+### GET `/api/knowledge/history?path=&limit=`
+
+一份知识文档以前的版本，新的在前，改名、移动之前的也算。`limit` 默认 50，收敛到 1–200。`author` 为 `owner`（本人）、`stand` 或 `cc-stand`（改动前补记的内容，不知道是谁写的）。文件不归版本管时 `versioned` 为 `false`。
+
+```json
+{"path":"登录失败.md","versioned":true,"versions":[{"commit_sha":"4f0c…","committed_at":"2026-12-24T16:00:00+08:00","author":"owner","summary":"保存"}]}
+```
+
+带 `commit_sha` 时返回那一版的正文 `content` 和相对上一版的改动 `diff`；只改名、移动的版本 `diff` 为空。版本不属于这份文档时返回 404，Git 用不了时返回 503。
+
+### POST `/api/knowledge/revert`
+
+把一份文档恢复成某个版本的内容，并记成新的一版。只给本人用。必须带 `If-Match`，不符时返回 409；恢复前没能记下当前内容时返回 503，文件不变。
+
+```json
+{"path":"登录失败.md","commit_sha":"4f0c…"}
+```
+
+```json
+{"path":"登录失败.md","etag":"etag-3","restored_from":"4f0c…","version_recorded":true,"commit_sha":"9a1b…"}
+```
+
+### POST `/api/knowledge/import`
+
+把一批 Markdown 文档放到 `target` 目录下，记成一版。只给本人用。一次 1–2000 份，请求体不超过 64 MiB。已经有的不覆盖；`target` 是 Stand 的记忆或技能目录时返回 400；跳过的逐个列出，`reason` 为 `exists`（已经有了）、`runtime`（运行时文件）或 `invalid`（不是 `.md`，或路径不合法）。
+
+```json
+{"target":"资料","files":[{"path":"笔记/一.md","content":"# 一"}]}
+```
+
+```json
+{"imported":["资料/笔记/一.md"],"skipped":[],"version_recorded":true,"commit_sha":"4f0c…"}
+```
+
+### POST `/api/knowledge/remove`、POST `/api/knowledge/unremove`
+
+删除一份文档或一个文件夹，以及撤销。只给本人用。删除是移到 `<data_dir>/trash/`，返回的 `trash_id` 用来撤销。Stand、运行时文件和含有它们的文件夹返回 400；撤销时原处又有了同名的返回 409。
+
+```json
+{"path":"资料/旧.md"}
+```
+
+```json
+{"trash_id":"20261225-101500-1a2b3c4d","version_recorded":true,"commit_sha":"9a1b…"}
+```
+
+撤销的请求是 `{"trash_id":"…"}`，放回删除前的位置，响应是放回来的 `Entry`。
+
+### POST `/api/knowledge/open`
+
+在运行服务的电脑上用默认应用打开文档；`reveal` 为 `true` 时只在文件管理器里显示。文件夹一律只显示。只给本人用，不是本机发来的请求返回 403，没能打开返回 502。
+
+```json
+{"path":"资料/登录失败.md","reveal":false}
+```
+
+### PUT `/api/tree/file?path=&draft=`
 
 写入 Markdown 文件。`If-Match` 请求头可空；非空时按读取所得 ETag 做乐观并发检查。
+
+`draft=1` 表示自动保存：正文马上写入，但等停下来再合成一个版本，所以响应里通常没有版本回执，只有编辑开始前补记原内容时才有。只对本人的请求有效，Stand 的保存每次都记。
 
 Request:
 
@@ -483,7 +553,7 @@ Response:
 
 ### POST `/api/tree/nodes`
 
-在 `parent` 目录下新建普通目录或 Stand。`agents` 是 Stand 的 `AGENTS.md` 初稿，仅 `kind=stand` 使用。
+在 `parent` 目录下新建普通目录、Stand 或空的 Markdown 文档（`kind` 为 `folder`、`stand`、`file`；文档的 `name` 要带 `.md`）。`agents` 是 Stand 的 `AGENTS.md` 初稿，仅 `kind=stand` 使用。
 
 Request:
 
@@ -491,7 +561,7 @@ Request:
 {"parent":"","name":"评审","kind":"stand","agents":"处理评审请求"}
 ```
 
-Response: 新建普通目录时返回 `Entry`；新建 Stand 时返回：
+Response: 新建普通目录和文档时返回 `Entry`；新建 Stand 时返回：
 
 ```json
 {"id":"stand-1","name":"评审","path":"评审","parent_id":"root"}
@@ -522,6 +592,8 @@ Request:
 ```
 
 Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法、对象是符号链接、文件的新名字没有 `.md` 后缀或落到根目录的 `USER.md` 返回 400，目标不存在返回 404，名称冲突返回 409。
+
+移动或重命名的是 CC 的工作子目录（或它的上层文件夹）时，用着它的 CC 一起改过去。跟不过去的返回 422 和可以直接给用户看的原因，什么都不改：移出所属 Stand、放进别的 Stand、Stand 对话固定的目录，或正有一轮在用它。
 
 保留目录 `conversations` 相关的移动和重命名返回 400：把一项改名或移动成根目录下的 `conversations`；移动、重命名 `conversations` 本身或它直接下一层的对话 Stand（给对话 Stand 起名用 `PATCH /api/stands/{id}`）；把外面的东西移进 `conversations` 底下。同一个对话 Stand 内部的移动和重命名不受限。
 
