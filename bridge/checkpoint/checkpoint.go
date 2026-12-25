@@ -8,8 +8,7 @@
 //   - 这个包只做判定，不认识 HTTP、不读配置、不碰状态库；事实由调用方通过 Facts 提供，
 //     按需取（先便宜后贵）。
 //   - 授权机制还没有：目前的策略只区分「本人」和「带全局管理身份的 Agent 轮次」，
-//     和改造前各接口上的判断逐条一致；插件会在本机运行代码，另有两条更严的策略。
-//     授权机制就绪后，在这里换策略，接口层不动。
+//     和改造前各接口上的判断逐条一致。授权机制就绪后，在这里换策略，接口层不动。
 package checkpoint
 
 // Operation 是一个管理操作的名字。
@@ -25,12 +24,6 @@ const (
 	// OwnerOrGlobalAgent：本人，或带全局管理身份的 Agent 轮次。
 	// 普通 Agent 轮次在跑时，匿名请求要出示本机 owner 凭据或来自同源的控制台页面。
 	OwnerOrGlobalAgent
-	// OwnerVerified：只给本人，而且每次都要出示本机 owner 凭据或来自同源的控制台页面；
-	// 没有 Agent 在跑时也不放行匿名请求。用于授权和运行插件。
-	OwnerVerified
-	// OwnerOrLocalCLI：和 OwnerVerified 一样，另外放行本机命令行的匿名请求（没有 Agent 在跑时）。
-	// 用于引入外部代码：引入之后还要本人确认才会运行，命令行不配凭据也能用。
-	OwnerOrLocalCLI
 )
 
 // 管理操作。名字是「对象.动作」。
@@ -40,6 +33,7 @@ const (
 	OpConversationDirectSend Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
 	OpHistoryOwnerRead       Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
 	OpConversationSync       Operation = "conversation.messages.sync"      // 手动同步对话消息
+	OpCCRetryRoute           Operation = "cc.retry_route"                  // 重试一次失败的语义匹配
 	OpRoundSteer             Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
 	OpRoundInstruction       Operation = "round.instruction"               // 对轮次追加引导
 	OpRoundReply             Operation = "round.reply"                     // 本人直接回复
@@ -49,19 +43,11 @@ const (
 	OpExecutionSessionSend   Operation = "execution_session.command"       // 向执行会话下指令
 	OpContinuationManage     Operation = "continuation.manage"             // 本人查看接力记录或取消等待
 	OpMissionRecordsManage   Operation = "mission.records.manage"          // 管理事项记录
-
-	// 授权和运行插件：只给本人，每次都要证明。
-	OpPluginInstall       Operation = "plugin.install"        // 安装插件并授权
-	OpPluginWrite         Operation = "plugin.write"          // 改插件的启停、权限与白名单，重新确认
-	OpPluginDelete        Operation = "plugin.delete"         // 卸载插件
-	OpPluginTodoWrite     Operation = "plugin.todo.write"     // 建待办、改待办完成状态
-	OpPluginCalendarWrite Operation = "plugin.calendar.write" // 建、改、删日程
-	OpPluginActionRun     Operation = "plugin.action.run"     // 不在 CC 轮次里执行插件动作
-	OpPluginActionApprove Operation = "plugin.action.approve" // 批准或拒绝待你处理里的插件对外写入动作
-	OpPluginSourceWrite   Operation = "plugin.source.write"   // 修改社区插件索引源地址
-
-	// 引入外部代码：只给本人，本机命令行可以匿名。
-	OpPluginImport Operation = "plugin.import" // 从 GitHub 仓库或本机目录导入、更新插件
+	OpPluginInstall          Operation = "plugin.install"                  // 安装插件并授权
+	OpPluginWrite            Operation = "plugin.write"                    // 改插件的启停、权限与白名单
+	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
+	OpPluginTodoWrite        Operation = "plugin.todo.write"               // 建待办、改待办完成状态
+	OpPluginCalendarWrite    Operation = "plugin.calendar.write"           // 建、改、删日程
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -91,6 +77,7 @@ var policies = map[Operation]Policy{
 	OpConversationSync:       OwnerOnly,
 	OpHistoryOwnerRead:       OwnerOnly,
 	OpRoundSteer:             OwnerOnly,
+	OpCCRetryRoute:           OwnerOnly,
 	OpRoundInstruction:       OwnerOnly,
 	OpRoundReply:             OwnerOnly,
 	OpStandChatSay:           OwnerOnly,
@@ -99,17 +86,11 @@ var policies = map[Operation]Policy{
 	OpExecutionSessionSend:   OwnerOnly,
 	OpContinuationManage:     OwnerOnly,
 	OpMissionRecordsManage:   OwnerOnly,
-
-	OpPluginInstall:       OwnerVerified,
-	OpPluginWrite:         OwnerVerified,
-	OpPluginDelete:        OwnerVerified,
-	OpPluginTodoWrite:     OwnerVerified,
-	OpPluginCalendarWrite: OwnerVerified,
-	OpPluginActionRun:     OwnerVerified,
-	OpPluginActionApprove: OwnerVerified,
-	OpPluginSourceWrite:   OwnerVerified,
-
-	OpPluginImport: OwnerOrLocalCLI,
+	OpPluginInstall:          OwnerOnly,
+	OpPluginWrite:            OwnerOnly,
+	OpPluginDelete:           OwnerOnly,
+	OpPluginTodoWrite:        OwnerOnly,
+	OpPluginCalendarWrite:    OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,
@@ -160,8 +141,6 @@ type Facts interface {
 	OwnerCredential() bool
 	// SameOriginConsole：请求来自同源的控制台页面。
 	SameOriginConsole() bool
-	// LocalCaller：请求从运行 cc-stand 的电脑发起，并且不是别的网页发来的。
-	LocalCaller() bool
 	// TurnVerified：请求带的轮次凭证对得上一个正在跑的轮次。
 	TurnVerified() bool
 	// TurnGlobalAuthority：那个轮次带全局管理身份。
@@ -196,36 +175,8 @@ func CheckPolicy(policy Policy, facts Facts) Decision {
 		return checkOwnerOnly(facts)
 	case OwnerOrGlobalAgent:
 		return checkOwnerOrGlobalAgent(facts)
-	case OwnerVerified:
-		return checkOwnerVerified(facts)
-	case OwnerOrLocalCLI:
-		return checkOwnerOrLocalCLI(facts)
 	}
 	return deny("unknown-policy", "unknown checkpoint policy")
-}
-
-// checkOwnerVerified 不看有没有 Agent 在跑：匿名请求可能来自别的网页、同一网络的其他设备，
-// 或者轮次已经结束的 Agent 进程，而放行一次就足以让插件的程序在本机运行。
-// 和 OwnerOnly 一样挡不住刻意冒充控制台的本机进程，那需要操作系统级的隔离。
-func checkOwnerVerified(facts Facts) Decision {
-	if facts.TurnCapability() || facts.AgentIdentity() {
-		return deny("owner-verified/agent-caller", "此操作只能由本人在 cc-stand 控制台进行")
-	}
-	if facts.OwnerCredential() {
-		return allow("owner-verified/owner-credential")
-	}
-	if facts.SameOriginConsole() {
-		return allow("owner-verified/same-origin-console")
-	}
-	return deny("owner-verified/anonymous", "此操作只能由本人在 cc-stand 控制台进行；命令行需要设置本机 owner 凭据")
-}
-
-// checkOwnerOrLocalCLI 不看控制台是从哪台设备打开的：cc-stand 常部署在另一台机器或云端，本人就是从远程操作。
-func checkOwnerOrLocalCLI(facts Facts) Decision {
-	if facts.TurnCapability() || facts.AgentIdentity() || facts.AnyAgentTurnActive() || !facts.LocalCaller() {
-		return checkOwnerVerified(facts)
-	}
-	return allow("owner-or-local-cli/local-caller")
 }
 
 // Conversation input belongs to the owner control plane. Global Agents retain

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react"
-import { ArrowLeft, ChevronRight, Plus, X } from "lucide-react"
+import { ArrowLeft, ChevronRight, LoaderCircle, Plus, X } from "lucide-react"
 import { Link } from "@tanstack/react-router"
 import { StandAvatar, standStickerClass } from "@/components/stand-avatar"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -10,17 +10,18 @@ import type { Subscription } from "@/types/api"
 import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
 import { useReactionEmojis } from "@/api/queries"
-import { newCCId } from "@/api/stands"
+import { newCCId, useCCList } from "@/api/stands"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
-import { ActionsField, OutboundField, outboundLabel, TriggerFields } from "./DelegationFields"
+import { ActionsField, OutboundField, outboundLabel, TriggerFields, triggerError } from "./DelegationFields"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
 import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
+import { AggregationProgress, RouteElapsed } from "./ConversationProgress"
 import { NewStandDialog } from "./NewStandDialog"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
 import { conversationTriggerLabel, delegationActions, isNamedStand, type ConversationTrigger, type DelegationAction } from "./stands"
-import { pluginActionFor, pluginCCActionId } from "./plugins"
+import { pluginCCActionId } from "./plugins"
 import { useConversationStand, usePauseConversation, usePlugins, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
 
 const widePanelQuery = "(min-width: 64rem)"
@@ -33,6 +34,16 @@ function subscribeToPanelWidth(onChange: () => void) {
 
 function isWidePanel() {
   return window.matchMedia?.(widePanelQuery).matches ?? true
+}
+
+function isRouting(rule: ConversationTrigger) {
+  return rule.enabled && rule.routes?.some(route => route.status === "routing")
+}
+
+function RoutingIndicator() {
+  return <span role="status" className="inline-flex items-center gap-1 text-xs font-medium text-primary">
+    <LoaderCircle aria-hidden className="size-3.5 motion-safe:animate-spin" />语义匹配中
+  </span>
 }
 
 type RuleDraft = Omit<ConversationTrigger, "keywords"> & { keywords: string }
@@ -64,7 +75,7 @@ export function ConversationStandButton({ subscription, tab, onOpen }: {
       <button type="button" aria-label={`CC，${active.length} 条 CC 生效`} aria-expanded={tab === "delegation"}
         title={tab === "delegation" ? "收起 CC" : "打开 CC"} onClick={() => toggle("delegation")}
         className={cn("flex items-center pl-3.5 pr-2.5", tab === "delegation" && "bg-primary-soft")}>
-        CC
+        {active.some(isRouting) ? <RoutingIndicator /> : "CC"}
       </button>
       <button type="button" aria-label={pending ? `动态，${pending} 件待你处理` : "动态"} aria-expanded={tab === "missions"}
         title={tab === "missions" ? "收起动态" : "打开动态"} onClick={() => toggle("missions")}
@@ -97,6 +108,10 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const heading = useRef<HTMLHeadingElement>(null)
   const focusTarget = useRef<string | null>(null)
   const { takeover, rules, ownStand } = useConversationStand(subscription.id)
+  const { data: progress } = useCCList({ source_ref: subscription.id }, { watchProgress: true })
+  const aggregation = (rule: ConversationTrigger) => rule.enabled && progress?.pending_cc_ids?.includes(rule.id)
+    ? <AggregationProgress until={progress.aggregate_until_ms?.[rule.id]} /> : null
+  const takeoverProgress = takeover && aggregation(takeover)
   const stands = useStands()
   const plugins = usePlugins()
   const activePlugins = plugins.filter((p) => p.installed && p.enabled && (!p.status || p.status === "active"))
@@ -136,14 +151,14 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const ruleStand = stands.find(stand => stand.id === draft?.standIds[0])
   const words = draft?.keywords.split(/[,，、\n]/).map(word => word.trim()).filter(Boolean) ?? []
   const existing = draft?.id === takeover?.id || rules.some(rule => rule.id === draft?.id)
-  const canSave = Boolean(draft?.standIds.length) && (draft?.condition !== "keywords" || words.length > 0)
+  const canSave = Boolean(draft?.standIds.length) && !!draft && !triggerError(draft)
   const standsOf = (ids: string[]) => stands.filter(stand => ids.includes(stand.id))
   const allowed: DelegationAction[] = draft?.allowedActions ?? delegationActions.map(({ value }) => value)
   const targetStandId = draft?.standIds[0]
   const usablePlugins = activePlugins.filter((p) => !targetStandId || p.stand_ids == null || p.stand_ids.includes(targetStandId))
   const pluginActionOptions = usablePlugins.flatMap((p) =>
     (p.actions ?? [])
-      .filter((act) => pluginActionFor(act, "model") && !(p.id === "todos" && (act.id === "todo_create" || act.id === "todo_done")))
+      .filter((act) => !(p.id === "todos" && (act.id === "todo_create" || act.id === "todo_done")))
       .map((act) => ({ value: pluginCCActionId(p.id, act.id), label: `${p.name} · ${act.name}` })),
   )
   const pluginTriggerLabels = usablePlugins.flatMap((p) =>
@@ -241,7 +256,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               // 存上了才回列表；没存上留在编辑器里，填的内容还在
               saveRule({ subscriptionId: subscription.id, rule: {
                 ...draft,
-                keywords: draft.condition === "keywords" ? words : [],
+                keywords: draft.ruleEnabled !== false && draft.condition === "keywords" ? words : [],
                 instruction: draft.instruction?.trim() || undefined,
                 allowedActions: allowed.length === delegationActions.length && !(draft.pluginActions?.length) ? undefined : allowed,
                 pluginActions: draft.pluginActions?.length ? draft.pluginActions : undefined,
@@ -263,7 +278,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             </DelegationSection>}
             <DelegationSection step="触发器" number={isTakeover ? 1 : undefined}>
               <TriggerFields name={conditionId} group={group} value={draft}
-                reactions={reactions ? [reactions.random_value, ...reactions.emojis] : []}
+                reactions={isTakeover ? (reactions ? [reactions.random_value, ...reactions.emojis] : []) : undefined}
                 onChange={change => setDraft({ ...draft, ...change })} />
               {pluginTriggerLabels.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
@@ -347,6 +362,10 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 {conversationTriggerLabel(takeover)} · 外发{outboundLabel(takeover.sendPolicy ?? "approval")}
               </p>
             )}
+            {isRouting(takeover) && <span className="flex items-center gap-1.5 text-xs">
+              <RoutingIndicator /><RouteElapsed routes={takeover.routes} />
+            </span>}
+            {takeoverProgress && <div className="px-1 text-xs text-text-secondary">{takeoverProgress}</div>}
           </>)}
           {paused && (
             <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-muted/50 px-3 py-2 text-xs">
@@ -371,6 +390,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             {rules.map(rule => {
               const recipients = standsOf(rule.standIds)
               const run = lastRun(rule.id)
+              const pending = aggregation(rule)
               const label = `${conversationTriggerLabel(rule)}，交给${recipients.map(stand => stand.name).join("、")}，${rule.enabled ? "已启用" : "已暂停"}`
               return (
                 <li key={rule.id} className="flex items-center gap-2">
@@ -381,7 +401,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                     leading={<DelegationLeading stands={recipients} />}
                     trigger={conversationTriggerLabel(rule)}
                     meta={delegationMeta(rule.instruction || "未填要求")}
-                    note={run ? `触发 ${formatTime(run[1].at)}` : undefined}
+                    status={isRouting(rule) ? "语义匹配中" : undefined}
+                    note={pending ?? (isRouting(rule) ? <RouteElapsed routes={rule.routes} /> : run ? `触发 ${formatTime(run[1].at)}` : undefined)}
                     enabled={rule.enabled} />
                 </li>
               )

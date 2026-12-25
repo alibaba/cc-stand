@@ -12,8 +12,7 @@ import (
 // 每个处理键一个 subWorker：同键的轮次串行，不同键并行，全局并发仍由并发闸约束。
 //   - 对话自己的通道：处理键就是对话的 id。接管 CC 的轮次、控制台对这个对话下的指令、主动发起都在这条上。
 //   - 叠加 CC 的通道：处理键是「对话 id + 这条 CC」。它的轮次不等对话自己的轮次，也不等别的叠加 CC。
-//   - 和一个 Stand 的对话：范围是 standChatScopeID，对话只有一条通道。
-//   - 插件触发：借用 Stand 对话的范围，但和叠加 CC 一样各走各的通道，不和本人的对话互相等待。
+//   - 和一个 Stand 的对话：范围是 standChatScopeID，只有一条通道。
 //
 // Proxy 会话的绑定值（CC_STAND_PROXY_SUBSCRIPTION_ID、tool-context 文件里的 proxy_subscription_id）
 // 就是处理键：CLI 原样带回，服务端据此找到发起调用的那一条通道上的活动轮次。同一个对话上有几条
@@ -32,7 +31,7 @@ func proxyBindingScope(binding string) string {
 }
 
 // itemLane 是一个轮次所在的通道：叠加 CC 的轮次在它那条 CC 的通道上，其余在范围自己的通道上。
-// 本人和 Stand 的对话（带 ChatSession）虽然也标着 CCStacked，但留在范围自己的通道上。
+// Stand 对话的轮次虽然也标着 CCStacked，但它所在的范围只有一条通道。
 func itemLane(item *InboxItem) string {
 	if item == nil || !item.CCStacked || item.ChatSession != "" || item.CCID == "" {
 		return ""

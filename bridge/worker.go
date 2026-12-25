@@ -42,10 +42,13 @@ type subWorker struct {
 	reactionAddsDone     chan struct{}
 	deferredReactionAdds []deferredTriggerReactionAdd
 	pendingTriggerIDs    []string
+	pendingBindings      map[string]routeBinding
 	pendingInstr         []UserInstruction
 	pendingExecResults   []ExecResultEvent // legacy in-process execution results; external callbacks are durable rounds
 	hasTrigger           bool              // pendingMsgs 中是否有至少一条合法 trigger
 	timer                *time.Timer
+	timerEpoch           uint64
+	aggregateUntil       time.Time       // 仅用于展示，受 mu 保护；以 timer 和 hasTrigger 为准。
 	activeProxy          string          // 正在 proxy 轮次中的 round item id
 	activeRevision       int64           // 当前 Proxy 已实际收到的 item revision；pending 领养不提前推进
 	activeMsgEnd         int             // 当前 proxy turn 已接收的消息尾游标（含 in-flight 投递）
@@ -116,39 +119,51 @@ func (e *Engine) enqueueMessage(sub dingconfig.SubscriptionConfig, msg platforma
 // acceptMessage 是消息事件的处理方：把一条消息放进对话 worker 的 pending 上下文，按触发条件决定
 // 是否唤醒 agent，并逐条判断叠加 CC。只由派发器经 handleMessageEvent 调用。
 // 返回 true 表示消息此刻留在 pending 里、还没有落到任何轮次上。
-func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention bool) bool {
-	if e.cleanupPending.Load() || !e.store.SubscriptionCleanupAllowsMessage(sub.ID, msg) {
-		return false
+func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention bool) (bool, error) {
+	if e.cleanupPending.Load() || !e.store.SubscriptionCleanupAllowsMessage(sub.ID, msg) || e.talkOwnsSource(sub) {
+		return false, nil
 	}
-	if e.talkOwnsSource(sub) {
-		return false
-	}
-	base := sub
-	sub = e.applyCCTakeover(sub)
 	isSelf, identityErr := e.classifySelfMessage(msg)
 	msg.IsSelf = isSelf
-	// 叠加 CC 各自判断，命中就另开轮次；不影响下面对话自己的处理。
-	e.dispatchStackedCCs(base, msg, verifiedMention, isSelf, identityErr)
-
-	// 触发判断：决定是否唤醒 agent，不影响消息入库。
-	scope := sub.EffectiveTriggerScope()
-	if scope == "none" {
-		return false
+	upgradeOnly := verifiedMention && e.hasSemanticCC(sub.ID) && e.store.MessageInInbox(sub.ID, msg.ID)
+	// A takeover can settle the IM event as soon as it gets the message.
+	// First persist all rule-only rounds, which have no separate route receipt.
+	if !upgradeOnly {
+		if err := e.dispatchStackedCCs(sub, msg, verifiedMention, isSelf, identityErr); err != nil {
+			return false, err
+		}
 	}
-	shouldTrigger := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
-	shouldReact := shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
-	if sub.CCID != "" {
-		// 接管 CC 的边界不允许贴表情、或接管 CC 查不到时，触发时也不自动贴
+	main, err := e.registerMessageRoutes(sub, msg, verifiedMention, identityErr, upgradeOnly)
+	if err != nil || upgradeOnly {
+		return false, err
+	}
+	if main {
+		return !e.store.MessageInInbox(sub.ID, msg.ID), nil
+	}
+	sub = e.applyCCTakeover(sub)
+	if sub.EffectiveTriggerScope() == "none" {
+		return false, nil
+	}
+	hit := e.messageTriggers(sub, msg, verifiedMention, isSelf, identityErr)
+	candidate := ccCandidate{subID: sub.ID, messageID: firstNonEmpty(msg.ID, msg.OpenMessageID), ccID: sub.CCID, takeover: true}
+	action := e.ccPolicy.decide(candidate, hit)
+	if action == ccIgnore {
+		return false, nil
+	}
+	return e.queueConversationMessage(sub, msg, verifiedMention, action == ccTrigger, nil), nil
+}
+
+func (e *Engine) queueConversationMessage(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, shouldTrigger bool, guard *routeBinding) bool {
+	shouldReact := sub.Lane == "" && shouldTrigger && e.messageMatchesReactionScope(sub, msg, verifiedMention)
+	if shouldReact && sub.CCID != "" {
 		if t, ok := e.activeCCTakeover(sub.ID); !ok || !t.rule.allows(ActionTypeReact) {
 			shouldReact = false
 		}
 	}
 	w := e.workerFor(sub)
 	w.mu.Lock()
-	// MessageInInbox is rechecked while holding the same worker boundary that
-	// transfers pending inputs to Store. This closes the gap between PollOnce's
-	// optimistic precheck and a concurrent durable handoff.
-	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || e.store.MessageInInbox(sub.ID, msg.ID) {
+	w.dropInvalidRoutesLocked()
+	if w.hasInflightMessageLocked(msg) || w.hasInflightTriggerReactionLocked(msg) || (w.lane == "" && e.store.MessageInInbox(sub.ID, msg.ID)) {
 		w.mu.Unlock()
 		return false
 	}
@@ -162,15 +177,22 @@ func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformap
 		}
 	}
 	if pendingIndex >= 0 {
-		// A later pass over the same message (verified-mention re-ingest, refresh)
-		// carries the raw platform payload. Merge instead of replacing so it cannot
-		// erase attachment downloads an earlier pass already resolved.
 		w.pendingMsgs[pendingIndex] = mergeAttachmentDownloads(msg, w.pendingMsgs[pendingIndex])
 	} else {
 		w.pendingMsgs = append(w.pendingMsgs, msg)
 	}
 	if shouldTrigger {
 		if msg.ID != "" {
+			if guard != nil {
+				if w.pendingBindings == nil {
+					w.pendingBindings = map[string]routeBinding{}
+				}
+				if old, ok := w.pendingBindings[msg.ID]; ok && old.ID == guard.ID {
+					w.mu.Unlock()
+					return true
+				}
+				w.pendingBindings[msg.ID] = *guard
+			}
 			w.pendingTriggerIDs = appendUniqueStrings(w.pendingTriggerIDs, msg.ID)
 		}
 		if shouldReact && !hasPendingTriggerReaction(w.pendingReactions, msg) {
@@ -189,12 +211,18 @@ func (e *Engine) acceptMessage(sub dingconfig.SubscriptionConfig, msg platformap
 		w.resetTimerLocked()
 	}
 	w.mu.Unlock()
+	if shouldTrigger && sub.CCID != "" {
+		e.emit("cc_trigger_pending", map[string]string{"subscription_id": sub.ID})
+	}
 	return true
 }
 
 // messageTriggers 判断一条消息是否唤醒这份配置（对话本身或某条 CC）的 agent；
 // trigger_scope=none 由调用方先处理。
 func (e *Engine) messageTriggers(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) bool {
+	return e.allowedTriggerSender(sub, msg, verifiedMention, isSelf, identityErr) && e.matchesTrigger(sub, msg, verifiedMention)
+}
+func (e *Engine) allowedTriggerSender(sub dingconfig.SubscriptionConfig, msg platformapi.Message, verifiedMention, isSelf bool, identityErr error) bool {
 	shouldTrigger := true
 	scope := sub.EffectiveTriggerScope()
 	// DWS has already verified that this message addresses the account. A
@@ -256,21 +284,6 @@ func (e *Engine) messageTriggers(sub dingconfig.SubscriptionConfig, msg platform
 			"open_message_id", msg.OpenMessageID,
 			"trigger_scope", scope,
 			"create_time_unix_milli", msg.CreateTimeUnixMilli)
-	}
-	// The cheap pre-LLM gate: trigger_keywords (one OR list of literals, with the
-	// DWS mention verdict standing in for {me}) composed by AND with an optional
-	// trigger_match tree. Both are evaluated in memory on already-ingested fields.
-	// See docs/trigger-matcher-design.md.
-	//
-	// The raw verifiedMention goes in, not a verifiedMe already conjoined with
-	// subscriptionHasMeKeyword: each leg decides for itself whether the DWS
-	// verdict can substitute for a {me} match. Conjoining here leaked the keyword
-	// list's condition into the trigger_match leg and silently dropped the
-	// witness branch for subscriptions without a {me} keyword (defect found on
-	// review of this change; pinned by
-	// TestTriggerMatchMeOnlySubscriptionReachesTheWitnessBranch).
-	if shouldTrigger && !e.matchesTrigger(sub, msg, verifiedMention) {
-		shouldTrigger = false
 	}
 	return shouldTrigger
 }
@@ -477,18 +490,46 @@ func (w *subWorker) enqueueInstruction(instr UserInstruction) {
 
 // resetTimerLocked 重置滚动聚合窗；调用方必须持有 w.mu。
 func (w *subWorker) resetTimerLocked() {
+	w.scheduleWindowLocked(0)
+}
+
+func (w *subWorker) scheduleWindowLocked(minDelay time.Duration) {
 	if w.timer != nil {
 		w.timer.Stop()
 	}
-	w.timer = time.AfterFunc(w.engine.batchWindow, w.flush)
+	delay := w.engine.batchWindow
+	if w.lane != "" && len(w.pendingTriggerIDs) > 0 {
+		if b, ok := w.pendingBindings[w.pendingTriggerIDs[len(w.pendingTriggerIDs)-1]]; ok {
+			delay = max(0, time.Until(b.At.Add(delay)))
+		}
+	}
+	w.timerEpoch++
+	epoch := w.timerEpoch
+	w.aggregateUntil = time.Time{}
+	if w.hasTrigger && minDelay == 0 {
+		w.aggregateUntil = time.Now().Add(delay)
+	}
+	w.timer = time.AfterFunc(max(delay, minDelay), func() {
+		if w.lane != "" { // Ordered decisions already available in this batch enter the same window.
+			w.engine.semantic.delivery.Lock()
+			w.engine.semantic.delivery.Unlock() //nolint:staticcheck // 只为等正在进行的交付结束
+		}
+		w.flushEpoch(epoch)
+	})
 }
 
 // flush 在聚合窗静默后把 pending 消息和执行结果派发为新轮次。
 // 消息和执行结果分别创建独立的 round，避免跨 item 的消息污染。
 // 每个执行结果创建独立 round，并与唯一 origin 的消息身份绑定；
 // 轮次最终通过 beginRound 串行复用订阅的 Proxy session。
-func (w *subWorker) flush() {
+func (w *subWorker) flush() { w.flushEpoch(0) }
+func (w *subWorker) flushEpoch(epoch uint64) {
 	w.mu.Lock()
+	if epoch != 0 && (w.timer == nil || epoch != w.timerEpoch) {
+		w.mu.Unlock()
+		return
+	}
+	w.dropInvalidRoutesLocked()
 	if len(w.pendingMsgs) == 0 && len(w.pendingInstr) == 0 && len(w.pendingExecResults) == 0 {
 		w.mu.Unlock()
 		return
@@ -501,7 +542,12 @@ func (w *subWorker) flush() {
 		w.mu.Unlock()
 		return
 	}
-	if len(w.running) > 0 && !w.onlyStackedCCRunningLocked() {
+	if len(w.running) > 0 && (w.lane != "" || !w.onlyStackedCCRunningLocked()) {
+		w.timer = nil
+		if (w.lane != "" && !w.canMergeRoutesLocked(w.activeProxy)) || (w.activeProxy != "" && blocksAutomaticInput(w.engine.store.ItemSnapshot(w.activeProxy))) {
+			w.mu.Unlock()
+			return
+		}
 		// Codex app-server 可把普通新消息/引导追加到同一个 active turn。
 		// Execution result 永远保留为独立结果 Round，不能为了尽快投递而
 		// 打断或污染当前正在处理的 conversation episode。
@@ -524,7 +570,7 @@ func (w *subWorker) flush() {
 	}
 	resumeContinued := (w.hasTrigger || len(w.pendingInstr) > 0) && (len(w.pendingMsgs) > 0 || len(w.pendingInstr) > 0)
 	if resumeContinued {
-		if waiting := w.engine.waitingContinuedTurnForSubscription(w.subID); waiting != nil {
+		if waiting := w.engine.waitingContinuedTurn(w.subID, w.lane); waiting != nil && (w.lane == "" || w.canMergeRoutesLocked(waiting.ID)) {
 			item, adopted, err := w.adoptPendingForPlanLocked(waiting.ID)
 			sub := w.sub
 			w.mu.Unlock()
@@ -732,6 +778,11 @@ func (w *subWorker) dispatchRound(sub dingconfig.SubscriptionConfig, msgs []plat
 	item := newRoundItem(sub, msgs, instr)
 	item.TriggerReactions = append([]TriggerReaction(nil), reactions...)
 	item.TriggeredMessageIDs = append([]string(nil), triggerIDs...)
+	if result == nil {
+		w.mu.Lock()
+		w.bindPendingLocked(item, triggerIDs)
+		w.mu.Unlock()
+	}
 	if result != nil {
 		item = w.newExecutionResultRound(sub, *result)
 	}
@@ -757,7 +808,12 @@ func (w *subWorker) dispatchRound(sub dingconfig.SubscriptionConfig, msgs []plat
 	if result == nil && len(msgs) > 0 {
 		w.clearInflightMessages(msgs)
 		// 这批消息已经落到轮次上：结束它们在事件收件箱里的事件。
-		w.engine.settleMessageEvents(w.subID, msgs, item.ID)
+		w.mu.Lock()
+		for _, id := range triggerIDs {
+			delete(w.pendingBindings, id)
+		}
+		w.mu.Unlock()
+		w.settleRoundInputs(msgs, item)
 	}
 	if result != nil {
 		w.activateExecutionResultRound(item, created)
@@ -968,7 +1024,8 @@ func (w *subWorker) restorePending(msgs []platformapi.Message, reactions []Trigg
 	w.pendingExecResults = append(append([]ExecResultEvent(nil), execResults...), w.pendingExecResults...)
 	w.hasTrigger = w.hasTrigger || hasTrigger
 	if len(w.running) == 0 && (w.hasTrigger || len(w.pendingInstr) > 0 || len(w.pendingExecResults) > 0) {
-		w.resetTimerLocked()
+		// An expired routed window must not busy-loop on a failed DB write.
+		w.scheduleWindowLocked(time.Second)
 	}
 	w.mu.Unlock()
 }
@@ -977,8 +1034,8 @@ func (w *subWorker) restorePending(msgs []platformapi.Message, reactions []Trigg
 // 在每次 proxy 尝试前调用，保证被打断后重入时上下文完整。
 // Execution result 始终留在 pending，由 flush 创建独立结果 round。
 func (w *subWorker) adoptPending(itemID string) bool {
-	if item := w.engine.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || item.Continuation != nil) {
-		return false // 叠加 CC 的轮次只处理命中它的那条消息，不接收对话的新消息
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && blocksAutomaticInput(item) {
+		return false
 	}
 	w.mu.Lock()
 	if w.pendingReactionAdds > 0 {
@@ -1131,8 +1188,8 @@ func (w *subWorker) activeDeliveryEnds(itemID string) (msgEnd, instrEnd, execRes
 // 同一个 agent turn。失败时消息已经保存在 item 中，随后 interrupt/re-enter
 // 会从未推进的投递游标继续处理，不会丢失。
 func (w *subWorker) steerPending(itemID string) bool {
-	if item := w.engine.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || item.Continuation != nil) {
-		return false // 对话的新消息不插进叠加 CC 的轮次，等它跑完另开对话自己的轮次
+	if item := w.engine.store.ItemSnapshot(itemID); item != nil && blocksAutomaticInput(item) {
+		return false
 	}
 	adopted := w.adoptPending(itemID)
 	if !adopted {
@@ -1175,7 +1232,7 @@ func (w *subWorker) steerPending(itemID string) bool {
 	// completed false->true config PUT a real cutover: either this old, non-Mission
 	// steer finishes before PUT returns, or the new value forces interrupt/re-entry.
 	w.engine.pollMu.RLock()
-	liveSub, live := w.engine.subscriptionWithConfigLockHeld(w.subID)
+	liveSub, live := w.engine.subscriptionForItemLocked(item)
 	if !live || !liveSub.IsEnabled() {
 		w.engine.pollMu.RUnlock()
 		return false

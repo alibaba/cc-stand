@@ -11,6 +11,7 @@ import (
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
+	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 type standView struct {
@@ -126,6 +127,10 @@ func (s *Server) postStandChat(w http.ResponseWriter, r *http.Request, id string
 	if err != nil {
 		return nil, err
 	}
+	if input.Target != nil || input.ContextIDs != nil {
+		input.cleanup()
+		return nil, httpError{status: http.StatusBadRequest, msg: "独立 Stand 对话不接受定向交办"}
+	}
 	if err := r.Context().Err(); err != nil {
 		input.cleanup()
 		return nil, err
@@ -196,6 +201,9 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	for _, name := range []*string{body.ProxyAgent, body.ExecutionAgent} {
 		if name == nil || strings.TrimSpace(*name) == "" {
 			continue
+		}
+		if agents[strings.TrimSpace(*name)].Type == dingconfig.APIOnly {
+			return nil, httpError{status: http.StatusBadRequest, msg: "仅 API 配置只能用于语义匹配"}
 		}
 		if _, ok := agents[strings.TrimSpace(*name)]; !ok && !agentTypeRegistered(strings.TrimSpace(*name)) {
 			return nil, httpError{status: http.StatusBadRequest, msg: "unknown agent " + strings.TrimSpace(*name)}

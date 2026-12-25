@@ -136,7 +136,12 @@ type InboxItem = {
   console_origin?: boolean // 控制台发起的轮次：直接输出只在控制台显示
   stand_id?: string        // 处理这一轮的 Stand
   cc_id?: string           // 这一轮所属的 CC
-  cc_stacked?: boolean     // 叠加 CC 或 Stand 对话的轮次：不接收对话的新消息
+  cc_stacked?: boolean     // 额外 CC 或 Stand 对话的轮次；只有语义匹配开的轮次会续接再次命中的消息
+  cc_binding_version?: string     // 点名或语义匹配开的轮次：建轮时那一版 CC，和当前的不一致就不能再处理
+  route_ids?: string[]            // 并入这一轮的语义匹配记录
+  routed_context?: { message_id: string; trigger_id: string; text: string }[] // 语义匹配选中的只读背景
+  console_context?: string[]      // 点名时冻结的只读引用
+  console_target_task_id?: string // 点名时选定、可以引导的在办轮次
   chat_session?: string    // 只有 Stand 对话的轮次有：所属会话，见 GET /api/stands/{id}/chat
 }
 
@@ -426,6 +431,14 @@ Request:
 {"content":"分析一下刚才为什么失败"}
 ```
 
+点名对话里的某个 Stand 时加上 `target`，字段取自 `GET /api/cc` 的列表项：
+
+```json
+{"content":"只看最近一周","target":{"cc_id":"cc-1","stand_id":"stand-1","binding_version":"...","task_id":"round-1"},"context_message_ids":["m1"]}
+```
+
+`task_id` 指定要补充的在办任务，省略时由服务端在提交时确定所选 CC 的活动任务。`context_message_ids` 只能和 `target` 一起用，最多 5 条，必须是本对话里仍可见的消息；省略时取最近 5 条。引用在提交时冻结，作为只读背景。上传图片时，两个字段在 multipart 表单里各传一次 JSON 文本。字段未知、重复或为 `null` 返回 400，CC 不属于本对话返回 404，CC 已变化、暂停或任务已切换返回 409。点名不能用于直发。
+
 Response: `InboxItem`
 
 ### GET `/api/tree?path=`
@@ -508,7 +521,7 @@ Request:
 {"path":"评审","new_name":"代码评审"}
 ```
 
-Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法返回 400，目标不存在返回 404，名称冲突返回 409。
+Response: `Entry`，其中 `path` 为重命名后的路径。移动和重命名时，路径非法、对象是符号链接、文件的新名字没有 `.md` 后缀或落到根目录的 `USER.md` 返回 400，目标不存在返回 404，名称冲突返回 409。
 
 保留目录 `conversations` 相关的移动和重命名返回 400：把一项改名或移动成根目录下的 `conversations`；移动、重命名 `conversations` 本身或它直接下一层的对话 Stand（给对话 Stand 起名用 `PATCH /api/stands/{id}`）；把外面的东西移进 `conversations` 底下。同一个对话 Stand 内部的移动和重命名不受限。
 
@@ -605,7 +618,7 @@ Response:
 
 ### GET `/api/plugins`
 
-返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。社区列表来自缓存，过期后在后台刷新，刷新到新内容时广播 `plugins_changed`。`run_commands`、`request_urls` 列出插件会在本机执行的命令和会请求的地址，授权前展示给本人；没有时省略。
+返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。
 
 Response:
 
@@ -636,38 +649,15 @@ Response:
 
 ### GET `/api/plugins/{id}/recipe`
 
-读取插件的 `RECIPE.md`（或 `README.md`）正文：优先本地目录与官方内置，社区插件经白名单（`raw.githubusercontent.com`）代理拉取并短缓存，供详情弹窗骨架屏加载后直接渲染 Markdown。
+读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录），供插件库详情弹窗与全局 Stand 查看。
 
 Response: `{"id": "todos", "recipe": "# 待办..."}`
 
-### POST `/api/plugins/import`
-
-仅本人可调用（`checkpoint.OpPluginImport`，`OwnerOrLocalCLI`：同源控制台页面、本机 owner 凭据，或没有 Agent 在跑时的本机命令行）；其他网页和匿名的远程请求返回 403。传入 `{"source":"github:owner/repo[/subdir]"}`、`https://github.com/owner/repo[...]` 或本机文件夹路径，执行零脚本静态校验与防符号链接逃逸导入，落入 `<data_dir>/plugins/<id>/` 处于未安装待确认态，再由本人通过 `POST /api/plugins/{id}/install` 确认权限安装。
-
-### POST `/api/plugins/{id}/update`（仅本人）
-
-放行条件同 `POST /api/plugins/import`。按已记录的 `source_url` 或请求体 `{"source":"..."}` 重新拉取并原子替换已安装插件的代码目录（校验 ID 一致、保留 `plugin-data/<id>/` 与原授权；文件有变化时进入 `pending_reapproval`，`error` 写明原因），广播 `plugins_changed`。
-
-### GET / PUT `/api/plugins/source`
-
-读取或修改（仅本人，`checkpoint.OpPluginSourceWrite`，`OwnerVerified`）社区插件静态索引源 URL；请求体 `{"url":"https://..."}`，留空恢复默认 GitHub Pages 索引，填 `"off"` 关闭远程索引。
-
 ### POST `/api/plugins/{id}/actions/{action}`
 
-Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制校验：
-1. 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致（不一致或凭证过期返回 403），没填的按当前轮次补上；没带轮次凭证时必须是本人（`checkpoint.OpPluginActionRun`，`OwnerVerified`：本机 owner 凭据或同源控制台页面），只读动作也一样；带有 `cc_id` 或 `item_id` 时校验 CC 归属与 `boundary.allowed_actions`；
-2. 通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单；轮次调用只给插件页面用的动作（`visibility` 只有 `app`）返回 403；
-3. 若动作是对外写（`side_effect` 与所引用权限 `risk` 中较高的一档为 `external_write`），绑定 `send_policy=approval` CC 时写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`；`auto`/`always` 时直接执行；不属于任何 CC 的轮次返回 403，本人直接执行。
-
-支持 `runtime.kind: builtin`（`todos:todo_list/todo_create/todo_update/todo_done`、`calendar:event_list/event_create/event_update/event_delete`）、`runtime.kind: cli`（以最小环境变量与 `CC_STAND_PLUGIN_DATA_DIR` 执行子进程，JSON stdin/stdout，超时上限 30s）与 `runtime.kind: http`（防回环/链路本地 SSRF、禁止自动重定向、超时上限 30s、响应 64 KiB 上限）。
+Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行四层权限检查：若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；再通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单，任一层不满足返回 403。
 
 Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
-
-### GET `/api/plugins/approvals` & POST `/api/plugins/approvals/{id}/approve|reject|resolve`
-
-- `GET /api/plugins/approvals?status=pending|all`：列出插件对外写入审批单。没了结的（`pending`、`executing`、`unknown`）全部返回，`limit`（默认 50，最大 200）只限制已了结的历史。
-- `POST /api/plugins/approvals/{id}/approve|reject`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行或拒绝待审批插件动作；客户端断开不会取消执行。结果不明（超时、连接中断、5xx、执行期间服务退出等）时状态转为 `unknown`（请求仍在时返回 HTTP 504），需人工核对外部平台后处理。
-- `POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：将处于 `unknown` 状态的审批单人工确认为 `{"outcome": "executed" | "failed", "note": "..."}`，广播 `plugin_approvals_changed`。
 
 ### POST `/api/plugins/check`
 
@@ -681,11 +671,11 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 ### PUT `/api/plugins/{id}`（仅本人）
 
-修改插件 `enabled`、`stand_ids`（或 `reset_stand_ids: true` 恢复全部 Stand）或重新确认 `granted_permissions`，广播 `plugins_changed`。带 `granted_permissions` 就是本人确认了插件现在的文件；只改开关或 Stand 范围不会让 `pending_reapproval` 恢复。来自 Agent 轮次的请求返回 403。
+修改插件 `enabled`、`stand_ids`（或 `reset_stand_ids: true` 恢复全部 Stand）或重审 `granted_permissions`，广播 `plugins_changed`。来自 Agent 轮次的请求返回 403。
 
 ### DELETE `/api/plugins/{id}`（仅本人）
 
-卸载插件：删除 `plugins/<id>/` 与授权（官方插件在 `plugins` 表保留一行 `installed=0`）；默认保留独立数据目录 `plugin-data/<id>/`（传 `?purge_data=true` 时一并清除）；广播 `plugins_changed`。
+卸载插件：删除 `plugins/<id>/` 与控制面授权行；默认保留独立数据目录 `plugin-data/<id>/`（传 `?purge_data=true` 时一并清除）；广播 `plugins_changed`。
 
 ### 插件业务接口（待办 #44 与日历 #45）
 
@@ -702,7 +692,21 @@ Request: `{"granted_permissions": ["todo.read", "todo.write"], "source_url": "..
 
 `source_kind` 不传时不含 Stand 对话的内部 CC（`source.kind` 为 `chat`、`source.ref` 是 Stand 的 id、`created_by` 为 `system`，每个 Stand 最多一条，`id` 为 `cc_chat_` 加 12 位十六进制）；传 `source_kind=chat` 才列出。它们由后端管理：不计入 `GET /api/stands` 的 `cc_count`，对它们 PUT、DELETE 返回 409。
 
-Response: `{"cc":[CCRule]}`。插件来源的 CC 开着（`state` 为 `active`）但现在不会触发时，多一个 `blocked_reason`，写明原因：插件已停用、已卸载、待重新确认、清单有误、没有给这个 Stand 用，或已没有这个触发器。它按插件当前状态现算，不改 `state`；插件变化时会广播 `plugins_changed`。`GET /api/cc/{id}` 不带这个字段。
+Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之外附带只读字段：`binding_version` 标识这份定义，用于识别过期的选择；不可用时有 `unavailable:true`；`active_task`（`{id,summary}`）是这条 CC 可以引导的在办任务，只给本人，接力轮次不列。
+
+有语义匹配记录时附带 `routing`，按 CC ID 列出当前定义最近 10 次判断。每项有 `id`、`message_id`、`message_at`、`at`、`elapsed_ms`、`stage`、`retry_count`、`retryable` 和 `status`（`routing`、`matched`、`unmatched`、`timeout`、`error`、`unavailable`），可选 `error_kind`、`retry_after_ms`、`round_id`。时间均为毫秒。
+
+按单个对话查询（`source_kind=conversation` 且有 `source_ref`）时另有：`pending_trigger` 表示接管通道有等待处理的触发，`pending_cc_ids` 列出有等待触发的 CC，`aggregate_until_ms` 按 CC ID 给出聚合截止时间，仅供显示。
+
+`when.semantic_trigger` 为 `{"description":"有人请我确认时间或地点"}`，去掉首尾空白后 1 至 500 字，只用于对话来源的 CC 和新对话默认规则。省略 `trigger_keywords` 表示只按描述判断；两者都有时规则优先，未命中再判断描述。
+
+### POST `/api/cc/{id}/retry-route`
+
+本人重新判断一次失败的语义匹配，只影响这条 CC。
+
+Request: `{"route_id":"..."}`，取自 `routing` 中 `retryable` 为 `true` 的项。
+
+Response: `{"status":"queued"}`。记录已更新、配置已变、消息不可重试、还没到可重试时间或后台服务未启动时返回 409。
 
 ### GET `/api/cc/{id}`
 
@@ -816,7 +820,7 @@ Response:
 ### POST `/api/inbox/{id}/steer`
 
 将尚未开始的控制台排队消息合入指定的当前 Proxy 轮次，仅供本人操作。
-控制台正常提交仍使用 `POST /api/subscriptions/{id}/agent`，不会自动引导。
+控制台正常提交使用 `POST /api/subscriptions/{id}/agent`，会先尝试自动引导同通道的活动任务。成功时回执中的 `steered_to` 指向目标轮次。点名时，自动和手动引导都限定在提交时选定的 CC 和任务。
 
 Request:
 
@@ -1225,8 +1229,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `subscriptions_changed` | `Subscription[]` | 订阅增删改 |
 | `tree_changed` | `{paths:string[]}` | workspace 树或文件变化，包含受影响的旧路径、新路径及父目录；后端给对话建、删它自己的 Stand 时也发（`paths` 含 `conversations` 和该 Stand 的路径） |
 | `cc_changed` | `{id:string}` | CC 新增、更新或删除；后端给对话补接管 CC 时也发 |
-| `plugins_changed` | `{id:string}` | 插件安装、启停、权限变更或卸载 |
-| `plugin_approvals_changed` | `{id:string,plugin_id?:string,status:string}` | 插件对外写入审批单新建、批准执行、拒绝或失败 |
+| `cc_trigger_pending` | `{subscription_id:string}` | 有消息命中触发条件，正在聚合；刷新这个对话的 CC 列表 |
+| `cc_routing` | `{subscription_id:string}` | 语义匹配记录有变化；刷新 CC 列表 |
 | `inbox_created` | `InboxItem` | 新消息进入处理 |
 | `inbox_updated` | `InboxItem` | 状态或字段更新 |
 | `proxy_decision` | `InboxItem` | Subscription Proxy 已给出决策 |
@@ -1259,8 +1263,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-12-22 | 插件写接口和不在轮次里的动作执行始终验证本人；插件文件和确认时不同进入 `pending_reapproval`；`GET /api/cc` 的插件 CC 新增 `blocked_reason`；只给页面用的动作拒绝轮次调用 |
-| 2026-12-20 | 插件体系补齐对外写入审批流（`GET /api/plugins/approvals`、`POST /api/plugins/approvals/{id}/approve|reject`，`plugin_approvals_changed` SSE，SQLite v14）、第三方 `page.kind: html` 沙箱页面资源入口（`GET /api/plugin-pages/{id}[/{path}]`）以及生效 Watch 清单自省接口（`GET /api/plugins/watches`） |
+| 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
 | 2026-12-17 | Stand 对话：`POST /api/stands/{id}/chat` 不再返回 501，新增 `GET /api/stands/{id}/chat`、`POST /api/stands/{id}/chat/new`；`InboxItem` 新增 `chat_session`；`GET /api/cc` 默认不含 Stand 对话的内部 CC（`source.kind` 为 `chat`） |
 | 2026-12-17 | 每个对话始终有一条接管 CC 和一个自己的 Stand：新建订阅、服务启动时由后端补齐；删除接管 CC 后回到对话自己的 Stand；Stand 新增 `conversation_id`、`placeholder`，`PATCH /api/stands/{id}` 新增 `name`（起名转正与改名）；workspace 根目录保留 `conversations`，根目录列表和最近文件不显示它；新增 `GET /api/cc-defaults`、`PUT /api/cc-defaults/{kind}`；`runtime.default_subscriptions.<kind>` 改为 CC 形状，移除 `first_match`、`send_policy`、`reply_rules`；删除订阅时连带删除它还没起名的 Stand |

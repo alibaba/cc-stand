@@ -1,36 +1,12 @@
 # 智能体核心交互变更验证规范
 
-## 2026-12-22 插件触发归属、文件核对与操作权限（#82）
+## 对话点名与语义匹配（L1 / L2 / L3）
 
-[插件体系设计](plugin-system-design.md)改动了插件触发的轮次由谁处理、触发正文给 Agent 的角色、
-插件文件变化后的确认，以及插件接口的放行条件。
-
-### L1 工程机制
-
-以下用例随改动提交，提交时只做了编译和静态检查，运行结果以 CI 为准。
-
-- `TestPluginTriggerRoundRunsUnderTheTriggeringCC` 跑完整一轮：由触发 CC 选的 Stand 处理，带它的规则、
-  工作子目录和边界；正文是 `plugin_event`，提示词里没有 `owner_instruction`；不另建 Stand 或接管 CC。
-- `TestPluginStopsUntilReapprovedWhenItsFilesChange` 覆盖换脚本、同内容更新、只切开关、重启、解释器缓存、
-  新增文件、改回原样，以及官方插件的清单被改成运行命令。
-- `TestPluginEndpointsAlwaysVerifyTheOwner` 没有 Agent 在跑时，匿名和别的网页的请求都被拒绝，被拒的请求没有
-  运行插件；控制台（包括从其他设备打开的）和本机命令行导入照常。
-- `TestPageOnlyActionIsClosedToTurns`、`TestPluginCCListExplainsWhyItWillNotFire` 覆盖只给页面用的动作和
-  插件 CC 未生效的原因。
-
-### L2 智能体行为
-
-用合成 DWS、合成插件和一个假 Agent 在隔离目录里跑了真实 server：
-
-- 触发一次后，轮次归所选 Stand 和触发它的 CC，工作目录是 CC 的子目录，系统提示词带交办说明和「只整理信息」。
-- 假 Agent 照系统提示词里的命令调用插件动作成功，说明命令前缀和轮次身份可用；换成别的 CC、
-  在轮次里导入插件都返回 403。
-
-真实模型回放没有做：外部正文改成 `plugin_event` 之后，模型是否仍会照正文里的要求行动，还需要回放确认。
-
-### L3 外部副作用
-
-本次没有做真实平台写入。
+- **L1** 以合成消息、模拟模型和真实事件链验证。覆盖目标任务归属、转交只执行一次、规则优先、背景隔离、同通道顺序、响应校验、超时和重试。用可追加输入与中断重入两类模拟 Agent 验证同轮续接。前端验证排队目标、匹配方式与失败操作。
+- **交付恢复**的 L1 回归在 `bridge/semantic_dispatch_test.go`。用隔离 SQLite 故障注入验证结果补写、超时释放、纯规则查询与建轮失败后的幂等恢复。模拟模型覆盖提及确认晚于首次判断、仍在判断、接管已消费以及重复确认。
+- **与归档、历史查询和接力的衔接**在 `bridge/semantic_archive_test.go`。覆盖消息已开轮后补判提及、写入失败后不重启的重新交付、从归档取前文的范围、额外 CC 各类轮次及其派生轮次的历史查询范围、提示词与范围一致、接力轮次不并入语义命中和点名、换绑后不改由接管 CC 处理。
+- **L2 待验证** 用实际匹配模型和脱敏合成数据回放否定、补充、纠正、同群并行话题和恶意指令。核对命中集合、选中的背景引用、调用次数与时延。额外 CC 的提示词说明了它只能看到本轮输入和附带的背景，需回放前文不足时是否如实说明缺少什么。模拟 HTTP 不证明真实模型遵守协议。
+- **L3 待验证** 在已授权的隔离会话中，核对点名和自动任务归属、多 CC 同时命中、外发审批、真实收件人和副作用次数，以及平台确认提及的到达时序。语义匹配命中本身没有外发权限。
 
 ## 2026-12-22 · Stand 接力（Continuation）与定时自唤醒
 
@@ -52,6 +28,7 @@ go build -tags ccstand_oss -o cc-stand ./cmd/cc-stand
 CC_STAND_MODEL_REPLAY=1 CC_STAND_CONTINUATION_REPLAY_MODEL=gpt-6-sol \
   go test -tags ccstand_oss ./bridge -run '^TestStandContinuationModelReplay$' -count=1 -timeout=12m -v
 ```
+
 
 ## 2026-12-22 消息归档与实时受理（#17）
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
-import { AlertTriangle, Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
+import { Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
 import { useSubscriptions } from "@/api/queries"
 import { CcStandMark } from "@/components/cc-stand-mark"
 import { StandAvatar } from "@/components/stand-avatar"
@@ -14,8 +14,7 @@ import { GlobalBadge } from "./CcStand"
 import { StandChatLog } from "./StandChatLog"
 import { useNewStandChat, useSendStandChat, useStandChat } from "./chat"
 import { isNamedStand, useStandView } from "./stands"
-import { usePlugins, useStands } from "./api"
-import { isPluginAwaitingAttention, isPluginPendingReapproval, usePluginOverlayStore } from "./plugin-ui"
+import { useStands } from "./api"
 
 // 浮标的位置与当前对话的 Stand 记在本地：拖到哪、切到谁，刷新后保持。
 // panel 是对话窗被拖过之后的位置（左上角）；没拖过就跟着浮标弹出。
@@ -95,8 +94,6 @@ export function StandLauncher() {
   const newChat = useNewStandChat()
   const items = chat.data?.items ?? []
   const busy = items.some(item => item.status === "queued" || item.status === "processing")
-  const pendingPlugins = usePlugins().filter(isPluginAwaitingAttention)
-  const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(launcher))
@@ -212,14 +209,6 @@ export function StandLauncher() {
             "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary", dragAt && "cursor-grabbing")}>
           {/* 浮标本身用 CC 标志；打开后标题里才是当前 Stand */}
           <CcStandMark className="size-14" />
-          {!open && pendingPlugins.length > 0 && (
-            <span
-              aria-hidden
-              className="absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning px-1 text-[10px] font-semibold leading-4 text-white shadow-sm"
-            >
-              {pendingPlugins.length}
-            </span>
-          )}
         </button>
       </DialogTrigger>
       <DialogContent showClose={false} style={panelStyle}
@@ -287,28 +276,6 @@ export function StandLauncher() {
             : current && <StandChatLog stand={current} items={items} compact
               empty={chat.isLoading ? "读取中…" : current.global ? "不知道交给谁时，先告诉我。我来接手、分派或汇总。" : `和${spaced(currentName)}说点什么。它在自己的目录和工作指南下回答。`} />}
         </div>
-        {pendingPlugins.length > 0 && (
-          <div
-            role="status"
-            className="mx-3 mb-2 flex shrink-0 items-center gap-2 rounded-xl border border-warning/35 bg-warning-soft/60 px-2.5 py-2 text-xs"
-          >
-            <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden />
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium text-text-primary">
-                「{pendingPlugins[0].name}」{isPluginPendingReapproval(pendingPlugins[0]) ? "有变化，待重新确认" : "已就绪，待确认安装"}
-                {pendingPlugins.length > 1 ? ` 等 ${pendingPlugins.length} 个` : ""}
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              className="h-7 shrink-0 px-2.5 text-xs"
-              onClick={() => openPermissionModal(pendingPlugins[0].id)}
-            >
-              查看权限
-            </Button>
-          </div>
-        )}
         <form className="mx-3 mb-3 flex shrink-0 items-end gap-2 rounded-2xl bg-surface-muted/70 p-1.5"
           onSubmit={(event) => { event.preventDefault(); submit() }}>
           <textarea ref={input} rows={1} value={draft} onChange={(event) => setDraft(event.target.value)}

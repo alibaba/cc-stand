@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -78,149 +77,58 @@ func (g GalleryEntry) toEntry() PluginEntry {
 	}
 }
 
-const (
-	// DefaultPluginGalleryURL 是 GitHub Pages 托管的社区插件静态索引默认地址。
-	// 可通过 CC_STAND_PLUGIN_GALLERY_URL 覆盖，或设为 off/none 关闭远程索引。
-	DefaultPluginGalleryURL  = "https://alibaba.github.io/cc-stand/plugin-gallery/index.json"
-	gallerySuccessCacheTTL   = 10 * time.Minute
-	galleryFailureBackoffTTL = 2 * time.Minute
-)
-
-func resolvePluginGalleryURL(envVal string, inTest bool) string {
-	v := strings.TrimSpace(envVal)
-	switch strings.ToLower(v) {
-	case "off", "none", "false", "disabled", "0":
-		return ""
-	}
-	if v != "" {
-		return v
-	}
-	if inTest {
-		return ""
-	}
-	return DefaultPluginGalleryURL
-}
-
-// refreshGallery 拉取远程索引并更新缓存。网络请求期间不持有 m.mu：
-// 插件列表和动作鉴权共用这把锁，索引访问不了时不能让它们一起等。
-func (m *PluginManager) refreshGallery(url string) {
-	fetched, ok := fetchGalleryIndex(url)
-	m.mu.Lock()
-	m.galleryRefreshing = false
-	if m.galleryURL != url {
-		// 拉取期间换了索引源：丢弃结果，下次读取时按新地址再拉。
-		m.mu.Unlock()
-		return
-	}
-	changed := false
-	m.galleryAt = time.Now()
-	if ok {
-		changed = !reflect.DeepEqual(m.galleryCache, fetched)
-		m.galleryCache = fetched
-		m.galleryTTL = gallerySuccessCacheTTL
-		m.writeGalleryDiskCacheBestEffort(fetched)
-	} else {
-		if m.galleryCache == nil {
-			m.galleryCache = []GalleryEntry{}
-		}
-		m.galleryTTL = galleryFailureBackoffTTL
-	}
-	notify := m.onGalleryChanged
-	m.mu.Unlock()
-	if changed && notify != nil {
-		notify()
-	}
-}
-
-// loadGalleryLocked 立即返回手上的索引（内存或落盘缓存）；过期时在后台刷新，不等网络。
 func (m *PluginManager) loadGalleryLocked() []GalleryEntry {
-	ttl := m.galleryTTL
-	if ttl <= 0 {
-		ttl = gallerySuccessCacheTTL
-	}
-	if m.galleryCache != nil && time.Since(m.galleryAt) < ttl {
+	// 1. 优先读取本地缓存文件（<data_dir>/plugins/.gallery-index.json），避免网络阻塞
+	if m.galleryCache != nil && time.Since(m.galleryAt) < 10*time.Minute {
 		return m.galleryCache
 	}
 	if m.galleryURL != "" {
-		if m.galleryCache == nil {
-			m.galleryCache = m.readGalleryDiskCache()
+		if fetched := fetchGalleryIndex(m.galleryURL); len(fetched) > 0 {
+			m.galleryCache = fetched
+			m.galleryAt = time.Now()
+			return m.galleryCache
 		}
-		if !m.galleryRefreshing {
-			m.galleryRefreshing = true
-			go m.refreshGallery(m.galleryURL)
-		}
-		return m.galleryCache
 	}
-	if cached := m.readGalleryDiskCache(); len(cached) > 0 {
-		m.galleryCache = cached
-		m.galleryAt = time.Now()
-		m.galleryTTL = gallerySuccessCacheTTL
-		return m.galleryCache
+	if strings.TrimSpace(m.rootDir) != "" {
+		cachePath := filepath.Join(m.rootDir, ".gallery-index.json")
+		if raw, err := os.ReadFile(cachePath); err == nil {
+			var payload GalleryIndexPayload
+			if json.Unmarshal(raw, &payload) == nil && len(payload.Plugins) > 0 {
+				m.galleryCache = payload.Plugins
+				m.galleryAt = time.Now()
+				return m.galleryCache
+			}
+		}
 	}
 	// 离线/未配置远程索引时，回退空列表（不影响本地已装插件与官方内置待办/日历）
 	return nil
 }
 
-func (m *PluginManager) readGalleryDiskCache() []GalleryEntry {
-	if strings.TrimSpace(m.rootDir) == "" {
-		return nil
-	}
-	cachePath := filepath.Join(m.rootDir, ".gallery-index.json")
-	raw, err := os.ReadFile(cachePath)
-	if err != nil {
-		return nil
-	}
-	var payload GalleryIndexPayload
-	if json.Unmarshal(raw, &payload) != nil || len(payload.Plugins) == 0 {
-		return nil
-	}
-	return payload.Plugins
-}
-
-func (m *PluginManager) writeGalleryDiskCacheBestEffort(entries []GalleryEntry) {
-	if strings.TrimSpace(m.rootDir) == "" || len(entries) == 0 {
-		return
-	}
-	if err := os.MkdirAll(m.rootDir, 0o755); err != nil {
-		return
-	}
-	payload := GalleryIndexPayload{
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		Topic:       "cc-stand-plugin",
-		Plugins:     entries,
-	}
-	raw, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(filepath.Join(m.rootDir, ".gallery-index.json"), raw, 0o600)
-}
-
-func fetchGalleryIndex(rawURL string) ([]GalleryEntry, bool) {
+func fetchGalleryIndex(rawURL string) []GalleryEntry {
 	client := &http.Client{Timeout: 4 * time.Second}
 	resp, err := client.Get(rawURL)
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, false
+		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	var payload GalleryIndexPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, false
+		return nil
 	}
-	valid := make([]GalleryEntry, 0, len(payload.Plugins))
+	var valid []GalleryEntry
 	for _, item := range payload.Plugins {
 		if pluginIDPattern.MatchString(strings.TrimSpace(item.ID)) && strings.TrimSpace(item.Name) != "" {
 			valid = append(valid, item)
 		}
 	}
-	return valid, true
+	return valid
 }
 
 func sortCommunityEntries(items []PluginEntry, sortBy string) {

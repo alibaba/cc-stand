@@ -20,10 +20,10 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 - 产物：登记插件产出的数据类型，供动态与知识库关联。
 - 页面：在主导航分隔线后挂载独立页面，停用或卸载时立即移出。
 
-能力演进与当前边界：
+分期边界：
 
-- 当前已落地：插件底座（`#34`）、官方待办（`#44`）与日历（`#45`）、`runtime.kind: cli` 本地子进程执行器、`runtime.kind: http` 防 SSRF HTTP 动作执行器、脚本探测触发器、独立持久化目录 `plugin-data/<id>/`、第三方 HTML 隔离沙箱页面（`page.kind: html`）与居中弹窗/顶栏固定交互、外发写动作审批流（`plugin_action_approvals`，含超时 `unknown` 人工核对）、后台目录热监听（SSE `plugins_changed`）、待安装/扩权多点提醒、GitHub/本机零 Token 导入与从源更新、开发者 CLI（`plugin init / check --publish / import`），以及基于 GitHub Topic 的静态索引发布（GitHub Pages `plugin-gallery/index.json`）。
-- 后续按需扩展：`runtime.kind: mcp` 执行器与插件级 OS Keychain 凭据保管、与 `#41`（`cc-stand://` 资源 URI）打通的产物跳转、非钉钉消息平台（如飞书）的 `Tasks`/`Calendar` 原生实现，以及纯声明式主题风格包。
+- 一期落地聚焦插件底座（`#34`）、官方待办插件（`#44`）、官方日历插件（`#45`），以及基于 GitHub Topic 的插件发现与 Gallery 索引规范。
+- 后续阶段预留三类扩展口，本文明确其边界与约束，一期不提前实现重型基础设施：外部隔离运行时（CLI / HTTP / MCP Server）、有状态插件的独立持久化（例如人际图谱的独立 SQLite）、第三方沙箱页面与纯声明式主题风格包。
 
 ## 架构总览与基本原则
 
@@ -31,11 +31,11 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 
 整套设计遵守 5 条硬原则：
 
-- 白盒目录，改了要确认：每个插件对应数据目录下的一个独立文件夹，所有清单与说明可直接阅读、审计和修改；启动和重载时先做静态校验，不执行外部代码。非官方插件的文件变了就停下，本人重新确认后才继续运行。
+- 白盒目录，改完即生效：每个插件对应数据目录下的一个独立文件夹，所有清单与说明可直接阅读、审计和修改；启动和重载时先做静态校验，不执行外部代码。
 - 清单声明与授权状态分离：`plugin.yaml` 只声明插件需要什么能力；是否安装、是否启用、已授权限和 Stand 白名单归控制面 SQLite（`state.db`）所有，避免编辑或升级清单时静默扩权。
-- 能力 Seam 复用，不造第二套通道：官方插件消费 `platform/*` 窄接口（`platform.Tasks`、`platform.Calendar`），不直接接触 DWS 凭据或绕过 `bridge` 外发；插件触发器与动作统一接入 CC，不另造触发引擎。动作的审批目前是单独一套，见「已知缺口」。
+- 能力 Seam 复用，不造第二套通道：官方插件消费 `platform/*` 窄接口（`platform.Tasks`、`platform.Calendar`），不直接接触 DWS 凭据或绕过 `bridge` 外发；插件触发器与动作统一接入 CC，不另造触发引擎或第二套审批流。
 - 隔离运行，单点故障不拖垮主进程：不引入 Go 动态 `.so`，不在 `bridge` 内嵌第三方 JS 引擎或加载进程内插件模块；单个插件校验失败、运行时超时或崩溃只影响该插件自身。
-- 后端把关，不靠提示词：导入、安装、启停、修改授权、调整 Stand 白名单、卸载和批准等写接口在后端拒绝 Agent 轮次的调用，也不放行说不清来源的请求，必须由本人确认（规则见「谁能操作插件」）。
+- 后端硬门禁，不靠提示词防注入：安装、启停、修改授权、调整 Stand 白名单和卸载等写接口在后端鉴权层直接拒绝来自 Agent 会话的调用，必须由本人在控制台显式确认。
 
 ## 安装目录与数据隔离
 
@@ -62,9 +62,8 @@ cc-stand 4.0 底座已经确立 Stand（workspace 目录树）与 CC（事件订
 
 - 标识与路径约束：`<plugin_id>` 仅允许 `^[a-z0-9][a-z0-9-]{0,31}$`，目录名必须与 `plugin.yaml` 内的 `id` 一致；读取插件内任何文件时做符号链接解析（`EvalSymlinks`），拒绝路径穿越和目录逃逸。
 - 代码与数据物理拆开：`<data_dir>/plugins/<id>/` 只放代码、说明和静态声明，升级覆盖或卸载插件时可直接替换或删除该目录；有状态插件（如未来的人际图谱、客户跟进记录）的业务数据单独落在 `<data_dir>/plugin-data/<id>/`，卸载插件时默认保留数据目录，由用户勾选决定是否一并清除。
-- 严禁插件读写主库 `state.db`：`state.db` 由 `bridge` 单进程独占写入，插件不得建表或共享连接，避免写锁竞争和状态污染。需要结构化索引或全文检索的插件，在自己的 `plugin-data/<id>/` 下维护独立 SQLite 文件（文件权限 `0o600`、WAL 模式），宿主运行插件脚本时通过环境变量 `CC_STAND_PLUGIN_DATA_DIR` 注入该目录路径。
+- 严禁插件读写主库 `state.db`：`state.db` 由 `bridge` 单进程独占写入，插件不得建表或共享连接，避免写锁竞争和状态污染。需要结构化索引或全文检索的插件，在自己的 `plugin-data/<id>/` 下维护独立 SQLite 文件（文件权限 `0o600`、WAL 模式），宿主仅在运行隔离进程时通过环境变量 `CC_STAND_PLUGIN_DATA_DIR` 注入该目录路径（前提是清单声明了本地存储权限）。
 - 私有存储对模型不可见：插件私有 SQLite 或本地文件只服务于插件自身逻辑，Agent 循环和模型不得直接读取底层数据库文件；需要让 Stand 使用的摘要或实体信息，必须通过插件声明的动作（如查询动作）或产物（`artifacts`）显式暴露。
-- 上面两条靠约定，不是隔离：命令行插件和 Agent 都以本人身份运行，技术上读得到这些文件（见「已知缺口」）。
 
 ## 插件说明格式
 
@@ -85,9 +84,8 @@ category: 办公协同
 tags: [日历, 日程, 官方]
 
 runtime:
-  kind: builtin              # 已支持：builtin | cli | http；后续扩展：mcp
+  kind: builtin              # 一期：builtin；后续扩展：cli | http | mcp
   capability: calendar       # kind=builtin 时绑定的 platform 接口能力
-  endpoint: ""               # kind=http 时的默认基础 URL（禁止回环与链路本地地址）
   timeout_sec: 15            # 外部运行时单次调用超时上限（默认 15s，最大 30s）
 
 permissions:
@@ -156,8 +154,8 @@ page:
 关键字段约束：
 
 - `api_version` 固定为 `cc-stand.plugin/v1`，遇到不识别的未来主版本时拒绝加载并提示升级 cc-stand。
-- `permissions[].risk` 收敛为三档面向用户的可读风险分级：`read`（只读平台或本机数据）、`local_write`（读写插件自己的本地数据目录）、`external_write`（创建/修改外部平台对象或发送外部请求）。它决定要不要批准，由作者填写；命令行插件实际做了什么，cc-stand 不核实。
-- `actions[].visibility` 区分给 Stand 用的动作（`model`）和给插件页面用的动作（`app`），不写就是两边都给，写了别的值清单校验报错。只写 `app` 的动作不进 Stand 的提示词和 CC 边界选项，轮次调用返回 403；只写 `model` 的动作，页面调用由宿主拒绝。本人在控制台直接调用不受限制。
+- `permissions[].risk` 收敛为三档面向用户的可读风险分级：`read`（只读平台或本机数据）、`local_write`（读写插件自己的本地数据目录）、`external_write`（创建/修改外部平台对象或发送外部请求）。
+- `actions[].visibility` 区分模型可调用动作（`model`）与仅插件页面用户手点可调动作（`app`），减少纯界面操作对模型上下文的干扰。
 - `triggers[].requires_permission` 与 `actions[].requires_permission` 引用的权限 ID 必须在顶层 `permissions` 中声明，否则静态校验失败。
 
 ### `RECIPE.md` 与静态校验命令
@@ -166,10 +164,7 @@ page:
 
 - `<data_dir>/plugins/AGENTS.md` 由 `bridge` 在启动时自动维护，记录当前版本 `cc-stand.plugin/v1` 的格式、目录规范与安装审计纪律，供全局 Stand 阅读。
 - 社区插件推荐附带 `RECIPE.md`，用简洁纯文本写清功能、依赖、是否访问网络或本机文件、如何配置。全局 Stand 收到安装请求时先读 `RECIPE.md` 和 `plugin.yaml` 并向用户汇总风险；若原文件假设与本机环境有细微差异，也可据此协助调整。
-- 提供统一静态校验与脚手架入口：
-  - `cc-stand plugin init <id> [--with-page]`：在指定目录生成可发布的插件脚手架（`plugin.yaml`、`RECIPE.md`、示例 CLI 动作脚本与可选沙箱 HTML 页面），开箱即通过静态校验。
-  - `cc-stand plugin check <dir> [--publish]`（与 `bridge` 内部 `PluginManager` 复用同一套校验函数）：校验 `plugin.yaml` 语法、ID 与目录匹配、权限引用完整性、路径无穿越、`command` / `http endpoint` 合法性与超时上限（<= 30s）；附带 `--publish` 时额外核验发布必需项（非空 `RECIPE.md`/`README.md`、`summary`/`author`、保留 ID 防冒用，以及禁止目录内混入 `.env` / 私钥等敏感文件）。
-  - `cc-stand plugin import <github:owner/repo[/subdir] | local-dir>`：CLI 端直接静态校验并导入到 `<data_dir>/plugins/<id>/` 待确认安装态（不执行脚本、不自动授权）。
+- 提供统一静态校验入口 `cc-stand plugin check <dir>`（与 `bridge` 内部 `PluginManager` 复用同一套校验函数）：校验 `plugin.yaml` 语法、ID 与目录匹配、权限引用完整性、路径无穿越、平台能力兼容性。全局 Stand 协助准备插件目录后，必须先通过 `check` 再交由本人在界面确认安装。面向开发者的脚手架命令 `cc-stand plugin init` 留到二期外部运行时（`cli` / `http` / `html`）可执行后再配对提供，避免一期在界面或 CLI 产出无法运行的空壳插件。
 
 ## 授权模型与生命周期
 
@@ -183,13 +178,13 @@ stateDiagram-v2
     available --> active : 本人点击「同意并安装」写入 granted_permissions
     active --> disabled : 本人关闭启用开关（回收入口与触发器）
     disabled --> active : 本人重新启用
-    active --> pending_reapproval : 新增未授权限，或文件和上次确认时不同
-    disabled --> pending_reapproval : 新增未授权限，或文件和上次确认时不同
-    pending_reapproval --> active : 本人重新确认，或文件改回确认过的内容
+    active --> pending_reapproval : 热改/升级 plugin.yaml 新增未授权限
+    disabled --> pending_reapproval : 热改/升级 plugin.yaml 新增未授权限
+    pending_reapproval --> active : 本人重新确认授权
     active --> error : 热改 plugin.yaml 语法或约束非法
     disabled --> error : 热改 plugin.yaml 语法或约束非法
-    error --> active : 改回确认过的内容
-    error --> pending_reapproval : 修复清单
+    error --> active : 修复清单且权限未膨胀
+    error --> pending_reapproval : 修复清单但包含新权限
     active --> available : 本人卸载（官方目录插件可重装）
     disabled --> available : 本人卸载（官方目录插件可重装）
     active --> [*] : 本人卸载（纯本地/社区插件目录移除）
@@ -203,29 +198,16 @@ stateDiagram-v2
 - `installed INTEGER NOT NULL`：是否已安装（0/1）。
 - `enabled INTEGER NOT NULL`：是否启用（0/1）。
 - `granted_permissions_json TEXT NOT NULL`：用户最后一次显式同意的权限 ID 列表。
-- `approved_digest TEXT NOT NULL`：用户最后一次显式同意时插件目录的内容摘要。
 - `stand_ids_json TEXT`：`NULL` 表示允许全部 Stand；非 `NULL` JSON 数组表示仅允许列表内的 Stand（空数组表示暂不授权任何 Stand）。
 - `source_url TEXT`：安装来源（内置或 GitHub 仓库 URL，用于展示与追踪）。
 - `updated_at INTEGER NOT NULL`：最后修改时间戳。
 
 ### 安装、重审与硬门禁规则
 
-- 安装前二次核对：授权弹窗列出权限、会在本机执行的命令（`run_commands`）和会请求的地址（`request_urls`）；重新确认权限时用同一个弹窗。控制台点击「同意并安装」时，请求体携带页面展示给用户看的 `granted_permissions` 快照；后端在加锁后重新解析磁盘上的 `plugin.yaml`，声明的权限比快照多就拒绝。弹窗打开之后、点击之前又改了别的文件，以点击那一刻的文件为准。
+- 安装前二次核对：控制台点击「同意并安装」时，请求体携带页面展示给用户看的 `granted_permissions` 快照；后端在加锁后重新解析磁盘上的 `plugin.yaml`，校验两者覆盖关系，防止展示后到点击前文件被篡改。
 - 权限膨胀自动暂停：文件监听或列表刷新发现 `plugin.yaml` 声明了不在 `granted_permissions` 里的权限时，立即将插件置为 `pending_reapproval`、停止触发器与动作执行、从导航移除入口，并在插件页提示重新确认。
-- 文件变了自动暂停（`bridge/plugins_digest.go`）：安装和重新确认时记下插件目录的摘要，之后脚本、命令、技能、页面或任何其他文件和记录不同，就进 `pending_reapproval`。每次执行动作、检查触发器、注入技能、打开页面之前都会核对，不依赖文件监听。
-  - 原因：权限只是名字，更新可以不加权限就换掉整个脚本。本人同意的是那一份代码，换了就要再同意一次。
-  - 从源更新时内容没变不用确认；改回确认过的内容会自动恢复；只切开关或改 Stand 范围不算确认。
-  - 范围和导入时复制的文件一致，`.git`、`node_modules`、`__pycache__`、`.DS_Store` 不算。插件运行时产生的文件要写进 `CC_STAND_PLUGIN_DATA_DIR`，写在自己目录里会被当成改了代码，每次运行后都要重新确认。
-  - 官方插件的实现编在程序里，不核对文件；清单被改成运行命令、请求外部地址、加载自己的页面或技能时才核对。
-  - 代价：让 Stand 改本地插件，每改一次都要点一次确认。升级到这一版时，已装的非官方插件没有摘要，要确认一次。
-  - 不防直接改 `state.db`：能写数据目录的本机程序不在这条规则的防范范围内。
-- 谁能操作插件：插件会在本机运行程序，所以比其他管理接口更严，由 `bridge/checkpoint` 的两条策略判定。
-  - `OwnerVerified`（安装、启停、改授权、卸载、批准、改索引源、待办和日历的写接口、不在轮次里执行动作）：每次都要带本机 owner 凭据，或来自同源的控制台页面。没有 Agent 在跑时也不放行匿名请求；只读和本地写动作同样要求，因为它们也会运行插件的程序；请求里填了 `cc_id` 不能代替身份。
-  - `OwnerOrLocalCLI`（导入、从源更新）：放行条件同 `OwnerVerified`，不限制控制台是从哪台设备打开的，因为 cc-stand 常部署在另一台机器或云端。引入的代码还要本人确认才会运行，所以没有 Agent 在跑时，本机命令行 `plugin import` 不配凭据也能用。
-  - 带轮次身份的 Agent 一律返回 403。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
-  - 防不住刻意冒充控制台的本机进程，那需要操作系统级的隔离。
-- 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。`plugins` 表里保留一行 `installed=0`，用来区分「本人卸载了」和「从没装过」（见「存量待办动作归口」）。
-- 导入时以清单里的 `id` 为准，不要求来源目录同名（GitHub 归档的顶层目录是 `owner-repo-sha`），落盘时放进 `plugins/<id>/`；清单没写 `id`、或 `id` 是官方保留的 `todos` / `calendar` 时拒绝导入。
+- 后端硬拒绝 Agent 写操作：`POST /api/plugins/{id}/install`、`PUT /api/plugins/{id}`、`DELETE /api/plugins/{id}` 统一走人工控制鉴权，拒绝来自 Proxy / Execution / Stand 对话等 Agent 轮次的直接调用（返回 403）。全局 Stand 只能读取说明、写草稿文件或提交安装建议，不能替用户点同意。
+- 官方插件的卸载语义：官方预装插件（待办、日历）允许停用也允许卸载；卸载会移除 `<data_dir>/plugins/<id>/` 与授权记录，插件回到「插件库」列表中可随时重新安装；外部平台已创建的待办与日程不会被删除。
 
 ### 运行时四层权限收紧检查
 
@@ -234,23 +216,18 @@ stateDiagram-v2
 1. 插件必须满足 `installed && enabled && status == "active"`。
 2. `granted_permissions` 必须包含该触发器或动作声明的 `requires_permission`。
 3. 调用方属于某个 Stand 时，`stand_ids` 必须为 `NULL` 或包含该 `stand_id`（`skills/` 也仅注入给白名单内的 Stand）。
-4. 属于 CC 触发或 Stand 调用动作时，必须通过该 CC 的 `boundary.allowed_actions` 检查；对外写的动作一律遵守 CC 的 `send_policy`（`approval` / `auto` / `always`）与 unknown 核对机制。
-
-是不是对外写，取动作 `side_effect` 和所引用权限 `risk` 中较高的一档：漏填 `side_effect` 时跟随权限；写得比权限低，清单校验报错；写得比权限高，只警告（批准按较高的一档走，但授权时本人看到的是权限的风险）。
+4. 属于 CC 触发或 Stand 调用动作时，必须通过该 CC 的 `boundary.allowed_actions` 检查；凡 `side_effect == "external_write"` 的动作，一律进入 Action Plan 并遵守 CC 的 `send_policy`（`approval` / `auto` / `always`）与幂等/unknown 恢复机制。
 
 ## 扩展点设计
 
-### 1. 页面扩展、导航收口与主界面保护
+### 1. 页面扩展与主界面保护
 
-- 导航固定制与插件快捷菜单（防 N 个插件撑爆顶栏）：声明了 `page` 且处于 `active` 的插件不再无条件全部平铺到顶栏。官方插件（待办、日历）安装后默认固定在主导航分隔线之后，第三方插件默认收进顶栏/侧栏的「插件快捷菜单」按钮中；用户可在菜单或插件页随时通过图钉切换任意页面插件是否固定到导航栏（偏好保存在本地，不改控制面 schema）。无 `page` 字段的插件不占导航位；停用、报错、待重审或卸载时通过 SSE `plugins_changed` 实时移出。
-- 轻弹窗展开与整页切换：从插件快捷菜单或对话中点开未固定的第三方 HTML 插件时，默认以居中宽弹窗（`PluginOverlayHost`）在当前页面上方打开，按 `Esc` 关闭无缝回到当前对话上下文，右上角支持「固定导航 / 重载 / 整页打开 / 插件设置」；已固定插件或点击「整页打开」走完整路由 `/plugins/app/<id>`。
-- 待安装与扩权多点提醒：为了兼顾「Agent 禁止自授权」的安全边界与开箱体验，凡本地就绪待安装或 `pending_reapproval` 待重审的插件，在三处同步提示并支持原地弹窗确认——全局 Stand 浮标对话窗底部操作条（收起态浮标亮角标）、顶栏/侧栏插件快捷菜单（数字角标）以及首页「动态 → 待你处理」卡片区；非官方插件在详情与授权弹窗中均展示琥珀色未审核风险提示框。
-- `/plugins` 管理页分栏：页面拆为「发现」与「已安装」两个主视图（有待确认项时自动切入「已安装」并置顶），紧接顶栏提供智能识别的单行输入条（输入 `github:owner/repo` / 本机路径直接「导入校验」或「让 Stand 审计」，输入自然语言「交给 Stand」编写）；「已安装」采用紧凑行列表（点击整行弹居中详情窗含 Stand 白名单、「从源更新」与骨架屏直出的 `RECIPE.md`），「发现」在统一视图下按插件 `category` 分组展示紧凑卡片，并支持来源筛选、关键词搜索与 Star/更新排序。
-- 后台目录热感知：`Server` 在生命周期内周期汇总 `<data_dir>/plugins/<id>/` 下各文件的元数据，检测到新增、修改或删除时主动广播 SSE `plugins_changed`，让导航栏与待安装/待重新确认提醒无需手动刷新即可同步。
-- 内置页面载体（`kind: builtin`）：待办（`/plugins/todos`）与日历（`/plugins/calendar`）由主控制台提供原生页面以保证交互质量（同时兼容 `/todos`、`/calendar` 重定向）；后端业务接口在每次请求入口先校验对应插件处于 `active`，未启用时返回 403。
-- 第三方自定义页面沙箱（`kind: html`）：第三方带界面插件强制挂载在 `/plugins/app/<id>`（清单无法劫持 `/settings`、`/stands` 等核心路由），运行于不带 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中；静态资源经 `GET /api/plugin-pages/<id>[/<path>]` 下发严格 `Content-Security-Policy`（`sandbox allow-scripts; connect-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'`；其中 `sandbox` 指令保证在标签页里直接打开页面地址时，脚本也拿不到控制台的同源身份）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN` 与路径逃逸拦截；页面只能通过 `postMessage`（`cc-stand:plugin-ready` / `cc-stand:host-init` 透传主题色 / `cc-stand:plugin-call` / `cc-stand:plugin-result`）经宿主校验来源与清单声明动作后代调 `/api/plugins/{id}/actions/{action}`。对外写入的动作由宿主弹窗、本人确认后才执行，因为页面加载时就能发消息，不能只凭页面请求；等确认期间再来的请求直接拒绝。
+- 导航挂载规则：声明了 `page` 且处于 `active` 的插件，按 `GET /api/plugins` 返回的顺序挂载在主导航分隔线之后（顶栏与左侧导航栏共用）；停用、报错、待重审或卸载时通过 SSE 事件 `plugins_changed` 实时移出。无 `page` 字段的插件不占导航位。
+- 一期页面载体（`kind: builtin`）：待办（`/plugins/todos`）与日历（`/plugins/calendar`）由主控制台提供原生页面以保证交互质量（同时兼容 `/todos`、`/calendar` 重定向）；后端业务接口在每次请求入口先校验对应插件处于 `active`，未启用时返回 403。
 - 禁止修改主页面 DOM：功能型插件不允许修改主控制台的既有页面结构、审批弹窗或权限确认界面，避免伪造授权交互或随前端升级崩溃。
-- 后续评估项：页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
+- 后续扩展边界（不在一期实现）：
+  - 第三方带界面插件采用 `kind: html`（对齐 MCP Apps SEP-1865），挂载在 `/plugins/app/<id>`，运行于不带 `allow-same-origin` 的 `sandbox="allow-scripts allow-forms"` iframe，静态资源经 `/api/plugin-assets/<id>/<path>` 下发严格 `Content-Security-Policy`（`connect-src 'none'`），通过 `postMessage` 由宿主核权后代调动作接口。
+  - 页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
 
 ### 2. 触发器扩展与 CC 对接
 
@@ -259,15 +236,7 @@ stateDiagram-v2
 - `CCSource.Kind` 新增常量 `CCSourcePlugin = "plugin"`，`CCSource.Ref` 格式为 `<plugin_id>:<trigger_id>`（例如 `calendar:before_event`、`todos:due_soon`）。
 - 插件来源的 CC 不允许设 `takeover = true`（接管 CC 只属于对话）。
 - `CCWhen` 扩展 `plugin_params map[string]any`，按 `plugin.yaml` 里对应触发器的 `when_schema` 做类型和边界校验（如 `lead_minutes` 限制在 5～1440 分钟）。
-- 触发后的轮次归这条 CC：由它选的 Stand 在它的工作子目录里处理，受它的允许动作和发送策略约束，不和本人与这个 Stand 的对话排队。触发带来的正文以 `plugin_event` 角色给 Agent，只当资料，不形成授权（见 [事件收件箱](event-pipeline-design.md)「Stand 对话的范围」）。
 - 动态触发对账（针对日历改时间等场景）：插件触发器不简单等价于固定 cron。由插件对应的触发源周期对账平台实时状态，按去重键 `(cc_id, external_entity_id, occurrence_time)` 计算是否命中触发窗口；当日程改期时，`occurrence_time` 变化，旧未触发计划自动失效、新时间窗口重新生效。
-- 触发器检查的调度（`bridge/plugins_trigger_runner.go`）：由 Engine 每分钟心跳一次，独立于收消息的循环。
-  - 每个检查在自己的协程里执行，各有时限（40 秒），同时最多 4 个；上一次没结束，这一次就跳过。一个检查卡住或出错，不影响心跳、其他插件和收消息。
-  - 官方日历、待办按插件合成一次检查，共用一次平台查询；脚本触发器每条 CC 各跑一次。
-  - 每次心跳现查生效中的 Watch，CC 暂停、插件停用或撤销授权后不再检查，不需要单独撤销登记。
-  - 先写事件收件箱，收下之后才在 `plugin_trigger_runs` 记「已触发」。两步之间退出时，下次检查会再提交一次，由收件箱的去重键挡住；收件箱没收下的，下次检查重试。
-  - 避免一次开出一堆轮次：`todos:overdue` 只管 CC 建立之后才逾期、且逾期不超过 24 小时的待办；脚本没返回 `occurrence_time` 时，同一对象只触发一次。单次触发数量的通用上限由 #93 设计。
-  - 按插件声明检查间隔、连续失败降频，以及常驻事件源的契约，由 [#93](https://github.com/alibaba/cc-stand/issues/93) 设计。
 
 ```mermaid
 sequenceDiagram
@@ -291,23 +260,13 @@ sequenceDiagram
 ### 3. 动作与产物扩展
 
 - CC 边界兼容：`CCBoundary.AllowedActions` 保留既有内置动作名（如 `reply`、`react`、`todo_create` 等）兼容存量数据；新增插件动作统一使用 `plugin:<plugin_id>:<action_id>` 格式（如 `plugin:calendar:event_create`），由 `PluginManager` 动态并入合法动作集合。
-- 存量待办动作归口：CC 轮次里的 `todo_create`、`todo_update`、`todo_done` 早于插件存在，在 `bridge/cc_engine.go` 的 `ccActionAllowed` 中按下面的规则归口到 `todos` 插件：
-  - 从没装过 `todos`（`plugins` 表没有这一行）：沿用原有行为放行，仍受 CC 边界和发送策略约束。升级不改变存量用户的能力，也不替用户安装或授权。
-  - 装过之后：按 `todo.write` 权限与 `stand_ids` 判断；停用、卸载、待重审或移出白名单后立即拒绝。读不到状态时拒绝。
-  - 被拒绝时整份行动计划返回 `plan_rejected`，指出是哪个动作、什么原因，由 Agent 去掉后重新提交。后端不替它删掉待办再照发，否则可能发出「已加待办」而实际没建。
-  - 代价：没装插件的用户，这几个动作不受插件授权约束。等统一权限模型（[#74](https://github.com/alibaba/cc-stand/issues/74)）落地后收掉这条兼容规则。
+- 存量待办动作归口：`todo_create`、`todo_update`、`todo_done` 归口受 `todos` 插件的 `todo.write` 权限与 `stand_ids` 约束；3.x 升级上来的存量用户默认启用 `todos` 插件，避免既有规则升级后中断。
 - 执行载体与 Stand 调用入口：
-  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --params '<json>'` 调用插件动作（提示词里给的是程序完整路径，要靠文件传身份的 Agent 还带 `--context-file`；轮次身份由凭证带入，不用填 `--stand` 和 `--cc`）；后端先按 CC `boundary.allowed_actions`（复用 `checkpoint.ActionAllowed`）核验动作边界，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单），并按 `side_effect` 执行发送策略检查：
-    - `read` 与 `local_write` 动作在权限通过后可直接执行；
-    - 凡 `external_write` 动作在绑定 CC 且发送策略为 `auto`/`always` 时直接执行；为默认 `approval` 时写入 SQLite `plugin_action_approvals` 表（`status=pending`），广播 `plugin_approvals_changed` 进入「动态 → 待你处理」卡片，展示操作参数摘要并由本人点击「批准执行」或「拒绝」（批准前重新校验权限与边界，原子 `pending → executing` 防双击重入；结果不明时转为 `unknown` 留在「待你处理」，由本人核对外部平台后点击「已核对生效」或「确认未生效」手动归档，避免盲目重放）；不属于任何 CC 的轮次一律拒绝。
-    - 没带轮次凭证的请求按 `OwnerVerified` 判定（`checkpoint.OpPluginActionRun`），不论动作是只读还是写入、填没填 `cc_id`。
-    - 请求带轮次凭证时，`cc_id`、`stand_id`、`item_id` 必须与当前轮次一致，没填的按当前轮次补上；凭证对不上正在跑的轮次时返回 403。Agent 不能借用另一条自动发送的 CC 绕过批准。
-    - 批准后的执行不跟着请求走：刷新或关闭页面不会取消动作（总时限 1 分钟）。请求已经发出、但证明不了有没有生效的，一律记 `unknown`：超时、连接中断、HTTP 5xx、脚本被信号结束，以及平台没有明确拒绝的错误。脚本自己以非零码退出、HTTP 4xx、请求没发出去，记 `failed`。执行期间服务退出的，下次启动转为 `unknown`。
+  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --stand <id> --cc <cc_id> --params '<json>'` 调用插件动作；后端先按 CC `boundary.allowed_actions` 做第四层边界核验，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单）。
   - `Engine.SetPluginManager` 装配后，Stand 提示词上下文会自动按当前 Stand 与 CC 边界注入允许调用的插件动作说明及 `skills/` 文档（只读且防目录逃逸）。
-  - 当前已支持 `runtime.kind: builtin`（在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力）、`runtime.kind: cli`（独立子进程执行 `actions[].command`，自动创建并注入 `CC_STAND_PLUGIN_DATA_DIR`、最小白名单环境变量不透传宿主凭据、JSON stdin/stdout、单次超时上限 30s、输出 64 KiB 上限；超时结束整个进程组，脚本退出后留下的子进程一并结束，不允许常驻）和 `runtime.kind: http`（通过 `actions[].endpoint` / `runtime.endpoint` 发起受限 HTTP JSON 请求，自定义 `DialContext` 与静态校验双重拒绝回环、链路本地与云元数据地址（含 `100.100.100.200`）防自我 SSRF；内网网段有意放行，因为公司内的插件多半要访问内网服务，代价是插件能请求内网，所以授权弹窗会列出请求地址；禁止自动跟随重定向、超时上限 30s、响应 64 KiB 上限）。
-  - 触发器统一通过 `ResolveActivePluginWatches` 解析当前生效的 `PluginWatch` 列表（可通过 `GET /api/plugins/watches` 自省），同时支持内置动态对账与自定义脚本探测型触发器（`triggers[].command`）：命中项按 `plugin_trigger_runs` 去重后通过 `submitPluginTrigger` 写入 `bridge/eventinbox`（`plugin/proactive`），重放时再次校验 CC 未暂停且插件仍激活；Stand 管理页的「CC 给它的事」同步展示这些插件 CC 规则。
-  - 后续按同一动作与权限协议继续平滑扩展 `mcp`（`bridge` 作为客户端托管 MCP Server，按 `stand_ids` 过滤暴露工具、写工具过审批、外部凭据走 OS Keychain）。
-- 产物登记：`artifacts` 声明插件产出类型（如 `todo`、`calendar_event`）。目前只登记和随清单返回，动态流归类和知识库出处还没有接上。
+  - 一期支持 `runtime.kind: builtin`，在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力。
+  - 后续阶段按同一动作协议（输入 `params` + `stand_id`，输出结构化结果）平滑扩展 `cli`（独立子进程、最小环境变量、JSON stdin/stdout、超时上限 30s）、`http`（受控 HTTP 请求）与 `mcp`（`bridge` 作为客户端托管 MCP Server，按 `stand_ids` 过滤暴露工具、写工具过审批、外部凭据走 OS Keychain）。
+- 产物登记：`artifacts` 声明插件产出类型（如 `todo`、`calendar_event`），供动态流归类与后续知识库出处关联。
 
 ## 插件发现与 Gallery 机制
 
@@ -318,34 +277,28 @@ sequenceDiagram
 - 发布约定
   - 社区作者在公开 GitHub 仓库中按目录放置插件（单个仓库可包含多个插件子目录），至少提供 `plugin.yaml` 与 `RECIPE.md`（可选 `preview.png`）。
   - 为仓库添加约定 GitHub Topic **`cc-stand-plugin`**（未来若支持纯声明式主题包，另用 `cc-stand-theme`）。
-- 定时扫描、Pages 托管与客户端缓存
-  - `.github/workflows/pages.yml`（随站点构建及每 6 小时定时执行）与 `.github/workflows/plugin-gallery.yml` 调用 `scripts/build-plugin-gallery.mjs` 扫描 `topic:cc-stand-plugin` 公开仓库，输出静态索引到 GitHub Pages `plugin-gallery/index.json`（若单次扫描限流则回退为空索引，不阻塞主站发布）。
-  - 扫描脚本对每个候选目录解析完整元数据（`category`、`tags`、`permissions`、`triggers`、`actions`、`artifacts`、`page`），过滤非法 `plugin.yaml` 与冒用官方保留 ID（`todos`/`calendar`）的仓库，重复 ID 按高 Star 去重，并采集原仓库的 `stargazers_count`、`pushed_at`、`owner` 头像、`repo_url`、`RECIPE.md`（或 `README.md` 回退）与可选 `preview_url`。
-  - 服务端 `PluginManager` 默认从 `https://alibaba.github.io/cc-stand/plugin-gallery/index.json` 拉取索引（可通过环境变量 `CC_STAND_PLUGIN_GALLERY_URL` 或 `/api/plugins/source` 覆盖，设为 `off`/`none` 关闭；单测下默认关闭以避免外部网络依赖）。成功拉取后缓存 10 分钟并落盘到 `<data_dir>/plugins/.gallery-index.json`；读取时立即返回手上的缓存，过期由后台刷新，不占用插件列表和动作鉴权共用的锁，刷新到新内容后广播 `plugins_changed`；拉取失败时短退避 2 分钟。
-- 社区发现与贡献者 Credit
-  - 本地控制台 `/plugins`「发现」页在统一视图下按插件 `category` 分区展示紧凑卡片，提供来源筛选（全部 / cc-stand 官方 / 社区 / 本机 / 未安装）、关键词搜索及 **按 Star 排序** / **按最近更新** 排序。
-  - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或「源码」链接直达原 GitHub 仓库，不维护封闭点赞库。
-- 详情弹窗、零 Token 导入、从源更新与 3 步免注册发布
-  - 点击卡片或已安装行项弹出居中详情窗（顶底栏固定、中间正文滚动）：展示 4 格元数据条、外链（`源码` / `RECIPE` / `★ Star`）、三档权限清单、Stand 白名单、骨架屏直出 Markdown 渲染的 `RECIPE.md`/`README.md`；已安装的非官方插件支持「从源更新」（原子替换代码目录，保留 `plugin-data/<id>/` 与既有授权；内容有变化时进入 `pending_reapproval` 并直接弹出重新确认）。
-  - 「发现」页底部提供「发布你的插件（3 步，免注册）」折叠引导：使用 `cc-stand plugin init <id>` 或全局 Stand 生成清单与 `RECIPE.md` 并跑通 `cc-stand plugin check --publish` → 推送公开 GitHub 仓库并添加 `cc-stand-plugin` Topic → 等待定时索引自动收录到「发现」列表（推送后他人也可立即通过 `github:<owner>/<repo>` 导入）。
+- 定时扫描与质量过滤
+  - 仓库提供 `.github/workflows/plugin-gallery.yml`（每小时定时执行 `scripts/build-plugin-gallery.mjs`），检索 `topic:cc-stand-plugin` 的公开仓库。
+  - 扫描脚本对每个候选目录执行与 `cc-stand plugin check` 同源的静态清单校验，过滤掉没有合法 `plugin.yaml` 的空壳或误标仓库。
+  - 同步采集原仓库的权威元数据：`stargazers_count`（Star 数）、`pushed_at` / `updated_at`（最近更新时间）、`owner.login` 与头像、`html_url`（精确到插件目录）、`recipe_url` 及可选 `preview_url`（`preview.png` / `preview.webp` / `preview.jpg`，社区预览图在公网展示前可加审核白名单），生成静态 `index.json`。
+- 双端复用、画廊交互与贡献者 Credit
+  - **官网公网 `/gallery`（后续接入 Pages）与本地控制台 `/plugins`「插件库」消费同一份 `index.json`**：外部贡献者发布后可在公网页面看到自己的卡片、头像与 Star 排名，本地控制台则带缓存读取同一份索引（断网可降级）。
+  - 页面分为 **社区（Community）** 与 **官方示例（Official）** 两个页签（带计数），支持搜索以及 **按 Star 排序（热门）** / **按最近更新** 两项排序，以三列预览卡片网格展示（预览图或简介摘要 + 作者头像 + 插件名 + 作者名 + `★ Star`）。
+  - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或作者链接直接跳转贡献者的 GitHub 原仓库点 Star，不维护第二套封闭点赞库，把社区声誉直接归还给贡献者本人。
+- 详情弹窗、本地安装与 3 步免注册分享
+  - 点击任意画廊卡片弹出详情窗：展示预览、能力与三档权限清单、实时 `RECIPE.md`（本地通过 `GET /api/plugins/{id}/recipe` 读取，社区直链仓库），官方插件可直接进授权确认安装，社区插件提供一键复制提示词与一键「交给全局 Stand」审计准备安装（附明确风险提示：社区插件不由官方背书，全局 Stand 先通读全部源码再由本人点击「同意并安装」）。
+  - 控制台插件库底部提供对标 Herdr 的「发布你的插件（3 步，免注册）」引导：第 1 步一键复制或直接交给全局 Stand 生成 `plugin.yaml` 与 `RECIPE.md` 并跑 `cc-stand plugin check`；第 2 步推送到公开 GitHub 仓库并加 Topic `cc-stand-plugin`；第 3 步等待定时索引自动收录并同步 Star 排名。
 
 ## 后端接口契约与原型对齐
 
 对齐北极星原型（`roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx`）并补齐授权与校验字段，正式实现 `#34` 时同步更新原型 mock 契约与 `specs/backend-api-contract.md`：
 
 - `GET /api/plugins`：返回已安装插件与目录列表，每项包含 `id`、`name`、`version`、`summary`、`author`、`author_avatar`、`source`、`homepage`、`repo_url`、`recipe_url`、`preview_url`、`install_prompt`、`official`、`stars`、`updated_at`、`installed`、`enabled`、`status`（`available | active | disabled | pending_reapproval | error`）、`error`、`permissions`、`granted_permissions`、`triggers`、`actions`、`artifacts`、`page`、`stand_ids`、`manifest_path`。
-- `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` / `README.md` 正文（支持本地目录、官方内置与远程社区 GitHub 代理缓存），供详情弹窗骨架屏加载后直出 Markdown。
-- `POST /api/plugins/import`（仅本人，`checkpoint.OpPluginImport`）：从 `github:owner/repo[/subdir]`、GitHub URL 或本机文件夹静态校验并导入到 `<data_dir>/plugins/<id>/`（不执行脚本、不自动授权），随后弹出权限确认窗由本人确认安装。
-- `POST /api/plugins/{id}/update`（仅本人，`checkpoint.OpPluginImport`）：按已记录来源或传入的 `source` 重新拉取并原子替换已安装插件代码目录（强校验 ID 一致，保留 `plugin-data/<id>/` 与原授权；内容有变化时进入 `pending_reapproval`）。
-- `GET / PUT /api/plugins/source`（写操作仅本人，`checkpoint.OpPluginSourceWrite`）：查看或修改社区插件索引源 URL（支持自定义内网索引、`off` 关闭或留空恢复默认 GitHub Pages 索引）。
-- `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions` ∩ `external_write` 的 `send_policy` 门禁，支持 `builtin`、`cli` 子进程与防 SSRF 的 `http` 动作执行；绑定 `send_policy=approval` CC 的对外写动作会写入 `plugin_action_approvals` 并返回 `status: "pending_approval"`。
-- `GET /api/plugins/approvals`：列出插件对外写入审批单（支持 `?status=pending|all`），供「待你处理」卡片展示。
-- `POST /api/plugins/approvals/{id}/approve`、`POST /api/plugins/approvals/{id}/reject`、`POST /api/plugins/approvals/{id}/resolve`（仅本人，`checkpoint.OpPluginActionApprove`）：批准执行、拒绝或对结果不明（`unknown`）的审批单人工确认核对结果（`outcome: "executed" | "failed"`），广播 `plugin_approvals_changed`。
-- `GET /api/plugins/watches`：只读返回当前生效的插件 Watch 登记列表。
-- `GET /api/plugin-pages/{id}[/{path}]`：为已激活的 `page.kind: html` 第三方插件下发沙箱页面静态资源（带严格 CSP 与路径逃逸拦截）。不带路径时重定向到 `page.entry` 自己的地址，页面可以用相对路径引用插件目录里的 JS/CSS。沙箱页面是不透明来源，加载自己的文件也算跨源，所以这些静态文件的 CORP 是 `cross-origin`；页面仍然不能直接访问控制台接口（`connect-src 'none'`）。
-- `POST /api/plugins/{id}/install`（仅本人）：传入 `{ "granted_permissions": [...] }`，校验权限快照覆盖当前 `plugin.yaml` 声明的权限后落盘清单与官方 `RECIPE.md` 并激活，广播 `plugins_changed`。
+- `GET /api/plugins/{id}/recipe`：读取插件的 `RECIPE.md` 正文（支持已安装插件与官方内置目录）。
+- `POST /api/plugins/{id}/actions/{action}`：Stand 受控执行插件动作入口（对应 CLI `cc-stand plugin act`），后端强制校验四层权限闸门（插件激活 ∩ 权限已授 ∩ `stand_ids` ∩ CC `boundary.allowed_actions`）。
+- `POST /api/plugins/{id}/install`（仅本人）：传入 `{ "granted_permissions": [...] }`，校验权限快照与当前 `plugin.yaml` 一致后落盘清单与官方 `RECIPE.md` 并激活，广播 `plugins_changed`。
 - `PUT /api/plugins/{id}`（仅本人）：修改 `enabled`、`stand_ids`（或重置为全部允许）、`granted_permissions`（重审确认），广播 `plugins_changed`。
-- `DELETE /api/plugins/{id}`（仅本人）：卸载插件，移除 `<data_dir>/plugins/<id>/` 与授权（官方插件保留一行 `installed=0`；保留 `plugin-data/<id>/` 除非显式传 `purge_data=true`），广播 `plugins_changed`。
+- `DELETE /api/plugins/{id}`（仅本人）：卸载插件，移除 `<data_dir>/plugins/<id>/` 与状态行（保留 `plugin-data/<id>/` 除非显式传 `purge_data=true`），广播 `plugins_changed`。
 - `POST /api/plugins/check`：对指定目录或清单内容做无副作用静态校验，供控制台与全局 Stand 复用。
 
 ## 首批插件落地约束（待办 #44 与日历 #45）
@@ -354,44 +307,27 @@ sequenceDiagram
   - 运行时：`builtin`，绑定 `platform.Tasks`（钉钉 DWS 复用既有待办能力，后续飞书按同一接口补实现）。
   - 权限：`todo.read`（只读）、`todo.write`（外发写）。
   - 页面：`/plugins/todos`（兼容 `/todos` 重定向），列表直接从平台实时读取，不把用户自己在钉钉建的待办复制到本地数据库；Stand 代建待办记录平台侧 ID 复用既有待办去重。
-  - 触发器：`due_soon`（待办快到期时，提前 `lead_minutes` 分钟）、`overdue`（待办已逾期仍未完成时，宽限 `grace_minutes` 分钟）。
-  - 动作：`todo_list`（只读）、`todo_create`、`todo_update`、`todo_done`（`visibility: [model, app]`）。
+  - 触发器：`due_soon`（待办快到期时）。
+  - 动作：`todo_create`、`todo_done`（`visibility: [model, app]`）。
 - 日历插件（`id: calendar`，对应 `#45`）
   - 平台契约扩展：在 `platform/capabilities.go` 新增窄接口 `platform.Calendar`（`ListCalendarEvents`、`CreateCalendarEvent`、`UpdateCalendarEvent`、`DeleteCalendarEvent`），先由 `platform/dingtalkdws` 实现，后续其他平台按能力可选实现。
   - 权限：`calendar.read`（只读）、`calendar.write`（外发写）。
   - 页面：`/plugins/calendar`（兼容 `/calendar` 重定向），实时拉取平台日程。
-  - 触发器：`before_event`（日程开始前 `lead_minutes` 分钟触发，日程改期时触发时间随之重算）、`after_event`（日程结束后 `delay_minutes` 分钟触发，适合整理会议纪要沉淀知识库，日程改期时随之重算）。
-  - 动作：`event_list`（只读）、`event_create`、`event_update`、`event_delete`（`visibility: [model, app]`）。
+  - 触发器：`before_event`（日程开始前 `lead_minutes` 分钟触发，日程改期时触发时间随之重算）。
+  - 动作：`event_create`、`event_update`、`event_delete`（`visibility: [model, app]`）。
 
 ## 失败模式与降级
 
 | 场景 | 行为与不变量 |
 | --- | --- |
-| 停用插件 | 立即移出导航入口、停止触发器检查，还没开出轮次的触发丢弃；已经开始的轮次照常做完，但再调用这个插件的动作会被拒绝。引用它的 CC 保留，状态显示「未生效」和原因（`GET /api/cc` 的 `blocked_reason`），不改用户配置；重新启用后恢复。待重新确认、清单有误、不给这个 Stand 用时同样处理。 |
-| 卸载插件 | 删除 `<data_dir>/plugins/<id>/` 与控制面授权行；若存在 `<data_dir>/plugin-data/<id>/` 默认保留；关联 CC 保留并显示「未生效：插件已卸载」；钉钉/飞书已创建的待办与日程不受影响。 |
+| 停用插件 | 立即移出导航入口、停止触发器调度、取消在途触发；引用该插件触发器的 CC 保留并标记为停用/受阻（提示「插件已停用」），不静默删除用户配置；重新启用后恢复。 |
+| 卸载插件 | 删除 `<data_dir>/plugins/<id>/` 与控制面授权行；若存在 `<data_dir>/plugin-data/<id>/` 默认保留；关联 CC 保留并标记为失效原因「插件已卸载」；钉钉/飞书已创建的待办与日程不受影响。 |
 | 手改 `plugin.yaml` 格式或字段错误 | 仅该插件进入 `status: error`（fail-closed），插件页展示脱敏校验错误，不影响 daemon 与其他插件。 |
-| 升级或编辑清单新增未授权限，或插件文件和上次确认时不同 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复；目录读不出来也按变了处理。 |
-| Agent 尝试直接调用安装/授权/卸载接口，或匿名、其他网页的请求调用插件写接口 | 后端直接返回 403，不改状态、不落盘、不运行插件。 |
-| 当前消息平台未实现 `Tasks` 或 `Calendar` | 插件页面报平台不支持，不伪造成功结果；CC 上不提示，触发检查失败只写日志。 |
-| 待办或日历平台写入超时/结果不明 | 经批准执行的插件动作，审批单转为 `unknown` 等本人核对；CC 轮次里的 `todo_*` 仍走 Action Plan 的 `unknown`。都不盲目重放，避免重复创建。发送策略为自动时见「已知缺口」。 |
+| 升级或编辑清单新增未授权限 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复。 |
+| Agent 尝试直接调用安装/授权/卸载接口 | 后端鉴权层直接返回 403，不改状态、不落盘。 |
+| 当前消息平台未实现 `Tasks` 或 `Calendar` | 插件页与 CC 明确展示平台不支持，不空转、不伪造成功结果。 |
+| 待办或日历平台写入超时/结果不明 | 进入 Action Plan 既有 `unknown` 人工核对状态，不盲目重放造成重复创建。 |
 | 官网 Gallery 静态索引不可达 | 控制台降级为仅展示本地已安装插件与内置官方插件（待办、日历），不影响任何本地功能。 |
-
-## 已知缺口
-
-下面这些还没做到，或只做了一半，不要按已支持对外描述。
-
-| 缺口 | 现在的表现 |
-| --- | --- |
-| 命令行插件没有沙箱 | 以本人身份运行，能读写本机任何文件、访问任何网络。权限分级是作者自己填的，cc-stand 不核实。确认安装就等于信任这份代码，授权弹窗会列出要运行的命令 |
-| 批准结果不告诉 Agent | 本人批准或拒绝后，结果只在「动态」里，提出动作的那一轮不会继续 |
-| 审批有两套 | 插件动作用 `plugin_action_approvals`，回复和待办用 Action Plan，状态和入口各自独立 |
-| 自动执行的对外写入不留记录 | 发送策略为 `auto` / `always` 时，结果只返回给 Agent；超时等结果不明的情况没有审批单可核对 |
-| 第三方触发器的参数没有界面 | 插件页只认 `lead_minutes`、`delay_minutes`、`grace_minutes`、`title_keywords`，`when_schema` 里的其他字段只能通过接口填 |
-| 触发器检查失败看不到 | 脚本报错、平台查询失败只写日志，插件页和 CC 列表不提示；由 [#93](https://github.com/alibaba/cc-stand/issues/93) 设计 |
-| 技能文档的影响范围 | 默认注入给所有 Stand，授权弹窗没有列出插件带了哪些技能 |
-| HTTP 插件没地方配密钥 | 请求只带插件和动作的标识，需要鉴权的接口调不了；凭据保管见「后续按需扩展」 |
-| 官方插件写死在核心代码里 | 待办、日历的清单、动作和触发判断都在 `bridge/`，新增一个官方插件要改核心；由 [#94](https://github.com/alibaba/cc-stand/issues/94) 收拢 |
-| 插件 ID 没有命名空间 | 两个作者用了同一个 ID 时，社区索引只收 Star 多的那个，本机也只能装一个 |
 
 ## 外部参考与取舍
 

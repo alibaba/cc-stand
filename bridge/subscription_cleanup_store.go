@@ -685,12 +685,16 @@ FROM todo_intent_index WHERE item_id IN (SELECT id FROM inbox WHERE json_extract
 		return err
 	}
 	// 收件箱里这个对话的事件带着消息正文，和处理记录一起清掉；清理之后重新摄取的消息是新的事件。
-	var hasEvents int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='events'").Scan(&hasEvents); err != nil {
-		return err
-	}
-	if hasEvents > 0 {
-		if _, err := tx.Exec("DELETE FROM events WHERE scope=?", sid); err != nil {
+	// 旧版备份里可能还没有这两张表。
+	for table, column := range map[string]string{"events": "scope", "cc_routes": "sub_id"} {
+		var exists int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			continue
+		}
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE "+column+"=?", sid); err != nil {
 			return err
 		}
 	}

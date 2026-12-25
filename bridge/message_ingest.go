@@ -21,6 +21,8 @@ type liveMessagePage struct {
 	inputs      []profileIngestMessage
 	sync        int64
 	defaultLast bool
+	// rejudgeMentions：这个对话有语义匹配的 CC。已经在轮次里的消息补上 @ 验证时，仍要交给它们再判断一次。
+	rejudgeMentions bool
 }
 
 type liveReceipt struct {
@@ -31,6 +33,8 @@ type liveReceipt struct {
 type liveEvent struct {
 	id  int64
 	msg platformapi.Message
+	// rejudge：消息早已收过，这次只补 @ 验证，不再当成新消息通知界面。
+	rejudge bool
 }
 
 func archiveEventScope(id int64) string { return "binding:" + strconv.FormatInt(id, 10) }
@@ -129,10 +133,17 @@ func (s *Store) commitLivePage(ctx context.Context, sub string, page liveMessage
 		if err != nil {
 			return liveReceipt{}, err
 		}
-		if !admitted || accounted[m.ID] || wasSeen && (!item.verifiedMention || wasVerified) || item.echoLeg != outboundEchoLegNone {
+		rejudge := accounted[m.ID] && page.rejudgeMentions && item.verifiedMention
+		if rejudge && m.IsSelf {
+			_, command := parseCCStandDingTalkCommand(m.Content)
+			rejudge = !command // 本人的命令已经开过轮次，不参与匹配
+		}
+		if !admitted || accounted[m.ID] && !rejudge || wasSeen && (!item.verifiedMention || wasVerified) || item.echoLeg != outboundEchoLegNone {
 			continue
 		}
-		out.handled++
+		if !rejudge {
+			out.handled++
+		}
 		if !dispatch {
 			continue
 		}
@@ -145,7 +156,7 @@ func (s *Store) commitLivePage(ctx context.Context, sub string, page liveMessage
 			return liveReceipt{}, fmt.Errorf("store IM event: %w", err)
 		}
 		if created {
-			out.events = append(out.events, liveEvent{id: stored.ID, msg: m})
+			out.events = append(out.events, liveEvent{id: stored.ID, msg: m, rejudge: rejudge})
 		}
 	}
 	if len(seen) > 1000 {
@@ -207,6 +218,7 @@ func (e *Engine) ingestLivePage(ctx context.Context, sub dingconfig.Subscription
 		}
 	}
 	var receipt liveReceipt
+	page.rejudgeMentions = e.hasSemanticCC(sub.ID)
 	dispatcher := e.eventDispatcher()
 	added, _, err := e.withMessageLease(ctx, sub, page.archive, messages, func(owned bool) (int, error) {
 		live, ok := subscriptionByID(e.cfg.Subscriptions, sub.ID)
@@ -233,7 +245,9 @@ func (e *Engine) ingestLivePage(ctx context.Context, sub dingconfig.Subscription
 			deliveryErr = errors.Join(deliveryErr, err)
 			continue
 		}
-		e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": event.msg})
+		if !event.rejudge {
+			e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": event.msg})
+		}
 	}
 	return receipt.handled, deliveryErr
 }

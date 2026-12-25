@@ -62,8 +62,6 @@ type Server struct {
 
 	usageMaintenanceCancel context.CancelFunc
 	usageMaintenanceDone   chan struct{}
-	pluginWatchCancel      context.CancelFunc
-	pluginWatchDone        chan struct{}
 
 	daemonMu          sync.Mutex
 	daemonHealth      atomic.Bool
@@ -251,7 +249,6 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
 	}
 	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
-	s.plugins.onGalleryChanged = func() { s.Broadcast("plugins_changed", map[string]any{"source": "gallery"}) }
 	engine.SetPluginManager(s.plugins)
 	if err := s.plugins.EnsurePluginsGuide(); err != nil {
 		slog.Warn("ensure plugins AGENTS.md guide failed", "error", err)
@@ -270,11 +267,6 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	if n := engine.RecoverStaleRounds(recoveryCtx); n > 0 {
 		slog.Info("recovered stale in-flight rounds from previous process", "count", n)
 	}
-	if n, err := engine.Store().RecoverExecutingPluginApprovals(time.Now()); err != nil {
-		slog.Warn("recover executing plugin approvals failed", "error", err)
-	} else if n > 0 {
-		slog.Info("plugin approvals left executing by previous process need manual check", "count", n)
-	}
 	// Startup eviction (issue #688576): drop terminal rounds older than the
 	// retention window so a restart does not re-accumulate them in memory.
 	// Runs after RecoverStaleRounds so recovery still sees recent rounds.
@@ -283,10 +275,6 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	s.usageMaintenanceCancel = usageCancel
 	s.usageMaintenanceDone = make(chan struct{})
 	go s.runUsageMaintenance(usageCtx)
-	watchCtx, watchCancel := context.WithCancel(context.Background())
-	s.pluginWatchCancel = watchCancel
-	s.pluginWatchDone = make(chan struct{})
-	go s.runPluginDirWatcher(watchCtx)
 	return s, nil
 }
 
@@ -452,10 +440,6 @@ func (s *Server) runtimeDistribution() RuntimeDistribution {
 // provider session IDs remain available for normal resume on the next start.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
-		if s.pluginWatchCancel != nil {
-			s.pluginWatchCancel()
-			<-s.pluginWatchDone
-		}
 		if s.usageMaintenanceCancel != nil {
 			s.usageMaintenanceCancel()
 			<-s.usageMaintenanceDone
@@ -781,7 +765,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
 	mux.HandleFunc("/api/plugins/", s.json(s.handlePluginRoute))
-	mux.HandleFunc("/api/plugin-pages/", s.handlePluginPageAsset)
 	mux.HandleFunc("/api/cc", s.json(s.handleCC))
 	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
 	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))
@@ -1200,6 +1183,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		next.ApplyDefaults()
 		baseline := s.configSnapshot()
+		if err := s.prepareRouterProfiles(baseline, &next); err != nil {
+			return nil, err
+		}
 		// 纯结构校验先行：已有订阅 ID 的路由身份（含 profile）不可变，
 		// 确定性换绑直接 409，零 DWS 调用。
 		if err := next.Validate(); err != nil {
@@ -1866,35 +1852,14 @@ func (s *Server) handleDWSFix(w http.ResponseWriter, r *http.Request) (any, erro
 		logDir := filepath.Join(cfg.Runtime.DataDir, "logs")
 		_ = os.MkdirAll(logDir, 0o755)
 		s.daemonMu.Lock()
-		if s.daemonRunning {
-			s.daemonMu.Unlock()
-			result["daemon"] = "restarted"
-		} else {
-			ctx, newCancel := context.WithCancel(context.Background())
-			s.daemonCancel = newCancel
-			s.daemonRunning = true
-			s.daemonHealth.Store(true)
-			s.daemonGen++
-			daemonGen := s.daemonGen
-			pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-			_ = os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644)
-			if s.schedules != nil {
-				if err := s.schedules.Start(); err != nil {
-					newCancel()
-					s.daemonCancel = nil
-					s.daemonRunning = false
-					s.daemonHealth.Store(false)
-					s.daemonMu.Unlock()
-					_ = os.Remove(pidFile)
-					return nil, err
-				}
+		if !s.daemonRunning {
+			if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+				s.daemonMu.Unlock()
+				return nil, err
 			}
-			reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
-
-			s.daemonMu.Unlock()
-			go s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
-			result["daemon"] = "restarted"
 		}
+		s.daemonMu.Unlock()
+		result["daemon"] = "restarted"
 	}
 
 	after := s.resolvedDWSStatus(r.Context())
@@ -4941,6 +4906,25 @@ func (s *Server) StartDaemon() (any, error) {
 		}
 		return map[string]any{"status": "running", "pid": os.Getpid()}, nil
 	}
+	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
+	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
+	bundledCtx, bundledCancel := context.WithTimeout(context.Background(), time.Minute)
+	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
+		slog.Warn("bundled DWS ensure failed", "error", err)
+	} else if res.Action != "skip" {
+		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
+	}
+	bundledCancel()
+	if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+		return nil, err
+	}
+	s.Broadcast("schedule_status_changed", nil)
+	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+}
+
+// launchDaemonLocked 登记并启动新一代 daemon，所有启动入口都走这里。
+// 调用方持有 daemonMu，并已确认没有在运行。
+func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	s.daemonCancel = cancel
@@ -4949,41 +4933,33 @@ func (s *Server) StartDaemon() (any, error) {
 	s.daemonHealth.Store(true)
 	s.daemonGen++
 	daemonGen := s.daemonGen
-	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
-	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
-	bundledCtx, bundledCancel := context.WithTimeout(ctx, time.Minute)
-	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
-		slog.Warn("bundled DWS ensure failed", "error", err)
-	} else if res.Action != "skip" {
-		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
-	}
-	bundledCancel()
-	pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
-		s.daemonCancel = nil
-		s.daemonDone = nil
-		s.daemonRunning = false
-		s.daemonHealth.Store(false)
-		return nil, err
-	}
-	if s.schedules != nil {
-		if err := s.schedules.Start(); err != nil {
+	defer func() {
+		if err != nil {
+			cancel()
 			s.daemonCancel = nil
 			s.daemonDone = nil
 			s.daemonRunning = false
 			s.daemonHealth.Store(false)
+		}
+	}()
+	pidFile := filepath.Join(dataDir, "daemon.pid")
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
+		return err
+	}
+	if s.schedules != nil {
+		if err := s.schedules.Start(); err != nil {
 			_ = os.Remove(pidFile)
-			return nil, err
+			return err
 		}
 	}
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
+	stopHeartbeat := s.engine.startHeartbeat(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, stopHeartbeat)
 	}()
-	s.Broadcast("schedule_status_changed", nil)
-	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+	return nil
 }
 
 func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -5034,7 +5010,7 @@ func (s *Server) stopDaemon() bool {
 	return true
 }
 
-func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle) {
+func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle, stopHeartbeat func()) {
 	runtimeConfig := s.engine.runtimeConfigSnapshot()
 	messageEvents := s.engine.startMessageEvents(ctx, runtimeConfig.DataDir)
 	defer s.engine.stopMessageEvents(messageEvents)
@@ -5042,22 +5018,16 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	reaperDone := make(chan struct{})
 	go func() { defer close(reaperDone); s.engine.runSessionReaper(reaperCtx) }()
 	defer func() { stopReaper(); <-reaperDone }()
-	triggerCtx, stopTriggers := context.WithCancel(ctx)
-	triggersDone := make(chan struct{})
-	go func() {
-		defer close(triggersDone)
-		newPluginTriggerRunner(func() ([]PluginWatch, error) {
-			return ResolveActivePluginWatches(s.engine.Store(), s.pluginManager())
-		}, s.checkPluginWatches).run(triggerCtx, pluginTriggerCheckInterval)
-	}()
-	defer func() { stopTriggers(); <-triggersDone }()
 
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer s.engine.recoverSemantic(ctx)()
+	defer stopHeartbeat()
 	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
+	lastPluginTriggerReconcile := time.Time{}
 	for {
 		pollCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		n, err := s.engine.PollOnce(pollCtx)
@@ -5066,6 +5036,12 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 			slog.Error("poll failed", "error", err)
 		} else if n > 0 {
 			slog.Info("poll completed", "new_messages", n)
+		}
+		if now := time.Now(); now.Sub(lastPluginTriggerReconcile) >= pluginTriggerReconcileInterval {
+			pluginCtx, pluginCancel := context.WithTimeout(ctx, 30*time.Second)
+			s.reconcilePluginTriggersOnce(pluginCtx, now)
+			pluginCancel()
+			lastPluginTriggerReconcile = now
 		}
 		dreamCtx, dreamCancel := context.WithTimeout(ctx, 10*time.Minute)
 		s.engine.RunDueDreams(dreamCtx, time.Now())
@@ -5139,12 +5115,10 @@ type httpError struct {
 	msg    string
 	// body 可选：非 nil 时作为完整 JSON 错误响应体
 	//（例如配置 409 冲突携带当前配置与 ETag）。
-	body  any
-	cause error
+	body any
 }
 
 func (e httpError) Error() string { return e.msg }
-func (e httpError) Unwrap() error { return e.cause }
 
 func methodNotAllowed() error {
 	return httpError{status: http.StatusMethodNotAllowed, msg: "method not allowed"}

@@ -4,7 +4,7 @@ import { useActivity } from "./api"
 // 动态：Stand 做了什么、在做什么、在等你什么。对话侧栏、全局动态页、各处动态看的是同一份，只是筛选不同。
 // 条目由 api.ts 从收件箱轮次和事项现场拼好。
 
-export type ActivityKind = "reply" | "mission" | "continuation" | "plugin_action" | "plugin_install"
+export type ActivityKind = "reply" | "mission" | "continuation" | "routing"
 
 export interface ContinuationActivity {
   id: string
@@ -35,6 +35,7 @@ export type ActivityEntry = {
   status: ActivityStatus
   title: string
   detail?: string
+  outcome?: string
   at: string
   subscriptionId: string
   /** 谁做的；空数组表示由这个对话直接处理 */
@@ -43,27 +44,15 @@ export type ActivityEntry = {
   trigger?: string
   /** 回复草稿的行动方案 id：在动态里直接发送时用 */
   planId?: string
-  /** 插件动作审批单的参数与执行结果，供列表行展开查看 */
-  pluginApprovalDetail?: {
-    status?: string
-    params?: Record<string, unknown>
-    result?: unknown
-    error?: string
-  }
-  target:
-    | { inboxId: string }
-    | { missionId: string }
-    | { continuation: ContinuationActivity }
-    | { pluginApprovalId: string }
-    | { pluginInstallId: string; mode: "install" | "reapproval" }
+  target: { inboxId: string } | { missionId: string } | { continuation: ContinuationActivity }
+    | { routeId: string; ccId: string; retryable: boolean; retryAt?: number }
 }
 
 export const activityKinds: { value: ActivityKind; label: string }[] = [
   { value: "reply", label: "回复" },
   { value: "mission", label: "事项" },
   { value: "continuation", label: "接力" },
-  { value: "plugin_action", label: "插件动作" },
-  { value: "plugin_install", label: "插件授权" },
+  { value: "routing", label: "语义匹配" },
 ]
 
 export const activityStatusLabel: Record<ActivityStatus, string> = {

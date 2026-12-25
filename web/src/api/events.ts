@@ -74,19 +74,23 @@ export function startEventStream(queryClient: QueryClient): () => void {
     invalidate({ queryKey: standKeys.tree })
     invalidate({ queryKey: standKeys.stands })
   })
+  source.addEventListener("cc_trigger_pending", (event) => {
+    try {
+      const { subscription_id } = JSON.parse((event as MessageEvent).data)
+      if (subscription_id) invalidate({ queryKey: standKeys.ccList({ source_ref: subscription_id }) })
+    } catch {
+      // 下次快照刷新时恢复。
+    }
+  })
+  source.addEventListener("cc_routing", () => {
+    invalidate({ queryKey: standKeys.cc }, true)
+  })
   source.addEventListener("cc_changed", () => {
     invalidate({ queryKey: standKeys.cc })
     invalidate({ queryKey: standKeys.stands })
   })
-  // 插件启停和卸载会改变插件 CC 是否生效
   source.addEventListener("plugins_changed", () => {
     invalidate({ queryKey: standKeys.plugins })
-    invalidate({ queryKey: standKeys.cc })
-  })
-  source.addEventListener("plugin_approvals_changed", () => {
-    invalidate({ queryKey: ["stand-workspace", "plugin-approvals"] })
-    invalidate({ queryKey: ["stand-workspace", "plugin-todos"] })
-    invalidate({ queryKey: ["stand-workspace", "plugin-calendar"] })
   })
 
   source.addEventListener("config_changed", () => {
@@ -162,11 +166,11 @@ export function startEventStream(queryClient: QueryClient): () => void {
       if (item.continuation && name !== "agent_event") invalidate({ queryKey: ["continuations"] })
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
       if (item.subscription_id) {
+        if (name === "inbox_created" || name === "inbox_updated") {
+          invalidate({ queryKey: standKeys.ccList({ source_ref: item.subscription_id }) }, true)
+        }
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
         if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)
-        if (item.subscription_id.startsWith("standchat_") && name !== "agent_event") {
-          invalidate({ queryKey: standKeys.plugins })
-        }
       }
     })
   }

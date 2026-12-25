@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Bot, ImagePlus, Send, Undo2 } from "lucide-react"
+import { AtSign, Bot, ImagePlus, Send, Undo2, X } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
@@ -14,6 +14,7 @@ import type { InboxItem, Subscription } from "@/types/api"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
 import { QueuedMessages, type QueuedAgentMessage } from "./queued-messages"
+import { StandPicker, type Recipient } from "./stand-picker"
 import { ImagePreviews } from "./image-previews"
 
 const DIRECT_UNDO_MS = 1500
@@ -21,7 +22,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 
 /**
  * 单一对话框（D5）：
- * - Enter：交给 Stand，忙时排队；在输入框上方选择消息立即干预当前轮次
+ * - Enter：交给 Stand，优先补充当前任务，仍在排队时可手动调整方向
  * - Shift+Enter：换行（保持 IM 肌肉记忆）
  * - ⌘/Ctrl+Enter：直发对方，1.5s 本地撤销窗
  */
@@ -32,7 +33,7 @@ export function UnifiedComposer({
   agentOnly = false,
 }: {
   subscription: Subscription
-  /** 当前订阅正在处理的轮次，用于排队提示和显式干预 */
+  /** 默认通道的活跃轮次，仅用于输入提示。各排队项持有独立的引导目标 */
   activeItem: InboxItem | null
   queuedMessages?: QueuedAgentMessage[]
   agentOnly?: boolean
@@ -40,6 +41,10 @@ export function UnifiedComposer({
   const toAgent = "交给 Stand"
   const inputId = React.useId()
   const [text, setText] = React.useState("")
+  const [recipient, setRecipient] = React.useState<Recipient>()
+  const [picking, setPicking] = React.useState(false)
+  const textarea = React.useRef<HTMLTextAreaElement>(null)
+  const mentionAt = React.useRef<number | null>(null)
   const [images, setImages] = React.useState<File[]>([])
   const [pendingDirect, setPendingDirect] = React.useState<ConsoleMessageInput | null>(null)
   const directTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -55,6 +60,8 @@ export function UnifiedComposer({
     setText("")
     setImages([])
     setPendingDirect(null)
+    setRecipient(undefined)
+    setPicking(false)
     if (directTimer.current) clearTimeout(directTimer.current)
   }, [subscription.id])
 
@@ -88,14 +95,17 @@ export function UnifiedComposer({
 
   const submitToAgent = () => {
     const content = text.trim()
-    if (!hasInput || frozen) return
+    if (!hasInput || frozen || picking) return
     const submittedTo = subscription.id
-    agentTurn.mutate(images.length ? { content, images } : content, {
-      onSuccess: () => {
+    const message = recipient ? { content, target: recipient.target, ...(images.length && { images }) } : images.length ? { content, images } : content
+    agentTurn.mutate(message, {
+      onSuccess: item => {
         if (currentSubscription.current !== submittedTo) return
         setText("")
+        setRecipient(undefined)
         setImages([])
-        toast.success(activeItem ? "已加入队列" : "已交给 Stand")
+        const queued = item?.status === "queued" && (recipient ? item.console_target_task_id : activeItem)
+        toast.success(item?.steered_to ? "已补充到当前任务" : queued ? "已加入队列" : "已交给 Stand")
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -103,7 +113,7 @@ export function UnifiedComposer({
 
   const stageDirectSend = () => {
     const content = text.trim()
-    if (!hasInput || frozen) return
+    if (!hasInput || frozen || recipient || picking || agentOnly) return
     // 1.5s 撤销窗：超时才真正出手
     const message = { content, images }
     const submittedTo = subscription.id
@@ -132,8 +142,8 @@ export function UnifiedComposer({
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter") return
     if (isIMEComposing(e)) return
+    if (e.key !== "Enter") return
     if (e.shiftKey) return // Shift+Enter = 换行
     e.preventDefault()
     if (e.metaKey || e.ctrlKey) {
@@ -164,16 +174,55 @@ export function UnifiedComposer({
             </button>
           </div>
         )}
-        <QueuedMessages messages={queuedMessages} target={activeItem} />
-        <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50">
+        <QueuedMessages messages={queuedMessages} />
+        <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50"
+          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setPicking(false) }}
+          onKeyDown={e => {
+            if (!picking || isIMEComposing(e)) return
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-stand-picker] button:enabled"))
+              if (!options.length) return
+              e.preventDefault()
+              const index = options.findIndex(button => button === e.target)
+              const next = e.key === "ArrowDown" ? index + 1 : index <= 0 ? options.length - 1 : index - 1
+              options[next % options.length].focus()
+            }
+            if (e.key === "Escape") {
+              e.stopPropagation()
+              setPicking(false)
+              textarea.current?.focus()
+            }
+          }}>
+          {picking && !agentOnly && <StandPicker subscriptionId={subscription.id} choose={choice => {
+            const at = mentionAt.current
+            if (at !== null) setText(text.slice(0, at) + text.slice(at + 1))
+            setRecipient(choice)
+            setPicking(false)
+            textarea.current?.focus()
+          }} />}
+          {recipient && <button type="button" aria-label="移除指定 Stand" disabled={frozen}
+            className="ml-3 mt-2 inline-flex max-w-[90%] items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary"
+            onClick={() => { setRecipient(undefined); textarea.current?.focus() }}>
+            <span className="truncate">@{recipient.label}</span><X className="size-3" aria-hidden />
+          </button>}
           <label htmlFor={inputId} className="sr-only">
             {agentOnly ? toAgent : `${toAgent} 或直发`}
           </label>
           <Textarea
+            ref={textarea}
             id={inputId}
             rows={2}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={e => {
+              const { value, selectionStart } = e.currentTarget
+              const event = e.nativeEvent as InputEvent
+              const at = selectionStart - 1
+              const open = !agentOnly && !event.isComposing && event.inputType === "insertText" && event.data === "@"
+                && value[at] === "@" && (at === 0 || /\s/.test(value[at - 1]))
+              mentionAt.current = open ? at : null
+              setPicking(open)
+              setText(value)
+            }}
             onKeyDown={onKeyDown}
             disabled={frozen}
             onPaste={(e) => {
@@ -186,18 +235,21 @@ export function UnifiedComposer({
             placeholder={
               agentOnly
                 ? "跟全局 Stand 说…"
-                : activeItem
-                ? "补充任务，或告诉 Stand 接下来做什么…"
-                : "交给 Stand"
+                : (recipient ? recipient.target.task_id : activeItem)
+                ? "补充当前任务…"
+                : recipient ? "交给指定的 Stand" : "交给 Stand"
             }
             className="block min-h-[76px] rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 focus-visible:outline-none"
           />
           {images.length > 0 && <div className="px-4 pb-2">
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
-            {!agentOnly && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
+            {!agentOnly && !recipient && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
           </div>}
           <div className="flex items-center justify-between gap-2 px-3 pb-2">
             <div className="flex items-center gap-1">
+            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted"
+              aria-label="@Stand" aria-expanded={picking} disabled={frozen} title="选择关联 Stand"
+              onClick={() => { mentionAt.current = null; setPicking(!picking) }}><AtSign className="h-4 w-4" aria-hidden /></Button>}
             <input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" aria-label="选择图片" disabled={frozen} onChange={(e) => { addImages(Array.from(e.target.files ?? [])); e.target.value = "" }} />
             <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
               <ImagePlus className="h-4 w-4" aria-hidden />
@@ -208,7 +260,7 @@ export function UnifiedComposer({
               className="h-11 rounded-full px-3 text-text-muted active:bg-surface-muted"
               onClick={stageDirectSend}
               loading={direct.isPending}
-              disabled={!hasInput || frozen}
+              disabled={!hasInput || frozen || !!recipient || picking}
               aria-label="直发对方"
             >
               <Send className="h-3.5 w-3.5" aria-hidden />
@@ -220,9 +272,9 @@ export function UnifiedComposer({
               className="h-11 rounded-full px-4 active:bg-primary/80"
               onClick={submitToAgent}
               loading={agentTurn.isPending}
-              disabled={!hasInput || frozen}
+              disabled={!hasInput || frozen || picking}
               aria-label={toAgent}
-              title={agentOnly ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
+              title={agentOnly || recipient ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
             >
               <Bot className="h-3.5 w-3.5" aria-hidden />
               {toAgent}

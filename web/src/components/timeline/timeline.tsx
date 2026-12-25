@@ -5,6 +5,8 @@ import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
 import { fetchOlderMessages, usePendingAgentTurns, useSubscriptionInbox, useSubscriptionMessages } from "@/api/queries"
 import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subscription } from "@/types/api"
 import { ImagePreviews } from "@/components/composer/image-previews"
+import { useCCList } from "@/api/stands"
+import { ConversationProgress } from "@/stand/ConversationProgress"
 import { pageFrame } from "@/stand/layout"
 import { DraftBubble, replyDraftAction, type BubbleRef } from "@/stand/DraftBubble"
 import { RoundBubble } from "@/stand/RoundBubble"
@@ -159,6 +161,10 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const refreshMessages = messagesQuery.refetch
   const inboxQuery = useSubscriptionInbox(subscription.id)
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
+  const { rules } = useCCList({ source_ref: subscription.id }, {
+    enabled: !!bubbleIdentity && !agentOnly,
+    watchTasks: inboxQuery.data?.some(item => item.status === "queued" && !!(item.console_origin || item.owner_command)),
+  })
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const rootRef = React.useRef<HTMLDivElement>(null)
   const sentinelRef = React.useRef<HTMLDivElement>(null)
@@ -308,17 +314,30 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     for (const item of pending) itemById.set(item.id, item)
     for (const item of inboxItems) itemById.set(item.id, item)
     const items = [...itemById.values()]
-    const active = items
-      .filter((i) => !i.direct && !i.user_interrupted && i.status === "processing")
-      .sort((a, b) => toMillis(b.created_at) - toMillis(a.created_at))[0] ?? null
-    const queue: QueuedAgentMessage[] = items
-      .filter((i) => !i.direct && !i.parent_id && !i.steered_to && active && (i.console_origin || i.owner_command) &&
-        i.status === "queued" && !hasAgentOutput(i) && (i.owner_command || i.instructions?.length))
-      .map((item) => ({
-        key: item.id, item, at: toMillis(item.created_at),
+    // 每条 CC 独立排队。定向指令只能引导提交时绑定的任务，不能随最新气泡切换。
+    const running = items.filter(i => !i.direct && !i.user_interrupted && i.status === "processing")
+    const tasks = new Map(rules.map(rule => [rule.id, rule.active_task?.id]))
+    const defaultTask = rules.find(rule => rule.takeover)?.active_task?.id
+    const active = running.find(i => i.id === defaultTask) ?? running.find(i => !i.cc_stacked || i.chat_session) ?? null
+    const queue: QueuedAgentMessage[] = []
+    for (const item of items) {
+      if (item.direct || item.parent_id || item.steered_to || !(item.console_origin || item.owner_command) ||
+        item.status !== "queued" || hasAgentOutput(item) || !(item.owner_command || item.instructions?.length)) continue
+      const directed = !item.chat_session && !!(item.cc_id || item.cc_stacked || item.console_target_task_id)
+      const taskId = item.console_target_task_id
+      const current = directed
+        ? running.find(i => i.cc_id === item.cc_id && i.stand_id === item.stand_id && (!taskId || i.id === taskId))
+        : active
+      if (!current) continue
+      const steerable = current.cc_id && !current.chat_session ? tasks.get(current.cc_id) === current.id : !directed
+      const targetId = steerable && (!directed || taskId === current.id) ? current.id : undefined
+      queue.push({
+        key: item.id, item, at: toMillis(item.created_at), targetId,
+        standName: bubbleIdentity?.(current)?.name,
         content: item.owner_command?.content || item.instructions!.map((instruction) => instruction.content).join("\n"),
         attachments: item.instructions?.flatMap((instruction) => instruction.attachments ?? []),
-      }))
+      })
+    }
     const queuedIds = new Set(queue.map((message) => message.item!.id))
 
     // 轮次内的消息由轮次渲染（带附注能力），历史里跳过
@@ -524,12 +543,13 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       // 不按内容合并正式轮次；提交前已存在的同文消息也不能吞掉新占位。
       if (pending.existingIds && items.some((item) =>
         item.console_origin && !pending.existingIds!.includes(item.id) &&
+        (!pending.target || item.cc_id === pending.target.cc_id) &&
         item.instructions?.[0]?.content === pending.content &&
         (item.instructions[0].attachments?.length ?? 0) === (pending.images?.length ?? 0) &&
         (pending.images ?? []).every((image, index) => item.instructions![0].attachments![index].file_name === image.name),
       )) continue
       const message = { at: pending.submittedAt, key: `sending-${pending.submittedAt}`, content: pending.content, images: pending.images }
-      if (active || queue.length > 0) queue.push(message)
+      if (pending.target ? pending.target.task_id : active) queue.push(message)
       else result.push({ kind: "sending", ...message })
     }
 
@@ -541,7 +561,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 
     queue.sort((a, b) => a.at - b.at)
     return { entries: result, activeItem: active, queuedMessages: queue }
-  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns])
+  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, rules, bubbleIdentity])
 
   const prevNewestRef = React.useRef<number>(0)
   const isInitialRef = React.useRef(true)
@@ -734,6 +754,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
         </div>
       </div>
 
+      {bubbleIdentity && !agentOnly && <ConversationProgress subscriptionId={subscription.id} />}
       <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} />
     </div>
   )

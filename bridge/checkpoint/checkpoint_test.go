@@ -7,7 +7,6 @@ type facts struct {
 	capability, identity        bool
 	anyActive, standardActive   bool
 	ownerCredential, sameOrigin bool
-	localCaller                 bool
 	turnVerified, turnGlobal    bool
 	calls                       []string
 }
@@ -20,7 +19,6 @@ func (f *facts) AnyAgentTurnActive() bool      { return f.note("anyActive", f.an
 func (f *facts) StandardAgentTurnActive() bool { return f.note("standardActive", f.standardActive) }
 func (f *facts) OwnerCredential() bool         { return f.note("ownerCredential", f.ownerCredential) }
 func (f *facts) SameOriginConsole() bool       { return f.note("sameOrigin", f.sameOrigin) }
-func (f *facts) LocalCaller() bool             { return f.note("localCaller", f.localCaller) }
 func (f *facts) TurnVerified() bool            { return f.note("turnVerified", f.turnVerified) }
 func (f *facts) TurnGlobalAuthority() bool     { return f.note("turnGlobal", f.turnGlobal) }
 
@@ -75,34 +73,6 @@ func TestOwnerOrGlobalAgent(t *testing.T) {
 	}
 }
 
-// 授权和运行插件每次都要证明是本人；引入外部代码不限制从哪台设备打开控制台，本机命令行可以匿名。
-func TestPluginPolicies(t *testing.T) {
-	cases := []struct {
-		name    string
-		policy  Policy
-		facts   facts
-		allowed bool
-		rule    string
-	}{
-		{"verified: agent", OwnerVerified, facts{identity: true, sameOrigin: true}, false, "owner-verified/agent-caller"},
-		{"verified: anonymous, nothing running", OwnerVerified, facts{localCaller: true}, false, "owner-verified/anonymous"},
-		{"verified: credential", OwnerVerified, facts{ownerCredential: true}, true, "owner-verified/owner-credential"},
-		{"verified: console", OwnerVerified, facts{sameOrigin: true}, true, "owner-verified/same-origin-console"},
-		{"import: agent", OwnerOrLocalCLI, facts{capability: true, localCaller: true}, false, "owner-verified/agent-caller"},
-		{"import: command line", OwnerOrLocalCLI, facts{localCaller: true}, true, "owner-or-local-cli/local-caller"},
-		{"import: command line while agent runs", OwnerOrLocalCLI, facts{anyActive: true, localCaller: true}, false, "owner-verified/anonymous"},
-		{"import: anonymous remote or another page", OwnerOrLocalCLI, facts{}, false, "owner-verified/anonymous"},
-		{"import: remote console", OwnerOrLocalCLI, facts{anyActive: true, sameOrigin: true}, true, "owner-verified/same-origin-console"},
-	}
-	for _, c := range cases {
-		f := c.facts
-		d := CheckPolicy(c.policy, &f)
-		if d.Allowed != c.allowed || d.Rule != c.rule || (!d.Allowed && d.Reason == "") {
-			t.Errorf("%s: decision = %+v, want allowed=%v rule=%s", c.name, d, c.allowed, c.rule)
-		}
-	}
-}
-
 // 事实按需取：Agent 的请求在取到凭证这一步就拒绝，不去验本机 owner 凭据或同源。
 func TestFactsAreReadLazily(t *testing.T) {
 	f := facts{capability: true, ownerCredential: true, sameOrigin: true}
@@ -126,7 +96,7 @@ func TestEveryOperationHasAPolicyAndUnknownOnesAreDenied(t *testing.T) {
 	}
 	for _, op := range ops {
 		policy, ok := PolicyOf(op)
-		if !ok || policy < OwnerOnly || policy > OwnerOrLocalCLI {
+		if !ok || (policy != OwnerOnly && policy != OwnerOrGlobalAgent) {
 			t.Errorf("operation %s has policy %v ok=%v", op, policy, ok)
 		}
 	}
@@ -138,21 +108,6 @@ func TestEveryOperationHasAPolicyAndUnknownOnesAreDenied(t *testing.T) {
 	global := &facts{capability: true, identity: true, turnVerified: true, turnGlobal: true}
 	if Check(OpStandChatSay, global).Allowed || Check(OpRoundReply, global).Allowed {
 		t.Fatal("owner-only operations must stay closed to agent turns")
-	}
-	for _, op := range []Operation{
-		OpPluginInstall, OpPluginWrite, OpPluginDelete,
-		OpPluginTodoWrite, OpPluginCalendarWrite,
-		OpPluginActionRun, OpPluginActionApprove, OpPluginSourceWrite,
-	} {
-		if Check(op, global).Allowed {
-			t.Fatalf("plugin owner-only operation %s must stay closed to agent turns", op)
-		}
-		if Check(op, &facts{localCaller: true}).Allowed {
-			t.Fatalf("plugin operation %s must not trust an anonymous request", op)
-		}
-	}
-	if Check(OpPluginImport, global).Allowed || Check(OpPluginImport, &facts{}).Allowed {
-		t.Fatal("importing a plugin must stay closed to agent turns and anonymous remote requests")
 	}
 	global = &facts{capability: true, identity: true, turnVerified: true, turnGlobal: true}
 	if !Check(OpCCWrite, global).Allowed || !Check(OpStandWrite, global).Allowed {

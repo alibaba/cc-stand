@@ -98,3 +98,17 @@ describe("folderFromName", () => {
     expect(folderFromName("")).toBe("对话")
   })
 })
+
+it("仅启用语义匹配与规则优先的 CC 都能回读，取消语义匹配不保留描述", () => {
+  const semantic_trigger = { description: "有人请我确认时间" }
+  const trigger_match = { all: [] }
+  const raw = rule({ when: { trigger_scope: "others", semantic_trigger, trigger_match } })
+  const draft = ruleToTrigger(raw)
+  expect(draft).toMatchObject({ ruleEnabled: false, smartEnabled: true, description: semantic_trigger.description })
+  expect(triggerToRule(draft, "sub-1").when).toEqual(raw.when)
+  const both = triggerToRule({ ...draft, ruleEnabled: true, condition: "keywords", keywords: ["改期"] }, "sub-1")
+  expect(both.when).toEqual({ ...raw.when, trigger_keywords: ["改期"] })
+  expect(triggerToRule({ ...ruleToTrigger(both), smartEnabled: false }, "sub-1").when).toEqual({
+    trigger_scope: "others", trigger_keywords: ["改期"], trigger_match,
+  })
+})

@@ -253,11 +253,14 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 			if err := checkUnsupportedWorkflow(s.db.db); err != nil {
 				return err
 			}
+			if err := s.db.checkPrototypeRoutes(); err != nil {
+				return err
+			}
 		}
 		switch version {
 		case sqliteSchemaVersion:
 			// Do not open a sibling development schema with the same version number.
-			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT id FROM plugin_action_approvals LIMIT 0; SELECT approved_digest FROM plugins LIMIT 0"); err != nil {
+			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT seq FROM cc_routes LIMIT 0"); err != nil {
 				return fmt.Errorf("bridge: state schema incompatible with this build: %w", err)
 			}
 		case sqliteV13SchemaVersion, sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
@@ -399,7 +402,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 	if err := s.openMessageArchive(cfg, hasMarker); err != nil {
 		return fmt.Errorf("bridge: open message archive: %w", err)
 	}
-	// 新库、JSON 导入与旧库都先经过归档发布（v12），再依次补齐定时交付（v13）和插件审批与摘要（v14）。
+	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付，最后建语义匹配记录。
 	version, _, err := s.db.metaGet(metaSchemaVersion)
 	if err != nil {
 		return err
@@ -410,7 +413,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 		}
 		version = sqliteV13SchemaVersion
 	}
-	if version == sqliteV13SchemaVersion {
+	if version != sqliteSchemaVersion {
 		if err := s.db.migrateSQLiteV13ToV14(); err != nil {
 			return err
 		}
@@ -1554,6 +1557,9 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		return nil
 	}
 	cp := *item
+	cp.ConsoleContext = append([]string(nil), item.ConsoleContext...)
+	cp.RoutedContext = append([]routeBackground(nil), item.RoutedContext...)
+	cp.RouteIDs = append([]string(nil), item.RouteIDs...)
 	if item.Continuation != nil {
 		link := *item.Continuation
 		cp.Continuation = &link
@@ -1588,6 +1594,7 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 	cp.ReplyAtOpenIDs = append([]string(nil), item.ReplyAtOpenIDs...)
 	cp.Instructions = append([]UserInstruction(nil), item.Instructions...)
 	for index := range cp.Instructions {
+		cp.Instructions[index].ConsoleContext = append([]string(nil), item.Instructions[index].ConsoleContext...)
 		cp.Instructions[index].Attachments = append([]platformapi.Attachment(nil), item.Instructions[index].Attachments...)
 	}
 	cp.Events = append([]EventRecord(nil), item.Events...)

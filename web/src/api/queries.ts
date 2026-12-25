@@ -669,17 +669,25 @@ export function useDeleteSubscription() {
   })
 }
 
-/** 直发：绕过 proxy 走 DWS 发送层（⌘+Enter） */
+export interface ConsoleTarget {
+  cc_id: string
+  stand_id: string
+  binding_version: string
+  task_id?: string
+}
+
 export interface ConsoleMessageInput {
+  target?: ConsoleTarget
   content: string
   images?: File[]
 }
 
 export function consoleMessageBody(input: string | ConsoleMessageInput) {
   const message = typeof input === "string" ? { content: input } : input
-  if (!message.images?.length) return { content: message.content }
+  if (!message.images?.length) return { content: message.content, ...(message.target && { target: message.target }) }
   const form = new FormData()
   form.append("content", message.content)
+  if (message.target) form.append("target", JSON.stringify(message.target))
   for (const image of message.images) form.append("images", image, image.name)
   return form
 }
@@ -752,6 +760,7 @@ export function usePendingAgentTurns(subscriptionId: string) {
     filters: { mutationKey: ["start-agent-turn", subscriptionId], status: "pending" },
     select: (mutation) => ({
       content: typeof mutation.state.variables === "string" ? mutation.state.variables : (mutation.state.variables as ConsoleMessageInput).content,
+      target: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).target,
       images: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).images,
       submittedAt: mutation.state.submittedAt,
       existingIds: (mutation.state.context as { existingIds: string[] } | undefined)?.existingIds,

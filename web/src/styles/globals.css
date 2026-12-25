@@ -134,24 +134,13 @@
     outline-offset: 1px;
   }
 
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--color-text-muted) 28%, transparent) transparent;
-  }
-
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--color-text-muted) 28%, transparent);
-    border-radius: 999px;
-    border: 1px solid transparent;
-    background-clip: content-box;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--color-text-muted) 48%, transparent);
-    background-clip: content-box;
+    background: var(--color-border-strong);
+    border-radius: 4px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;

@@ -3,7 +3,6 @@ package bridge
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -41,6 +40,7 @@ const (
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
+	eventKindCCResume    = "cc_resume"
 	eventKindMessage     = "message"     // 对话里的一条消息
 	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
 	eventKindStandChat   = "stand_chat"  // 本人对某个 Stand 说的一句话
@@ -71,6 +71,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 			d.Handle(eventSourceStand, kind, e.handleStandContinuationEvent)
 		}
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
+		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
 		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceSystem} {
@@ -135,6 +136,11 @@ func (e *Engine) RecoverEvents(ctx context.Context) int {
 // PruneEvents 删掉保留期之外的已结束事件，并把早于重放窗口、一直没结束的事件记为过期。
 // 由 daemon 的周期任务调用。
 func (e *Engine) PruneEvents(now time.Time) {
+	if e.store != nil {
+		if err := e.store.pruneRoutes(now); err != nil {
+			slog.Warn("cc: prune stale route records")
+		}
+	}
 	inbox := e.eventDispatcher().Inbox()
 	if inbox == nil {
 		return
@@ -253,12 +259,28 @@ func (e *Engine) handleMessageEvent(ctx context.Context, ev eventinbox.Event) (d
 			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
 		}
 	}
-	held := e.acceptMessage(sub, payload.Message, payload.VerifiedMention)
+	var held bool
+	err := retryRouteStorage(ctx, func() error {
+		var err error
+		held, err = e.acceptMessage(sub, payload.Message, payload.VerifiedMention)
+		return err
+	})
+	if err != nil {
+		// 消息已经记为收过，平台不会再给一次；事件留在 pending，由 retryPendingMessages 重新交付。
+		return dispatch.Outcome{}, fmt.Errorf("%w: persist route handoff: %w", dispatch.ErrDeferred, err)
+	}
 	if held && messageHandoffStateKey(payload.Message) != "" {
 		// 还在对话的聚合窗或待领养上下文里，没有落到轮次上；落上去之后由 settleMessageEvents 结束。
 		return dispatch.Outcome{Status: eventinbox.StatusHeld}, nil
 	}
 	return dispatch.Outcome{Status: eventinbox.StatusDone}, nil
+}
+
+func (e *Engine) handleRouteResumeEvent(_ context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	if ev.Actor != "bridge" || ev.Scope == "" {
+		return dispatch.Outcome{}, fmt.Errorf("cc: invalid internal delivery")
+	}
+	return dispatch.Outcome{}, e.drainRoutes(ev.Scope)
 }
 
 // settleMessageEvents 在一批消息落到某个轮次上之后，结束它们在收件箱里的事件。
@@ -294,6 +316,9 @@ func (e *Engine) settleMessageEvents(subID string, msgs []platformapi.Message, i
 // ───────────────────────────── 控制台指令 ─────────────────────────────
 
 type instructionEventPayload struct {
+	Target         *consoleTarget           `json:"target,omitempty"`
+	ContextIDs     []string                 `json:"context_message_ids,omitempty"`
+	ContextHash    string                   `json:"context_hash,omitempty"`
 	SubscriptionID string                   `json:"subscription_id"`
 	Content        string                   `json:"content"`
 	Attachments    []platformapi.Attachment `json:"attachments,omitempty"`
@@ -310,7 +335,12 @@ func (e *Engine) StartConsoleInstruction(ctx context.Context, subscriptionID, co
 	if _, ok := e.subscription(subscriptionID); !ok {
 		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
 	}
-	payload, err := encodeEventPayload(instructionEventPayload{SubscriptionID: subscriptionID, Content: content, Attachments: attachments})
+	return e.submitConsoleInstruction(ctx, instructionEventPayload{SubscriptionID: subscriptionID, Content: content, Attachments: attachments})
+}
+
+func (e *Engine) submitConsoleInstruction(ctx context.Context, instruction instructionEventPayload) (*InboxItem, error) {
+	subscriptionID := instruction.SubscriptionID
+	payload, err := encodeEventPayload(instruction)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +365,23 @@ func (e *Engine) handleInstructionEvent(_ context.Context, ev eventinbox.Event) 
 	if !ok {
 		return dispatch.Outcome{}, fmt.Errorf("subscription %q not found", payload.SubscriptionID)
 	}
-	item, err := e.openConsoleRound(sub, payload.Content, payload.Attachments, func(item *InboxItem) { item.EventID = ev.ID })
+	var mark func(*InboxItem)
+	if payload.Target != nil {
+		if ev.Scope != payload.SubscriptionID || ev.Actor != "owner" {
+			return dispatch.Outcome{}, fmt.Errorf("console target scope mismatch")
+		}
+		var err error
+		sub, mark, err = e.prepareTargetedInstruction(payload)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+	}
+	item, err := e.openConsoleRound(sub, payload.Content, payload.Attachments, func(item *InboxItem) {
+		item.EventID = ev.ID
+		if mark != nil {
+			mark(item)
+		}
+	})
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}
@@ -440,9 +486,6 @@ func (e *Engine) StartProactiveWithOptions(ctx context.Context, subscriptionID, 
 	return e.submitProactive(ctx, source, "", sub, content, opts)
 }
 
-// errProactiveAlreadySubmitted：收件箱里已有同一个标识的事件，但它没有对应的轮次（被丢弃、失败或还没处理完）。
-var errProactiveAlreadySubmitted = errors.New("already submitted")
-
 // submitProactive 把一次主动发起写入事件收件箱。sourceKey 非空时同一个标识只开一轮
 // （定时任务的某一次到期、对话里的某一条命令消息）。
 func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions) (*InboxItem, error) {
@@ -458,12 +501,8 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 	if err != nil {
 		return nil, err
 	}
-	actor := "owner"
-	if opts.PluginTrigger != nil {
-		actor = "plugin"
-	}
 	outcome, err := e.eventDispatcher().Submit(withEventHints(ctx, eventHints{sub: &sub}), eventinbox.Event{
-		Source: source, Kind: eventKindProactive, SourceKey: sourceKey, Scope: sub.ID, Actor: actor, Payload: payload,
+		Source: source, Kind: eventKindProactive, SourceKey: sourceKey, Scope: sub.ID, Actor: "owner", Payload: payload,
 	}, eventinbox.PutOnce)
 	if err != nil {
 		return nil, err
@@ -473,7 +512,7 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 		if item := e.store.ItemSnapshot(outcome.Ref); item != nil {
 			return item, nil
 		}
-		return nil, fmt.Errorf("proactive event %q: %w", sourceKey, errProactiveAlreadySubmitted)
+		return nil, fmt.Errorf("proactive event %q was already submitted", sourceKey)
 	}
 	return eventItem(outcome), nil
 }
@@ -487,37 +526,20 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 		return dispatch.Outcome{}, fmt.Errorf("decode proactive event: %w", err)
 	}
 	sub, ok := dingconfig.SubscriptionConfig{}, false
-	opts := ProactiveOptions{
-		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
-		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
-		PluginTrigger: payload.PluginTrigger,
-	}
 	if pt := payload.PluginTrigger; pt != nil {
-		// 重放时若插件 CC 已被暂停或删除，或插件本身已被停用/待重审，直接结束事件不再补开轮次。
-		rule, found, err := e.store.GetCC(pt.CCID)
+		// 插件触发在 Stand 对话的范围上开轮次：先确认 Stand 还在，并备好它的对话 CC
+		// （还没人和这个 Stand 说过话时它可能还没建）；配置在 CC 备好之后现取，不用提交时的快照。
+		ws, err := e.standChatWorkspace(pt.StandID)
 		if err != nil {
-			return dispatch.Outcome{}, fmt.Errorf("load plugin cc %q: %w", pt.CCID, err)
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand chat workspace unavailable"}, nil
 		}
-		if !found || rule.State != CCStateActive {
-			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin cc is gone or paused"}, nil
-		}
-		if pm := e.plugins.Load(); pm != nil {
-			if _, _, _, err := pm.AuthorizeTrigger(pt.PluginID, pt.TriggerID, rule.StandID); err != nil {
-				return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: plugin trigger unauthorized"}, nil
-			}
-		}
-		ws, err := e.standChatWorkspace(rule.StandID)
+		e.ccs.chatMu.Lock()
+		_, err = e.ensureStandChatCC(ws, pt.StandID)
+		e.ccs.chatMu.Unlock()
 		if err != nil {
-			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: "dropped: stand is unavailable"}, nil
+			return dispatch.Outcome{}, err
 		}
-		// 轮次归触发它的这条 CC：按它选的 Stand、工作子目录、允许动作和发送策略处理，排在它自己的通道上，
-		// 和本人与这个 Stand 的对话互不等待。Stand 对话的范围只用来借账号和平台设置。
-		opts.cc = &rule
-		if sub, ok = e.rawSubscription(standChatScopeID(rule.StandID)); ok {
-			if stand, err := ws.Stand(rule.StandID); err == nil && stand.Name != "" {
-				sub.Name = "插件触发 · " + stand.Name
-			}
-		}
+		sub, ok = e.subscription(payload.SubscriptionID)
 	} else if hinted := eventHintsFrom(ctx).sub; hinted != nil {
 		sub, ok = *hinted, true
 	} else {
@@ -535,25 +557,28 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 			return dispatch.Outcome{Ref: "dropped: conversation changed"}, nil
 		}
 	}
-	item, err := e.openProactiveRound(sub, payload.Content, opts, ev.ID)
+	item, err := e.openProactiveRound(sub, payload.Content, ProactiveOptions{
+		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
+		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
+		PluginTrigger: payload.PluginTrigger,
+	}, ev.ID)
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}
 	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
 }
 
-// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器开出轮次，
-// 归触发它的那条 CC，并带插件触发的来源记录。同一个去重键只开一轮。
-// 事件正文只有插件给的内容；本人写的要求在 CC 的交办说明里，不和它拼在一起。
-func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch) (*InboxItem, error) {
+// submitPluginTrigger 把插件触发器的一次命中写入事件收件箱（plugin/proactive），由派发器在
+// 这个 Stand 的对话范围上开主动发起轮次，轮次带插件触发的来源记录。同一个去重键只开一轮。
+func (e *Engine) submitPluginTrigger(ctx context.Context, m PluginTriggerMatch, prompt string) (*InboxItem, error) {
 	if _, err := e.standChatWorkspace(m.CC.StandID); err != nil {
 		return nil, err
 	}
-	sub, ok := e.rawSubscription(standChatScopeID(m.CC.StandID))
+	sub, ok := e.subscription(standChatScopeID(m.CC.StandID))
 	if !ok {
 		return nil, fmt.Errorf("stand chat scope for %q is unavailable", m.CC.StandID)
 	}
-	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, m.PromptContext, ProactiveOptions{
+	return e.submitProactive(ctx, eventSourcePlugin, m.DedupKey, sub, prompt, ProactiveOptions{
 		Source: "plugin",
 		PluginTrigger: &PluginTriggerSource{
 			StandID: m.CC.StandID, CCID: m.CC.ID, PluginID: m.PluginID, TriggerID: m.TriggerID,

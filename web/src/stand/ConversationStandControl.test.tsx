@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApiError, api } from "@/api/client"
-import type { CCRule, StandInfo } from "@/api/stands"
+import type { CCRule, RouteDecision, StandInfo } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import { useAppStore } from "@/stores/app-store"
 import type { InboxItem, Subscription } from "@/types/api"
@@ -59,11 +59,14 @@ const stacked = rule("cc_stack", {
 })
 
 /** 带状态的假后端：保存、删除、起名后再读能读到结果。cc 是 sub-1 的全部 CC（含接管的那条），sub-2 的接管 CC 总在 */
-function backend({ cc = [ownTake], inbox = [], subscriptions = [group, direct], standInfos = stands }: { cc?: CCRule[]; inbox?: InboxItem[]; subscriptions?: Subscription[]; standInfos?: StandInfo[] } = {}) {
+function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscriptions = [group, direct], standInfos = stands }: { routing?: Record<string, RouteDecision[]>; deadlines?: Record<string, number>; cc?: CCRule[]; inbox?: InboxItem[]; subscriptions?: Subscription[]; standInfos?: StandInfo[] } = {}) {
   const state = { cc: [...cc, directTake], stands: [...standInfos], subscriptions: [...subscriptions] }
   const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/stands") return { stands: state.stands }
-    if (path === "/api/cc") return { cc: state.cc }
+    if (path === "/api/cc") return { cc: state.cc, routing }
+    if (path === "/api/cc?source_kind=conversation&source_ref=sub-1") {
+      return { cc: state.cc, routing, pending_cc_ids: Object.keys(deadlines), aggregate_until_ms: deadlines }
+    }
     if (path === "/api/subscriptions") return state.subscriptions
     if (path.startsWith("/api/subscriptions/")) return state.subscriptions.find(({ id }) => id === path.slice("/api/subscriptions/".length))
     if (path === "/api/inbox") return inbox
@@ -194,6 +197,20 @@ describe("ConversationStandButton", () => {
     await waitFor(() => expect(api.get).toHaveBeenCalledWith("/api/cc"))
     await waitFor(() => expect(screen.getByRole("button", { name: "动态" }).querySelector("svg")).toBeNull())
   })
+})
+
+it("shows routing in progress only and leaves completed decisions to activity", async () => {
+  const when = { semantic_trigger: { description: "有人提问" } }
+  const at = Date.now()
+  const fields = { at, message_at: at, message_id: "m", elapsed_ms: 0 }
+  backend({ cc: [{ ...ownTake, when }, { ...stacked, when }], deadlines: { cc_take: at + 7500 }, routing: {
+    cc_take: [{ ...fields, id: "a", status: "timeout" }],
+    cc_stack: [{ ...fields, id: "b", status: "routing" }],
+  } })
+  mount(<><ConversationStandButton subscription={group} tab="delegation" onOpen={vi.fn()} /><ConversationStandPanel subscription={group} /></>)
+  expect(await screen.findAllByText("语义匹配中")).toHaveLength(2)
+  expect(await screen.findByText(/消息聚合中 · 剩余 \d+ 秒/)).toBeVisible()
+  expect(screen.queryByText("匹配超时")).not.toBeInTheDocument()
 })
 
 describe("ConversationStandPanel with the conversation's own unnamed Stand", () => {
@@ -425,8 +442,8 @@ describe("ConversationStandPanel adding a stacked CC", () => {
 
     await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
     expect(screen.getByRole("heading", { name: "CC 给 Stand" })).toBeInTheDocument()
-    expect(optionsOf("什么消息")).toEqual(["收到新消息时", "有人 @ 我时", "包含关键词时"])
-    expect(radio("什么消息", "有人 @ 我时")).toBeChecked()
+    expect(optionsOf("规则条件")).toEqual(["收到新消息时", "有人 @ 我时", "包含关键词时"])
+    expect(radio("规则条件", "有人 @ 我时")).toBeChecked()
     expect(radio("外发", "请求批准")).toBeChecked()
     // 还没建出来的 CC 没有「删除」
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument()
@@ -460,8 +477,8 @@ describe("ConversationStandPanel adding a stacked CC", () => {
     const { user } = mount(<ConversationStandPanel subscription={direct} />)
 
     await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
-    expect(optionsOf("什么消息")).toEqual(["收到新消息时", "包含关键词时"])
-    expect(radio("什么消息", "收到新消息时")).toBeChecked()
+    expect(optionsOf("规则条件")).toEqual(["收到新消息时", "包含关键词时"])
+    expect(radio("规则条件", "收到新消息时")).toBeChecked()
     await user.click(await screen.findByRole("radio", { name: "全局 Stand" }))
     await user.click(saveButton())
 
@@ -488,7 +505,7 @@ describe("ConversationStandPanel adding a stacked CC", () => {
     expect(dashed(handlers)).toBe(1)
 
     await user.click(within(handlers).getByRole("radio", { name: ownName }))
-    await user.click(radio("什么消息", "收到新消息时"))
+    await user.click(radio("规则条件", "收到新消息时"))
     await user.click(saveButton())
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     const body = put.mock.calls[0][1] as CCRule
@@ -512,7 +529,7 @@ describe("ConversationStandPanel adding a stacked CC", () => {
     await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
     await user.click(await screen.findByRole("radio", { name: "评审助手" }))
     expect(screen.queryByPlaceholderText("例如：评审，会议安排")).not.toBeInTheDocument()
-    await user.click(radio("什么消息", "包含关键词时"))
+    await user.click(radio("规则条件", "包含关键词时"))
     expect(saveButton()).toBeDisabled()
     // 只有分隔符和空白不算关键词
     await user.type(screen.getByPlaceholderText("例如：评审，会议安排"), " ，、, ")
@@ -525,15 +542,21 @@ describe("ConversationStandPanel adding a stacked CC", () => {
     expect((put.mock.calls[0][1] as CCRule).when).toEqual({ trigger_scope: "others", trigger_keywords: ["评审", "会议安排", "排期", "上线"] })
   })
 
-  it("saves the sender scope and the trigger reaction", async () => {
+  it("额外 CC 不显示自动贴表情选项", async () => {
+    backend()
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    expect(screen.queryByRole("combobox", { name: "触发后贴表情" })).toBeNull()
+  })
+
+  it("saves the sender scope and the trigger reaction on the takeover", async () => {
     const { put } = backend()
     const { user } = mount(<ConversationStandPanel subscription={group} />)
 
-    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
-    await user.click(await screen.findByRole("radio", { name: "评审助手" }))
-    expect(optionsOf("谁发的")).toEqual(["他人", "所有人", "仅自己"])
-    await user.click(radio("谁发的", "所有人"))
-    const reaction = screen.getByRole("combobox", { name: "触发时贴表情" })
+    await user.click(await screen.findByRole("button", { name: `配置${ownName}` }))
+    expect(optionsOf("发送人")).toEqual(["他人", "所有人", "仅自己"])
+    await user.click(radio("发送人", "所有人"))
+    const reaction = screen.getByRole("combobox", { name: "触发后贴表情" })
     await waitFor(() => expect(within(reaction).getAllByRole("option").map(option => option.textContent)).toEqual(["不贴表情", "随机", "赞", "收到"]))
     await user.selectOptions(reaction, "随机")
     await user.click(saveButton())
@@ -713,7 +736,7 @@ describe("ConversationStandPanel bound to another Stand", () => {
 })
 
 describe("ConversationStandPanel takeover CC editor", () => {
-  const legends = () => screen.getAllByRole("group").map(section => section.querySelector(":scope > legend")?.textContent).filter(Boolean)
+  const legends = () => screen.getAllByRole("group").filter(section => !section.parentElement?.closest("fieldset")).map(section => section.querySelector(":scope > legend")?.textContent).filter(Boolean)
 
   it("opens from the own Stand's identity: its name as heading, no 交给谁, no 删除, sections numbered 1 to 3", async () => {
     const { remove, put } = backend({ cc: [richTake] })
@@ -729,9 +752,9 @@ describe("ConversationStandPanel takeover CC editor", () => {
     expect(screen.queryByRole("button", { name: /删除|解除/ })).not.toBeInTheDocument()
     // 存着的内容都在
     expect(screen.getByRole("switch", { name: "启用" })).toBeChecked()
-    expect(radio("什么消息", "包含关键词时")).toBeChecked()
+    expect(radio("规则条件", "包含关键词时")).toBeChecked()
     expect(screen.getByPlaceholderText("例如：评审，会议安排")).toHaveValue("评审")
-    expect(radio("谁发的", "所有人")).toBeChecked()
+    expect(radio("发送人", "所有人")).toBeChecked()
     expect(screen.getByRole("textbox", { name: "要求" })).toHaveValue("先结论后理由")
     expect(radio("外发", "替我决定")).toBeChecked()
     expect(screen.getByRole("link", { name: `${ownName} 的工作指南 ›` })).toHaveAttribute("href", "/stands/own-1/knowledge?file=AGENTS.md")
@@ -782,7 +805,7 @@ describe("ConversationStandPanel takeover CC editor", () => {
     const { user } = mount(<ConversationStandPanel subscription={group} />)
 
     await user.click(await screen.findByRole("button", { name: "配置评审助手" }))
-    await user.click(radio("谁发的", "仅自己"))
+    await user.click(radio("发送人", "仅自己"))
     await user.click(saveButton())
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
@@ -852,7 +875,7 @@ describe("ConversationStandPanel takeover CC editor", () => {
     mount(<ConversationStandPanel subscription={group} initialRuleId="cc_take" />)
     expect(await screen.findByRole("heading", { name: "评审助手" })).toBeInTheDocument()
     expect(legends()).toEqual(["1触发器", "2要求", "3边界"])
-    expect(radio("什么消息", "有人 @ 我时")).toBeChecked()
+    expect(radio("规则条件", "有人 @ 我时")).toBeChecked()
   })
 })
 
@@ -885,8 +908,8 @@ describe("ConversationStandPanel with stacked CCs", () => {
 
     await user.click(await screen.findByRole("button", { name: "包含关键词：报销 · 所有人，交给值班助手，已启用" }))
     // 编辑器里显示的是对话自己的触发条件
-    expect(radio("什么消息", "包含关键词时")).toBeChecked()
-    expect(radio("谁发的", "所有人")).toBeChecked()
+    expect(radio("规则条件", "包含关键词时")).toBeChecked()
+    expect(radio("发送人", "所有人")).toBeChecked()
     await user.type(screen.getByRole("textbox", { name: "要求" }), "只看金额")
     await user.click(saveButton())
 
@@ -903,7 +926,7 @@ describe("ConversationStandPanel with stacked CCs", () => {
     await user.click(await screen.findByRole("button", { name: /交给值班助手/ }))
     expect(screen.getByRole("heading", { name: "编辑 CC" })).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: "值班助手" })).toBeChecked()
-    expect(radio("什么消息", "包含关键词时")).toBeChecked()
+    expect(radio("规则条件", "包含关键词时")).toBeChecked()
     expect(screen.getByPlaceholderText("例如：评审，会议安排")).toHaveValue("发布，上线")
     expect(radio("外发", "替我决定")).toBeChecked()
     const instruction = screen.getByRole("textbox", { name: "要求" })
@@ -965,7 +988,7 @@ describe("ConversationStandPanel with stacked CCs", () => {
     const { user } = mount(<ConversationStandPanel subscription={group} />)
 
     await user.click(await screen.findByRole("button", { name: /交给值班助手/ }))
-    await user.click(radio("谁发的", "所有人"))
+    await user.click(radio("发送人", "所有人"))
     await user.click(saveButton())
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
@@ -978,11 +1001,11 @@ describe("ConversationStandPanel with stacked CCs", () => {
     const { user } = mount(<ConversationStandPanel subscription={group} />)
 
     await user.click(await screen.findByRole("button", { name: /交给值班助手/ }))
-    expect(optionsOf("谁发的")).toEqual(["他人", "所有人", "仅自己"])
+    expect(optionsOf("发送人")).toEqual(["他人", "所有人", "仅自己"])
     await user.click(screen.getByRole("button", { name: "返回CC 列表" }))
     await user.click(screen.getByRole("button", { name: "收到新消息时 · 暂不触发，交给评审助手，已启用" }))
-    expect(optionsOf("谁发的")).toEqual(["他人", "所有人", "仅自己", "暂不触发"])
-    expect(radio("谁发的", "暂不触发")).toBeChecked()
+    expect(optionsOf("发送人")).toEqual(["他人", "所有人", "仅自己", "暂不触发"])
+    expect(radio("发送人", "暂不触发")).toBeChecked()
   })
 
   it("pauses the selected CCs in one go, each keeping its own content, leaving the takeover CC alone", async () => {

@@ -1,26 +1,21 @@
-import { useState, type ReactNode } from "react"
-import { ArrowRightLeft, ChevronRight, Clock3, MessageSquare, Puzzle, Target } from "lucide-react"
+import { useEffect, useState, type ReactNode } from "react"
+import { ArrowRightLeft, ChevronRight, Clock3, MessageSquare, Route, Target } from "lucide-react"
 import { useApproveItem, useIgnoreItem } from "@/api/queries"
+import { useRetryRoute } from "@/api/stands"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
+import { errorToast } from "@/lib/error-toast"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { useAppStore } from "@/stores/app-store"
 import { activityKinds, activityStatusLabel, useConversationActivity, type ActivityEntry, type ActivityKind, type ContinuationActivity } from "./activity"
 import { ConversationMark } from "./CcStand"
-import { useApprovePluginAction, useCancelWake, useRejectPluginAction, useResolvePluginAction, useStands } from "./api"
-import { usePluginOverlayStore } from "./plugin-ui"
+import { useCancelWake, useStands } from "./api"
 import { standChatId, type Stand } from "./stands"
 
 // 动态：Stand 做的一切。待你处理的置顶，其余按时间倒序；对话侧栏是单列，全局页的待你处理用卡片、可以直接处理。
 
-const kindIcon: Record<ActivityKind, typeof MessageSquare> = {
-  reply: MessageSquare,
-  mission: Target,
-  continuation: ArrowRightLeft,
-  plugin_action: Puzzle,
-  plugin_install: Puzzle,
-}
+const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSquare, mission: Target, continuation: ArrowRightLeft, routing: Route }
 
 type OpenReply = (entry: { inboxId: string; subscriptionId: string }) => void
 type OpenMission = (entry: { missionId: string; subscriptionId: string }) => void
@@ -109,15 +104,8 @@ function EntryAvatar({ entry, stands }: { entry: ActivityEntry; stands: Stand[] 
 
 /** 说明：哪个对话（全局页）· 谁 · 时间；不带触发条件 */
 function entryMeta(entry: ActivityEntry, stands: Stand[], conversationName?: (subscriptionId: string) => string) {
-  const who = stands.length
-    ? stands.map(stand => stand.name).join("、")
-    : entry.kind === "mission"
-      ? "事项"
-      : entry.kind === "plugin_action" || entry.kind === "plugin_install"
-        ? "插件"
-        : undefined
-  const conv = entry.subscriptionId && !entry.subscriptionId.startsWith("standchat_") ? conversationName?.(entry.subscriptionId) : undefined
-  return [conv, who, formatTime(entry.at)].filter(Boolean).join(" · ")
+  const who = stands.length ? stands.map(stand => stand.name).join("、") : entry.kind === "mission" ? "事项" : undefined
+  return [conversationName?.(entry.subscriptionId), who, formatTime(entry.at)].filter(Boolean).join(" · ")
 }
 
 function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
@@ -128,21 +116,26 @@ function EntryLink({ entry, onOpenReply, onOpenMission, className, children }: {
   children: ReactNode
 }) {
   const target = entry.target
+  if ("routeId" in target) return null
   if ("continuation" in target) return <span className={className}>{children}</span>
   if ("inboxId" in target) return <button type="button" className={className} onClick={() => onOpenReply({ inboxId: target.inboxId, subscriptionId: entry.subscriptionId })}>{children}</button>
-  if ("missionId" in target) return <button type="button" className={className} onClick={() => onOpenMission({ missionId: target.missionId, subscriptionId: entry.subscriptionId })}>{children}</button>
-  if ("pluginInstallId" in target) {
-    return (
-      <button
-        type="button"
-        className={className}
-        onClick={() => usePluginOverlayStore.getState().openPermissionModal(target.pluginInstallId)}
-      >
-        {children}
-      </button>
-    )
-  }
-  return <div className={className}>{children}</div>
+  return <button type="button" className={className} onClick={() => onOpenMission({ missionId: target.missionId, subscriptionId: entry.subscriptionId })}>{children}</button>
+}
+
+function RetryRoute({ target }: { target: Extract<ActivityEntry["target"], { routeId: string }> }) {
+  const retry = useRetryRoute()
+  const [now, setNow] = useState(Date.now)
+  const waitSeconds = Math.max(0, Math.ceil(((target.retryAt ?? 0) - now) / 1000))
+  const waiting = waitSeconds > 0
+  useEffect(() => {
+    if (!waiting) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [waiting])
+  return <Button size="sm" variant="ghost" disabled={retry.isPending || waiting}
+    onClick={() => retry.mutate(target, { onError: error => errorToast(error.message || "重试失败") })}>
+    {waiting ? `${waitSeconds} 秒后重试` : retry.isPending ? "重试中" : "重试"}
+  </Button>
 }
 
 function ContinuationRow({ continuation, stands, title, conversationName, onOpenMission }: {
@@ -216,85 +209,36 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
   conversationName?: (subscriptionId: string) => string
 }) {
   const stands = useEntryStands(entry)
-  const [expanded, setExpanded] = useState(false)
-  if ("continuation" in entry.target) {
-    return <ContinuationRow continuation={entry.target.continuation} title={entry.title} stands={stands} conversationName={conversationName} onOpenMission={onOpenMission} />
-  }
-  const isPluginAction = "pluginApprovalId" in entry.target
-  const hasExpandableDetail = isPluginAction && Boolean(
-    entry.pluginApprovalDetail && (
-      (entry.pluginApprovalDetail.params && Object.keys(entry.pluginApprovalDetail.params).length > 0) ||
-      entry.pluginApprovalDetail.result !== undefined ||
-      entry.pluginApprovalDetail.error
-    ),
-  )
-
-  const rowContent = (
-    <>
-      <EntryAvatar entry={entry} stands={stands} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium">{entry.title}</span>
-        {entry.detail && <span className="block truncate text-xs text-text-secondary">{entry.detail}</span>}
-        <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
-      </span>
-      {/* 待你处理已由分组表达，不再重复写状态 */}
-      {entry.status !== "pending" && (
-        <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{activityStatusLabel[entry.status]}</span>
-      )}
-      {(!isPluginAction || hasExpandableDetail) && (
-        <ChevronRight className={cn("size-3.5 shrink-0 text-text-muted/70 transition-transform group-hover:text-text-primary", expanded && "rotate-90")} aria-hidden />
-      )}
-    </>
-  )
-
-  if (isPluginAction) {
+  if ("routeId" in entry.target) {
     return (
-      <li>
-        {hasExpandableDetail ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(v => !v)}
-            className="group flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left hover:bg-surface-muted/60"
-          >
-            {rowContent}
-          </button>
-        ) : (
-          <div className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left">
-            {rowContent}
-          </div>
-        )}
-        {expanded && entry.pluginApprovalDetail && (
-          <div className="mb-2 ml-10 space-y-1.5 rounded-lg border border-border/60 bg-surface-muted/40 p-2.5 text-xs">
-            {entry.pluginApprovalDetail.params && Object.keys(entry.pluginApprovalDetail.params).length > 0 && (
-              <div>
-                <span className="text-text-muted">参数：</span>
-                <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-text-secondary">
-                  {JSON.stringify(entry.pluginApprovalDetail.params, null, 2)}
-                </pre>
-              </div>
-            )}
-            {entry.pluginApprovalDetail.result !== undefined && (
-              <div>
-                <span className="text-text-muted">执行结果：</span>
-                <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-text-secondary">
-                  {JSON.stringify(entry.pluginApprovalDetail.result, null, 2)}
-                </pre>
-              </div>
-            )}
-            {entry.pluginApprovalDetail.error && (
-              <p className="text-destructive">错误：{entry.pluginApprovalDetail.error}</p>
-            )}
-          </div>
-        )}
+      <li className="flex items-center gap-2.5 px-1 py-2">
+        <EntryAvatar entry={entry} stands={stands} />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">{entry.title}</p>
+          <p className="text-xs text-text-secondary">{entry.detail}</p>
+          <p className="truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</p>
+        </div>
+        {entry.status === "failed" && <span className="text-xs text-destructive">失败</span>}
+        {entry.target.retryable && <RetryRoute target={entry.target} />}
       </li>
     )
   }
+  if ("continuation" in entry.target) return <ContinuationRow continuation={entry.target.continuation} title={entry.title} stands={stands} conversationName={conversationName} onOpenMission={onOpenMission} />
   return (
     <li>
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
         className="group flex w-full min-w-0 items-center gap-2.5 rounded-md px-1 py-2 text-left hover:bg-surface-muted/60">
-        {rowContent}
+        <EntryAvatar entry={entry} stands={stands} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{entry.title}</span>
+          {entry.detail && <span className="block truncate text-xs text-text-secondary">{entry.detail}</span>}
+          <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
+        </span>
+        {/* 待你处理已由分组表达，不再重复写状态 */}
+        {entry.status !== "pending" && (
+          <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{entry.outcome ?? activityStatusLabel[entry.status]}</span>
+        )}
+        <ChevronRight className="size-3.5 shrink-0 text-text-muted/70 group-hover:text-text-primary" aria-hidden />
       </EntryLink>
     </li>
   )
@@ -310,16 +254,9 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
   const stands = useEntryStands(entry)
   const approve = useApproveItem()
   const ignore = useIgnoreItem()
-  const approvePlugin = useApprovePluginAction()
-  const rejectPlugin = useRejectPluginAction()
-  const resolvePlugin = useResolvePluginAction()
-  const openPermissionModal = usePluginOverlayStore((s) => s.openPermissionModal)
   const target = entry.target
   if ("continuation" in target) return <ContinuationRow continuation={target.continuation} title={entry.title} stands={stands} conversationName={conversationName} onOpenMission={onOpenMission} />
   const inboxId = "inboxId" in target ? target.inboxId : undefined
-  const pluginApprovalId = "pluginApprovalId" in target ? target.pluginApprovalId : undefined
-  const isUnknownPluginApproval = entry.pluginApprovalDetail?.status === "unknown"
-  const pluginInstallTarget = "pluginInstallId" in target ? target : undefined
   return (
     <li className="flex flex-col gap-3 rounded-xl bg-surface-muted/50 p-3.5">
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
@@ -337,29 +274,6 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
             onClick={() => ignore.mutate({ id: inboxId, subscriptionId: entry.subscriptionId })}>无需回复</Button>
           <Button size="sm" disabled={approve.isPending}
             onClick={() => approve.mutate({ id: inboxId, subscriptionId: entry.subscriptionId, body: { plan_id: entry.planId } })}>发送</Button>
-        </div>
-      )}
-      {pluginApprovalId && entry.kind === "plugin_action" && entry.status === "pending" && !isUnknownPluginApproval && (
-        <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="sm" disabled={rejectPlugin.isPending || approvePlugin.isPending}
-            onClick={() => rejectPlugin.mutate(pluginApprovalId)}>拒绝</Button>
-          <Button size="sm" disabled={approvePlugin.isPending || rejectPlugin.isPending}
-            onClick={() => approvePlugin.mutate(pluginApprovalId)}>批准执行</Button>
-        </div>
-      )}
-      {pluginApprovalId && entry.kind === "plugin_action" && isUnknownPluginApproval && (
-        <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="sm" disabled={resolvePlugin.isPending}
-            onClick={() => resolvePlugin.mutate({ approvalId: pluginApprovalId, outcome: "failed", note: "人工核对确认未生效" })}>确认未生效</Button>
-          <Button size="sm" disabled={resolvePlugin.isPending}
-            onClick={() => resolvePlugin.mutate({ approvalId: pluginApprovalId, outcome: "executed", note: "人工核对已生效" })}>已核对生效</Button>
-        </div>
-      )}
-      {pluginInstallTarget && entry.kind === "plugin_install" && entry.status === "pending" && (
-        <div className="flex justify-end gap-1">
-          <Button size="sm" onClick={() => openPermissionModal(pluginInstallTarget.pluginInstallId)}>
-            {pluginInstallTarget.mode === "reapproval" ? "重新确认" : "查看权限并安装"}
-          </Button>
         </div>
       )}
     </li>

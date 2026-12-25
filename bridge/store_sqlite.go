@@ -293,6 +293,11 @@ func (b *sqliteBackend) persistInboxItem(tx *sql.Tx, id string, item *InboxItem)
 	if _, err := tx.Exec("INSERT INTO inbox (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data", id, string(data)); err != nil {
 		return 0, err
 	}
+	if len(item.RouteIDs) > 0 {
+		if err := confirmRoutesTx(tx, item); err != nil {
+			return 0, err
+		}
+	}
 	if err := upsertRoundMessageIDsTx(tx, item); err != nil {
 		return 0, err
 	}

@@ -12,10 +12,10 @@ import { errorToast } from "@/lib/error-toast"
 import { toMillis } from "@/lib/time"
 import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./activity"
+import { routeEntry } from "./routing"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
 import { conversationTriggerLabel, defaultStandInstructions, type ConversationTrigger, type Stand, type StandRound } from "./stands"
-import type { CalendarEvent, PluginActionApproval, PluginEntry, TodoTask } from "./plugins"
-import { isPluginAwaitingAttention, isPluginPendingReapproval } from "./plugin-ui"
+import type { CalendarEvent, PluginEntry, TodoTask } from "./plugins"
 
 // 页面读写 Stand、CC、动态的唯一入口。数据全部来自后端：Stand 与知识库是 /api/stands、/api/tree，
 // CC 是 /api/cc，动态由收件箱轮次（带着处理它的 Stand 和 CC）和事项现场拼成。
@@ -77,19 +77,25 @@ export type ConversationCc = {
 }
 
 /** 全部对话的 CC（接管的和叠加的），按对话 id */
-export function useAllCcRules(): Record<string, ConversationTrigger[]> {
-  const { rules } = useCCList({})
+function useCcSnapshot() {
+  const { rules, data, dataUpdatedAt } = useCCList({})
+  const routing = data?.routing
   const subscriptions = useSubscriptionList()
-  return useMemo(() => {
+  const grouped = useMemo(() => {
     if (rules.length === 0) return noRecord as Record<string, ConversationTrigger[]>
     const grouped: Record<string, ConversationTrigger[]> = {}
     for (const rule of rules) {
       if (rule.source.kind !== "conversation") continue
       const conversation = subscriptions.find(({ id }) => id === rule.source.ref)
-      ;(grouped[rule.source.ref] ??= []).push(ruleToTrigger(rule, conversation))
+      ;(grouped[rule.source.ref] ??= []).push({ ...ruleToTrigger(rule, conversation), routes: routing?.[rule.id] })
     }
     return grouped
-  }, [rules, subscriptions])
+  }, [rules, subscriptions, routing])
+  return { grouped, dataUpdatedAt }
+}
+
+export function useAllCcRules() {
+  return useCcSnapshot().grouped
 }
 
 const noRules: ConversationTrigger[] = []
@@ -139,66 +145,6 @@ function replyTitle(item: InboxItem) {
   return item.reply_draft || (reply && "content" in reply ? String(reply.content ?? "") : "") || item.decision?.reasoning || item.message.content
 }
 
-const noPluginApprovals: PluginActionApproval[] = []
-
-function pluginApprovalStatus(status: PluginActionApproval["status"]): ActivityStatus {
-  if (status === "pending" || status === "unknown") return "pending"
-  if (status === "executing") return "active"
-  if (status === "failed") return "failed"
-  return "done"
-}
-
-export function usePluginApprovals(status: "all" | "pending" = "all") {
-  const query = useQuery({
-    queryKey: ["stand-workspace", "plugin-approvals", status] as const,
-    queryFn: () => api.get<{ approvals: PluginActionApproval[] }>(`/api/plugins/approvals?status=${status}`),
-    retry: false,
-    staleTime: 10_000,
-  })
-  return { ...query, approvals: query.data?.approvals ?? noPluginApprovals }
-}
-
-export function useApprovePluginAction() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (approvalId: string) =>
-      api.post<{ ok: boolean; approval: PluginActionApproval; result?: unknown }>(
-        `/api/plugins/approvals/${encodeURIComponent(approvalId)}/approve`,
-      ),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-approvals"] })
-      void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-todos"] })
-      void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-calendar"] })
-    },
-    onError: (error) => errorToast(error instanceof Error ? error.message : "批准执行失败"),
-  })
-}
-
-export function useRejectPluginAction() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (approvalId: string) =>
-      api.post<{ ok: boolean; approval: PluginActionApproval }>(
-        `/api/plugins/approvals/${encodeURIComponent(approvalId)}/reject`,
-      ),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-approvals"] }),
-    onError: (error) => errorToast(error instanceof Error ? error.message : "拒绝审批失败"),
-  })
-}
-
-export function useResolvePluginAction() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: ({ approvalId, outcome, note }: { approvalId: string; outcome: "executed" | "failed"; note?: string }) =>
-      api.post<{ ok: boolean; approval: PluginActionApproval }>(
-        `/api/plugins/approvals/${encodeURIComponent(approvalId)}/resolve`,
-        { outcome, ...(note ? { note } : {}) },
-      ),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["stand-workspace", "plugin-approvals"] }),
-    onError: (error) => errorToast(error instanceof Error ? error.message : "确认核对结果失败"),
-  })
-}
-
 export function useCancelWake() {
   const client = useQueryClient()
   return useMutation({
@@ -220,24 +166,46 @@ function continuationEntry(continuation: ContinuationActivity): ActivityEntry {
   }
 }
 
-/** 动态：不传对话即全部对话。收件箱轮次、事项现场、接力与插件外发审批拼成同一种条目，按时间倒序；跨对话的事项只算一次 */
+/** 动态：不传对话即全部对话。收件箱轮次和事项现场拼成同一种条目，按时间倒序；跨对话的事项只算一次 */
 export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntry[] } {
   const inbox = useInbox().data ?? noInbox
   const rounds = useStandRounds()
+  const { grouped: rules, dataUpdatedAt } = useCcSnapshot()
   const continuations = useQuery({
     queryKey: ["continuations"], queryFn: () => api.get<{ entries: ContinuationActivity[] }>("/api/continuations"),
     staleTime: 15_000, refetchInterval: 30_000, retry: false,
   }).data?.entries ?? noContinuations
   const subscriptions = useSubscriptionList()
-  const pluginApprovals = usePluginApprovals("all").approvals
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
-  const isGlobal = subscriptionIds === undefined
-  const plugins = usePlugins("stars", isGlobal)
   const missionPages = useQueries({ queries: scope.map(id => ({ ...missionRecordsQuery(id), staleTime: 60_000 })) })
   const missionsKey = missionPages.map(page => page.dataUpdatedAt).join(",")
   return useMemo(() => {
     const inScope = new Set(scope)
+    const routes: ActivityEntry[] = []
+    const byMessage = new Map<string, string>()
+    const byId = new Map(inbox.map(item => [item.id, item]))
+    for (const item of inbox) {
+      if (!item.cc_id || !inScope.has(item.subscription_id)) continue
+      for (const id of item.triggered_message_ids ?? [item.message.id]) {
+        if (id) byMessage.set(`${item.cc_id}:${id}`, item.id)
+      }
+    }
+    for (const subId of inScope) {
+      for (const rule of rules[subId] ?? []) {
+        for (const route of rule.routes ?? []) {
+          if (route.status === "routing") continue
+          // 匹配和后续回复各有一条动态。只有关联到同一会话的同一条 CC 时才允许跳转。
+          const entry = routeEntry(rule, route, subId, dataUpdatedAt)
+          const roundId = route.round_id || byMessage.get(`${rule.id}:${route.message_id}`)
+          const round = roundId ? byId.get(roundId) : undefined
+          if (route.status === "matched" && route.stage !== "failed" && round?.cc_id === rule.id && round.subscription_id === subId) {
+            entry.target = { inboxId: round.id }
+          }
+          routes.push(entry)
+        }
+      }
+    }
     const continuationEntries = continuations
       .filter(item => !subscriptionIds || inScope.has(item.from_scope) || inScope.has(item.to_scope))
       .map(continuationEntry)
@@ -245,6 +213,7 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
     const replies: ActivityEntry[] = inbox.filter(item => inScope.has(item.subscription_id)
       && (!item.continuation || item.action_plan || item.reply_draft && !item.continuation.return_id)).map(item => ({
       id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item),
+      outcome: item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
       at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.action_plan?.plan_id,
       standIds: rounds[item.id]?.standIds ?? [], trigger: rounds[item.id]?.trigger || undefined, target: { inboxId: item.id },
     }))
@@ -255,64 +224,10 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
         id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : "active", title: record.goal,
         detail: record.progress, at: record.updated_at, subscriptionId: scope[index], standIds: [], target: { missionId: record.id },
       })))
-    const approvals: ActivityEntry[] = pluginApprovals
-      .filter(rec => isGlobal || (rec.subscription_id ? inScope.has(rec.subscription_id) : false))
-      .map((rec): ActivityEntry => {
-        const baseTitle = `${rec.plugin_name || rec.plugin_id} · ${rec.action_title || rec.action_id}`
-        const suffix =
-          rec.status === "rejected"
-            ? "（已拒绝）"
-            : rec.status === "unknown"
-              ? "（结果不明，待人工核对）"
-              : rec.status === "failed" && rec.error
-                ? `（失败：${rec.error}）`
-                : ""
-        let detail = rec.summary || undefined
-        if (detail && detail.startsWith(baseTitle + "（") && detail.endsWith("）")) {
-          detail = detail.slice(baseTitle.length + 1, -1)
-        } else if (detail === baseTitle) {
-          detail = undefined
-        }
-        return {
-          id: `plugin-approval-${rec.id}`,
-          kind: "plugin_action",
-          status: pluginApprovalStatus(rec.status),
-          title: `${baseTitle}${suffix}`,
-          detail,
-          at: rec.updated_at || rec.created_at,
-          subscriptionId: rec.subscription_id ?? "",
-          standIds: rec.stand_id ? [rec.stand_id] : [],
-          pluginApprovalDetail: {
-            status: rec.status,
-            params: rec.params,
-            result: rec.result,
-            error: rec.error,
-          },
-          target: { pluginApprovalId: rec.id },
-        }
-      })
-    const pluginInstalls: ActivityEntry[] = isGlobal
-      ? plugins.filter(isPluginAwaitingAttention).map((plugin): ActivityEntry => {
-          const isReapproval = isPluginPendingReapproval(plugin)
-          return {
-            id: `plugin-install-${plugin.id}`,
-            kind: "plugin_install",
-            status: "pending",
-            title: isReapproval ? `插件待重新确认 · ${plugin.name}` : `插件待确认安装 · ${plugin.name}`,
-            detail: isReapproval
-              ? plugin.error || "插件有变化，重新确认后才会继续运行"
-              : plugin.summary || "已准备好本地插件，确认权限后即可使用",
-            at: plugin.updated_at || new Date().toISOString(),
-            subscriptionId: "",
-            standIds: ["root"],
-            target: { pluginInstallId: plugin.id, mode: isReapproval ? "reapproval" : "install" },
-          }
-        })
-      : []
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
-    return { entries: [...replies, ...missions, ...continuationEntries, ...approvals, ...pluginInstalls].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
+    return { entries: [...replies, ...missions, ...continuationEntries, ...routes].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
     // scope、missionPages 每次渲染都是新数组，用内容做依赖
-  }, [inbox, rounds, scopeKey, missionsKey, continuations, pluginApprovals, plugins, isGlobal])
+  }, [inbox, rounds, rules, scopeKey, missionsKey, dataUpdatedAt, continuations, subscriptionIds === undefined])
 }
 
 /** 新建 Stand：在 parent（不传为根目录）下建一个带 .stand/ 的目录，工作指南写进名字、职责和模板，再存形象 */
@@ -346,63 +261,13 @@ export function usePatchStand() {
 
 const noPlugins: PluginEntry[] = []
 /** 插件列表（官方内置 + 本地已装 + 社区 Gallery），支持按 stars 或 updated 排序 */
-export function usePlugins(sortBy: "stars" | "updated" = "stars", enabled = true): PluginEntry[] {
+export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
   const path = sortBy === "updated" ? "/api/plugins?sort=updated" : "/api/plugins"
   return useQuery({
     queryKey: [...standKeys.plugins, sortBy] as const,
     queryFn: () => api.get<{ plugins: PluginEntry[] }>(path),
-    enabled,
     staleTime: 10_000,
-    retry: false,
   }).data?.plugins ?? noPlugins
-}
-
-export type PluginGallerySourceInfo = {
-  url: string
-  default_url: string
-  source: "custom" | "env" | "default" | "disabled"
-}
-
-export function usePluginGallerySource() {
-  return useQuery({
-    queryKey: [...standKeys.plugins, "source"] as const,
-    queryFn: () => api.get<PluginGallerySourceInfo>("/api/plugins/source"),
-    retry: false,
-    staleTime: 30_000,
-  })
-}
-
-export function useUpdatePluginGallerySource() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (url: string) => api.put<PluginGallerySourceInfo>("/api/plugins/source", { url }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: standKeys.plugins })
-    },
-    onError: (error) => errorToast(error instanceof Error ? error.message : "更新索引源失败"),
-  })
-}
-
-export function useImportPlugin() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (source: string) => api.post<{ plugin: PluginEntry }>("/api/plugins/import", { source }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: standKeys.plugins })
-    },
-    onError: (error) => errorToast(error instanceof Error ? error.message : "导入插件失败"),
-  })
-}
-
-export function useRefreshPluginFromSource() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, source }: { id: string; source?: string }) =>
-      api.post<{ plugin: PluginEntry }>(`/api/plugins/${encodeURIComponent(id)}/update`, source ? { source } : {}),
-    // 等列表刷新完再算结束：更新后通常要重新确认，弹窗里用的是列表里的状态
-    onSuccess: () => client.invalidateQueries({ queryKey: standKeys.plugins }),
-    onError: (error) => errorToast(error instanceof Error ? error.message : "从来源更新插件失败"),
-  })
 }
 
 export function usePluginRecipe(pluginId: string | null, enabled: boolean) {

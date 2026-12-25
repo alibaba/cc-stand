@@ -25,6 +25,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/acpsession"
 	"github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/bridge/dispatch"
+	"github.com/alibaba/cc-stand/bridge/heartbeat"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -262,11 +263,15 @@ type Engine struct {
 	agentRegistry    *agentruntime.Registry
 
 	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
-	ccs ccCache
+	ccs      ccCache
+	semantic semanticState
+	ccPolicy ccDispatchPolicy
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
 	events eventPipeline
+	// heartbeat 是各来源共用的调度内核，只在 daemon 运行期间有值（见 engine_heartbeat.go）。
+	heartbeat atomic.Pointer[heartbeat.Scheduler]
 
 	cfg         *dingconfig.Config
 	store       *Store
@@ -6267,7 +6272,6 @@ func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (s
 
 type ProactiveOptions struct {
 	ownerCommand        *OwnerCommand
-	cc                  *CCRule // 插件触发：轮次归这条 CC
 	Source              string
 	ScheduleID          string
 	ScheduleDescription string
@@ -6287,6 +6291,15 @@ func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content str
 	}
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
+	}
+	// 点名额外 CC 时，原始订阅没有通道。与 workerForItem 一样，按轮次归属找活动任务。
+	sub.Lane = itemLane(item)
+	// 在发布排队状态、交给 worker 认领前尝试一次。引导事务会复核同路和目标状态，
+	// 成功时已广播两轮的更新，失败则保留原轮次照常排队。
+	if active := e.activeProxyItemIDForSubscription(processingKey(sub)); active != "" {
+		if err := e.SteerQueuedConsoleInstruction(item.ID, active); err == nil {
+			return e.store.ItemSnapshot(item.ID), nil
+		}
 	}
 	e.emit("inbox_created", item)
 	if e.skipProactiveProcessingForTest {
@@ -6308,15 +6321,7 @@ func isInstructionOnlyProactiveItem(item *InboxItem) bool {
 	return item != nil && len(item.AllMessages()) == 0 && len(item.Instructions) > 0
 }
 
-// pluginEventMessagePrefix 是插件触发带来的正文的消息 id 前缀。正文来自日程、待办或外部系统，
-// 可能是别人写的：给 Agent 时角色是 plugin_event，不是 owner_instruction，不能形成授权。
-const pluginEventMessagePrefix = "plugin-event-"
-
-func isPluginEventMessage(message platformapi.Message) bool {
-	return strings.HasPrefix(message.ID, pluginEventMessagePrefix)
-}
-
-// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的，或插件触发的。
+// isProactiveItem 判断是否为订阅者主动发起的消息（而非收到的对方消息）。
 func isProactiveItem(item *InboxItem) bool {
 	if item != nil && item.SubscriptionMessage != nil {
 		return true
@@ -6325,7 +6330,7 @@ func isProactiveItem(item *InboxItem) bool {
 		return true
 	}
 	for _, message := range item.AllMessages() {
-		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) {
+		if strings.HasPrefix(message.ID, "proactive-") {
 			return true
 		}
 	}
@@ -6348,9 +6353,8 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	if opts.Source == "schedule" {
 		sender = "你（定时任务）"
 	}
-	if opts.PluginTrigger != nil {
-		msgID = fmt.Sprintf("%s%d", pluginEventMessagePrefix, now.UnixNano())
-		sender = "插件触发"
+	if opts.Source == "plugin" {
+		sender = "你（插件触发）"
 	}
 	msg := platformapi.Message{
 		ID:            msgID,
@@ -6361,10 +6365,6 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	}
 	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
 	item.EventID = eventID
-	if opts.cc != nil {
-		item.CCID, item.StandID, item.CCStacked = opts.cc.ID, opts.cc.StandID, true
-		item.SendPolicy = opts.cc.EffectiveSendPolicy()
-	}
 	if opts.ownerCommand != nil {
 		command := *opts.ownerCommand
 		item.OwnerCommand = &command
@@ -7054,9 +7054,13 @@ func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 }
 
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
+	return e.waitingContinuedTurn(subscriptionID, "")
+}
+
+func (e *Engine) waitingContinuedTurn(subscriptionID, lane string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted || item.CCStacked || item.Continuation != nil {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || itemLane(item) != lane || blocksAutomaticInput(item) {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -8860,8 +8864,8 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
-	if item := e.store.ItemSnapshot(itemID); item != nil && item.CCStacked {
-		recent = nil // 叠加 CC 只看命中它的那条消息，不带对话里的其他消息
+	if item := e.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || onlySelectedHistory(item)) {
+		recent = nil // 叠加 CC 和点名交办只注入本轮获准的上下文
 	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }
@@ -9697,7 +9701,7 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
 		actualPrompt := buildSystemMessage(sub, proxyDir, ownerName, promptContext)
-		if standPrompt := e.ccStandPrompt(sub, e.proxyCommandPrefix(agentCfg.Type, proxyDir, sub.Lane)); standPrompt != "" {
+		if standPrompt := e.ccStandPrompt(sub); standPrompt != "" {
 			actualPrompt += "\n" + standPrompt
 		}
 		opts["system_prompt"] = actualPrompt
@@ -9861,6 +9865,9 @@ func agentConfigFrom(config *dingconfig.Config, sub dingconfig.SubscriptionConfi
 		name = config.DefaultAgentName(role)
 	}
 	cfg, ok := config.Agents[name]
+	if cfg.Type == dingconfig.APIOnly || subscriptionAgentOverride(sub, role).Type == dingconfig.APIOnly {
+		return dingconfig.AgentConfig{}, fmt.Errorf("仅 API 配置只能用于语义匹配")
+	}
 	if !ok {
 		if _, registered := selectAgentRegistry(registries).Lookup(name); registered {
 			baseName := "subscription_proxy"

@@ -655,6 +655,39 @@ func TestSubscriptionCleanupRootBoundaries(t *testing.T) {
 	})
 }
 
+// 升级前留下的 schema 13 备份没有 cc_routes 表，清理时不能因此失败。
+func TestSubscriptionCleanupHandlesBackupWithoutRoutes(t *testing.T) {
+	f := newCleanupFixture(t)
+	backup := newCleanupFixture(t)
+	if err := backup.store.bindArchiveSources(backup.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.store.db.db.Exec("DROP TABLE cc_routes; UPDATE meta SET value='13' WHERE key='schema_version'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(backup.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("state.db.snapshot.bak", data)
+	f.queue(SubscriptionCleanupBackups)
+	f.reopen(true)
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "state.db.snapshot.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for sid, want := range map[string]int{"target": 0, "target-other": 1} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM inbox WHERE json_extract(data,'$.subscription_id')=?", sid).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s: %d rows left, want %d: %v (%+v)", sid, count, want, err, f.result())
+		}
+	}
+}
+
 func TestSubscriptionCleanupStructuredBackupsAndCorruptPartial(t *testing.T) {
 	f := newCleanupFixture(t)
 	// Produce a standalone schema-current backup using a second synthetic store.

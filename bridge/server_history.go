@@ -110,7 +110,7 @@ func (s *Server) historyGrantForRequest(r *http.Request, ids []string) (historyG
 	}
 	if item.CCID != "" {
 		rule, found, err := s.engine.store.GetCC(item.CCID)
-		if err != nil || !found || rule.State != CCStateActive || rule.Source.Kind != CCSourceConversation || rule.Source.Ref != ids[0] || rule.StandID != item.StandID || rule.Takeover == item.CCStacked {
+		if err != nil || !found || rule.State != CCStateActive || rule.Source.Kind != CCSourceConversation || rule.Source.Ref != ids[0] || rule.StandID != item.StandID || rule.Takeover == item.CCStacked || !compatibleTarget(item, rule) {
 			return denied, errHistoryDenied
 		}
 		principal += ":" + rule.ID + ":" + strconv.FormatInt(rule.UpdatedAt, 10)

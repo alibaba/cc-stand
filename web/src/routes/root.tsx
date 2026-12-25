@@ -8,7 +8,6 @@ import { useAppStore } from "@/stores/app-store"
 import { applyResolvedTheme, applyTheme, resolveTheme } from "@/lib/theme"
 import { GlobalTools, type GlobalToolSelection } from "@/components/layout/global-tool-toggle"
 import { Header, NavRail } from "@/components/layout/header"
-import { PluginOverlayHost } from "@/stand/PluginOverlayHost"
 import { StandLauncher } from "@/stand/StandLauncher"
 import { useNavLayout } from "@/stand/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -63,7 +62,6 @@ export function RootLayout() {
         </div>
         <GlobalTools active={globalTool} onChange={setGlobalTool} />
         <StandLauncher />
-        <PluginOverlayHost />
       </div>
       <Toaster position="bottom-right" richColors closeButton />
     </TooltipProvider>

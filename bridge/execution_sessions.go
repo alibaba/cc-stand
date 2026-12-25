@@ -170,6 +170,9 @@ func (e *Engine) selectExecutionAgentConfigFrom(config *dingconfig.Config, sub d
 	selector = strings.TrimSpace(selector)
 	sourceType = strings.TrimSpace(sourceType)
 	configured := config.Agents
+	if configured[selector].Type == dingconfig.APIOnly || selector == dingconfig.APIOnly || (selector == "" && sourceType == dingconfig.APIOnly) {
+		return dingconfig.AgentConfig{}, fmt.Errorf("仅 API 配置不能用于任务执行")
+	}
 	if selector != "" {
 		if named, ok := configured[selector]; ok {
 			return named, nil
@@ -187,7 +190,9 @@ func (e *Engine) selectExecutionAgentConfigFrom(config *dingconfig.Config, sub d
 	}
 	matching := make([]string, 0)
 	for name, candidate := range configured {
-		if candidate.Type == sourceType {
+		// A default matcher snapshot must not turn a unique CLI type into
+		// an ambiguous execution selector. Explicit names are handled above.
+		if candidate.Type == sourceType && name != dingconfig.SemanticMatcherProfile {
 			matching = append(matching, name)
 		}
 	}
@@ -233,7 +238,7 @@ func (e *Engine) selectExecutionAgentConfigFrom(config *dingconfig.Config, sub d
 func configuredExecutionAgentName(configured map[string]dingconfig.AgentConfig, agentType, cwd string) string {
 	var exact, inherited []string
 	for candidateName, candidate := range configured {
-		if candidate.Type != agentType {
+		if candidate.Type != agentType || candidateName == dingconfig.SemanticMatcherProfile || candidate.Type == dingconfig.APIOnly {
 			continue
 		}
 		if strings.TrimSpace(candidate.WorkDir) == "" {

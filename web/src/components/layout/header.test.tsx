@@ -1,12 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { StandInfo } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { PluginEntry } from "@/stand/plugins"
-import { usePluginOverlayStore, usePluginPinStore } from "@/stand/plugin-ui"
 import { useStandView } from "@/stand/stands"
 import { Header, NavRail } from "./header"
 
@@ -40,8 +39,6 @@ const findNav = async () => within(await screen.findByRole("navigation", { name:
 
 beforeEach(() => {
   useStandView.setState({ lastStandId: null })
-  usePluginPinStore.setState({ overrides: {} })
-  usePluginOverlayStore.setState({ modalPluginId: null, confirmPluginId: null })
   // 路由每次导航后会调 window.scrollTo，jsdom 没实现
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
 })
@@ -132,40 +129,6 @@ describe("Header", () => {
     const nav = await findNav()
     expect(await nav.findByRole("link", { name: "日程" })).toHaveAttribute("href", "/plugins/calendar")
     expect(nav.getAllByRole("link").map(link => link.getAttribute("aria-label"))).toEqual(["对话", "知识库", "日程", "添加插件"])
-  })
-
-  it("keeps third-party HTML plugins in the quick menu by default, opens them in modal, and badges pending installs", async () => {
-    backend([
-      { id: "todos", name: "待办", official: true, builtin: true, page: "/plugins/todos", installed: true, enabled: true, status: "active" },
-      { id: "ding-approvals", name: "钉钉审批同步", official: false, page: "/plugins/app/ding-approvals", page_kind: "html", installed: true, enabled: true, status: "active" },
-      { id: "mini-crm", name: "迷你人脉图谱", official: false, page: "/plugins/app/mini-crm", page_kind: "html", installed: false, enabled: false, status: "available", manifest_path: "plugins/mini-crm/plugin.yaml" },
-    ])
-    mount()
-
-    const nav = await findNav()
-    expect(await nav.findByRole("link", { name: "待办" })).toBeInTheDocument()
-    // 第三方插件默认不占顶栏 Tab
-    expect(nav.queryByRole("link", { name: "钉钉审批同步" })).not.toBeInTheDocument()
-
-    // 快捷菜单亮出 1 项待确认
-    const menuBtn = await nav.findByRole("button", { name: "插件（1 项待确认）" })
-    fireEvent.click(menuBtn)
-
-    const menu = await screen.findByRole("menu", { name: "插件快捷菜单" })
-    expect(within(menu).getByText("迷你人脉图谱")).toBeInTheDocument()
-    fireEvent.click(within(menu).getByRole("button", { name: "查看权限" }))
-    expect(usePluginOverlayStore.getState().confirmPluginId).toBe("mini-crm")
-
-    // 重新打开菜单，点击未固定的第三方 HTML 插件以弹窗打开，点击图钉可固定到顶栏
-    fireEvent.click(menuBtn)
-    const menu2 = await screen.findByRole("menu", { name: "插件快捷菜单" })
-    fireEvent.click(within(menu2).getByRole("menuitem", { name: /钉钉审批同步/ }))
-    expect(usePluginOverlayStore.getState().modalPluginId).toBe("ding-approvals")
-
-    fireEvent.click(menuBtn)
-    const menu3 = await screen.findByRole("menu", { name: "插件快捷菜单" })
-    fireEvent.click(within(menu3).getByRole("button", { name: "固定钉钉审批同步到导航栏" }))
-    expect(await nav.findByRole("link", { name: "钉钉审批同步" })).toBeInTheDocument()
   })
 })
 

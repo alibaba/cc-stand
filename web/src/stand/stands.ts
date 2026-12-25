@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
-import type { CCRule } from "@/api/stands"
+import type { CCRule, RouteDecision } from "@/api/stands"
 import type { SendPolicy } from "@/types/api"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 
@@ -64,6 +64,9 @@ export type ConversationTrigger = {
   standIds: string[]
   enabled: boolean
   condition: "all" | "mention" | "keywords"
+  ruleEnabled?: boolean
+  smartEnabled?: boolean
+  description?: string
   keywords: string[]
   /** 谁发的才触发；不填为他人 */
   senderScope?: SenderScope
@@ -80,6 +83,7 @@ export type ConversationTrigger = {
   takeover?: boolean
   /** Stand 底下的工作子目录；新建时不填，按对话名取 */
   folder?: string
+  routes?: RouteDecision[]
   /** 后端的原始记录；保存时界面没改的部分照原样写回 */
   raw?: CCRule
 }
@@ -107,9 +111,10 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
 
 export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
-export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope">) {
-  const what = trigger.condition === "mention" ? "有人 @ 我时"
+export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled">) {
+  const rule = trigger.condition === "mention" ? "有人 @ 我时"
     : trigger.condition === "keywords" ? `包含关键词：${trigger.keywords.join("、")}` : "收到新消息时"
+  const what = trigger.ruleEnabled === false ? "语义匹配" : rule + (trigger.smartEnabled ? " 或语义匹配" : "")
   return trigger.senderScope && trigger.senderScope !== "others" ? `${what} · ${senderScopeLabels[trigger.senderScope]}` : what
 }
 

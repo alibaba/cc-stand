@@ -59,10 +59,6 @@ export type PluginEntry = {
   stars?: number
   updated_at?: string
   runtime_kind?: string
-  /** 会在本机执行的命令 */
-  run_commands?: string[]
-  /** 会发请求过去的地址 */
-  request_urls?: string[]
   /** 有页面的插件在导航里占一个入口 */
   page?: string
   page_kind?: string
@@ -106,34 +102,8 @@ export type CalendarEvent = {
   profile?: string
 }
 
-export type PluginActionApprovalStatus = "pending" | "executing" | "executed" | "rejected" | "failed" | "unknown"
-
-export type PluginActionApproval = {
-  id: string
-  plugin_id: string
-  plugin_name: string
-  action_id: string
-  action_title: string
-  stand_id: string
-  cc_id?: string
-  item_id?: string
-  subscription_id?: string
-  params: Record<string, unknown>
-  summary: string
-  status: PluginActionApprovalStatus
-  result?: unknown
-  error?: string
-  created_at: string
-  updated_at: string
-}
-
 export function pluginCCActionId(pluginId: string, actionId: string): `plugin:${string}:${string}` {
   return `plugin:${pluginId}:${actionId}`
-}
-
-/** 动作给不给某一方用：model 是 Stand，app 是插件自己的页面；没写 visibility 时两边都给 */
-export function pluginActionFor(action: PluginAction, audience: "model" | "app"): boolean {
-  return !action.visibility?.length || action.visibility.includes(audience)
 }
 
 export function permissionRiskLabel(risk?: string): { text: string; tone: "muted" | "warn" } {

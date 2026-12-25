@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,53 @@ const (
 )
 
 type consoleSubmission struct {
+	Target      *consoleTarget           `json:"target,omitempty"`
+	ContextIDs  []string                 `json:"context_message_ids,omitempty"`
 	Content     string                   `json:"content"`
 	Attachments []platformapi.Attachment `json:"-"`
 	directory   string
+}
+
+// json.Decoder normally accepts duplicate and case-insensitive object keys.
+// A second target (or a literal null) must never silently change the recipient.
+func decodeConsoleObject(data []byte, fields map[string]any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return errors.New("需要 JSON 对象")
+	}
+	for d.More() {
+		name, err := d.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := name.(string)
+		field, ok := fields[key]
+		if !ok {
+			return errors.New("未知或重复字段")
+		}
+		var raw json.RawMessage
+		if err := d.Decode(&raw); err != nil || string(raw) == "null" {
+			return errors.New("字段无效")
+		}
+		if err := json.Unmarshal(raw, field); err != nil {
+			return err
+		}
+		delete(fields, key)
+	}
+	_, err := d.Token()
+	return err
+}
+
+func (t *consoleTarget) UnmarshalJSON(data []byte) error {
+	return decodeConsoleObject(data, map[string]any{
+		"cc_id": &t.CCID, "stand_id": &t.StandID, "binding_version": &t.Version, "task_id": &t.TaskID,
+	})
+}
+
+func (input *consoleSubmission) UnmarshalJSON(data []byte) error {
+	return decodeConsoleObject(data, map[string]any{
+		"content": &input.Content, "target": &input.Target, "context_message_ids": &input.ContextIDs,
+	})
 }
 
 func (input consoleSubmission) cleanup() {
@@ -51,9 +96,8 @@ func (s *Server) readConsoleSubmission(w http.ResponseWriter, r *http.Request) (
 		return input, httpError{status: http.StatusBadRequest, msg: "无效的上传格式"}
 	}
 	if mediaType != "multipart/form-data" {
-		r.Body = http.MaxBytesReader(w, r.Body, consoleMaxContentBytes+(1<<10))
+		r.Body = http.MaxBytesReader(w, r.Body, consoleMaxContentBytes+(8<<10))
 		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
 		if err = decoder.Decode(&input); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -83,6 +127,22 @@ func (s *Server) readConsoleSubmission(w http.ResponseWriter, r *http.Request) (
 				return input, fmt.Errorf("读取图片上传失败: %w", partErr)
 			}
 			switch part.FormName() {
+			case "target", "context_message_ids":
+				if part.FileName() != "" {
+					return input, httpError{status: 400, msg: "交办目标格式无效"}
+				}
+				data, err := io.ReadAll(io.LimitReader(part, 4097))
+				if err != nil || len(data) > 4096 {
+					return input, httpError{status: 400, msg: "交办目标过长"}
+				}
+				if part.FormName() == "target" {
+					if input.Target != nil || json.Unmarshal(data, &input.Target) != nil || input.Target == nil {
+						return input, httpError{status: 400, msg: "交办目标无效或重复"}
+					}
+				} else if input.ContextIDs != nil || json.Unmarshal(data, &input.ContextIDs) != nil || input.ContextIDs == nil {
+					return input, httpError{status: 400, msg: "引用消息无效或重复"}
+				}
+				_ = part.Close()
 			case "content":
 				if contentSeen || part.FileName() != "" {
 					return input, httpError{status: http.StatusBadRequest, msg: "消息文字只能提交一次"}
@@ -177,6 +237,13 @@ func (s *Server) handleConsoleSubmission(w http.ResponseWriter, r *http.Request,
 			input.cleanup()
 		}
 	}()
+	if input.Target != nil || input.ContextIDs != nil {
+		if direct {
+			return nil, httpError{status: 400, msg: "请先移除 Stand 收件人再直发"}
+		}
+		item, err = s.engine.targetedConsoleRound(r.Context(), subscriptionID, input)
+		return item, err
+	}
 	if direct {
 		item, err = s.engine.DirectSend(r.Context(), subscriptionID, input.Content, input.Attachments...)
 		if err != nil && item != nil && len(input.Attachments) > 0 {

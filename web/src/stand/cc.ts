@@ -1,9 +1,25 @@
 import type { CCActionType, CCBoundary, CCDefault, CCRule, CCWhen } from "@/api/stands"
-import type { Subscription } from "@/types/api"
+import type { Config, Subscription } from "@/types/api"
 import type { ConversationTrigger, DelegationAction } from "./stands"
 
 // 界面上的 CC（ConversationTrigger）和后端的 CC（CCRule）、默认规则（CCDefault）互转。
 // 后端的触发条件沿用订阅的字段：「有人 @ 我」就是触发词 {me}；CC 一项触发条件都没写时沿用对话自己的。
+
+export const semanticMatcher = "semantic_matcher"
+export const apiOnly = "api_only"
+
+export function isWorkerProfile(name: string, type?: string) {
+  return name !== semanticMatcher && type !== apiOnly
+}
+
+export function supportsSmartMatching(type?: string) {
+  return type === apiOnly || type === "codex" || type === "claudecode" || type === "pi"
+}
+
+export function hasSmartMatcher(config: Config) {
+  const name = config.default_router_agent || semanticMatcher
+  return supportsSmartMatching(config.agents[name]?.type)
+}
 
 const meToken = "{me}"
 
@@ -27,16 +43,17 @@ function pluginActionsOf(actions: CCActionType[] | null | undefined): string[] |
 }
 
 type ConversationSource = Pick<Subscription, "name" | "trigger_scope" | "trigger_keywords" | "reaction_emoji">
-type TriggerFields = Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction">
+type TriggerFields = Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction" | "ruleEnabled" | "smartEnabled" | "description">
 
 function isEmptyWhen(when: CCWhen | undefined) {
-  return !when || (!when.trigger_scope && !when.trigger_keywords?.length && when.trigger_match == null && !when.reaction_emoji)
+  return !when || (!when.semantic_trigger && !when.trigger_scope && !when.trigger_keywords?.length && when.trigger_match == null && !when.reaction_emoji)
 }
 
-function triggerFields(when: Pick<CCWhen, "trigger_scope" | "trigger_keywords" | "reaction_emoji">): TriggerFields {
+function triggerFields(when: CCWhen): TriggerFields {
   const keywords = when.trigger_keywords ?? []
   const mention = keywords.length === 1 && keywords[0] === meToken
   return {
+    ...(when.semantic_trigger ? { smartEnabled: true, ruleEnabled: keywords.length > 0, description: when.semantic_trigger.description } : {}),
     condition: mention ? "mention" : keywords.length ? "keywords" : "all",
     keywords: mention ? [] : keywords,
     senderScope: when.trigger_scope && when.trigger_scope !== "others" ? when.trigger_scope : undefined,
@@ -82,11 +99,13 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
   stored?: Pick<CCRule, "when" | "boundary">): CCRule {
   const raw = trigger.raw ?? (stored && { ...stored, id: trigger.id, stand_id: trigger.standIds[0], folder: "", state: "active" as const, source: { kind: "conversation" as const, ref: subscriptionId } })
   const shown = raw ? ruleToTrigger(raw, conversation) : undefined
-  const sameWhen = shown && shown.condition === trigger.condition && sameList(shown.keywords, trigger.keywords)
+  const sameWhen = shown && (shown.ruleEnabled !== false) === (trigger.ruleEnabled !== false) && !!shown.smartEnabled === !!trigger.smartEnabled
+    && (!trigger.smartEnabled || shown.description === trigger.description) && shown.condition === trigger.condition && sameList(shown.keywords, trigger.keywords)
     && (shown.senderScope ?? "others") === (trigger.senderScope ?? "others") && (shown.reaction ?? "") === (trigger.reaction ?? "")
-  const keywords = trigger.condition === "mention" ? [meToken] : trigger.condition === "keywords" ? trigger.keywords : []
+  const keywords = trigger.ruleEnabled === false ? [] : trigger.condition === "mention" ? [meToken] : trigger.condition === "keywords" ? trigger.keywords : []
   const when: CCWhen = sameWhen ? raw!.when ?? {} : {
     trigger_scope: trigger.senderScope ?? "others",
+    ...(trigger.smartEnabled ? { semantic_trigger: { description: trigger.description?.trim() ?? "" } } : {}),
     ...(keywords.length ? { trigger_keywords: keywords } : {}),
     ...(raw?.when?.trigger_match != null ? { trigger_match: raw.when.trigger_match } : {}),
     ...(trigger.reaction ? { reaction_emoji: trigger.reaction } : {}),

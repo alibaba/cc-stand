@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
-	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -68,73 +67,6 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, httpError{status: http.StatusBadRequest, msg: "dir or manifest_yaml is required"}
 	}
 
-	// 插件对外写入审批单（接入「待你处理」卡片）
-	if parts[0] == "approvals" {
-		if len(parts) == 1 {
-			return s.handlePluginApprovals(r)
-		}
-		if len(parts) == 3 && (parts[2] == "approve" || parts[2] == "reject" || parts[2] == "resolve") {
-			return s.handlePluginApprovalAction(r, parts[1], parts[2])
-		}
-		return nil, httpError{status: http.StatusNotFound, msg: "plugin approval route not found"}
-	}
-
-	// 从 GitHub 仓库或本机文件夹导入插件到 plugins/<id>/（静态校验通过后进入待确认安装态，不自动授权）
-	if len(parts) == 1 && parts[0] == "import" {
-		if r.Method != http.MethodPost {
-			return nil, methodNotAllowed()
-		}
-		if err := s.checkManagement(r, checkpoint.OpPluginImport); err != nil {
-			return nil, err
-		}
-		var body struct {
-			Source string `json:"source"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-		}
-		entry, err := s.pluginManager().ImportPluginFromSource(r.Context(), body.Source)
-		if err != nil {
-			return nil, pluginAPIError(err)
-		}
-		s.Broadcast("plugins_changed", map[string]any{"id": entry.ID})
-		return map[string]any{"plugin": entry}, nil
-	}
-
-	// 读取或修改社区插件索引源（默认 GitHub Pages，可改内网索引 URL 或填 off 关闭）
-	if len(parts) == 1 && parts[0] == "source" {
-		switch r.Method {
-		case http.MethodGet:
-			return s.pluginManager().GetGallerySource(), nil
-		case http.MethodPut:
-			if err := s.checkManagement(r, checkpoint.OpPluginSourceWrite); err != nil {
-				return nil, err
-			}
-			var body struct {
-				URL string `json:"url"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-			}
-			info, err := s.pluginManager().SetGallerySource(body.URL)
-			if err != nil {
-				return nil, pluginAPIError(err)
-			}
-			s.Broadcast("plugins_changed", map[string]any{"source": info.Source})
-			return info, nil
-		default:
-			return nil, methodNotAllowed()
-		}
-	}
-
-	// 当前生效的插件 Watch 登记清单（只读自省）
-	if len(parts) == 1 && parts[0] == "watches" {
-		if r.Method != http.MethodGet {
-			return nil, methodNotAllowed()
-		}
-		return s.handlePluginWatches(r)
-	}
-
 	// 官方内置插件业务接口：待办（#44）与日历（#45）
 	if parts[0] == "todos" {
 		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
@@ -175,27 +107,6 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 			return nil, methodNotAllowed()
 		}
 		return s.handlePluginActionExecute(r, pluginID, parts[2])
-	}
-
-	if len(parts) == 2 && parts[1] == "update" {
-		if r.Method != http.MethodPost {
-			return nil, methodNotAllowed()
-		}
-		if err := s.checkManagement(r, checkpoint.OpPluginImport); err != nil {
-			return nil, err
-		}
-		var body struct {
-			Source string `json:"source"`
-		}
-		if r.Body != nil {
-			_ = json.NewDecoder(r.Body).Decode(&body)
-		}
-		entry, err := s.pluginManager().UpdateInstalledPluginFromSource(r.Context(), pluginID, body.Source)
-		if err != nil {
-			return nil, pluginAPIError(err)
-		}
-		s.Broadcast("plugins_changed", map[string]any{"id": pluginID})
-		return map[string]any{"plugin": entry}, nil
 	}
 
 	if len(parts) == 2 && parts[1] == "install" {
@@ -263,24 +174,6 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 	return nil, httpError{status: http.StatusNotFound, msg: "plugin route not found"}
 }
 
-// pluginActionTurn 返回请求所带凭证对应的当前轮次；请求没带轮次凭证时 isTurn 为 false。
-// 带了凭证但对不上正在跑的轮次时返回 403。
-func (s *Server) pluginActionTurn(r *http.Request) (turn *InboxItem, isTurn bool, err error) {
-	facts := requestFacts{server: s, request: r}
-	if !facts.TurnCapability() && !facts.AgentIdentity() {
-		return nil, false, nil
-	}
-	stale := httpError{status: http.StatusForbidden, msg: "轮次凭证无效或已过期，不能调用插件动作"}
-	current, resolveErr := s.engine.ResolveProxyTurnContext(facts.identity())
-	if resolveErr != nil || facts.capability() == "" || facts.capability() != current.Capability {
-		return nil, true, stale
-	}
-	if turn = s.engine.Store().ItemSnapshot(current.ItemID); turn == nil {
-		return nil, true, stale
-	}
-	return turn, true, nil
-}
-
 func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID string) (any, error) {
 	var body struct {
 		StandID string         `json:"stand_id"`
@@ -293,35 +186,30 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
-	itemID := strings.TrimSpace(body.ItemID)
-	turn, isTurn, err := s.pluginActionTurn(r)
-	if err != nil {
-		return nil, err
-	}
-	if isTurn {
-		if turn.continuationInternalOnly() {
+	// 受托轮次的限制取自真实的 Turn，不能从 body 另选一条可写 CC。
+	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
+		turn, err := s.engine.ResolveProxyTurnContext(r.Header.Get(ProxySubscriptionHeader))
+		if err != nil || turn.Capability != r.Header.Get(ProxyTurnCapabilityHeader) {
+			return nil, httpError{status: http.StatusForbidden, msg: "stale_turn"}
+		}
+		item := s.engine.store.ItemSnapshot(turn.ItemID)
+		if item == nil || item.continuationInternalOnly() {
 			return nil, httpError{status: http.StatusForbidden, msg: "受托 Stand 只能进行内部回传"}
 		}
-		// 轮次只能以自己的身份调用：借用另一条 CC 的边界或发送策略一律拒绝，没填的按当前轮次补上。
-		if (ccID != "" && ccID != turn.CCID) || (standID != "" && standID != turn.StandID) || (itemID != "" && itemID != turn.ID) {
-			return nil, httpError{status: http.StatusForbidden, msg: "cc_id、stand_id、item_id 必须与当前轮次一致"}
+		if item.Continuation != nil {
+			if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID {
+				return nil, httpError{status: http.StatusForbidden, msg: "接力目标不匹配"}
+			}
+			ccID, standID = item.CCID, item.StandID
 		}
-		ccID, standID, itemID = turn.CCID, turn.StandID, turn.ID
-	} else if err := s.checkManagement(r, checkpoint.OpPluginActionRun); err != nil {
-		// 没带轮次凭证的只能是本人。只读和本地写同样会运行插件的程序；填了 cc_id 也不能证明是那条 CC 的轮次。
-		return nil, err
 	}
-	if ccID == "" && itemID != "" && s.engine != nil && s.engine.Store() != nil {
-		if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
+	if ccID == "" && strings.TrimSpace(body.ItemID) != "" && s.engine != nil && s.engine.Store() != nil {
+		if item := s.engine.Store().ItemSnapshot(strings.TrimSpace(body.ItemID)); item != nil {
 			ccID = strings.TrimSpace(item.CCID)
 		}
 	}
 
 	// 若带有 CC，先反查 CC 校验归属与第四层边界（allowed_actions）
-	var (
-		boundRule CCRule
-		hasRule   bool
-	)
 	if ccID != "" && s.engine != nil && s.engine.Store() != nil {
 		rule, ok, err := s.engine.Store().GetCC(ccID)
 		if err != nil {
@@ -341,102 +229,17 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 				msg:    fmt.Sprintf("CC %q 的动作边界未允许执行 plugin:%s:%s", ccID, pluginID, actionID),
 			}
 		}
-		boundRule = rule
-		hasRule = true
 	}
 
 	// 前三层闸门：插件激活 ∩ 权限已授 ∩ Stand 白名单
-	manifest, _, action, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID)
-	if err != nil {
+	if _, _, _, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID); err != nil {
 		return nil, pluginAPIError(err)
 	}
-	if isTurn && !pluginActionFor(action, "model") {
-		return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("动作 %s:%s 只能在插件页面里使用", pluginID, actionID)}
-	}
 
-	// 发送策略门禁：凡 external_write 动作，
-	// 1. 绑定 CC 且 send_policy 为 auto/always 时直接执行；
-	// 2. 绑定 CC 且 send_policy 为 approval（默认）时写入 plugin_action_approvals，进入「待你处理」由本人批准后再执行；
-	// 3. 未绑定 CC 时只有本人能执行（控制台和沙箱页面桥接），不属于 CC 的轮次一律拒绝。
 	params := body.Params
 	if params == nil {
 		params = map[string]any{}
 	}
-	if effectiveActionSideEffect(manifest, action) == "external_write" {
-		if hasRule {
-			policy := boundRule.EffectiveSendPolicy()
-			if policy != dingconfig.SendPolicyAuto && policy != dingconfig.SendPolicyAlways {
-				if s.engine == nil || s.engine.Store() == nil {
-					return nil, httpError{
-						status: http.StatusForbidden,
-						msg:    fmt.Sprintf("CC %q 的发送策略为需要批准（%s），当前存储不可用，无法创建审批单", ccID, policy),
-					}
-				}
-				subID := ""
-				if itemID != "" {
-					if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
-						subID = strings.TrimSpace(item.SubscriptionID)
-					}
-				}
-				if subID == "" && boundRule.Source.Kind == CCSourceConversation {
-					subID = strings.TrimSpace(boundRule.Source.Ref)
-				}
-				if subID == "" && standID != "" {
-					subID = standChatScopeID(standID)
-				}
-				summary := summarizePluginActionParams(manifest.Name, action.Name, pluginID, actionID, params)
-				rec, createErr := s.engine.Store().CreatePluginActionApproval(PluginActionApproval{
-					PluginID:       pluginID,
-					PluginName:     firstNonEmpty(manifest.Name, pluginID),
-					ActionID:       actionID,
-					ActionTitle:    firstNonEmpty(action.Name, actionID),
-					StandID:        standID,
-					CCID:           ccID,
-					ItemID:         itemID,
-					SubscriptionID: subID,
-					Params:         params,
-					Summary:        summary,
-					Status:         "pending",
-				})
-				if createErr != nil {
-					return nil, httpError{status: http.StatusInternalServerError, msg: fmt.Sprintf("创建插件动作审批单失败：%v", createErr)}
-				}
-				s.Broadcast("plugin_approvals_changed", map[string]any{
-					"id":        rec.ID,
-					"plugin_id": pluginID,
-					"status":    rec.Status,
-				})
-				return map[string]any{
-					"ok":          true,
-					"status":      "pending_approval",
-					"approval_id": rec.ID,
-					"approval":    rec,
-					"action":      pluginID + ":" + actionID,
-					"message":     "已提交「待你处理」等待本人批准后执行",
-				}, nil
-			}
-		} else {
-			if err := s.checkManagement(r, checkpoint.OpPluginActionRun); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return s.executePluginAction(r.Context(), manifest, action, standID, ccID, params)
-}
-
-func (s *Server) executePluginAction(
-	ctx context.Context,
-	manifest PluginManifest,
-	action PluginAction,
-	standID, ccID string,
-	params map[string]any,
-) (any, error) {
-	if params == nil {
-		params = map[string]any{}
-	}
-	pluginID := manifest.ID
-	actionID := action.ID
 	strParam := func(k string) string {
 		if v, ok := params[k].(string); ok {
 			return strings.TrimSpace(v)
@@ -459,46 +262,8 @@ func (s *Server) executePluginAction(
 		return def
 	}
 
-	switch strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind)) {
-	case "cli":
-		out, err := executeCLIPluginAction(ctx, s.pluginManager(), manifest, action, standID, ccID, params)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error(), cause: err}
-		}
-		return out, nil
-	case "http":
-		out, err := executeHTTPPluginAction(ctx, manifest, action, standID, ccID, params)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error(), cause: err}
-		}
-		return out, nil
-	}
-
+	ctx := r.Context()
 	switch pluginID + ":" + actionID {
-	case "todos:todo_list":
-		doneStr := strings.ToLower(strParam("done"))
-		size := intParam("size", 50)
-		if size <= 0 || size > 100 {
-			size = 50
-		}
-		var doneFilter *bool
-		switch doneStr {
-		case "true":
-			v := true
-			doneFilter = &v
-		case "", "false":
-			v := false
-			doneFilter = &v
-		}
-		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		if tasks == nil {
-			tasks = []platformapi.TodoTask{}
-		}
-		return map[string]any{"ok": true, "action": "todos:todo_list", "result": tasks}, nil
-
 	case "todos:todo_create":
 		title := strParam("title")
 		if title == "" {
@@ -506,29 +271,9 @@ func (s *Server) executePluginAction(
 		}
 		task, err := s.engine.CreateSelfTodo(ctx, title, strParam("due_at"), intParam("priority", 0))
 		if err != nil {
-			return nil, builtinMutationError(err)
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		return map[string]any{"ok": true, "action": "todos:todo_create", "result": task}, nil
-
-	case "todos:todo_update":
-		id := strParam("id")
-		if id == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
-		}
-		var patch platformapi.TodoPatch
-		if title := strParam("title"); title != "" {
-			patch.Title = &title
-		}
-		if dueAt := strParam("due_at"); dueAt != "" {
-			patch.DueAt = &dueAt
-		}
-		if p := intParam("priority", 0); p > 0 {
-			patch.Priority = &p
-		}
-		if err := s.engine.UpdateTodoDirect(ctx, "", id, patch); err != nil {
-			return nil, builtinMutationError(err)
-		}
-		return map[string]any{"ok": true, "action": "todos:todo_update", "id": id}, nil
 
 	case "todos:todo_done":
 		id := strParam("id")
@@ -537,30 +282,9 @@ func (s *Server) executePluginAction(
 		}
 		done := boolParam("done", true)
 		if err := s.engine.SetTodoDoneDirect(ctx, "", id, done); err != nil {
-			return nil, builtinMutationError(err)
-		}
-		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
-
-	case "calendar:event_list":
-		start := strParam("start")
-		end := strParam("end")
-		if start == "" || end == "" {
-			now := time.Now()
-			if start == "" {
-				start = now.Add(-2 * time.Hour).Format(time.RFC3339)
-			}
-			if end == "" {
-				end = now.Add(7 * 24 * time.Hour).Format(time.RFC3339)
-			}
-		}
-		events, err := s.engine.ListCalendarEvents(ctx, "", start, end, 100)
-		if err != nil {
 			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
-		if events == nil {
-			events = []platformapi.CalendarEvent{}
-		}
-		return map[string]any{"ok": true, "action": "calendar:event_list", "result": events}, nil
+		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
 
 	case "calendar:event_create":
 		title := strParam("title")
@@ -580,7 +304,7 @@ func (s *Server) executePluginAction(
 			AddOnlineMeeting: &addOnline,
 		})
 		if err != nil {
-			return nil, builtinMutationError(err)
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_create", "result": ev}, nil
 
@@ -602,7 +326,7 @@ func (s *Server) executePluginAction(
 			IsAllDay:    allDay,
 		})
 		if err != nil {
-			return nil, builtinMutationError(err)
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_update", "result": ev}, nil
 
@@ -612,7 +336,7 @@ func (s *Server) executePluginAction(
 			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
 		}
 		if err := s.engine.DeleteCalendarEvent(ctx, "", id); err != nil {
-			return nil, builtinMutationError(err)
+			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
 		}
 		return map[string]any{"ok": true, "action": "calendar:event_delete", "id": id}, nil
 
@@ -628,7 +352,7 @@ func (s *Server) requirePluginPermission(pluginID, permission string) error {
 	}
 	if !active {
 		if entry.Status == "pending_reapproval" {
-			return httpError{status: http.StatusForbidden, msg: entry.Error}
+			return httpError{status: http.StatusForbidden, msg: "插件声明了新权限，请先在插件页重新确认授权"}
 		}
 		if entry.Status == "error" {
 			return httpError{status: http.StatusForbidden, msg: "插件清单异常：" + entry.Error}
@@ -872,11 +596,11 @@ func pluginAPIError(err error) error {
 
 func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priority int) (platformapi.TodoTask, error) {
 	if strings.TrimSpace(title) == "" {
-		return platformapi.TodoTask{}, pluginNotSentError("待办标题不能为空")
+		return platformapi.TodoTask{}, fmt.Errorf("待办标题不能为空")
 	}
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.TodoTask{}, pluginNotSentError("当前平台不支持待办能力")
+		return platformapi.TodoTask{}, fmt.Errorf("当前平台不支持待办能力")
 	}
 	executorID := ""
 	if self := e.selfInfoForProfile(""); self != nil {
@@ -888,7 +612,7 @@ func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priori
 		}
 	}
 	if executorID == "" {
-		return platformapi.TodoTask{}, pluginNotSentError("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
+		return platformapi.TodoTask{}, fmt.Errorf("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
 	}
 	return adapter.CreateTodo(ctx, "", platformapi.TodoCreateInput{
 		Title:           strings.TrimSpace(title),
@@ -901,17 +625,9 @@ func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priori
 func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, done bool) error {
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return pluginNotSentError("当前平台不支持待办能力")
+		return fmt.Errorf("当前平台不支持待办能力")
 	}
 	return adapter.SetTodoDone(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), done)
-}
-
-func (e *Engine) UpdateTodoDirect(ctx context.Context, profile, taskID string, patch platformapi.TodoPatch) error {
-	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return pluginNotSentError("当前平台不支持待办能力")
-	}
-	return adapter.UpdateTodo(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), patch)
 }
 
 func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end string, limit int) ([]platformapi.CalendarEvent, error) {
@@ -925,7 +641,7 @@ func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end str
 func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in platformapi.CalendarEventCreateInput) (platformapi.CalendarEvent, error) {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.CalendarEvent{}, pluginNotSentError("当前平台不支持日历能力")
+		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
 	}
 	return adapter.CreateCalendarEvent(ctx, strings.TrimSpace(profile), in)
 }
@@ -933,7 +649,7 @@ func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in pla
 func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID string, in platformapi.CalendarEventUpdateInput) (platformapi.CalendarEvent, error) {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return platformapi.CalendarEvent{}, pluginNotSentError("当前平台不支持日历能力")
+		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
 	}
 	return adapter.UpdateCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID), in)
 }
@@ -941,7 +657,7 @@ func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID strin
 func (e *Engine) DeleteCalendarEvent(ctx context.Context, profile, eventID string) error {
 	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
 	if adapter == nil {
-		return pluginNotSentError("当前平台不支持日历能力")
+		return fmt.Errorf("当前平台不支持日历能力")
 	}
 	return adapter.DeleteCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID))
 }

@@ -3,7 +3,6 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/dingconfig"
 	"gopkg.in/yaml.v3"
 )
@@ -57,9 +55,6 @@ type PluginTrigger struct {
 	Description        string                     `yaml:"description,omitempty" json:"description,omitempty"`
 	RequiresPermission string                     `yaml:"requires_permission,omitempty" json:"requires_permission,omitempty"`
 	WhenSchema         map[string]PluginWhenField `yaml:"when_schema,omitempty" json:"when_schema,omitempty"`
-	// Command 可选：脚本探测型触发器命令（相对插件目录脚本或可执行程序），由对账周期调用，JSON stdin/stdout。
-	Command    []string `yaml:"command,omitempty" json:"command,omitempty"`
-	TimeoutSec int      `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginActionParam struct {
@@ -79,12 +74,6 @@ type PluginAction struct {
 	Visibility         []string            `yaml:"visibility,omitempty" json:"visibility,omitempty"`   // model | app
 	SideEffect         string              `yaml:"side_effect,omitempty" json:"side_effect,omitempty"` // read | local_write | external_write
 	Params             []PluginActionParam `yaml:"params,omitempty" json:"params,omitempty"`
-	// Command 可选：runtime.kind == "cli" 时的动作执行命令，JSON stdin/stdout，超时上限 30s。
-	Command []string `yaml:"command,omitempty" json:"command,omitempty"`
-	// Endpoint / Method 可选：runtime.kind == "http" 时的请求目标与方法（默认 POST）。
-	Endpoint   string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Method     string `yaml:"method,omitempty" json:"method,omitempty"`
-	TimeoutSec int    `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
 type PluginArtifact struct {
@@ -103,7 +92,6 @@ type PluginPage struct {
 type PluginRuntime struct {
 	Kind       string `yaml:"kind" json:"kind"` // builtin | cli | http | mcp
 	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"`
-	Endpoint   string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
 	TimeoutSec int    `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
@@ -147,8 +135,6 @@ type PluginEntry struct {
 	Stars              int                `json:"stars,omitempty"`
 	UpdatedAt          string             `json:"updated_at,omitempty"`
 	RuntimeKind        string             `json:"runtime_kind,omitempty"`
-	RunCommands        []string           `json:"run_commands,omitempty"` // 会在本机执行的命令
-	RequestURLs        []string           `json:"request_urls,omitempty"` // 会发请求过去的地址
 	Page               string             `json:"page,omitempty"`
 	PageKind           string             `json:"page_kind,omitempty"`
 	NavIcon            string             `json:"nav_icon,omitempty"`
@@ -190,23 +176,17 @@ type PluginSkillRef struct {
 }
 
 type PluginManager struct {
-	mu                   sync.Mutex
-	dataDir              string
-	rootDir              string
-	pluginData           string
-	store                *Store
-	catalog              map[string]PluginManifest
-	order                []string
-	galleryURL           string
-	galleryCache         []GalleryEntry
-	galleryAt            time.Time
-	galleryTTL           time.Duration
-	galleryRefreshing    bool
-	onGalleryChanged     func() // 后台刷新拿到新索引后调用；创建后、使用前设置
-	githubArchiveBaseURL string
-	recipeCache          map[string]string
-	digests              map[string]pluginDigest
-	memStates            map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
+	mu           sync.Mutex
+	dataDir      string
+	rootDir      string
+	pluginData   string
+	store        *Store
+	catalog      map[string]PluginManifest
+	order        []string
+	galleryURL   string
+	galleryCache []GalleryEntry
+	galleryAt    time.Time
+	memStates    map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
 func NewPluginManager(dataDir string, store *Store) *PluginManager {
@@ -219,23 +199,14 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 	}
 	cleanData := strings.TrimSpace(dataDir)
 	pm := &PluginManager{
-		dataDir:     cleanData,
-		rootDir:     filepath.Join(cleanData, "plugins"),
-		pluginData:  filepath.Join(cleanData, "plugin-data"),
-		store:       store,
-		catalog:     catalog,
-		order:       order,
-		galleryURL:  resolvePluginGalleryURL(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL"), flag.Lookup("test.v") != nil),
-		recipeCache: map[string]string{},
-		digests:     map[string]pluginDigest{},
-		memStates:   map[string]PluginStateRecord{},
-	}
-	if custom, ok := pm.readGallerySourceFileLocked(); ok {
-		if custom.Disabled {
-			pm.galleryURL = ""
-		} else if strings.TrimSpace(custom.URL) != "" {
-			pm.galleryURL = strings.TrimSpace(custom.URL)
-		}
+		dataDir:    cleanData,
+		rootDir:    filepath.Join(cleanData, "plugins"),
+		pluginData: filepath.Join(cleanData, "plugin-data"),
+		store:      store,
+		catalog:    catalog,
+		order:      order,
+		galleryURL: strings.TrimSpace(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL")),
+		memStates:  map[string]PluginStateRecord{},
 	}
 	_ = pm.migrateLegacyStateFileIfNeeded()
 	return pm
@@ -279,39 +250,14 @@ func officialPluginCatalog() []PluginManifest {
 						"lead_minutes": {Type: "integer", Default: 60, Min: intPtr(5), Max: intPtr(1440)},
 					},
 				},
-				{
-					ID:                 "overdue",
-					Name:               "待办已逾期时",
-					Description:        "待办超过截止时间仍未完成时触发 Stand 提醒跟进",
-					RequiresPermission: "todo.read",
-					WhenSchema: map[string]PluginWhenField{
-						"grace_minutes": {Type: "integer", Default: 0, Min: intPtr(0), Max: intPtr(1440)},
-					},
-				},
 			},
 			Actions: []PluginAction{
-				{
-					ID: "todo_list", Name: "查看待办", Description: "读取当前未完成或全部待办列表",
-					RequiresPermission: "todo.read", Visibility: []string{"model", "app"}, SideEffect: "read",
-					Params: []PluginActionParam{
-						{Name: "done", Label: "状态过滤", Type: "string", Placeholder: "false | true | all"},
-					},
-				},
 				{
 					ID: "todo_create", Name: "创建待办", Description: "在平台创建一条分配给自己的待办",
 					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
 					Params: []PluginActionParam{
 						{Name: "title", Label: "待办标题", Type: "string", Required: true},
 						{Name: "due_at", Label: "截止时间", Type: "string"},
-					},
-				},
-				{
-					ID: "todo_update", Name: "修改待办", Description: "更新已有待办的标题、截止时间或备注",
-					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "id", Label: "待办 ID", Type: "string", Required: true},
-						{Name: "title", Label: "新标题", Type: "string"},
-						{Name: "due_at", Label: "新截止时间", Type: "string"},
 					},
 				},
 				{
@@ -352,26 +298,8 @@ func officialPluginCatalog() []PluginManifest {
 						"title_keywords": {Type: "string_list"},
 					},
 				},
-				{
-					ID:                 "after_event",
-					Name:               "日程结束后",
-					Description:        "在日程结束后触发 Stand 整理会议纪要、提炼待办并沉淀到知识库；日程改期时随之重算",
-					RequiresPermission: "calendar.read",
-					WhenSchema: map[string]PluginWhenField{
-						"delay_minutes":  {Type: "integer", Default: 5, Min: intPtr(0), Max: intPtr(240)},
-						"title_keywords": {Type: "string_list"},
-					},
-				},
 			},
 			Actions: []PluginAction{
-				{
-					ID: "event_list", Name: "查看日程", Description: "读取指定时间窗口内的主日历日程",
-					RequiresPermission: "calendar.read", Visibility: []string{"model", "app"}, SideEffect: "read",
-					Params: []PluginActionParam{
-						{Name: "start", Label: "开始时间", Type: "string"},
-						{Name: "end", Label: "结束时间", Type: "string"},
-					},
-				},
 				{
 					ID: "event_create", Name: "建日程", Description: "在平台日历创建一条日程或会议",
 					RequiresPermission: "calendar.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
@@ -437,40 +365,13 @@ func (m *PluginManager) ReadRecipe(id string) (string, error) {
 	if !pluginIDPattern.MatchString(id) {
 		return "", fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
 	}
-	for _, name := range []string{"RECIPE.md", "README.md"} {
-		if p, err := m.resolvePluginFile(id, name); err == nil {
-			if raw, readErr := os.ReadFile(p); readErr == nil && strings.TrimSpace(string(raw)) != "" {
-				return string(raw), nil
-			}
+	if p, err := m.resolvePluginFile(id, "RECIPE.md"); err == nil {
+		if raw, readErr := os.ReadFile(p); readErr == nil && strings.TrimSpace(string(raw)) != "" {
+			return string(raw), nil
 		}
 	}
 	if recipe := officialPluginRecipe(id); recipe != "" {
 		return recipe, nil
-	}
-	// 社区插件：优先查内存缓存，再按 recipe_url 代理拉取 raw GitHub Markdown，供详情弹窗骨架屏后直出渲染
-	m.mu.Lock()
-	if cached, ok := m.recipeCache[id]; ok {
-		m.mu.Unlock()
-		return cached, nil
-	}
-	var remoteURL string
-	for _, item := range m.loadGalleryLocked() {
-		if item.ID == id {
-			remoteURL = item.RecipeURL
-			break
-		}
-	}
-	m.mu.Unlock()
-	if remoteURL != "" {
-		if text, ok := fetchRemoteRecipeDoc(remoteURL); ok {
-			m.mu.Lock()
-			if m.recipeCache == nil {
-				m.recipeCache = map[string]string{}
-			}
-			m.recipeCache[id] = text
-			m.mu.Unlock()
-			return text, nil
-		}
 	}
 	return "", fmt.Errorf("%w: recipe for %q", ErrPluginNotFound, id)
 }
@@ -499,9 +400,6 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 			continue
 		}
 		for _, act := range entry.Actions {
-			if !pluginActionFor(act, "model") {
-				continue
-			}
 			if act.RequiresPermission != "" && !slices.Contains(entry.GrantedPermissions, act.RequiresPermission) {
 				continue
 			}
@@ -519,21 +417,25 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 	return out
 }
 
-// pluginActionFor 判断一个动作给不给某一方用：model 是 Stand，app 是插件自己的页面。没写 visibility 时两边都给。
-func pluginActionFor(action PluginAction, audience string) bool {
-	return len(action.Visibility) == 0 || slices.Contains(action.Visibility, audience)
-}
-
 func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoundary) bool {
-	if boundary == nil {
+	if boundary == nil || boundary.AllowedActions == nil {
 		return true
+	}
+	if len(boundary.AllowedActions) == 0 {
+		return false
 	}
 	fullRef := "plugin:" + pluginID + ":" + actionID
-	if checkpoint.ActionAllowed(boundary.AllowedActions, fullRef) {
-		return true
+	for _, a := range boundary.AllowedActions {
+		a = strings.TrimSpace(a)
+		if a == fullRef {
+			return true
+		}
+		// 兼容旧 CC 的 "todo" 动作名映射到官方 todos 插件
+		if a == "todo" && pluginID == "todos" {
+			return true
+		}
 	}
-	// 兼容旧 CC 的 "todo" 动作名映射到官方 todos 插件
-	return pluginID == "todos" && checkpoint.ActionAllowed(boundary.AllowedActions, "todo")
+	return false
 }
 
 func officialPluginRecipe(id string) string {
@@ -550,8 +452,7 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 todos:due_soon：待办临近截止时间前（默认提前 60 分钟，可按 lead_minutes 调整）触发目标 Stand 跟进。
-- 触发器 todos:overdue：待办超过截止时间仍未完成时（可设 grace_minutes 宽限分钟）触发 Stand 提醒跟进。
-- 动作 todos:todo_list（只读）/ todos:todo_create / todos:todo_update / todos:todo_done：Stand 在 CC 边界与发送策略允许的前提下，可通过 cc-stand plugin act 或标准动作计划受控查看、创建、修改或完成待办。
+- 动作 todos:todo_create / todos:todo_done：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建或完成待办。
 
 ## 权限与数据边界
 - todo.read（只读）：读取你的待办列表与详情。
@@ -575,8 +476,7 @@ func officialPluginRecipe(id string) string {
 
 ## 触发器与动作（CC 联动）
 - 触发器 calendar:before_event：在日程开始前指定分钟数（默认 30 分钟，支持 title_keywords 过滤）触发 Stand 准备材料；日程改期后，旧时间点自动失效、新时间窗口重新触发。
-- 触发器 calendar:after_event：在日程结束后指定分钟数（默认 5 分钟，支持 title_keywords 过滤）触发 Stand 整理会议纪要、提炼待办并沉淀到知识库；日程改期后随之重算。
-- 动作 calendar:event_list（只读）/ calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界与发送策略允许的前提下，可通过 cc-stand plugin act 受控查看、创建、调整时间或取消日程。
+- 动作 calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建、调整时间或取消日程。
 
 ## 权限与数据边界
 - calendar.read（只读）：读取你的主日历日程列表与详情。
@@ -603,16 +503,11 @@ const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿�
 3. 放入 plugins/<id>/ 时不得覆盖已有同名插件；持久化数据归 plugin-data/<id>/，严禁读写 state.db 或平台凭据。
 4. 放好文件后必须运行静态校验：cc-stand plugin check <data_dir>/plugins/<id>。
 5. Agent 禁止直接调用安装、授权或卸载写接口（后端会返回 403）；校验通过后请引导用户在控制台「插件」页点击「同意并安装」。
-6. 已安装的插件改了任何文件都会暂停，等本人在控制台重新确认；一次改完再请用户确认。
 
 ## plugin.yaml 最小格式（cc-stand.plugin/v1）
 - 必填：api_version (cc-stand.plugin/v1)、id (^[a-z0-9][a-z0-9-]{0,31}$)、name
-- 运行时：runtime.kind 支持 builtin | cli | http（cli 插件通过 actions[].command 和 triggers[].command 声明可执行命令或插件内相对脚本；http 插件通过 runtime.endpoint 或 actions[].endpoint 声明请求地址；单次超时上限 30 秒）
 - 权限：permissions[].risk 仅支持 read | local_write | external_write
-- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID；外发写动作受 CC send_policy（默认需批准）约束；动作的 visibility 可写 model（给 Stand 用）、app（给插件页面用），不写两边都给
-- CLI 子进程契约：宿主自动注入 CC_STAND_PLUGIN_DATA_DIR（独立数据目录 plugin-data/<id>/）和最小环境变量，通过 stdin 传入 JSON 请求，读取 stdout JSON 结果；严禁读写主库 state.db。运行时产生的文件一律写进 CC_STAND_PLUGIN_DATA_DIR，写在插件目录里会被当成改了代码而暂停插件
-- 触发器脚本返回的每个事件要带 entity_id；同一对象可能多次触发时必须带 occurrence_time（这次发生的时间），不带则同一对象只触发一次
-- 自定义页面沙箱：page.kind 设为 html 并设置 page.entry（相对路径，如 index.html），可选 page.nav_icon（approvals | contacts | database | file | globe | terminal | workflow | bell | sparkles），路由自动挂载在 /plugins/app/<id>；页面运行在 sandbox="allow-scripts" 且禁止直连网络的 iframe 中，加载后向 parent.postMessage({type:"cc-stand:plugin-ready"},"*") 握手（宿主回传 cc-stand:host-init，含 plugin 元数据、theme 与 palette 配色），收到 host-init 后应自动拉取首屏数据并以结构化列表/卡片呈现（避免裸露原始 JSON）；界面使用紧凑 13px 字号并消费 host-init.palette 的主色与边框色（避免硬编码大号标题或未自定义 appearance 的原生下拉框），通过 parent.postMessage({type:"cc-stand:plugin-call",request_id,action,params},"*") 调用已声明动作并监听 cc-stand:plugin-result
+- 触发器与动作：requires_permission 必须引用顶层 permissions 已声明的 ID
 `
 
 func (m *PluginManager) List(sortBy string) ([]PluginEntry, error) {
@@ -653,7 +548,6 @@ func (m *PluginManager) GetManifest(id string) (PluginManifest, PluginEntry, err
 		if loadErr != nil {
 			return PluginManifest{}, PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, loadErr)
 		}
-		manifest = m.enrichOfficialBuiltinManifest(id, manifest)
 		return manifest, m.buildEntryLocked(id, manifest, true, state), nil
 	}
 	if def, ok := m.catalog[id]; ok {
@@ -677,7 +571,7 @@ func (m *PluginManager) AuthorizeAction(pluginID, actionID, standID string) (Plu
 		return PluginManifest{}, PluginEntry{}, PluginAction{}, err
 	}
 	if !entry.Installed || !entry.Enabled || entry.Status != "active" {
-		return manifest, entry, PluginAction{}, pluginInactiveError(entry)
+		return manifest, entry, PluginAction{}, fmt.Errorf("%w: %s", ErrPluginDisabled, pluginID)
 	}
 	if standID != "" && !pluginAllowsStand(entry.StandIDs, standID) {
 		return manifest, entry, PluginAction{}, fmt.Errorf("%w: stand %q is not allowed for plugin %q", ErrPluginStandDenied, standID, pluginID)
@@ -696,31 +590,6 @@ func (m *PluginManager) AuthorizeAction(pluginID, actionID, standID string) (Plu
 	return manifest, entry, PluginAction{}, fmt.Errorf("%w: %s.%s", ErrPluginActionNotFound, pluginID, actionID)
 }
 
-// pluginInactiveError 带上插件停下来的原因，Agent 才能转告本人该做什么。
-func pluginInactiveError(entry PluginEntry) error {
-	if entry.Error != "" {
-		return fmt.Errorf("%w: %s（%s）", ErrPluginDisabled, entry.ID, entry.Error)
-	}
-	return fmt.Errorf("%w: %s", ErrPluginDisabled, entry.ID)
-}
-
-// AuthorizeLegacyAction 校验插件出现之前就有的内置动作（CC 轮次里的 todo_*）。
-// 本人从没装过这个插件（没有状态行）时沿用原有行为放行；装过之后（含停用、卸载、待重审）按插件授权判断。
-// 读不到状态时返回错误，不当作没装过。
-func (m *PluginManager) AuthorizeLegacyAction(pluginID, actionID, standID string) error {
-	m.mu.Lock()
-	_, everInstalled, err := m.getStateLocked(pluginID)
-	m.mu.Unlock()
-	if err != nil {
-		return fmt.Errorf("load plugin state %q: %w", pluginID, err)
-	}
-	if !everInstalled {
-		return nil
-	}
-	_, _, _, err = m.AuthorizeAction(pluginID, actionID, standID)
-	return err
-}
-
 // AuthorizeTrigger 校验指定插件触发器是否对目标 Stand 处于可触发状态。
 func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (PluginManifest, PluginEntry, PluginTrigger, error) {
 	manifest, entry, err := m.GetManifest(pluginID)
@@ -728,7 +597,7 @@ func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (P
 		return PluginManifest{}, PluginEntry{}, PluginTrigger{}, err
 	}
 	if !entry.Installed || !entry.Enabled || entry.Status != "active" {
-		return manifest, entry, PluginTrigger{}, pluginInactiveError(entry)
+		return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: %s", ErrPluginDisabled, pluginID)
 	}
 	if standID != "" && !pluginAllowsStand(entry.StandIDs, standID) {
 		return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: stand %q is not allowed for plugin %q", ErrPluginStandDenied, standID, pluginID)
@@ -745,28 +614,6 @@ func (m *PluginManager) AuthorizeTrigger(pluginID, triggerID, standID string) (P
 		return manifest, entry, trig, nil
 	}
 	return manifest, entry, PluginTrigger{}, fmt.Errorf("%w: trigger %s:%s", ErrPluginNotFound, pluginID, triggerID)
-}
-
-// TriggerBlockedReason 说明一条开着的插件 CC 现在为什么不会触发，给本人看；能触发时为空。
-func (m *PluginManager) TriggerBlockedReason(sourceRef, standID string) string {
-	pluginID, triggerID, _ := strings.Cut(sourceRef, ":")
-	_, entry, _, err := m.AuthorizeTrigger(pluginID, triggerID, standID)
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, ErrPluginInvalid):
-		return "插件清单有误"
-	case errors.Is(err, ErrPluginStandDenied):
-		return "插件没有给这个 Stand 用"
-	case entry.Status == "pending_reapproval":
-		return "插件待重新确认"
-	case entry.Status == "disabled":
-		return "插件已停用"
-	case !entry.Installed:
-		return "插件已卸载"
-	default:
-		return "插件已没有这个触发器"
-	}
 }
 
 // ActiveSkillsForStand 返回对指定 Stand 生效的已启用插件 skills/ 文档（只读且防目录逃逸）。
@@ -870,18 +717,13 @@ func (m *PluginManager) Install(id string, grantedPermissions []string, sourceUR
 	if err != nil {
 		return PluginEntry{}, err
 	}
-	digest, err := m.contentDigestLocked(id)
-	if err != nil {
-		return PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, err)
-	}
 	rec := PluginStateRecord{
 		ID:                 id,
 		Installed:          true,
 		Enabled:            true,
 		GrantedPermissions: granted,
-		ApprovedDigest:     digest,
 		StandIDs:           prev.StandIDs,
-		SourceURL:          firstNonEmpty(prev.SourceURL, strings.TrimSpace(sourceURL), def.Homepage), // 以导入时记下的来源为准，展示链接不能覆盖它
+		SourceURL:          firstNonEmpty(strings.TrimSpace(sourceURL), prev.SourceURL, def.Homepage),
 		UpdatedAt:          time.Now(),
 	}
 	if err := m.putStateLocked(rec); err != nil {
@@ -913,10 +755,6 @@ func (m *PluginManager) Update(id string, patch PluginPatch) (PluginEntry, error
 		state.StandIDs = &copied
 	}
 	if patch.GrantedPermissions != nil {
-		// 重新授权针对的是现在这份文件。
-		if state.ApprovedDigest, err = m.contentDigestLocked(id); err != nil {
-			return PluginEntry{}, fmt.Errorf("%w: %v", ErrPluginInvalid, err)
-		}
 		state.GrantedPermissions = normalizeStringList(*patch.GrantedPermissions)
 	}
 	state.UpdatedAt = time.Now()
@@ -941,12 +779,7 @@ func (m *PluginManager) Uninstall(id string, purgeData bool) error {
 	if !pluginIDPattern.MatchString(id) {
 		return fmt.Errorf("%w: invalid plugin id %q", ErrPluginInvalid, id)
 	}
-	if _, official := m.catalog[id]; official {
-		// 官方插件卸载后留一行 installed=0：AuthorizeLegacyAction 靠它区分「本人卸载了」和「从没装过」。
-		if err := m.putStateLocked(PluginStateRecord{ID: id, UpdatedAt: time.Now()}); err != nil {
-			return err
-		}
-	} else if err := m.deleteStateLocked(id); err != nil {
+	if err := m.deleteStateLocked(id); err != nil {
 		return err
 	}
 	dir := filepath.Join(m.rootDir, id)
@@ -964,12 +797,6 @@ func (m *PluginManager) Uninstall(id string, purgeData bool) error {
 
 // CheckPluginDir 对本地插件目录做无副作用静态校验（供 cc-stand plugin check 与 API 共用）。
 func CheckPluginDir(dir string) PluginCheckReport {
-	return checkPluginDir(dir, true)
-}
-
-// checkPluginDir 的 requireDirID 表示目录名必须等于插件 id。导入的来源目录（例如 GitHub 归档解出的
-// owner-repo-sha）不受这个限制：以清单里的 id 为准，落盘时再放进 plugins/<id>/。
-func checkPluginDir(dir string, requireDirID bool) PluginCheckReport {
 	clean := filepath.Clean(strings.TrimSpace(dir))
 	report := PluginCheckReport{Path: clean}
 	info, err := os.Stat(clean)
@@ -981,13 +808,10 @@ func checkPluginDir(dir string, requireDirID bool) PluginCheckReport {
 		report.Errors = append(report.Errors, "目标路径不是目录")
 		return report
 	}
-	expectedID := ""
-	if requireDirID {
-		expectedID = filepath.Base(clean)
-		report.ID = expectedID
-		if !pluginIDPattern.MatchString(expectedID) {
-			report.Errors = append(report.Errors, fmt.Sprintf("目录名 %q 不符合插件 ID 规范（^[a-z0-9][a-z0-9-]{0,31}$）", expectedID))
-		}
+	dirID := filepath.Base(clean)
+	report.ID = dirID
+	if !pluginIDPattern.MatchString(dirID) {
+		report.Errors = append(report.Errors, fmt.Sprintf("目录名 %q 不符合插件 ID 规范（^[a-z0-9][a-z0-9-]{0,31}$）", dirID))
 	}
 	manifestPath := filepath.Join(clean, pluginManifestFile)
 	raw, err := os.ReadFile(manifestPath)
@@ -1000,10 +824,7 @@ func checkPluginDir(dir string, requireDirID bool) PluginCheckReport {
 		report.Errors = append(report.Errors, fmt.Sprintf("解析 %s 失败：%v", pluginManifestFile, err))
 		return report
 	}
-	errs, warns := validateManifestRules(&manifest, expectedID, clean)
-	if !requireDirID {
-		report.ID = manifest.ID
-	}
+	errs, warns := validateManifestRules(&manifest, dirID, clean)
 	report.Errors = append(report.Errors, errs...)
 	report.Warnings = append(report.Warnings, warns...)
 	if _, err := os.Stat(filepath.Join(clean, "RECIPE.md")); errors.Is(err, os.ErrNotExist) {
@@ -1088,19 +909,11 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		if req := strings.TrimSpace(t.RequiresPermission); req != "" && !permSet[req] {
 			errs = append(errs, fmt.Sprintf("触发器 %q 引用了未在 permissions 声明的权限 %q", tid, req))
 		}
-		if t.TimeoutSec < 0 || t.TimeoutSec > 30 {
-			errs = append(errs, fmt.Sprintf("触发器 %q 的 timeout_sec 超出范围（0~30）", tid))
-		}
-		if len(t.Command) > 0 {
-			if err := validatePluginCommandPath(pluginDir, t.Command[0]); err != nil {
-				errs = append(errs, fmt.Sprintf("触发器 %q 的 command 路径非法：%v", tid, err))
-			}
-		}
 	}
 
 	// 校验动作
 	actionSet := make(map[string]bool, len(manifest.Actions))
-	for i, a := range manifest.Actions {
+	for _, a := range manifest.Actions {
 		aid := strings.TrimSpace(a.ID)
 		if !pluginSubIDPattern.MatchString(aid) {
 			errs = append(errs, fmt.Sprintf("动作 id %q 非法", a.ID))
@@ -1113,33 +926,6 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		}
 		if se := strings.TrimSpace(a.SideEffect); se != "" && normalizePermissionRisk(se) == "" {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect %q 无效", aid, se))
-		} else if effective := effectiveActionSideEffect(*manifest, a); se == "" {
-			// 漏填时取所引用权限的风险档，不按 read 处理；写回清单，页面和审批看到的是同一档。
-			manifest.Actions[i].SideEffect = effective
-		} else if declared := normalizePermissionRisk(se); declared != effective {
-			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect 是 %s，低于所引用权限 %q 的风险 %s", aid, declared, strings.TrimSpace(a.RequiresPermission), effective))
-		} else if risk := declaredPermissionRisk(*manifest, a.RequiresPermission); risk != "" && risk != declared {
-			warns = append(warns, fmt.Sprintf("动作 %q 的 side_effect 是 %s，高于所引用权限 %q 的风险 %s；授权时只会按权限的风险提示本人，建议调高权限风险", aid, declared, strings.TrimSpace(a.RequiresPermission), risk))
-		}
-		if a.TimeoutSec < 0 || a.TimeoutSec > 30 {
-			errs = append(errs, fmt.Sprintf("动作 %q 的 timeout_sec 超出范围（0~30）", aid))
-		}
-		for _, v := range a.Visibility {
-			if v != "model" && v != "app" {
-				errs = append(errs, fmt.Sprintf("动作 %q 的 visibility %q 无效（仅支持 model | app）", aid, v))
-			}
-		}
-		if len(a.Command) > 0 {
-			if err := validatePluginCommandPath(pluginDir, a.Command[0]); err != nil {
-				errs = append(errs, fmt.Sprintf("动作 %q 的 command 路径非法：%v", aid, err))
-			}
-		} else if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "cli") {
-			warns = append(warns, fmt.Sprintf("CLI 插件动作 %q 未声明 command", aid))
-		}
-		if strings.EqualFold(strings.TrimSpace(manifest.Runtime.Kind), "http") {
-			if _, _, err := validatePluginHTTPTarget(manifest.Runtime.Endpoint, a.Endpoint, a.Method); err != nil {
-				errs = append(errs, fmt.Sprintf("HTTP 插件动作 %q 配置非法：%v", aid, err))
-			}
 		}
 	}
 
@@ -1196,49 +982,6 @@ func normalizePermissionRisk(raw string) string {
 	default:
 		return ""
 	}
-}
-
-// declaredPermissionRisk 返回清单里某项权限的风险档；没有声明这项权限时为空。
-func declaredPermissionRisk(manifest PluginManifest, permission string) string {
-	permission = strings.TrimSpace(permission)
-	for _, p := range manifest.Permissions {
-		if permission != "" && strings.TrimSpace(p.ID) == permission {
-			return normalizePermissionRisk(p.Risk)
-		}
-	}
-	return ""
-}
-
-// effectiveActionSideEffect 是判断要不要本人批准时用的风险档：动作的 side_effect 和所引用权限的 risk 取较高的一档。
-func effectiveActionSideEffect(manifest PluginManifest, action PluginAction) string {
-	rank := map[string]int{"read": 0, "local_write": 1, "external_write": 2}
-	effect := normalizePermissionRisk(action.SideEffect)
-	if risk := declaredPermissionRisk(manifest, action.RequiresPermission); rank[risk] > rank[effect] {
-		return risk
-	}
-	return effect
-}
-
-func validatePluginCommandPath(pluginDir, bin string) error {
-	trimmed := strings.TrimSpace(bin)
-	if trimmed == "" {
-		return errors.New("command executable is empty")
-	}
-	// 仅在看起来是相对路径或包含路径分隔符时执行目录逃逸检查；普通 PATH 命令名（如 python3 / sh / kbase）放行
-	if strings.HasPrefix(trimmed, "/") || filepath.IsAbs(trimmed) {
-		return errors.New("不允许在 command 中使用绝对路径，请使用插件内相对路径或 PATH 命令名")
-	}
-	if strings.ContainsAny(trimmed, `/\`) || strings.HasPrefix(trimmed, ".") {
-		if err := validateRelativePluginPath(trimmed); err != nil {
-			return err
-		}
-		if pluginDir != "" {
-			if _, err := resolveSafeSubpath(pluginDir, trimmed); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func validateRelativePluginPath(rel string) error {
@@ -1366,7 +1109,6 @@ func (m *PluginManager) listLocked(sortBy string) ([]PluginEntry, error) {
 				})
 				continue
 			}
-			loaded = m.enrichOfficialBuiltinManifest(id, loaded)
 			out = append(out, m.buildEntryLocked(id, loaded, true, state))
 			continue
 		}
@@ -1388,70 +1130,6 @@ func (m *PluginManager) listLocked(sortBy string) ([]PluginEntry, error) {
 	sortCommunityEntries(community, sortBy)
 	out = append(out, community...)
 	return out, nil
-}
-
-func (m *PluginManager) enrichOfficialBuiltinManifest(id string, manifest PluginManifest) PluginManifest {
-	def, ok := m.catalog[id]
-	if !ok || strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind)) != "builtin" {
-		return manifest
-	}
-	declaredPerms := make(map[string]bool, len(manifest.Permissions))
-	for _, p := range manifest.Permissions {
-		declaredPerms[p.ID] = true
-	}
-	existingTriggers := make(map[string]bool, len(manifest.Triggers))
-	for _, t := range manifest.Triggers {
-		existingTriggers[t.ID] = true
-	}
-	for _, t := range def.Triggers {
-		if existingTriggers[t.ID] {
-			continue
-		}
-		if t.RequiresPermission != "" && !declaredPerms[t.RequiresPermission] {
-			continue
-		}
-		manifest.Triggers = append(manifest.Triggers, t)
-	}
-	existingActions := make(map[string]bool, len(manifest.Actions))
-	for _, a := range manifest.Actions {
-		existingActions[a.ID] = true
-	}
-	for _, a := range def.Actions {
-		if existingActions[a.ID] {
-			continue
-		}
-		if a.RequiresPermission != "" && !declaredPerms[a.RequiresPermission] {
-			continue
-		}
-		manifest.Actions = append(manifest.Actions, a)
-	}
-	return manifest
-}
-
-// pluginExternalCalls 列出插件会在本机执行的命令和会请求的地址，供本人授权前核对。
-func pluginExternalCalls(manifest PluginManifest) (commands, urls []string) {
-	add := func(list []string, item string) []string {
-		if item == "" || slices.Contains(list, item) {
-			return list
-		}
-		return append(list, item)
-	}
-	// 触发器的探测命令和 runtime.kind 无关，声明了就会执行。
-	for _, t := range manifest.Triggers {
-		commands = add(commands, strings.Join(t.Command, " "))
-	}
-	kind := strings.ToLower(strings.TrimSpace(manifest.Runtime.Kind))
-	for _, a := range manifest.Actions {
-		switch kind {
-		case "cli":
-			commands = add(commands, strings.Join(a.Command, " "))
-		case "http":
-			if target, err := resolvePluginHTTPEndpoint(manifest.Runtime.Endpoint, a.Endpoint); err == nil {
-				urls = add(urls, target)
-			}
-		}
-	}
-	return commands, urls
 }
 
 func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onDisk bool, state PluginStateRecord) PluginEntry {
@@ -1479,14 +1157,10 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		StandIDs:           cloneStringSlicePtr(state.StandIDs),
 		DataDir:            filepath.ToSlash(filepath.Join("plugin-data", id)),
 	}
-	entry.RunCommands, entry.RequestURLs = pluginExternalCalls(manifest)
 	if manifest.Page != nil {
-		entry.PageKind = firstNonEmpty(strings.ToLower(strings.TrimSpace(manifest.Page.Kind)), "builtin")
+		entry.PageKind = firstNonEmpty(manifest.Page.Kind, "builtin")
 		route := strings.TrimSpace(manifest.Page.Route)
-		if entry.PageKind == "html" {
-			// 第三方 HTML 沙箱页面强制收口在 /plugins/app/<id>，防止清单声明劫持主控制台核心路由。
-			route = "/plugins/app/" + id
-		} else if isOfficial {
+		if isOfficial {
 			switch route {
 			case "/todos":
 				route = "/plugins/todos"
@@ -1505,10 +1179,7 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		entry.Status = "available"
 	case len(missingPermissions(permissionIDs(manifest.Permissions), state.GrantedPermissions)) > 0:
 		entry.Status = "pending_reapproval"
-		entry.Error = "插件声明了新权限，重新确认后才会继续运行"
-	case m.contentChangedLocked(entry, manifest, state):
-		entry.Status = "pending_reapproval"
-		entry.Error = "插件的文件和上次确认时不同，重新确认后才会继续运行"
+		entry.Error = "plugin.yaml 声明了新权限，需要重新确认授权后生效"
 	case !state.Enabled:
 		entry.Status = "disabled"
 	default:
