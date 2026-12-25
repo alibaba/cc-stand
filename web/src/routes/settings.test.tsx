@@ -178,11 +178,11 @@ describe("SettingsPage tabs", () => {
     return userEvent.setup()
   }
 
-  it("lists exactly 服务与连接, Agent, 通知, 署名, 外观 and 关于", () => {
+  it("lists exactly 服务与连接, Agent, 通知, 署名, 外观, 存储 and 关于", () => {
     renderSettings()
 
     const tabs = within(screen.getByRole("tablist", { name: "设置分类" })).getAllByRole("tab")
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "外观", "关于"])
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["服务与连接", "Agent", "通知", "署名", "外观", "存储", "关于"])
     expect(screen.getByRole("tab", { name: "服务与连接" })).toHaveAttribute("aria-selected", "true")
     expect(screen.queryByRole("tab", { name: /新对话|提示词/ })).not.toBeInTheDocument()
   })
@@ -205,7 +205,7 @@ describe("SettingsPage tabs", () => {
     const panel = within(screen.getByRole("tabpanel", { name: "外观" }))
     expect(panel.queryByRole("switch")).not.toBeInTheDocument()
     expect(panel.queryByText(/调试/)).not.toBeInTheDocument()
-    expect(panel.getByText(/默认收在气泡的「处理过程」里/)).toBeInTheDocument()
+    expect(panel.getByText("Stand 回复里的处理过程默认收起还是展开")).toBeInTheDocument()
 
     await user.click(within(panel.getByRole("radiogroup", { name: "导航位置" })).getByRole("radio", { name: "左侧" }))
     expect(useNavLayout.getState().rail).toBe(true)

@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { SidebarWidthHandle } from "@/components/sidebar/resize-handle"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { ChevronRight, Clock, FilePlus, FileText, Folder, FolderInput, FolderPlus, LibraryBig, Pencil, Plus, UserRound } from "lucide-react"
 import Markdown from "react-markdown"
@@ -50,6 +51,8 @@ export function KnowledgePage() {
         </Link>
         <KnowledgeTree selected={recent ? undefined : path} />
       </nav>
+      {/* 左侧栏宽度拖动条，和对话页共用一个宽度 */}
+      <div className="relative hidden w-0 shrink-0 sm:block"><SidebarWidthHandle /></div>
       {recent ? <KnowledgeRecent />
         : isMarkdownPath(path) ? <KnowledgeDocumentView key={path} path={path} onAction={setAction} />
           : <KnowledgeFolderView key={path} path={path} onAction={setAction} />}

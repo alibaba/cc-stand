@@ -63,8 +63,10 @@ export function References({ notes, refs }: { notes: string[]; refs: BubbleRef[]
 // （处理中可以中断、没处理完可以重跑、对你说的可以改了发给对方）。完整的处理过程收在「处理过程」里；
 // 行动方案里有几个动作或外发没成功的，批准、重试在里面的完整处理记录里做，默认展开。
 // 对话页里靠右；和 Stand 的对话里它是对方，靠左，也不能把话发给对方。
-export function RoundBubble({ item, processItem, signature, agentName, refs = [], onOpenMission, align = "right" }: {
+export function RoundBubble({ item, processItem, signature, agentName, refs = [], onOpenMission, align = "right", bare = false }: {
   item: InboxItem
+  /** 不显示头像和名字，只留时间（浮窗里，标题已经说明是谁） */
+  bare?: boolean
   processItem?: InboxItem
   signature?: ReactNode
   agentName?: string
@@ -101,7 +103,7 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
   return (
     <article aria-label="Stand 处理气泡" className={cn("w-full max-w-xl space-y-1.5", align === "right" ? "ml-auto" : "mr-auto")}>
       <header className={cn("flex items-center gap-2 text-xs text-text-muted", align === "right" && "justify-end")}>
-        {signature}
+        {!bare && signature}
         <time dateTime={item.updated_at} className="tabular-nums">{formatTime(item.updated_at)}</time>
       </header>
       <div className={cn("space-y-2 rounded-2xl border px-4 py-3", align === "right" ? "rounded-tr-md" : "rounded-tl-md",

@@ -19,7 +19,7 @@ function dayOf(at: string, today = new Date()) {
 const timeOf = (at: string | undefined) => at ? timeLabel.format(new Date(toMillis(at))) : undefined
 
 // 与 Stand 的对话：浮标和对话页共用。一轮是你说的话加它的回话，按天分组，悬停看时间。
-// 它的回话用和对话里同一种 Stand 气泡，靠左；处理过程收在里面。
+// 它的回话用和对话里同一种 Stand 气泡，靠左；处理过程收在里面。浮标里（compact）标题已经是这个 Stand，回话只留时间，不再带头像和名字。
 export function StandChatLog({ stand, items, compact = false, empty }: { stand: Stand; items: InboxItem[]; compact?: boolean; empty?: string }) {
   const rounds = items.filter(item => !item.steered_to)
   if (!rounds.length) return empty ? <p className="py-6 text-center text-sm text-text-muted">{empty}</p> : null
@@ -33,7 +33,7 @@ export function StandChatLog({ stand, items, compact = false, empty }: { stand: 
         return (
           <div key={item.id} className="space-y-3">
             {showDay && <p className="text-center text-xs text-text-muted">{day}</p>}
-            <ChatRound item={item} stand={stand} />
+            <ChatRound item={item} stand={stand} compact={compact} />
           </div>
         )
       })}
@@ -41,7 +41,7 @@ export function StandChatLog({ stand, items, compact = false, empty }: { stand: 
   )
 }
 
-function ChatRound({ item, stand }: { item: InboxItem; stand: Stand }) {
+function ChatRound({ item, stand, compact }: { item: InboxItem; stand: Stand; compact: boolean }) {
   const mine = (item.instructions ?? []).filter(instruction => instruction.content.trim())
   const signature = <StandSignature stands={[stand]} />
   return (
@@ -61,7 +61,7 @@ function ChatRound({ item, stand }: { item: InboxItem; stand: Stand }) {
         ? <span className="self-end text-xs text-text-muted">排队中</span>
         : item.status === "draft" && replyDraftAction(item)
         ? <DraftBubble item={item} signature={signature} agentName={stand.name} />
-        : <RoundBubble item={item} signature={signature} agentName={stand.name} align="left" />}
+        : <RoundBubble item={item} signature={signature} agentName={stand.name} align="left" bare={compact} />}
     </div>
   )
 }

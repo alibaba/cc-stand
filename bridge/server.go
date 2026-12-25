@@ -733,6 +733,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/usage", s.json(s.handleUsage))
 	mux.HandleFunc("/api/status", s.json(s.handleStatus))
+	mux.HandleFunc("/api/data-dir/open", s.json(s.handleDataDirOpen))
 	mux.HandleFunc("/api/version/check", s.json(s.handleVersionCheck))
 	mux.HandleFunc("/api/version/update", s.json(s.handleVersionUpdate))
 	mux.HandleFunc("/api/events", s.handleEvents)

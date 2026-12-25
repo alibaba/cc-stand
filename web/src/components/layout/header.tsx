@@ -1,6 +1,7 @@
+import * as React from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
 import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
-import { useNavLayout, useStandView } from "@/stand/stands"
+import { useNavLayout, useStandView, useTabMemory } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
 import type { Theme } from "@/lib/theme"
@@ -18,6 +19,21 @@ type NavItem = typeof NAV[number]
 const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
   todos: ListTodo,
   calendar: CalendarDays,
+}
+
+/** 记下当前页属于哪个 tab；返回某个 tab 上次停的那一页（没有就是它的首页）。顶栏和左侧一列共用 */
+function useTabTargets(items: NavItem[]) {
+  const location = useRouterState({ select: (state) => state.location })
+  const last = useTabMemory((state) => state.last)
+  const remember = useTabMemory((state) => state.remember)
+  const current = items.find(({ match }) => match(location.pathname))
+  React.useEffect(() => {
+    if (current) remember(current.to, location.pathname, location.search as Record<string, unknown>)
+  }, [current, location.pathname, location.search, remember])
+  return (item: NavItem) => {
+    const saved = last[item.to]
+    return saved && item.match(saved.pathname) ? { to: saved.pathname, search: saved.search } : { to: item.to, search: {} }
+  }
 }
 
 /** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
@@ -41,10 +57,11 @@ export function Header() {
   // 左上角图标即 Stand 入口，位于 Stand 页面时显示为选中。
   const inStands = pathname === "/stands" || pathname.startsWith("/stands/")
   const { core, plugins } = useNavGroups()
-  const tab = ({ to, label, icon: Icon, match }: NavItem) => (
+  const target = useTabTargets([...core, ...plugins])
+  const tab = (nav: NavItem) => { const { to, label, icon: Icon, match } = nav; return (
     <Link
       key={to}
-      to={to}
+      {...target(nav)}
       aria-label={label}
       aria-current={match(pathname) ? "page" : undefined}
       className={cn(
@@ -57,7 +74,7 @@ export function Header() {
       <Icon className="size-4" aria-hidden />
       <span className="hidden min-[480px]:inline">{label}</span>
     </Link>
-  )
+  ) }
 
   return (
     <header className="shrink-0 bg-surface">
@@ -121,15 +138,16 @@ export function NavRail() {
     wide ? "w-full gap-2.5 px-3 text-sm" : "w-10 justify-center",
     current ? "bg-primary-soft font-medium text-primary" : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
   )
+  const { core, plugins } = useNavGroups()
+  const target = useTabTargets([...core, ...plugins])
   // 窄体只放图标，名字在悬停提示和读屏里
-  const navLink = ({ to, label, icon: Icon, match }: typeof NAV[number]) => (
-    <Link key={to} to={to} aria-current={match(pathname) ? "page" : undefined} aria-label={label} title={wide ? undefined : label} className={item(match(pathname))}>
+  const navLink = (nav: NavItem) => { const { to, label, icon: Icon, match } = nav; return (
+    <Link key={to} {...target(nav)} aria-current={match(pathname) ? "page" : undefined} aria-label={label} title={wide ? undefined : label} className={item(match(pathname))}>
       <Icon className="size-5 shrink-0" aria-hidden />
       {wide && label}
     </Link>
-  )
+  ) }
   // 装了、启用着、带页面的插件才在侧栏占图标；末尾「＋」打开插件页
-  const { core, plugins } = useNavGroups()
   const inPlugins = pathname === "/plugins"
   const Toggle = wide ? PanelLeftClose : PanelLeftOpen
   // 顶栏的主题三选一放不进一列，这里用一个按钮轮换：浅色 → 跟随系统 → 暗色

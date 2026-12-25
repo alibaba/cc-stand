@@ -133,6 +133,42 @@ export const useNavLayout = create<{ rail: boolean; wide: boolean; setRail: (rai
   setWide: (wide) => set({ wide }),
 }), { name: "cc-stand-nav" }))
 
+/** 左侧栏拖出来的宽度和 Stand 列表高度；没拖过时为空，用默认布局。只改显示，存在本机。 */
+export const useSidebarLayout = create<{
+  width: number | null
+  standsHeight: number | null
+  setWidth: (width: number) => void
+  setStandsHeight: (height: number) => void
+}>()(persist((set) => ({
+  width: null,
+  standsHeight: null,
+  setWidth: (width) => set({ width }),
+  setStandsHeight: (standsHeight) => set({ standsHeight }),
+}), { name: "cc-stand-sidebar-layout" }))
+
+// 三处左侧栏（对话、知识库、Stand）共用一个宽度：写到根节点的 --spacing-app-sidebar 上
+if (typeof document !== "undefined") {
+  const applySidebarWidth = ({ width }: { width: number | null }) => {
+    if (width) document.documentElement.style.setProperty("--spacing-app-sidebar", `${width}px`)
+    else document.documentElement.style.removeProperty("--spacing-app-sidebar")
+  }
+  applySidebarWidth(useSidebarLayout.getState())
+  useSidebarLayout.subscribe(applySidebarWidth)
+}
+
+/** 每个顶部 tab 上次停在哪一页（路径加查询参数）：切回来时回到那里。按窗口记，刷新还在。 */
+export const useTabMemory = create<{
+  last: Record<string, { pathname: string; search: Record<string, unknown> }>
+  remember: (tab: string, pathname: string, search: Record<string, unknown>) => void
+}>()(persist((set, get) => ({
+  last: {},
+  remember: (tab, pathname, search) => {
+    const prev = get().last[tab]
+    if (prev?.pathname === pathname && JSON.stringify(prev.search) === JSON.stringify(search)) return
+    set({ last: { ...get().last, [tab]: { pathname, search } } })
+  },
+}), { name: "cc-stand-tab-memory", storage: createJSONStorage(() => sessionStorage) }))
+
 /** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）。不属于后端数据。 */
 export const useStandView = create<{
   lastStandId: string | null
