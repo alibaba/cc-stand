@@ -1,4 +1,6 @@
+import { toast } from "sonner"
 import { ApiError } from "@/api/client"
+import type { VersionReceipt } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 
 // 知识库路径都相对 workspace 根目录，根为 ""。
@@ -44,6 +46,12 @@ export function rebasePath(path: string, from: string, to: string): string {
 /** 显示名：根目录的 USER.md 是「关于你」 */
 export function entryLabel(path: string, name: string): string {
   return path === ABOUT_YOU_PATH ? "关于你" : name
+}
+
+/** 改动已生效的提示；没能记下版本时说明原因 */
+export function changedToast(done: string, receipt: VersionReceipt) {
+  if (receipt.version_recorded === false) errorToast(`${done}，但没有记下版本：${receipt.commit_error}`)
+  else toast.success(done)
 }
 
 export function treeErrorToast(action: string, err: unknown) {

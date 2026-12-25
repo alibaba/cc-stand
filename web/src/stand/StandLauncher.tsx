@@ -48,11 +48,13 @@ function spaced(name: string) {
 export const useStandLauncherControl = create<{
   signal: number
   targetStandId?: string
-  openForStand: (standId?: string) => void
+  /** 只是把它亮出来：不把光标抢到输入框里 */
+  quiet?: boolean
+  openForStand: (standId?: string, quiet?: boolean) => void
 }>((set) => ({
   signal: 0,
   targetStandId: undefined,
-  openForStand: (standId) => set((state) => ({ signal: state.signal + 1, targetStandId: standId })),
+  openForStand: (standId, quiet) => set((state) => ({ signal: state.signal + 1, targetStandId: standId, quiet })),
 }))
 
 // 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
@@ -64,12 +66,14 @@ export function StandLauncher() {
   const [launcher, setLauncher] = useState(loadLauncher)
   const externalSignal = useStandLauncherControl((state) => state.signal)
   const externalStandId = useStandLauncherControl((state) => state.targetStandId)
+  const quietOpen = useRef(false)
 
   useEffect(() => {
     if (!externalSignal) return
     if (externalStandId) {
       setLauncher((current) => ({ ...current, standId: externalStandId }))
     }
+    quietOpen.current = !!useStandLauncherControl.getState().quiet
     setOpen(true)
   }, [externalSignal, externalStandId])
   // 拖动中的实时位置（左上角坐标）；松手后贴边并清空
@@ -213,7 +217,11 @@ export function StandLauncher() {
       </DialogTrigger>
       <DialogContent showClose={false} style={panelStyle}
         // 打开时直接能打字，不把焦点（和焦点框）放在切换按钮上
-        onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus() }}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          if (!quietOpen.current) input.current?.focus()
+          quietOpen.current = false
+        }}
         onEscapeKeyDown={(event) => {
           if (!menuOpen) return
           event.preventDefault()

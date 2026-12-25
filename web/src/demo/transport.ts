@@ -262,6 +262,11 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
         state.folders.push(created)
         return response(treeEntry(state, created))
       }
+      if (body.kind === "file") {
+        if (created in state.files) return response({ error: "tree: already exists" }, 409)
+        state.files[created] = { content: "", modified_at: demoNow() }
+        return response(treeEntry(state, created))
+      }
       const stand = { id: `stand-${Date.now().toString(36)}`, name: body.name, path: created, parent_id: parentStand(state, created) }
       state.stands.push(stand)
       state.files[joinPath(created, "AGENTS.md")] = { content: body.agents || `# ${body.name}\n`, modified_at: demoNow() }
@@ -276,6 +281,16 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
       return response(relocate(state, body.path, moved))
     }
   }
+  if (method === "POST" && pathname === "/api/knowledge/import") {
+    const { target, files: sent } = json(init?.body) as { target: string; files: { path: string; content: string }[] }
+    const files = sent.map((file) => ({ ...file, path: joinPath(target, file.path) }))
+    const imported = files.filter((file) => !(file.path in state.files))
+    for (const file of imported) state.files[file.path] = { content: file.content, modified_at: demoNow() }
+    return response({ imported: imported.map((file) => file.path), skipped: files.filter((file) => !imported.includes(file)).map((file) => ({ path: file.path, reason: "exists" })) })
+  }
+  if (method === "POST" && ["/api/knowledge/open", "/api/knowledge/remove", "/api/knowledge/unremove"].includes(pathname)) return response({ error: "演示里不能打开本地文件，也不能删除" }, 409)
+  // 演示里不记版本，历史总是空的。
+  if (method === "GET" && pathname === "/api/knowledge/history") return response({ path: url.searchParams.get("path"), versioned: true, versions: [] })
   if (method === "GET" && pathname === "/api/search/person") return response([])
   if (method === "GET" && pathname === "/api/search/group") return response([])
   if (method === "GET" && pathname === "/api/conversations/top") return response([])
