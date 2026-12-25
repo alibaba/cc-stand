@@ -150,7 +150,7 @@ jobs:
         run: python3 scripts/pages-search.py build build/release-pages
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: build/release-pages
 
