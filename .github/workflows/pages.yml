@@ -44,7 +44,7 @@ jobs:
       # variable PAGES_SOURCE_BRANCH (e.g. release/3.x while main develops the next
       # major version), or the default branch when unset. Never execute a
       # triggering run's code or consume its workflow artifacts.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: refs/heads/${{ vars.PAGES_SOURCE_BRANCH || github.event.repository.default_branch }}
           persist-credentials: false
@@ -179,7 +179,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.revision }}
           persist-credentials: false
