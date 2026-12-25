@@ -34,7 +34,7 @@ export function withMarkdownExt(name: string): string {
   return isMarkdownPath(name) ? name : `${name}.md`
 }
 
-/** 改名或移动后，把落在 from 及其下的路径换到 to 下 */
+/** 重命名或移动后，把落在 from 及其下的路径换到 to 下 */
 export function rebasePath(path: string, from: string, to: string): string {
   if (path === from) return to
   if (path.startsWith(`${from}/`)) return to + path.slice(from.length)

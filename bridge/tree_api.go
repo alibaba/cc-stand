@@ -43,6 +43,8 @@ func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) (any, error)
 		return s.handleTreeCreateNode(r)
 	case "/api/tree/move":
 		return s.handleTreeMove(r)
+	case "/api/tree/reveal":
+		return s.handleTreeReveal(r)
 	case "/api/tree/rename":
 		return s.handleTreeRename(r)
 	default:
