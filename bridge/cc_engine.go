@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -291,6 +293,80 @@ func initCCFolder(workDir, folder string) error {
 		return err
 	}
 	return nil
+}
+
+// relocateCCFolders 用 move 把树里的一项从 from 改名或移动到 to，用着它（或它里面的目录）的 CC 一起改过去。
+// CC 按名字记着工作子目录，不跟过去的话，重读时会在旧名字下建一个空的，这类事以前的记忆就断了。
+// 返回改过的 CC；跟不过去的在动文件之前拒绝。Stand 自己被移动时不用管：工作子目录是相对它的。
+func (e *Engine) relocateCCFolders(ws tree.Workspace, from, to string, move, undo func() error) ([]string, error) {
+	moved, err := e.relocateCCFoldersLocked(ws, from, to, move, undo)
+	for _, id := range moved {
+		e.discardCCSession(id)
+	}
+	return moved, err
+}
+
+func (e *Engine) relocateCCFoldersLocked(ws tree.Workspace, from, to string, move, undo func() error) (moved []string, err error) {
+	// 挡住重读和补建 CC：它们会在改到一半时按旧名字把目录建回来。
+	e.ccs.ensureMu.Lock()
+	defer e.ccs.ensureMu.Unlock()
+	e.ccs.reloadMu.Lock()
+	defer e.ccs.reloadMu.Unlock()
+	if e.store == nil {
+		return nil, move()
+	}
+	refuse := func(msg string) ([]string, error) {
+		return nil, httpError{status: http.StatusUnprocessableEntity, msg: msg}
+	}
+	inside := func(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+	var before, after []CCRule
+	for _, kind := range []string{"", CCSourceChat} {
+		rules, err := e.store.ListCC(CCFilter{SourceKind: kind})
+		if err != nil {
+			return nil, err
+		}
+		for _, rule := range rules {
+			stand, err := ws.Stand(rule.StandID)
+			if err != nil || inside(stand.Path, from) {
+				continue
+			}
+			if folder := path.Join(stand.Path, rule.Folder); inside(folder, from) {
+				if kind == CCSourceChat {
+					return refuse("这是和 Stand 对话用的目录，位置是固定的")
+				}
+				e.ccs.mu.RLock()
+				_, busy := e.ccs.pinned[rule.ID]
+				e.ccs.mu.RUnlock()
+				if busy {
+					return refuse("有对话正在用这个目录处理消息，等它处理完再试")
+				}
+				next := to + strings.TrimPrefix(folder, from)
+				if stand.Path != "" && !inside(next, stand.Path) {
+					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能移到它外面")
+				}
+				before = append(before, rule)
+				rule.Folder = strings.TrimPrefix(strings.TrimPrefix(next, stand.Path), "/")
+				if _, err := ws.Abs(rule.StandID, rule.Folder); err != nil {
+					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能放到这里")
+				}
+				after = append(after, rule)
+			}
+		}
+	}
+	if err := move(); err != nil {
+		return nil, err
+	}
+	for i, rule := range after {
+		if _, err := e.store.PutCC(rule, time.Now()); err != nil {
+			for _, old := range before[:i] {
+				_, putErr := e.store.PutCC(old, time.Now())
+				err = errors.Join(err, putErr)
+			}
+			return nil, errors.Join(err, undo())
+		}
+		moved = append(moved, rule.ID)
+	}
+	return moved, nil
 }
 
 // deriveCCSub 在对话配置上叠加一条 CC 的覆盖，结果带着 CCID。

@@ -46,6 +46,8 @@ type Entry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`         // 相对 workspace/，根为 ""
 	ID   string `json:"id,omitempty"` // 只有 Stand 有
+
+	ModifiedAt *time.Time `json:"modified_at,omitempty"` // 只有文件有，UTC
 }
 
 // Stand 是一个 Stand 节点。
@@ -114,6 +116,15 @@ type Workspace interface {
 	WriteFile(path string, data []byte, ifMatch string) (etag string, err error)
 	// CreateFolder 在 parentPath 下建普通目录。
 	CreateFolder(parentPath, name string) (Entry, error)
+	// CreateFile 在 parentPath 下建一份空的 .md 文件；同名的已经有了返回 ErrExists。
+	CreateFile(parentPath, name string) (Entry, error)
+	// Remove 把一份文档或一个文件夹移到 <data_dir>/trash/，返回撤销用的 id。
+	// Stand、运行时文件（记忆、工作指南、技能、CC 工作子目录）和含有它们的文件夹不能删。
+	Remove(path string) (trashID string, err error)
+	// Unremove 把 Remove 移走的东西放回原处；原处又有了同名的返回 ErrExists。
+	Unremove(trashID string) (Entry, error)
+	// LocalPath 返回一份文档或一个目录在磁盘上的绝对路径，给本机的程序打开用。
+	LocalPath(path string) (abs string, dir bool, err error)
 	// CreateStand 在 parentPath 下建 Stand：目录、.stand/stand.yaml（新 id）、AGENTS.md 初稿（agents 为空时用默认初稿）。
 	CreateStand(parentPath, name, agents string) (Stand, error)
 	// Rename 改名（id 或路径都行）；id 不变。

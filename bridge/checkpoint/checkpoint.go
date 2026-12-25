@@ -48,6 +48,10 @@ const (
 	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
 	OpPluginTodoWrite        Operation = "plugin.todo.write"               // 建待办、改待办完成状态
 	OpPluginCalendarWrite    Operation = "plugin.calendar.write"           // 建、改、删日程
+	OpKnowledgeRevert        Operation = "knowledge.revert"                // 把知识文档恢复到以前的版本
+	OpKnowledgeImport        Operation = "knowledge.import"                // 导入一批 Markdown 文档
+	OpKnowledgeRemove        Operation = "knowledge.remove"                // 删除知识文档或文件夹，以及撤销删除
+	OpKnowledgeOpen          Operation = "knowledge.open"                  // 在本机打开文档，或在文件管理器里显示
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -91,6 +95,10 @@ var policies = map[Operation]Policy{
 	OpPluginDelete:           OwnerOnly,
 	OpPluginTodoWrite:        OwnerOnly,
 	OpPluginCalendarWrite:    OwnerOnly,
+	OpKnowledgeRevert:        OwnerOnly,
+	OpKnowledgeImport:        OwnerOnly,
+	OpKnowledgeRemove:        OwnerOnly,
+	OpKnowledgeOpen:          OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,

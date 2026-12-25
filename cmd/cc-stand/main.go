@@ -38,6 +38,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/runtime"
 	_ "github.com/alibaba/cc-stand/agent/traecli"
 	"github.com/alibaba/cc-stand/bridge"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	"github.com/alibaba/cc-stand/internal/bundledws"
 	"github.com/alibaba/cc-stand/internal/distribution"
@@ -742,6 +743,11 @@ func runDoctor(args []string) {
 	report["peer_handoff"] = peerHandoffDoctor(probeCtx, resolvePeerHandoffBin(*peerHandoffBin), cfg.Subscriptions)
 	probeCancel()
 	report["self_handoff"] = selfHandoffDoctor(cfg.Subscriptions)
+	gitCtx, gitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	knowledgeGit, knowledgeGitErr := tree.CheckGit(gitCtx)
+	gitCancel()
+	report["knowledge_git_version"] = knowledgeGit
+	report["knowledge_git_ok"] = knowledgeGitErr == nil
 	if *asJSON {
 		printJSON(report)
 		return
@@ -760,6 +766,11 @@ func runDoctor(args []string) {
 		fmt.Printf("bundled_dws: v%v (%v)\n", report["bundled_dws_version"], report["bundled_dws_install"])
 	} else {
 		fmt.Println("bundled_dws: not embedded in this build")
+	}
+	if knowledgeGitErr != nil {
+		fmt.Printf("knowledge_git: %v\n", knowledgeGitErr)
+	} else {
+		fmt.Printf("knowledge_git: ok (%s)\n", knowledgeGit)
 	}
 	if report["server_ok"].(bool) {
 		fmt.Printf("server: ok (%s)\n", report["server_addr"])
