@@ -712,6 +712,47 @@ Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之�
 
 `when.semantic_trigger` 为 `{"description":"有人请我确认时间或地点"}`，去掉首尾空白后 1 至 500 字，只用于对话来源的 CC 和新对话默认规则。省略 `trigger_keywords` 表示只按描述判断；两者都有时规则优先，未命中再判断描述。
 
+### 定时 CC 与 POST `/api/cc/timer/preview`
+
+`POST /api/cc/timer/preview` 要求 `cc.write`。提交 `{"cron_expr":"0 18 * * *"}`、`{"once_at":"2030-01-02T18:00:00+08:00"}` 或 `{"interval_seconds":7200}` 预览下次时间，返回 `{"next_at":"<RFC3339>"}`，不写入规则。Cron 使用服务端本地时区和五字段表达式。固定间隔使用正整数秒，以 CC 创建时间为起点。新建预览以当前时间估算，编辑间隔时附加 `?cc_id=<ID>`，后端读取原创建时间，找不到定时 CC 返回 404。三种时间只能选一个，格式错误或没有未来计划点返回 400。
+
+通过 `PUT /api/cc/{id}` 创建或整体替换。所属对话限群聊和平台单聊，要求必填。示例请求体如下。
+
+```json
+{"stand_id":"stand-1","folder":"日报","source":{"kind":"timer","ref":"sub-1"},"when":{"schedule":{"cron_expr":"0 18 * * *"}},"prompt":"汇总本群今天的进展，只向我汇报。"}
+```
+
+定时 CC 不能接管对话或混用消息条件，保存后不能与消息 CC 互转。与消息 CC 共用 `boundary`。省略 `allowed_actions` 或传 `null` 时 CC 层不额外限制动作类型，`[]` 禁止平台和插件动作，非空列表只允许指定动作。`send_policy` 支持 `approval`（默认）、`auto`、`always`。直接向本人汇报不触发外发。`created_by` 由服务端确定。使用 `GET /api/cc?source_kind=timer&source_ref=sub-1` 列出该对话的定时规则。列表项、单条读取和写入响应附带 `next_at`，不可运行时返回 `unavailable:true` 和 `disabled_reason`。暂停用整体替换设置 `state=paused`，删除沿用 `DELETE /api/cc/{id}`。
+
+新建定时 CC 时省略 `binding_version`。通过面板接口替换已有定时 CC（包括暂停和恢复）时，必须传回读取时的 `binding_version`。版本不符返回 409，请重新读取，不能直接覆盖。手动恢复已过期的 Once 返回 400，须先改期。
+
+### Stand 代建定时 CC
+
+`POST /api/internal/timer/{操作}` 供 `cc-stand timer` 使用。服务端校验当前 Proxy 的处理键和轮次凭据、本轮实际交付的本人输入及消息 CC。钉钉「我自己」里实际触发本轮的普通手发消息也可作为本人输入，排除自动发送、回显和背景消息。范围固定为当前群聊或平台单聊、当前 Stand，拒绝由请求体指定身份或对话。定时轮次和派生执行不可代建。
+
+| 操作 | JSON 请求体 | 返回 |
+|---|---|---|
+| `create` | `{"prompt":"汇总本群今天的进展，只向我汇报","cron":"0 18 * * *"}`，或将 `cron` 换为带时区的 RFC3339 `at` 或正整数 `interval_seconds` | 规则回执 |
+| `list` | `{}` | `{"timers":[…]}`，仅含本范围的规则回执 |
+| `update` | `id` 和至少一项待修改的 `prompt`、`at`、`cron`、`interval_seconds` 或 `send`。三种时间互斥 | 规则回执 |
+| `pause`、`resume` | `{"id":"<CC ID>"}` | 规则回执 |
+| `delete` | `{"id":"<CC ID>"}` | `{"id":"<CC ID>","status":"deleted"}` |
+
+规则回执包含 `id`、`state`、`prompt`、`schedule`、`boundary` 以及 `next_at` 或 `disabled_reason`。新建记录 `created_by=stand:<id>`。省略 `send` 时，新建禁止对外动作，编辑保留原边界。传 `approval`、`auto` 或 `always` 时动作范围替换为仅回复，`off` 清空动作。修改和恢复均受当前 CC 的动作和策略限制。并发改派或修改导致写入冲突时返回 409，先重新查询再决定如何处理。
+
+### 临时脚本 CC
+
+沿用 `POST /api/internal/timer/create` 的本人输入、轮次和权限校验。请求包含 `prompt`、`script: {language, code, summary?}`（摘要仅用于展示，单行最多 120 字），可选 `interval_seconds`（60 到 86400，默认 60）和 `send`（同定时 CC 的 `off|approval|auto|always`）。解释器为 `sh`、`bash` 或 `python3`，源码最多 32 KiB。不能指定 Cron 或 Once。返回 `state=paused`、`script_status=pending`，代理可在 `timer list` 中查看同范围摘要。
+
+- `GET /api/cc?source_kind=script&source_ref=<订阅 ID>` 返回 `script_status`、可选的 `script_detail` 和 `next_at`，省略源码和内部运行记录。`next_at` 与 `timer list` 一致，取调度器的实际计划时间，未登记或检查进行中时省略。本人通过 `GET /api/cc/{id}` 获取含 `when.script.code` 的详情。不能用普通 PUT 创建、覆盖或启用脚本。
+- `POST /api/cc/{id}/script` 可选操作 `{"action":"test","binding_version":"<详情版本>"}` 仅限本人对待确认、暂停、待登录或受阻的已存脚本试运行。不能提交源码或边界。返回 `{status, detail, elapsed_ms}`，业务失败 `failed` 也算命中，`auth_required` 和 `blocked` 表示检查受阻。结果不保存，不启用、不推进基准、不入箱。版本过期返回 409，后台未运行返回 503。
+- `POST /api/cc/{id}/script` 仅限本人，传 `{"action":"enable","binding_version":"<详情版本>"}`，版本过期返回 409。待确认用 `enable`，监测中用 `pause`，暂停、需登录或受阻时用 `resume`。启用或恢复可提交完整 `boundary`（同定时 CC），省略则保留。监测没有总时限，业务成功或失败后面板不提供恢复。删除沿用本人 `DELETE /api/cc/{id}`。
+- `POST /api/internal/timer/resume` 接受脚本业务命中轮次的 Proxy 传 `{"id":"<本条 CC ID>"}`。仅可恢复本轮对应的 `succeeded` 或 `failed`，不接受其他参数。核对活动轮次、来源、执行者、规则版本和命中事件。禁止跨 CC、启用草稿、覆盖暂停或恢复登录与检查异常。返回同一 `id`、`script_status=watching` 的规则回执。恢复时应用本次命中暂存的新基准，未提供则沿用当前基准。权限不变，下一次按原间隔检查。
+- 检查脚本从 `CC_STAND_BASELINE` 读取当前基准。`waiting` 可在首次检查时初始化 `baseline`，已有值时不得更改。`succeeded` 和 `failed` 可选返回 `baseline`（1 到 256 个英文字母、数字或 `._:-`），随事件入箱暂存在本条 CC 的 `script_run.next_baseline`。仅本次命中的 `resume` 成功后生效。本人暂停、重启和检查异常后的手动恢复均不推进基准。
+- 检查返回 `blocked` 且 `reason` 为 `unavailable` 或 `timeout`，或执行超时，调度器自动退避。`script_status` 保持 `watching`，列表和详情用只读的 `script_failures` 表示连续失败次数，成功后省略。`script_detail` 只显示固定的失败原因，不暴露原始错误。`next_at` 指向实际下次检查时间，检查执行期间省略。保留基准，不产生轮次。
+- 脚本轮次沿用 `timer_due_at`，`script_result` 只含检查结果文案。业务命中的轮次可带 `script_message`，取自检查脚本的 `message` 字符串，最多 256 个字符，仅作为外部数据。业务命中时，轮次及派生执行、追问携带 `script_hit_event_id`，动作和发送权限沿用定时 CC。登录失效或检查受阻时仅向本人报告，Agent 不能执行任务、外发或使用跨订阅协调和 Mission。
+- 在平台对话中，本人可用 `POST /api/inbox/{id}/reply` 转发 `pending_reply` 的内容或编辑后的正文。服务端核对原目标，单次转发不要求 CC 授予 Agent 回复权限，不更改规则或发送策略。
+
 ### POST `/api/cc/{id}/retry-route`
 
 本人重新判断一次失败的语义匹配，只影响这条 CC。
@@ -803,7 +844,7 @@ Response:
 
 ### GET `/api/inbox`
 
-返回当前配置中仍存在订阅的 inbox item 列表。
+返回当前配置中仍存在订阅的 inbox item 列表。定时 CC 轮次及其派生轮次带有 `timer_due_at`，值为原计划时刻（RFC3339）。
 
 Response: `InboxItem[]`
 

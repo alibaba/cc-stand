@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react"
 import { ArrowLeft, ChevronRight, LoaderCircle, Plus, X } from "lucide-react"
+import { toast } from "sonner"
 import { Link } from "@tanstack/react-router"
 import { StandAvatar, standStickerClass } from "@/components/stand-avatar"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -13,14 +14,18 @@ import { useReactionEmojis } from "@/api/queries"
 import { newCCId, useCCList } from "@/api/stands"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
-import { ActionsField, OutboundField, outboundLabel, TriggerFields, triggerError } from "./DelegationFields"
+import { ScriptCCDetail } from "./ScriptCCDetail"
+import { scriptTask } from "./cc"
+import { TimerFields, useTimerPreview } from "./TimerFields"
+import { timerDraft, timerTime, type TimerDraft } from "./timer"
+import { BoundaryFields, ChoiceChips, outboundLabel, TriggerFields, triggerError } from "./DelegationFields"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
-import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
+import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta, delegationStatus } from "./CcStand"
 import { AggregationProgress, RouteElapsed } from "./ConversationProgress"
 import { NewStandDialog } from "./NewStandDialog"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
-import { conversationTriggerLabel, delegationActions, isNamedStand, type ConversationTrigger, type DelegationAction } from "./stands"
+import { conversationTriggerLabel, isNamedStand, type ConversationTrigger } from "./stands"
 import { pluginCCActionId } from "./plugins"
 import { useConversationStand, usePauseConversation, usePlugins, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
 
@@ -46,10 +51,10 @@ function RoutingIndicator() {
   </span>
 }
 
-type RuleDraft = Omit<ConversationTrigger, "keywords"> & { keywords: string }
+type RuleDraft = Omit<ConversationTrigger, "keywords" | "schedule"> & { keywords: string; schedule?: TimerDraft }
 
 function toDraft(rule: ConversationTrigger): RuleDraft {
-  return { ...rule, keywords: rule.keywords.join("，") }
+  return { ...rule, keywords: rule.keywords.join("，"), schedule: rule.schedule && timerDraft(rule.schedule) }
 }
 
 /** 对话标题行里的 cc-stand：显示生效 CC 的摘要，点击展开或收起右侧面板。 */
@@ -63,7 +68,7 @@ export function ConversationStandButton({ subscription, tab, onOpen }: {
   const stands = useStands()
   const { takeover, rules } = useConversationStand(subscription.id)
   const pending = usePendingActivityCount(subscription.id)
-  const active = [...(takeover ? [takeover] : []), ...rules].filter(rule => rule.enabled)
+  const active = [...(takeover ? [takeover] : []), ...rules].filter(rule => rule.enabled && !rule.disabledReason)
   // 头像：对话交给的 Stand 在前，再是叠加的 CC 交给的 Stand
   const ownId = takeover?.enabled ? takeover.standIds[0] : undefined
   const ownStand = stands.find(stand => stand.id === ownId)
@@ -107,7 +112,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const conditionId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const focusTarget = useRef<string | null>(null)
-  const { takeover, rules, ownStand } = useConversationStand(subscription.id)
+  const { takeover, rules, ownStand } = useConversationStand(subscription.id, true)
   const { data: progress } = useCCList({ source_ref: subscription.id }, { watchProgress: true })
   const aggregation = (rule: ConversationTrigger) => rule.enabled && progress?.pending_cc_ids?.includes(rule.id)
     ? <AggregationProgress until={progress.aggregate_until_ms?.[rule.id]} /> : null
@@ -138,22 +143,27 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
     setDraft(toDraft(linkedRule))
   }
   const isTakeover = Boolean(draft?.takeover)
+  const script = draft?.raw?.source.kind === "script"
+  // 脚本只能在查看具体代码后单独确认，批量操作不能替它启用或暂停。
+  const selectable = rules.filter(rule => rule.raw?.source.kind !== "script")
   const pauseConversation = usePauseConversation()
   const paused = subscription.enabled === false
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const toggleSelected = (id: string) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
   const setSelectedEnabled = (enabled: boolean) => {
-    rules.filter(rule => selected.includes(rule.id)).forEach(rule => saveRule({ subscriptionId: subscription.id, rule: { ...rule, enabled } }))
+    selectable.filter(rule => selected.includes(rule.id)).forEach(rule => saveRule({ subscriptionId: subscription.id, rule: { ...rule, enabled } }))
     setSelecting(false)
     setSelected([])
   }
   const ruleStand = stands.find(stand => stand.id === draft?.standIds[0])
   const words = draft?.keywords.split(/[,，、\n]/).map(word => word.trim()).filter(Boolean) ?? []
   const existing = draft?.id === takeover?.id || rules.some(rule => rule.id === draft?.id)
-  const canSave = Boolean(draft?.standIds.length) && !!draft && !triggerError(draft)
+  const timer = useTimerPreview(script ? undefined : draft?.schedule, draft?.raw, draft?.enabled)
+  const canSave = draft?.standIds.length && (draft.schedule
+    ? ruleStand && draft.instruction?.trim() && timer.valid
+    : !triggerError(draft))
   const standsOf = (ids: string[]) => stands.filter(stand => ids.includes(stand.id))
-  const allowed: DelegationAction[] = draft?.allowedActions ?? delegationActions.map(({ value }) => value)
   const targetStandId = draft?.standIds[0]
   const usablePlugins = activePlugins.filter((p) => !targetStandId || p.stand_ids == null || p.stand_ids.includes(targetStandId))
   const pluginActionOptions = usablePlugins.flatMap((p) =>
@@ -207,13 +217,13 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
         <div className="flex min-h-8 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {draft && !bare && <Button variant="ghost" size="icon" aria-label="返回CC 列表" onClick={() => returnToList()}><ArrowLeft className="size-4" /></Button>}
-            <h2 ref={heading} tabIndex={-1} className={cn("truncate text-sm font-semibold", (bare && !draft || draft && !isTakeover) && "sr-only")}>
-              {draft ? isTakeover ? ruleStand?.name ?? "本对话的 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
+            <h2 ref={heading} tabIndex={-1} className={cn("truncate text-sm font-semibold", (bare && !draft || draft && !isTakeover && !script) && "sr-only")}>
+              {draft ? script ? "临时脚本 CC" : isTakeover ? ruleStand?.name ?? "本对话的 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
             </h2>
           </div>
           {/* CC 编辑时标题只给读屏：内容区顶部只有 启用 · 删除 · 保存 */}
-          <div className={cn("flex items-center gap-1", draft && !isTakeover ? "flex-1" : "shrink-0")}>
-            {draft && <>
+          <div className={cn("flex items-center gap-1", draft && !isTakeover && !script ? "flex-1" : "shrink-0")}>
+            {draft && !script && <>
               <label className="flex min-h-9 items-center gap-1.5 text-xs text-text-secondary">
                 <Switch checked={draft.enabled} onCheckedChange={enabled => setDraft({ ...draft, enabled })} />
                 启用
@@ -248,21 +258,30 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             </p>
           )
         })()}
-        {draft ? (
+        {draft && script ? (
+          <ScriptCCDetail key={draft.id} id={draft.id} pluginOptions={pluginActionOptions}
+            subscription={subscription} onDone={() => returnToList()} />
+        ) : draft ? (
           <form id={formId} className="space-y-5" onKeyDown={event => { if (event.key === "Enter" && isIMEComposing(event)) event.preventDefault() }}
             onSubmit={event => {
               event.preventDefault()
               if (!canSave) return
               // 存上了才回列表；没存上留在编辑器里，填的内容还在
               saveRule({ subscriptionId: subscription.id, rule: {
-                ...draft,
+                ...draft, schedule: timer.schedule,
                 keywords: draft.ruleEnabled !== false && draft.condition === "keywords" ? words : [],
                 instruction: draft.instruction?.trim() || undefined,
-                allowedActions: allowed.length === delegationActions.length && !(draft.pluginActions?.length) ? undefined : allowed,
-                pluginActions: draft.pluginActions?.length ? draft.pluginActions : undefined,
-              } }, { onSuccess: () => returnToList(draft.id) })
+              } }, { onSuccess: saved => {
+                if (draft.schedule) {
+                  toast.success(saved.next_at ? "已保存，下次执行 " + timerTime(saved.next_at, timer.schedule) : saved.disabled_reason || "已保存")
+                }
+                returnToList(draft.id)
+              } })
             }}>
             {!isTakeover && <DelegationSection step="交给谁">
+              {draft.schedule && existing && !ruleStand && stands.length > 0 && (
+                <p className="text-xs text-destructive">原 Stand 已删除，请改派或删除这条 CC。</p>
+              )}
               <div className="space-y-0.5">
                 {/* 一条 CC 只交给一个 Stand；要几个 Stand 都处理，就建几条 CC */}
                 {choices.map(stand => (
@@ -277,30 +296,41 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               <NewStandDialog triggerLabel="新建 Stand" onCreated={id => setDraft(current => current && { ...current, standIds: [id] })} />
             </DelegationSection>}
             <DelegationSection step="触发器" number={isTakeover ? 1 : undefined}>
-              <TriggerFields name={conditionId} group={group} value={draft}
-                reactions={isTakeover ? (reactions ? [reactions.random_value, ...reactions.emojis] : []) : undefined}
-                onChange={change => setDraft({ ...draft, ...change })} />
-              {pluginTriggerLabels.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-                  <span className="text-text-muted">已装插件触发器：</span>
-                  {pluginTriggerLabels.map((item) => (
-                    <Link
-                      key={item.key}
-                      to="/plugins"
-                      className="rounded-full border border-border bg-surface-muted/60 px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary/40 hover:text-primary"
-                    >
-                      {item.label}
-                    </Link>
-                  ))}
-                </div>
+              {!isTakeover && !existing && (
+                <ChoiceChips name={conditionId + "-trigger"} label="触发方式" value={draft.schedule ? "timer" : "message"}
+                  options={[{ value: "message", label: "收到消息" }, { value: "timer", label: "按时间" }]}
+                  onChange={kind => setDraft({ ...draft, schedule: kind === "timer" ? timerDraft() : undefined })} />
               )}
-              {/* 想按日程、审批这类事触发：装插件 */}
-              <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多触发器：安装插件 ›</Link>
+              {draft.schedule ? (
+                <TimerFields value={draft.schedule} onChange={schedule => setDraft({ ...draft, schedule })}
+                  hint={timer.hint} error={timer.error} />
+              ) : <>
+                <TriggerFields name={conditionId} group={group} value={draft}
+                  reactions={isTakeover ? (reactions ? [reactions.random_value, ...reactions.emojis] : []) : undefined}
+                  onChange={change => setDraft({ ...draft, ...change })} />
+                {pluginTriggerLabels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                    <span className="text-text-muted">已装插件触发器：</span>
+                    {pluginTriggerLabels.map((item) => (
+                      <Link
+                        key={item.key}
+                        to="/plugins"
+                        className="rounded-full border border-border bg-surface-muted/60 px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary/40 hover:text-primary"
+                      >
+                        {item.label}
+                      </Link>
+                    ))}
+                  </div>
+                )}
+                {/* 想按日程、审批这类事触发：装插件 */}
+                <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多触发器：安装插件 ›</Link>
+              </>}
             </DelegationSection>
             <DelegationSection step="要求" number={isTakeover ? 2 : undefined}>
-              <Textarea aria-label="要求" rows={3} value={draft.instruction ?? ""}
+              <Textarea aria-label="要求" required={!!draft.schedule} rows={3} value={draft.instruction ?? ""}
                 onChange={event => setDraft({ ...draft, instruction: event.target.value })}
-                placeholder="可不填" />
+                placeholder={draft.schedule ? "必填，例如汇总今天的研发进展和风险" : "可不填"} />
+              {draft.schedule && <p className="text-xs text-text-muted">默认只向你汇报。需要外发时，请写清要求。</p>}
               {/* 长期的执行规则、回复规则在 Stand 的工作指南（AGENTS.md）里；这里只写这件事的要求 */}
               {ruleStand && (
                 <Link to="/stands/$standId/knowledge" params={{ standId: ruleStand.id }} search={{ file: "AGENTS.md" }} className="inline-block text-xs text-text-secondary hover:text-primary">
@@ -309,16 +339,8 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               )}
             </DelegationSection>
             <DelegationSection step="边界" number={isTakeover ? 3 : undefined}>
-              <ActionsField
-                allowed={allowed}
-                onChange={allowedActions => setDraft({ ...draft, allowedActions })}
-                pluginOptions={pluginActionOptions}
-                selectedPluginActions={draft.pluginActions}
-                onPluginActionsChange={pluginActions => setDraft({ ...draft, pluginActions })}
-              />
+              <BoundaryFields value={draft} pluginOptions={pluginActionOptions} onChange={change => setDraft({ ...draft, ...change })} />
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多动作：安装插件 ›</Link>
-              <OutboundField name={`${conditionId}-send`} value={draft.sendPolicy}
-                onChange={sendPolicy => setDraft({ ...draft, sendPolicy })} />
             </DelegationSection>
           </form>
         ) : null}
@@ -374,7 +396,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             </div>
           )}
           {/* 多选：批量启用或暂停 CC */}
-          {rules.length > 1 && (
+          {selectable.length > 1 && (
             <div className="flex items-center justify-end gap-3 text-xs">
               {selecting && <span className="mr-auto text-text-muted">已选 {selected.length}</span>}
               {selecting && selected.length > 0 && <>
@@ -388,22 +410,27 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
           )}
           <ul aria-label="CC" className="space-y-0.5">
             {rules.map(rule => {
+              const selectRule = selecting && rule.raw?.source.kind !== "script"
               const recipients = standsOf(rule.standIds)
-              const run = lastRun(rule.id)
+              const run = !rule.schedule && lastRun(rule.id)
               const pending = aggregation(rule)
-              const label = `${conversationTriggerLabel(rule)}，交给${recipients.map(stand => stand.name).join("、")}，${rule.enabled ? "已启用" : "已暂停"}`
+              const reason = rule.disabledReason
+              const retrying = !reason && !!rule.raw?.script_failures
+              const state = reason || (retrying ? "重试中" : delegationStatus(rule.enabled))
+              const label = `${conversationTriggerLabel(rule)}，交给${recipients.map(stand => stand.name).join("、") || "已删除的 Stand"}，${state}`
+              const timerNote = !rule.schedule?.once_at && rule.nextAt && "下次 " + timerTime(rule.nextAt, rule.schedule)
               return (
                 <li key={rule.id} className="flex items-center gap-2">
-                  {selecting && <input type="checkbox" className="size-4 shrink-0 accent-primary" aria-label={`选择：${label}`}
+                  {selectRule && <input type="checkbox" className="size-4 shrink-0 accent-primary" aria-label={`选择：${label}`}
                     checked={selected.includes(rule.id)} onChange={() => toggleSelected(rule.id)} />}
-                  <DelegationRow data-rule-focus={rule.id} onClick={() => selecting ? toggleSelected(rule.id) : openDraft(toDraft(rule))}
+                  <DelegationRow data-rule-focus={rule.id} onClick={() => selectRule ? toggleSelected(rule.id) : openDraft(toDraft(rule))}
                     aria-label={label}
                     leading={<DelegationLeading stands={recipients} />}
                     trigger={conversationTriggerLabel(rule)}
-                    meta={delegationMeta(rule.instruction || "未填要求")}
-                    status={isRouting(rule) ? "语义匹配中" : undefined}
-                    note={pending ?? (isRouting(rule) ? <RouteElapsed routes={rule.routes} /> : run ? `触发 ${formatTime(run[1].at)}` : undefined)}
-                    enabled={rule.enabled} />
+                    meta={delegationMeta(rule.raw?.source.kind === "script" ? scriptTask(rule.raw) : rule.instruction || "未填要求")}
+                    status={retrying ? <span className="text-warning">{state}</span> : reason || (isRouting(rule) ? "语义匹配中" : undefined)}
+                    note={rule.schedule ? timerNote : pending ?? (isRouting(rule) ? <RouteElapsed routes={rule.routes} /> : run ? `触发 ${formatTime(run[1].at)}` : undefined)}
+                    enabled={rule.enabled && !reason} />
                 </li>
               )
             })}

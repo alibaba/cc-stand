@@ -61,9 +61,11 @@ CC 是通用的事件订阅。一条 CC 表达：
 
 > 来源 + 什么时候 + 交给的 Stand 和工作子目录 + prompt + 边界。
 
-当前来源只有对话消息；`source.ref` 沿用现有订阅 id。（另有一种系统内部用的来源 `chat`，见 [Stand 对话](#stand-对话)。）对话来源的 `when` 复用 `trigger_scope`、`trigger_keywords`、`trigger_match` 和 `reaction_emoji`，匹配语义、校验和失败方向与订阅一致，详见 [结构化触发条件设计](trigger-matcher-design.md)。
+消息 CC（`conversation`）和[定时 CC](timer-cc-design.md)（`timer`）同属对话，`source.ref` 都是订阅 ID。每条定时 CC 独立指定 Stand、工作子目录和 Agent 会话，按 `when.schedule` 的指定时刻或 Cron 规则触发，不参与消息匹配和接管。修改接管 CC 不会改变定时 CC 的执行者。对话迁移或删除时一并处理两种来源。系统内部的 `chat` 来源见 [Stand 对话](#stand-对话)。
 
-`prompt` 是交给 Stand 的处理要求。边界包括允许的动作和发送策略：允许动作缺省表示全部允许，空列表表示只整理信息；发送策略缺省就是请求批准。发送策略只挂在 CC 上，因为能否直接外发是这次委托的属性，同一个 Stand 接受不同委托时可以有不同策略。Stand 的目录权限和祖先规则仍然有效，CC 不能借自己的配置绕过它们。
+消息来源的 `when` 复用 `trigger_scope`、`trigger_keywords`、`trigger_match` 和 `reaction_emoji`，匹配语义、校验和失败方向与订阅一致，详见 [结构化触发条件设计](trigger-matcher-design.md)。
+
+`prompt` 是交给 Stand 的处理要求。消息 CC 和定时 CC 共用动作边界与发送策略。省略动作列表或传 `null` 时，CC 层不额外限制动作类型。显式空列表禁止平台和插件动作，定时 CC 仍能直接向本人汇报。平台发送策略缺省为请求批准。发送策略只挂在 CC 上，因为能否直接外发是这次委托的属性，同一个 Stand 接受不同委托时可以有不同策略。Stand 的目录权限和祖先规则仍然有效，CC 不能借自己的配置绕过它们。
 
 ### 每个对话都有一条接管 CC
 

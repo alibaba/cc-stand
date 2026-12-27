@@ -67,11 +67,13 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   source.addEventListener("subscriptions_changed", () => {
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
   })
 
   // 知识库树和 CC 变化：Stand 列表带 CC 数，也一起刷新
   source.addEventListener("tree_changed", () => {
     invalidate({ queryKey: standKeys.tree })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
     invalidate({ queryKey: standKeys.stands })
   })
   source.addEventListener("cc_trigger_pending", (event) => {
@@ -96,6 +98,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
   source.addEventListener("config_changed", () => {
     invalidate({ queryKey: queryKeys.config })
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
   })
 
   // DWS 设备码扫码登录进度：成功后刷新登录态（其它客户端/标签页也能感知）
@@ -167,7 +170,9 @@ export function startEventStream(queryClient: QueryClient): () => void {
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
       if (item.subscription_id) {
         if (name === "inbox_created" || name === "inbox_updated") {
-          invalidate({ queryKey: standKeys.ccList({ source_ref: item.subscription_id }) }, true)
+          // 定时任务开始时刷新含下次执行时间的列表，普通消息只刷新本对话的进度。
+          const filter = item.timer_due_at && name === "inbox_created" ? {} : { source_ref: item.subscription_id }
+          invalidate({ queryKey: standKeys.ccList(filter) }, true)
         }
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
         if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)

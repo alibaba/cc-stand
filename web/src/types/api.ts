@@ -431,6 +431,13 @@ export interface InboxItem {
   stand_id?: string
   cc_id?: string
   cc_stacked?: boolean
+  /** 定时 CC 的原计划时刻，追问和执行回传沿用同一时刻。 */
+  timer_due_at?: string
+  script_result?: string
+  /** 业务命中的可选外部摘要，不参与权限判断。 */
+  script_message?: string
+  /** 脚本正常命中的原始事件。检查异常的提醒没有该 ID，只向本人展示。 */
+  script_hit_event_id?: number
   console_target_task_id?: string
   /** 和 Stand 直接对话的轮次：属于哪一次对话。这类轮次只在和 Stand 的对话里显示 */
   chat_session?: string

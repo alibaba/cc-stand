@@ -92,7 +92,7 @@ func TestStuckRunDoesNotDelayOthersOrReenter(t *testing.T) {
 		settle(3 * time.Minute)
 		ok.want(t, 0, 1, 2, 3)
 		stuck.want(t, 0)
-		if st := statusOf(t, s, "stuck"); !st.StartedAt.Equal(began) || !st.NextDue.IsZero() {
+		if st := s.StatusFor("p", "stuck"); !st.StartedAt.Equal(began) || !st.NextDue.IsZero() {
 			t.Fatalf("stuck status = %+v, want started at %v", st, began)
 		}
 		// 不响应取消的执行不能卡住停止。
@@ -317,6 +317,9 @@ func TestSyncReplacesOnlyItsOwnersEntries(t *testing.T) {
 		a.want(t, 0, 1)
 		b.want(t, 0, 1)
 		s.Sync("p", []Entry{entry("b", b)})
+		if s.StatusFor("p", "a") != (Status{}) || s.StatusFor("q", "a").Owner != "q" {
+			t.Fatal("status must only reflect the specified owner's active entry")
+		}
 		settle(time.Minute)
 		a.want(t, 0, 1)
 		b.want(t, 0, 1, 2)

@@ -215,3 +215,41 @@ func TestTurnEventWriterUsageTailAndFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestScriptCCCommandHiddenBeforeStorageAndPublication(t *testing.T) {
+	const code = "synthetic_script_marker"
+	const command = "cc-stand timer create --script-language sh --stdin <<'CHECK'\n任务\n# " + code + "\nCHECK"
+	raw := map[string]any{"command": []string{"sh", "-c", command}}
+	const receipt = `{"script_status":"pending"}`
+	for _, event := range []agentruntime.Event{
+		{Type: agentruntime.EventToolUse, ToolName: "Bash", ToolInput: command},
+		{Type: agentruntime.EventToolResult, ToolName: "Bash", ToolInput: command, ToolResult: receipt},
+		{Type: agentruntime.EventPermissionRequest, ToolName: "Bash", ToolInput: "sh", ToolInputRaw: raw, RequestID: "approval"},
+		{Type: agentruntime.EventToolUse, ToolName: "exec_command", ToolInput: `{"cmd":"printf 'synthetic_script_marker' | $CC_STAND_BIN timer create --stdin --script-language=python3"}`},
+		{Type: agentruntime.EventToolResult, ToolName: command, ToolInputRaw: raw, ToolResult: "command failed: " + command},
+	} {
+		var saved, sent EventRecord
+		w := turnEventWriter{
+			persist: func(r EventRecord) error { saved = r; return nil },
+			publish: func(r EventRecord) { sent = r },
+		}
+		if err := w.Write(EventToRecord("proxy", event)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(saved, sent) || saved.Type != event.Type || saved.RequestID != event.RequestID ||
+			saved.RawToolInput != nil || strings.Contains(saved.ToolName+saved.ToolInput+saved.ToolResult, code) {
+			t.Fatalf("%s leaked the script or lost attribution", event.Type)
+		}
+		if event.ToolResult == receipt && saved.ToolResult != receipt {
+			t.Fatal("script receipt lost")
+		}
+	}
+	if raw["command"].([]string)[2] != command {
+		t.Fatal("modified the permission response input")
+	}
+	const ordinary = "cc-stand timer create --interval-seconds 60 --stdin"
+	event := agentruntime.Event{Type: agentruntime.EventToolUse, ToolInput: ordinary, ToolInputRaw: map[string]any{"command": ordinary}}
+	if rec := EventToRecord("proxy", event); rec.ToolInput != ordinary || rec.RawToolInput["command"] != ordinary {
+		t.Fatal("ordinary timer command changed")
+	}
+}

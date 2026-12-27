@@ -221,6 +221,28 @@ func (s *Scheduler) Wake(owner, key string) {
 	s.notify()
 }
 
+func (it *item) status(id entryID) Status {
+	st := Status{
+		Owner: id.owner, Key: id.key, StartedAt: it.startedAt, NextDue: it.due,
+		LastSuccess: it.lastSuccess, LastError: it.lastError, Failures: it.failures, BackingOff: it.backingOff(),
+	}
+	if !it.startedAt.IsZero() {
+		st.NextDue = time.Time{}
+	}
+	return st
+}
+
+// StatusFor 只读取指定条目，避免展示一条 CC 时遍历并排序全部调度项。
+func (s *Scheduler) StatusFor(owner, key string) Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := entryID{owner, key}
+	if it := s.items[id]; it != nil && !it.removed {
+		return it.status(id)
+	}
+	return Status{}
+}
+
 // Status 返回全部条目的状态，按 owner 和 key 排序。
 func (s *Scheduler) Status() []Status {
 	s.mu.Lock()
@@ -230,14 +252,7 @@ func (s *Scheduler) Status() []Status {
 		if it.removed {
 			continue
 		}
-		st := Status{
-			Owner: id.owner, Key: id.key, StartedAt: it.startedAt, NextDue: it.due,
-			LastSuccess: it.lastSuccess, LastError: it.lastError, Failures: it.failures, BackingOff: it.backingOff(),
-		}
-		if !it.startedAt.IsZero() {
-			st.NextDue = time.Time{}
-		}
-		out = append(out, st)
+		out = append(out, it.status(id))
 	}
 	slices.SortFunc(out, func(a, b Status) int {
 		return cmp.Or(cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.Key, b.Key))
@@ -326,7 +341,7 @@ func (s *Scheduler) begin(ctx context.Context, it *item) (Entry, func(), error) 
 	group := it.entry.Group
 	s.mu.Unlock()
 	for {
-		release, err := s.acquire(ctx, group)
+		release, err := s.Acquire(ctx, group)
 		s.mu.Lock()
 		if err == nil {
 			// 和 Sync 用同一把锁：要么这里看到取消，要么 Sync 看到已经开始。
@@ -348,7 +363,8 @@ func (s *Scheduler) begin(ctx context.Context, it *item) (Entry, func(), error) 
 	}
 }
 
-func (s *Scheduler) acquire(ctx context.Context, group string) (release func(), err error) {
+// Acquire 让手动检查和调度检查共用分组名额。成功后调用方负责释放。
+func (s *Scheduler) Acquire(ctx context.Context, group string) (release func(), err error) {
 	if group == "" {
 		return func() {}, nil
 	}

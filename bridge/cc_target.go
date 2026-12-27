@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/dingconfig"
@@ -23,9 +24,14 @@ func ccVersion(rule CCRule) string {
 
 type ccChoice struct {
 	CCRule
-	Version     string       `json:"binding_version"`
-	Unavailable bool         `json:"unavailable,omitempty"`
-	ActiveTask  *consoleTask `json:"active_task,omitempty"`
+	ScriptStatus   string       `json:"script_status,omitempty"`
+	ScriptDetail   string       `json:"script_detail,omitempty"`
+	ScriptFailures int          `json:"script_failures,omitempty"`
+	NextAt         *time.Time   `json:"next_at,omitempty"`
+	DisabledReason string       `json:"disabled_reason,omitempty"`
+	Version        string       `json:"binding_version"`
+	Unavailable    bool         `json:"unavailable,omitempty"`
+	ActiveTask     *consoleTask `json:"active_task,omitempty"`
 }
 
 type consoleTask struct {
@@ -35,6 +41,14 @@ type consoleTask struct {
 
 func (e *Engine) consoleCCChoice(rule CCRule) ccChoice {
 	choice := ccChoice{CCRule: rule, Version: ccVersion(rule)}
+	if rule.scheduled() {
+		choice.NextAt, choice.DisabledReason = e.timerNextAt(rule, time.Now())
+		choice.Unavailable = choice.DisabledReason != ""
+		if rule.Source.Kind == CCSourceScript {
+			e.scriptChoice(&choice, rule)
+		}
+		return choice
+	}
 	b, ok := e.ccBinding(rule.ID)
 	choice.Unavailable = !ok || b.broken != "" || ccVersion(b.rule) != choice.Version
 	if choice.Unavailable || rule.Source.Kind != CCSourceConversation {

@@ -1,3 +1,4 @@
+import { useId } from "react"
 import { useConfig } from "@/api/queries"
 import { hasSmartMatcher } from "./cc"
 import type { SendPolicy } from "@/types/api"
@@ -8,7 +9,7 @@ import { delegationActions, senderScopeLabels, type ConversationTrigger, type De
 // CC 编辑器里的字段：接管 CC 和叠加 CC 用同一套控件。
 
 /** 横排的单选块：一行几个，选中的高亮；单选框只给读屏和键盘 */
-function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
+export function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
   name: string
   label: string
   options: { value: T; label: string }[]
@@ -102,6 +103,29 @@ export function OutboundField({ name, value, onChange }: {
 }) {
   const options = SEND_POLICY_OPTIONS.map(option => ({ value: option.value, label: outboundLabel(option.value) }))
   return <ChoiceChips name={name} label="外发" options={options} value={value ?? "approval"} onChange={onChange} />
+}
+
+type BoundaryDraft = Pick<ConversationTrigger, "allowedActions" | "pluginActions" | "sendPolicy">
+
+export function BoundaryFields({ value, pluginOptions, onChange }: {
+  value: BoundaryDraft
+  pluginOptions: { value: string; label: string }[]
+  onChange: (change: BoundaryDraft) => void
+}) {
+  const name = useId()
+  // 未限制动作时，已授权的插件也全部可用。改动任一项后保存两组实际勾选值。
+  const allowed = value.allowedActions ?? delegationActions.map(action => action.value)
+  const plugins = value.pluginActions ?? (value.allowedActions == null ? pluginOptions.map(option => option.value) : [])
+  return <>
+    <ActionsField
+      allowed={allowed}
+      onChange={allowedActions => onChange({ allowedActions, pluginActions: plugins })}
+      pluginOptions={pluginOptions}
+      selectedPluginActions={plugins}
+      onPluginActionsChange={pluginActions => onChange({ allowedActions: allowed, pluginActions })}
+    />
+    <OutboundField name={name} value={value.sendPolicy} onChange={sendPolicy => onChange({ sendPolicy })} />
+  </>
 }
 
 type TriggerForm = Pick<ConversationTrigger, "condition" | "senderScope" | "reaction" | "ruleEnabled" | "smartEnabled" | "description"> & { keywords: string }

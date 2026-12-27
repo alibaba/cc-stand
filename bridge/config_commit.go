@@ -187,5 +187,6 @@ func (e *Engine) CommitConfigCAS(next *dingconfig.Config, expectETag string, per
 	*e.cfg = *candidate
 	e.store.publishArchiveSources(candidate)
 	e.publishPlatforms(candidates)
+	e.syncTimerCCs()
 	return e.cfg.Clone(), candidateETag, nil
 }

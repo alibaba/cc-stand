@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { startEventStream, stopEventStream } from "./events"
+import { standKeys } from "./stands"
 
 class FakeEventSource {
   static latest: FakeEventSource | undefined
@@ -42,6 +43,17 @@ describe("startEventStream", () => {
   afterEach(() => {
     stopEventStream()
     vi.unstubAllGlobals()
+  })
+
+  it("定时轮次开始时刷新 CC 列表中的下次时间，普通消息只更新当前对话", () => {
+    const client = new QueryClient()
+    const key = standKeys.ccList({})
+    client.setQueryData(key, { cc: [] })
+    startEventStream(client)
+    FakeEventSource.latest!.emit("inbox_created", { subscription_id: "sub" })
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+    FakeEventSource.latest!.emit("inbox_created", { subscription_id: "sub", timer_due_at: "2030-06-21T18:00:00Z" })
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true)
   })
 
   it("invalidates queries after reconnect, not on the initial connection", () => {

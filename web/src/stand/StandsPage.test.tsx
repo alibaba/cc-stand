@@ -478,14 +478,25 @@ describe("Stand overview tab", () => {
     expect(following.queryByText("收到新消息时")).not.toBeInTheDocument()
   })
 
-  it("lists plugin triggers handed to it", async () => {
-    backend({ cc: [...rules, { id: "cc_cal", stand_id: "ops", folder: "plugin-calendar", state: "active", source: { kind: "plugin", ref: "calendar:before_event" }, prompt: "列出要准备什么" }] })
+  it("opens timers and scripts in their conversation and plugin triggers in plugins for the same Stand", async () => {
+    backend({ cc: [
+      ...rules,
+      { id: "cc_cal", stand_id: "ops", folder: "plugin-calendar", state: "active", source: { kind: "plugin", ref: "calendar:before_event" }, prompt: "列出要准备什么" },
+      { id: "cc_script", stand_id: "ops", folder: "发布群", state: "paused", source: { kind: "script", ref: "sub-2" },
+        when: { schedule: { interval_seconds: 60 }, script: { language: "sh" } }, script_status: "pending", prompt: "监测发布结果" },
+      { id: "cc_timer", stand_id: "ops", folder: "发布群", state: "active", source: { kind: "timer", ref: "sub-2" }, when: { schedule: { cron_expr: "0 18 * * *" } }, prompt: "汇总发布进度" },
+    ] })
     mount("/stands/ops")
 
     const following = within(await screen.findByRole("region", { name: /CC 给它的事/ }))
-    const link = await following.findByRole("link")
-    expect(hrefs([link])).toEqual(["/plugins"])
-    expect(link).toHaveTextContent("列出要准备什么")
+    const plugin = await following.findByRole("link", { name: /列出要准备什么/ })
+    const timer = await following.findByRole("link", { name: /汇总发布进度/ })
+    const script = await following.findByRole("link", { name: /监测发布结果/ })
+    expect(hrefs([plugin, timer, script])).toEqual(["/plugins", "/subscriptions/sub-2?rule=cc_timer", "/subscriptions/sub-2?rule=cc_script"])
+    expect(script).toHaveTextContent("脚本 · 每隔 1 分钟")
+    expect(script).toHaveTextContent("待确认")
+    expect(timer).toHaveTextContent("每天 18:00")
+    expect(following.getAllByRole("link")).toHaveLength(3)
   })
 
   it("explains that a Stand without any CC will not handle messages", async () => {

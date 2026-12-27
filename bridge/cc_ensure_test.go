@@ -791,6 +791,9 @@ func TestSubscriptionIDMigrationMovesConversationStand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	timer := timerAPIRule(own.ID)
+	timer.Source.Ref = cfg.Subscriptions[0].ID
+	mustPutCCRule(t, store, timer)
 	s := &Server{config: cfg, configPath: filepath.Join(dir, "config.yaml"), engine: &Engine{store: store}, workspace: ws}
 	s.configSaver = func(*dingconfig.Config) error { return nil }
 	if err := s.migrateSubscriptionIDs(); err != nil {
@@ -799,6 +802,9 @@ func TestSubscriptionIDMigrationMovesConversationStand(t *testing.T) {
 	newID := cfg.Subscriptions[0].ID
 	if newID == "sub-bb-main" {
 		t.Fatal("subscription id was not migrated")
+	}
+	if got, found, err := store.GetCC(timer.ID); err != nil || !found || got.Source.Ref != newID || got.StandID != own.ID {
+		t.Fatalf("timer after migration = %+v %v", got, err)
 	}
 	if got := mustOwnStand(t, ws, newID); got.ID != own.ID || !got.Placeholder {
 		t.Fatalf("own stand after migration = %#v", got)

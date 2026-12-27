@@ -33,7 +33,7 @@ export function StandFollowing({ standId }: { standId: string }) {
             <DelegationRowBody leading={<MessageSquare className={sourceIcon} aria-hidden />}
               trigger={trigger.takeover ? `整个对话交给它 · ${conversationTriggerLabel(trigger)}` : conversationTriggerLabel(trigger)}
               meta={delegationMeta(subscriptions.data?.find(sub => sub.id === subscriptionId)?.name || subscriptionId, trigger.instruction)}
-              enabled={trigger.enabled} />
+              enabled={trigger.enabled && !trigger.disabledReason} status={trigger.disabledReason} />
           </Link>
         </li>)}
         {pluginRules.map(({ rule, plugin, trigger }) => <li key={rule.id}>

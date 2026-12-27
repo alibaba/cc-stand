@@ -79,6 +79,12 @@ func (s *Server) handleCC(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id, rest := splitAPIPath(r.URL.Path, "/api/cc/")
+	if id != "" && rest == "script" {
+		return s.controlScript(r, id)
+	}
+	if id == "timer" && rest == "preview" {
+		return s.previewTimer(r)
+	}
 	if id != "" && rest == "retry-route" {
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
@@ -109,6 +115,17 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		if !found {
 			return nil, httpError{status: http.StatusNotFound, msg: "cc not found"}
 		}
+		if rule.Source.Kind == CCSourceScript {
+			if err := s.scriptOwner(r); err != nil {
+				return nil, err
+			}
+			choice := s.engine.consoleCCChoice(rule)
+			choice.When.Script = rule.When.Script
+			return choice, nil
+		}
+		if rule.Source.Kind == CCSourceTimer {
+			return s.engine.consoleCCChoice(rule), nil
+		}
 		return rule, nil
 	case http.MethodPut:
 		return s.putCC(r, id)
@@ -117,6 +134,11 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 			return nil, err
 		}
 		old, _, _ := s.engine.store.GetCC(id)
+		if old.Source.Kind == CCSourceScript {
+			if err := s.scriptOwner(r); err != nil {
+				return nil, err
+			}
+		}
 		if old.Source.Kind == CCSourceChat {
 			return nil, errStandChatCCReadOnly
 		}
@@ -142,11 +164,21 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	if current, _, _ := s.engine.store.GetCC(id); current.Source.Kind == CCSourceChat {
 		return nil, errStandChatCCReadOnly
 	}
-	var rule CCRule
-	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+	var req struct {
+		CCRule
+		Version string `json:"binding_version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 	}
+	rule := req.CCRule
 	rule.ID = id
+	if rule.Source.Kind == CCSourceScript || rule.ScriptRun != nil {
+		return nil, ccAPIError(ccInvalid("脚本 CC 请交由 Stand 生成，在面板确认后启用"))
+	}
+	if rule.Source.Kind == CCSourceTimer {
+		return s.putTimerCC(r, rule, req.Version)
+	}
 	if err := normalizeCC(&rule); err != nil {
 		return nil, ccAPIError(err)
 	}
@@ -192,17 +224,8 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := workspace.Stand(rule.StandID); err != nil {
-		if errors.Is(err, tree.ErrNotFound) || errors.Is(err, tree.ErrNotStand) || errors.Is(err, tree.ErrInvalidPath) {
-			return nil, httpError{status: http.StatusBadRequest, msg: "cc stand not found"}
-		}
-		return nil, err
-	}
-	if _, err := workspace.Abs(rule.StandID, rule.Folder); err != nil {
-		if errors.Is(err, tree.ErrInvalidPath) || errors.Is(err, tree.ErrNotFound) {
-			return nil, httpError{status: http.StatusBadRequest, msg: "cc folder is not usable: " + err.Error()}
-		}
-		return nil, err
+	if err := validateCCWorkspace(workspace, rule); err != nil {
+		return nil, ccAPIError(err)
 	}
 	old, existed, _ := s.engine.store.GetCC(rule.ID)
 	stored, err := s.engine.store.PutCC(rule, time.Now())
@@ -220,6 +243,22 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	s.reloadCCs()
 	s.Broadcast("cc_changed", map[string]any{"id": id})
 	return stored, nil
+}
+
+func validateCCWorkspace(workspace tree.Workspace, rule CCRule) error {
+	if _, err := workspace.Stand(rule.StandID); err != nil {
+		if errors.Is(err, tree.ErrNotFound) || errors.Is(err, tree.ErrNotStand) || errors.Is(err, tree.ErrInvalidPath) {
+			return ccInvalid("cc stand not found")
+		}
+		return err
+	}
+	if _, err := workspace.Abs(rule.StandID, rule.Folder); err != nil {
+		if errors.Is(err, tree.ErrInvalidPath) || errors.Is(err, tree.ErrNotFound) {
+			return ccInvalid("cc folder is not usable: %v", err)
+		}
+		return err
+	}
+	return nil
 }
 
 // fallBackToOwnStand 在一个对话的接管 CC 没了之后立刻补一条：对话不能没有接管 CC，
@@ -240,11 +279,13 @@ func (s *Server) fallBackToOwnStand(source CCSource) {
 func ccAPIError(err error) error {
 	var status int
 	switch {
+	case errors.Is(err, errCCWorkspaceUnavailable):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, ErrCCInvalid):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrCCNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrCCTakeoverExists):
+	case errors.Is(err, ErrCCTakeoverExists), errors.Is(err, errTimerChanged):
 		status = http.StatusConflict
 	default:
 		return err

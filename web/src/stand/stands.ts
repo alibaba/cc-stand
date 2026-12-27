@@ -1,8 +1,9 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
-import type { CCRule, RouteDecision } from "@/api/stands"
+import type { CCRule, CCSchedule, RouteDecision } from "@/api/stands"
 import type { SendPolicy } from "@/types/api"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
+import { scheduleLabel } from "./timer"
 
 // Stand 与 CC 在界面上的模型。数据在后端：Stand 是 workspace 树里带 .stand/ 的目录，CC 存在 state.db；
 // 页面经 api.ts 读写，api.ts 负责和后端字段互转（cc.ts）。
@@ -63,6 +64,10 @@ export type ConversationTrigger = {
   /** 交给谁；后端一条 CC 只交给一个 Stand */
   standIds: string[]
   enabled: boolean
+  /** 时间触发只用 schedule，下一次时间和不可用原因来自后端。 */
+  schedule?: CCSchedule
+  nextAt?: string
+  disabledReason?: string
   condition: "all" | "mention" | "keywords"
   ruleEnabled?: boolean
   smartEnabled?: boolean
@@ -111,7 +116,9 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
 
 export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
-export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled">) {
+export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled" | "schedule" | "raw">) {
+  if (trigger.raw?.source.kind === "script") return trigger.schedule ? "脚本 · " + scheduleLabel(trigger.schedule) : "脚本"
+  if (trigger.schedule) return scheduleLabel(trigger.schedule)
   const rule = trigger.condition === "mention" ? "有人 @ 我时"
     : trigger.condition === "keywords" ? `包含关键词：${trigger.keywords.join("、")}` : "收到新消息时"
   const what = trigger.ruleEnabled === false ? "语义匹配" : rule + (trigger.smartEnabled ? " 或语义匹配" : "")

@@ -9,7 +9,7 @@ import {
 } from "@/api/stands"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
-import { toMillis } from "@/lib/time"
+import { formatTime, toMillis } from "@/lib/time"
 import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./activity"
 import { routeEntry } from "./routing"
@@ -70,22 +70,22 @@ function useSubscriptionList() {
 export type ConversationCc = {
   /** 接管 CC：整个对话交给谁。每个对话都有一条，刚建好还没读到时为空 */
   takeover?: ConversationTrigger
-  /** 叠加的 CC：命中的消息另外交给别的 Stand */
+  /** 同一对话中的额外消息、定时和脚本 CC */
   rules: ConversationTrigger[]
   /** 这个对话自己的 Stand：没起名时只服务这个对话；交给别的 Stand 后解除绑定就回到它 */
   ownStand?: Stand
 }
 
 /** 全部对话的 CC（接管的和叠加的），按对话 id */
-function useCcSnapshot() {
-  const { rules, data, dataUpdatedAt } = useCCList({})
+function useCcSnapshot(watchScriptsIn = "") {
+  const { rules, data, dataUpdatedAt } = useCCList({}, { watchScriptsIn })
   const routing = data?.routing
   const subscriptions = useSubscriptionList()
   const grouped = useMemo(() => {
     if (rules.length === 0) return noRecord as Record<string, ConversationTrigger[]>
     const grouped: Record<string, ConversationTrigger[]> = {}
     for (const rule of rules) {
-      if (rule.source.kind !== "conversation") continue
+      if (rule.source.kind !== "conversation" && rule.source.kind !== "timer" && rule.source.kind !== "script") continue
       const conversation = subscriptions.find(({ id }) => id === rule.source.ref)
       ;(grouped[rule.source.ref] ??= []).push({ ...ruleToTrigger(rule, conversation), routes: routing?.[rule.id] })
     }
@@ -101,8 +101,8 @@ export function useAllCcRules() {
 const noRules: ConversationTrigger[] = []
 
 /** 某个对话的 CC：交给了谁（接管 CC），另外叠加了哪些，以及它自己的 Stand */
-export function useConversationStand(subscriptionId: string): ConversationCc {
-  const rules = useAllCcRules()[subscriptionId] ?? noRules
+export function useConversationStand(subscriptionId: string, watchScripts = false): ConversationCc {
+  const rules = useCcSnapshot(watchScripts ? subscriptionId : "").grouped[subscriptionId] ?? noRules
   const stands = useStands()
   return useMemo(() => ({
     takeover: rules.find(rule => rule.takeover), rules: rules.filter(rule => !rule.takeover),
@@ -124,7 +124,8 @@ export function useStandRounds(): Record<string, StandRound> {
       const rule = item.cc_id ? allRules[item.subscription_id]?.find(({ id }) => id === item.cc_id) : undefined
       rounds[item.id] = {
         standIds: [standId], ruleId: item.cc_id ?? "", subscriptionId: item.subscription_id, at: item.created_at,
-        trigger: rule ? conversationTriggerLabel(rule) : "",
+        // 定时 CC 可能已改期或删除，历史轮次保留当时的计划点。
+        trigger: item.timer_due_at ? `${item.script_result ? "脚本" : "定时"} · ${formatTime(item.timer_due_at)}` : rule ? conversationTriggerLabel(rule) : "",
       }
     }
     return rounds

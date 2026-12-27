@@ -113,6 +113,7 @@ func (e *Engine) reloadCCs() {
 
 // reloadCCsEnsureLocked 是 reloadCCs 的本体，调用方持有 ensureMu。
 func (e *Engine) reloadCCsEnsureLocked() {
+	defer e.syncTimerCCs()
 	// 回落之后要再读一遍才生效；回落建的 CC 指向对话自己的 Stand，第二遍不会再有要回落的。
 	for range 2 {
 		var gone []dingconfig.SubscriptionConfig
@@ -150,10 +151,6 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	semantic := map[string][]string{}
 	if ws != nil && e.store != nil {
 		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
-		var pluginRules []CCRule
-		if err == nil {
-			pluginRules, err = e.store.ListCC(CCFilter{SourceKind: CCSourcePlugin})
-		}
 		if err != nil {
 			// 读不到就让已知的 CC 全部停下，不能当成「没有 CC」放回旧体系。
 			slog.Warn("cc: load rules", "error", err)
@@ -168,9 +165,19 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		// 整批 CC 对着同一份 Stand 快照解析，树只扫一遍。
 		view := ccTreeView(ws)
 		chatGone = e.loadStandChatCCs(view, byCC)
-		// 插件触发的 CC 不挂在对话上，解析出来只为让它的轮次（含重启后待批准的草稿）找到配置。
-		for _, rule := range pluginRules {
-			byCC[rule.ID] = resolveCC(view, rule)
+		// 插件和定时轮次按 CC ID 找配置，不参与消息匹配。分开加载，单个来源损坏不影响其他来源。
+		for _, kind := range []string{CCSourcePlugin, CCSourceTimer, CCSourceScript} {
+			triggered, err := e.store.ListCC(CCFilter{SourceKind: kind})
+			if err != nil {
+				slog.Warn("cc: load trigger rules", "kind", kind, "error", err)
+				continue
+			}
+			for _, rule := range triggered {
+				if _, chat := standChatScopeStand(rule.Source.Ref); rule.scheduled() && chat {
+					continue
+				}
+				byCC[rule.ID] = resolveCC(view, rule)
+			}
 		}
 		for _, rule := range rules {
 			b := resolveCC(view, rule)
@@ -301,12 +308,28 @@ func initCCFolder(workDir, folder string) error {
 	return nil
 }
 
+// 额外消息、插件和定时触发都使用触发 CC 的独立通道和发送策略。
+func (item *InboxItem) bindTriggeredCC(rule *CCRule) {
+	item.CCID, item.StandID, item.CCStacked = rule.ID, rule.StandID, true
+	item.SendPolicy = rule.EffectiveSendPolicy()
+}
+
+// 追问、执行进度和结果回到原 CC。定时轮次保留原计划点、检查结果和收件目标。
+func (item *InboxItem) inheritCCRoute(origin *InboxItem) {
+	item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
+	item.ChatSession = origin.ChatSession
+	if origin.isTimer() {
+		item.TimerDueAt, item.SendPolicy, item.Source = origin.TimerDueAt, origin.SendPolicy, origin.Source
+		item.ScriptResult, item.ScriptHitEventID = origin.ScriptResult, origin.ScriptHitEventID
+	}
+}
+
 // deriveCCSub 在对话配置上叠加一条 CC 的覆盖，结果带着 CCID。
 func deriveCCSub(base dingconfig.SubscriptionConfig, b ccBinding) dingconfig.SubscriptionConfig {
 	sub := base
 	sub.CCID = b.rule.ID
-	if b.rule.Source.Kind == CCSourceChat {
-		// Stand 对话借「我自己」对话的账号和平台设置，但不带它的全局管理身份：
+	if b.rule.Source.Kind == CCSourceChat || b.rule.scheduled() {
+		// 定时轮次始终以普通身份执行。Stand 对话借「我自己」对话的账号和平台设置，但不带它的全局管理身份：
 		// 对话里的 Agent 不能替本人批准草稿、改对话和 CC。
 		sub.OwnerName, sub.AgentRole = "", dingconfig.AgentRoleStandard
 	}
@@ -369,8 +392,12 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 		b = ccBinding{rule: CCRule{ID: item.CCID}, broken: "cc not found"}
 	}
 	sub := deriveCCSub(base, b)
-	if item.ConsoleOrigin && item.CCVersion != "" || item.continuationInternalOnly() {
+	if item.isTimer() || item.ConsoleOrigin && item.CCVersion != "" || item.continuationInternalOnly() {
 		sub.AgentRole, sub.OwnerName = dingconfig.AgentRoleStandard, ""
+	}
+	if item.scriptAlert() {
+		sub.ExecutionPolicy = dingconfig.ExecutionPolicyDisabled
+		sub.AllowCrossSubscriptionCoordination = new(bool)
 	}
 	// 通道以轮次自己为准：叠加 CC 的轮次在它那条 CC 的通道上（见 lane.go）。
 	sub.Lane = itemLane(item)
@@ -497,6 +524,8 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 		fmt.Fprintf(&sb, "这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.Source.Kind == CCSourcePlugin {
 		fmt.Fprintf(&sb, "这是插件触发器交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
+	} else if b.rule.scheduled() {
+		fmt.Fprintf(&sb, "定时 CC `%s` 由 Stand「%s」处理。默认直接向本人汇报。仅在定时规则或本人本轮指令明确要求且当前权限允许时执行对外动作。\n\n", b.rule.ID, b.stand.Name)
 	} else if b.rule.Takeover {
 		fmt.Fprintf(&sb, "这个对话已经交给 Stand「%s」处理（CC `%s`）。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else {
@@ -507,7 +536,9 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 	writePromptBullet(&sb, "上文提到的订阅状态目录只用来读对话资料（profile.md、style.md）；这件事的记忆不要写到那里，也不要从那里的旧记忆接续。")
 	writePromptBullet(&sb, "会话随时可能换新，没写进文件的东西下次就没了；不要依赖会话里的记忆。")
 	if allowed := b.rule.Boundary; allowed != nil && allowed.AllowedActions != nil {
-		if len(allowed.AllowedActions) == 0 {
+		if len(allowed.AllowedActions) == 0 && b.rule.scheduled() {
+			writePromptBullet(&sb, "这条定时 CC 不允许任何对外动作。完成后直接输出正文向本人汇报。")
+		} else if len(allowed.AllowedActions) == 0 {
 			writePromptBullet(&sb, "这条 CC 只整理信息，不对外做任何动作：用 ignore 收尾。")
 		} else {
 			writePromptBullet(&sb, "这条 CC 只允许这些对外动作："+strings.Join(allowed.AllowedActions, "、")+"。")
@@ -516,7 +547,8 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 	for _, note := range notes {
 		writePromptBullet(&sb, note)
 	}
-	if prompt := strings.TrimSpace(b.rule.Prompt); prompt != "" {
+	// 定时任务随该期 timer_task 交付。放进系统提示会让追问或修改要求时的会话因提示词变化而重建。
+	if prompt := strings.TrimSpace(b.rule.Prompt); prompt != "" && !b.rule.scheduled() {
 		writePromptHeading(&sb, 3, "交办说明")
 		sb.WriteString(prompt)
 		sb.WriteString("\n")
@@ -602,8 +634,8 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		return nil
 	}
 	rule, ok := CCRule{}, false
-	// 点名、语义匹配和接力的轮次都固定了目标，要读最新的 CC 核对，不用缓存。
-	if b, found := e.ccBinding(item.CCID); item.CCVersion == "" && item.Continuation == nil && found && b.rule.Source.Ref != "" {
+	// 点名、语义匹配、接力和定时轮次都固定了目标，要读最新的 CC 核对，不用缓存。
+	if b, found := e.ccBinding(item.CCID); !item.isTimer() && item.CCVersion == "" && item.Continuation == nil && found && b.rule.Source.Ref != "" {
 		rule, ok = b.rule, true
 	}
 	if !ok {
@@ -616,7 +648,10 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		}
 		rule = stored
 	}
-	if !compatibleTarget(item, rule) {
+	if len(actions) > 0 && !rule.allowsRoundActions(item) {
+		return fmt.Errorf("脚本检查异常仅可向本人汇报")
+	}
+	if !compatibleTarget(item, rule) || item.isTimer() && !item.sameTimerTarget(rule) {
 		return fmt.Errorf("cc binding changed")
 	}
 	if item.Continuation != nil && !item.Continuation.To.matches(rule) {
@@ -719,8 +754,7 @@ func (e *Engine) startStackedCCRound(base dingconfig.SubscriptionConfig, b ccBin
 	}
 	item := newRoundItem(base, []platformapi.Message{msg}, nil)
 	item.ID = stackedRoundID(b.rule.ID, base.ID, msgKey)
-	item.CCID, item.StandID, item.CCStacked = b.rule.ID, b.rule.StandID, true
-	item.SendPolicy = b.rule.EffectiveSendPolicy()
+	item.bindTriggeredCC(&b.rule)
 	if msg.ID != "" {
 		item.TriggeredMessageIDs = []string{msg.ID}
 	}
@@ -770,6 +804,13 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		}
 		return ccBinding{}, ccRoundLegacy, ""
 	}
+	followup := item.timerFollowup()
+	if followup {
+		// 允许暂停，但同一订阅 ID 已换到别的账号或对话时，不能把旧汇报带过去。
+		if sub, ok := e.rawSubscription(subID); !ok || subID != item.SubscriptionID || !item.sameRoundSource(sub.Source) {
+			return ccBinding{}, ccRoundBlocked, "定时 CC 所属对话已变更"
+		}
+	}
 	// lookup 重读这个轮次归属的 CC 并解析（跟上 Stand 改名、移动和 AGENTS.md 修改）。
 	lookup := func() (b ccBinding, found bool, err error) {
 		e.ccs.reloadMu.Lock()
@@ -781,6 +822,17 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 			rule, found, err = e.store.TakeoverCC(subID)
 		}
 		if err == nil && found {
+			if followup {
+				if !item.sameTimerTarget(rule) {
+					return ccBinding{rule: rule, broken: "定时 CC 已改派"}, true, nil
+				}
+				// 只为本次续接解析工作目录和 Agent，不能把临时启用的副本写回调度索引。
+				resume := rule
+				resume.State = CCStateActive
+				b = resolveCC(ccTreeView(ws), resume)
+				b.rule.State = rule.State
+				return b, true, nil
+			}
 			b = resolveCC(ccTreeView(ws), rule)
 			e.ccs.mu.Lock()
 			if e.ccs.byCC == nil {
@@ -809,6 +861,8 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 		return ccBinding{}, ccRoundBlocked, "cc " + item.CCID + " deleted"
 	case !found:
 		return ccBinding{}, ccRoundLegacy, ""
+	case item.isTimer() && !followup && !e.timerRoundValid(item, b.rule):
+		return b, ccRoundBlocked, "定时 CC 已变更或已停用"
 	case item != nil && !compatibleTarget(item, b.rule):
 		return b, ccRoundBlocked, "CC 已变化，请重新选择"
 	case item != nil && item.Continuation != nil && !item.Continuation.To.matches(b.rule):
@@ -838,12 +892,15 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 	return b, ccRoundActive, ""
 }
 
-// blockCCRound 把用不了 CC 的轮次收成 ignored，并写明原因。
+// blockCCRound 结束无法执行的轮次。已经交付的定时汇报只记下追问失败原因。
 func (e *Engine) blockCCRound(itemID, reason string) {
 	slog.Warn("cc: round stopped because its cc is unusable", "item", itemID, "reason", reason)
 	e.updateItem(itemID, func(i *InboxItem) {
 		if !isTerminalStatus(i.Status) {
-			i.Status = StatusIgnored
+			// 追问因删除或改派被拒绝时，保留已经交付的私人汇报。
+			if !i.isTimer() || i.Status != StatusPendingReply {
+				i.Status = StatusIgnored
+			}
 			i.Error = "CC 不可用：" + reason
 			i.UpdatedAt = time.Now()
 		}
@@ -878,6 +935,9 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 }
 
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
+	if item.isTimer() {
+		return fmt.Sprintf("- %s 定时 CC（计划 %s）→ %s\n", now.Format("15:04"), item.TimerDueAt.Format(time.RFC3339), item.Status)
+	}
 	if item.Continuation != nil {
 		// 接力包含其他 Stand 的工作资料，不把它写成本人指令，也不将交接正文复制到每日日志。
 		label := "内部委托"

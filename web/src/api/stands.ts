@@ -67,7 +67,16 @@ export const CC_ACTION_TYPES = [
 ] as const
 export type CCActionType = (typeof CC_ACTION_TYPES)[number] | `plugin:${string}:${string}`
 
+export interface CCSchedule {
+  interval_seconds?: number
+  once_at?: string
+  cron_expr?: string
+}
+
 export interface CCWhen {
+  /** 源码只随本人打开的脚本详情返回 */
+  script?: { language: "sh" | "bash" | "python3"; code?: string; summary?: string }
+  schedule?: CCSchedule
   semantic_trigger?: { description: string }
   trigger_scope?: "all" | "others" | "me" | "none"
   trigger_keywords?: string[]
@@ -102,13 +111,18 @@ export interface CCRule {
   active_task?: { id: string; summary: string }
   binding_version?: string
   unavailable?: boolean
+  next_at?: string
+  disabled_reason?: string
+  script_status?: "pending" | "watching" | "paused" | "succeeded" | "failed" | "auth_required" | "blocked"
+  script_detail?: string
+  script_failures?: number
   id: string
   stand_id: string
   /** Stand 底下的工作子目录 */
   folder: string
   takeover?: boolean
   state: CCState
-  source: { kind: "conversation" | "plugin"; ref: string }
+  source: { kind: "conversation" | "timer" | "script" | "plugin"; ref: string }
   when?: CCWhen
   prompt?: string
   boundary?: CCBoundary | null
@@ -131,7 +145,7 @@ export interface CCDefault {
 }
 
 export interface CCFilter {
-  source_kind?: "conversation" | "plugin"
+  source_kind?: CCRule["source"]["kind"]
   source_ref?: string
   stand_id?: string
   takeover?: boolean
@@ -291,7 +305,7 @@ export function useRenameTreeNode() {
   })
 }
 
-export function useCCList(filter: CCFilter, { enabled = true, watchProgress = false, watchTasks = false } = {}) {
+export function useCCList(filter: CCFilter, { enabled = true, watchProgress = false, watchTasks = false, watchScriptsIn = "" } = {}) {
   const result = useQuery({
     queryKey: standKeys.ccList(filter),
     queryFn: () =>
@@ -307,6 +321,8 @@ export function useCCList(filter: CCFilter, { enabled = true, watchProgress = fa
     // active_task 在 Proxy 取到轮次后才出现，可能晚于 inbox_updated。
     refetchInterval: ({ state: { data } }) => {
       if (watchTasks) return 2000
+      // 临时故障不入箱，只有打开的对话面板需要刷新脚本进度。
+      if (watchScriptsIn && data?.cc.some(r => r.source.ref === watchScriptsIn && r.script_status === "watching" && !r.unavailable)) return 10000
       if (!watchProgress) return false
       const busy = data?.pending_trigger || data?.pending_cc_ids?.length || Object.values(data?.routing ?? {})
         .some(routes => routes.some(r => r.status === "routing" || r.stage === "aggregating" || r.stage === "ready"))
@@ -316,7 +332,40 @@ export function useCCList(filter: CCFilter, { enabled = true, watchProgress = fa
   return { ...result, rules: result.data?.cc ?? noRules }
 }
 
-/** 一个对话的全部 CC：接管 CC（最多一条）和叠加 CC */
+/** 预览只由服务端计算，和保存时的时区、校验及调度规则一致。 */
+export async function previewTimer(schedule: CCSchedule, ccID?: string): Promise<{ next_at: string }> {
+  return api.post(`/api/cc/timer/preview${query({ cc_id: ccID })}`, schedule)
+}
+
+/** 脚本详情只在本人查看时请求，离开面板即释放源码。 */
+export function useScriptCC(id: string) {
+  return useQuery({
+    queryKey: [...standKeys.cc, "script", id],
+    queryFn: () => api.get<CCRule>(`/api/cc/${enc(id)}`),
+    refetchInterval: ({ state: { data } }) => data?.script_status === "watching" && !data.unavailable ? 10000 : false,
+    gcTime: 0,
+    retry: false,
+  })
+}
+
+export function useScriptTrial(id: string) {
+  return useMutation({
+    mutationFn: (version: string) =>
+      api.post<{ status: string; detail: string; elapsed_ms: number }>(`/api/cc/${enc(id)}/script`, { action: "test", binding_version: version }),
+    retry: false,
+  })
+}
+
+export function useScriptAction(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { action: "enable" | "pause" | "resume"; binding_version: string; boundary?: CCBoundary }) =>
+      api.post<CCRule>(`/api/cc/${enc(id)}/script`, request),
+    onSettled: () => client.invalidateQueries({ queryKey: standKeys.cc }),
+  })
+}
+
+/** 本人可点名的消息 CC。定时和脚本 CC 即便绑定同一 Stand，也不参与点名。 */
 export function useConversationCC(subscriptionId: string) {
   const { rules, ...rest } = useCCList({ source_ref: subscriptionId }, { enabled: !!subscriptionId, watchTasks: true })
   return {
@@ -349,8 +398,8 @@ export function useRetryRoute() {
 export function usePutCC() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: ({ active_task: _task, binding_version: _version, unavailable: _unavailable, ...rule }: CCRule) =>
-      putWithMatching<CCRule>(`/api/cc/${enc(rule.id)}`, rule),
+    mutationFn: ({ active_task: _task, binding_version, unavailable: _unavailable, next_at: _next, disabled_reason: _reason, ...rule }: CCRule) =>
+      putWithMatching<CCRule>(`/api/cc/${enc(rule.id)}`, rule.source.kind === "timer" && binding_version ? { ...rule, binding_version } : rule),
     onSuccess: invalidate,
   })
 }

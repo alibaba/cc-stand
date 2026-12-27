@@ -101,9 +101,14 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 	// cannot authorize an approval draft or another forbidden shape. Legacy
 	// reaction compatibility calls this helper with continuationCommit=false and
 	// remains a separate internal sequence, never reachable through `act`.
-	ccActions := make([]ActionType, 0, len(request.Actions))
-	for _, action := range request.Actions {
-		ccActions = append(ccActions, action.Type)
+	// 本人主动转发只核对原绑定。Agent 可自行填写 Ref，必须同时有本人入口的授权。
+	ownerForward := authorization.HumanAuthorized && item.Status == StatusPendingReply &&
+		len(request.Actions) == 1 && request.Actions[0].Type == ActionTypeReply && request.Actions[0].Ref == "console-reply"
+	var ccActions []ActionType
+	if !ownerForward {
+		for _, action := range request.Actions {
+			ccActions = append(ccActions, action.Type)
+		}
 	}
 	if err := e.ccActionAllowed(item, ccActions...); err != nil {
 		e.pollMu.RUnlock()
@@ -162,6 +167,7 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 		w.mu.Unlock()
 		return ActionPlanResult{}, err
 	}
+	plan.OwnerForward = ownerForward
 	e.bindActionPlanMessageTargets(item, plan)
 	if validation := ValidateActionPlan(commitSub, actionPlanValidationItem(item, authorization.HumanAuthorized), plan); validation != nil {
 		if actionPlanValidationIsStale(validation) {
@@ -204,7 +210,7 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 	var interrupted bool
 	var closedSameFinal bool
 	var committed *InboxItem
-	committed, err = e.store.mutateActionItem(itemID, func(i *InboxItem) {
+	committed, err = e.store.mutateActionItem(itemID, &commitSub.SendPolicy, func(i *InboxItem) {
 		if i.UserInterrupted {
 			interrupted = true
 			return
@@ -462,7 +468,7 @@ func (e *Engine) appendReplyToActionPlan(ctx context.Context, sub dingconfig.Sub
 	if snapshot := e.store.ItemSnapshot(itemID); snapshot != nil {
 		e.bindActionPlanMessageTargets(snapshot, references)
 	}
-	updated, err := e.store.mutateActionItem(itemID, func(item *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, &commitSub.SendPolicy, func(item *InboxItem) {
 		if item.ActionPlan == nil || item.ActionPlanApproved {
 			invalid = "has no replaceable action plan"
 			return
@@ -637,7 +643,7 @@ func (e *Engine) ReplacePendingActionPlanReply(ctx context.Context, itemID, expe
 	var invalid string
 	var validation *ActionPlanValidationError
 	var unchanged bool
-	updated, err := e.store.mutateActionItem(itemID, func(item *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, &commitSub.SendPolicy, func(item *InboxItem) {
 		if item.ActionPlan == nil || item.ActionPlan.PlanID != expectedPlanID {
 			invalid = "action plan changed; refresh before editing"
 			return
@@ -845,7 +851,7 @@ func externalActionPayloadHash(action Action) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (e *Engine) ExecuteActionPlan(ctx context.Context, itemID string) error {
+func (e *Engine) ExecuteActionPlan(ctx context.Context, itemID string) (retErr error) {
 	if err := e.checkTalkAccount(ctx, e.store.ItemSnapshot(itemID)); err != nil {
 		return err
 	}
@@ -855,6 +861,15 @@ func (e *Engine) ExecuteActionPlan(ctx context.Context, itemID string) error {
 	}
 	if item.ActionPlan == nil {
 		return fmt.Errorf("inbox item %q has no action plan", itemID)
+	}
+	planID := item.ActionPlan.PlanID
+	if item.isTimer() {
+		// 批准后可能在平台预检或动作认领时被拒。两处都要释放定时通道。
+		defer func() {
+			if retErr != nil {
+				e.restorePendingTimerDraft(itemID, planID)
+			}
+		}()
 	}
 	if actionPlanHasUnknownDelivery(item) {
 		return fmt.Errorf("inbox item %q has an action with unknown delivery state; confirm in DingTalk before retrying", itemID)
@@ -873,8 +888,6 @@ func (e *Engine) ExecuteActionPlan(ctx context.Context, itemID string) error {
 	if err := e.preflightPlatformPlan(ctx, sub, item); err != nil {
 		return err
 	}
-	planID := item.ActionPlan.PlanID
-
 	for _, action := range item.ActionPlan.Actions {
 		latest := e.store.ItemSnapshot(itemID)
 		if index := actionAttemptIndex(latest, action.ActionID); index >= 0 && latest.ActionAttempts[index].Status == ActionDeliverySkipped {
@@ -1175,7 +1188,7 @@ func (e *Engine) approveActionPlan(ctx context.Context, itemID, expectedPlanID s
 	}
 	var stale bool
 
-	_, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
+	_, err := e.store.mutateActionItem(itemID, nil, func(i *InboxItem) {
 		if i.ActionPlan == nil || i.ActionPlan.PlanID != strings.TrimSpace(expectedPlanID) || i.Status != item.Status ||
 			(i.Status != StatusDraft && i.Status != StatusFailed) {
 			stale = true
@@ -1228,7 +1241,7 @@ func (e *Engine) RetryActionPlan(ctx context.Context, itemID string) error {
 	planID := item.ActionPlan.PlanID
 	retryable := false
 
-	updated, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, &sub.SendPolicy, func(i *InboxItem) {
 		if i.ActionPlan == nil || i.ActionPlan.PlanID != planID || i.Status != StatusFailed || isUserFinalStatus(i.Status) {
 			return
 		}
@@ -1554,7 +1567,8 @@ func (e *Engine) recoverActionPlan(itemID string) error {
 		now := time.Now()
 		switch {
 		case allSent:
-			if continuedReplyPlan(item) {
+			// 定时通道不等新消息。重启时按已有投递结果收尾，不重发进度。
+			if continuedReplyPlan(item) && !item.isTimer() {
 				item.Status = StatusProcessing
 				item.SentAt = nil
 			} else {
@@ -1623,6 +1637,10 @@ func (e *Engine) claimActionForDelivery(itemID, actionID string) (ActionDelivery
 
 		return "", dingconfig.SubscriptionConfig{}, false, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
+	if item.isTimer() && !item.ActionPlanApproved && (!sub.IsEnabled() || !e.cfg.Runtime.ScheduleEnabled) {
+		e.pollMu.RUnlock()
+		return "", sub, false, fmt.Errorf("定时任务或对话已暂停，无法自动外发")
+	}
 	if err := e.checkTalkSendOrder(item); err != nil {
 		e.pollMu.RUnlock()
 		return "", sub, false, err
@@ -1666,7 +1684,7 @@ func (e *Engine) claimActionForDelivery(itemID, actionID string) (ActionDelivery
 		}
 	}
 
-	updated, err := e.store.mutateActionItem(itemID, func(i *InboxItem) {
+	updated, err := e.store.mutateActionItem(itemID, &sub.SendPolicy, func(i *InboxItem) {
 		if i.UserInterrupted {
 			interrupted = true
 			return

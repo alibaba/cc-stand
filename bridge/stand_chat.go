@@ -308,7 +308,7 @@ func (e *Engine) dropStandChats(standIDs []string) {
 // 记到这个 Stand 当前的会话上。对话内点名或由额外 CC 产生的引导也须留在该 CC 的通道。
 func (e *Engine) continueStandChat(next, origin *InboxItem) {
 	if origin != nil && origin.ChatSession == "" && (origin.CCStacked || origin.CCVersion != "") {
-		next.CCID, next.StandID, next.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
+		next.inheritCCRoute(origin)
 		next.CCVersion, next.SendPolicy = origin.CCVersion, origin.SendPolicy
 	}
 	if origin == nil || origin.ChatSession == "" {
@@ -321,10 +321,14 @@ func (e *Engine) continueStandChat(next, origin *InboxItem) {
 	}
 }
 
-// sameStandChat 报告两个轮次是不是同一路：同属一个 Stand 的对话，或都不是 Stand 对话。
+// sameStandChat 判断引导能否转入另一轮。定时结果按期隔离，Stand 对话按 Stand 隔离。
 // 每个 Stand 的对话有自己的范围和 worker；升级前建的 Stand 对话轮次还记在「我自己」对话名下、
 // 和它共用 worker，这个判断保证引导和排队的输入只在同一路里转。
 func sameStandChat(a, b *InboxItem) bool {
+	// 同一条定时 CC 的各期共用通道，追问只能进入指定的一期，不能转给当前活跃的另一期。
+	if a.isTimer() || b.isTimer() {
+		return a != nil && b != nil && a.ID == b.ID
+	}
 	lane := func(item *InboxItem) string {
 		if item == nil || item.ChatSession == "" {
 			return ""

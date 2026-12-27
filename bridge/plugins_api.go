@@ -190,7 +190,8 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
-	// 受托轮次的限制取自真实的 Turn，不能从 body 另选一条可写 CC。
+	var timerItem *InboxItem
+	// 受托和定时轮次的限制取自真实的 Turn，不能从 body 另选一条可写 CC。
 	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
 		turn, err := s.engine.ResolveProxyTurnContext(r.Header.Get(ProxySubscriptionHeader))
 		if err != nil || turn.Capability != r.Header.Get(ProxyTurnCapabilityHeader) {
@@ -200,9 +201,12 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		if item == nil || item.continuationInternalOnly() {
 			return nil, httpError{status: http.StatusForbidden, msg: "受托 Stand 只能进行内部回传"}
 		}
-		if item.Continuation != nil {
+		if item.isTimer() {
+			timerItem = item
+		}
+		if item.Continuation != nil || item.isTimer() {
 			if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID {
-				return nil, httpError{status: http.StatusForbidden, msg: "接力目标不匹配"}
+				return nil, httpError{status: http.StatusForbidden, msg: "目标与当前轮次不匹配"}
 			}
 			ccID, standID = item.CCID, item.StandID
 		}
@@ -226,6 +230,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 			standID = rule.StandID
 		} else if rule.StandID != "" && standID != rule.StandID {
 			return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("stand %q does not own cc %q", standID, ccID)}
+		}
+		if !rule.allowsRoundActions(timerItem) || (timerItem != nil && !s.engine.timerRoundValid(timerItem, rule)) {
+			return nil, httpError{status: http.StatusForbidden, msg: "定时 CC 已变更或停用"}
 		}
 		if !pluginActionAllowedByCCBoundary(pluginID, actionID, rule.Boundary) {
 			return nil, httpError{
