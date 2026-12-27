@@ -742,11 +742,11 @@ Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之�
 
 ### 临时脚本 CC
 
-沿用 `POST /api/internal/timer/create` 的本人输入、轮次和权限校验。请求包含 `prompt`、`script: {language, code, summary?}`（摘要仅用于展示，单行最多 120 字），可选 `interval_seconds`（60 到 86400，默认 60）和 `send`（同定时 CC 的 `off|approval|auto|always`）。解释器为 `sh`、`bash` 或 `python3`，源码最多 32 KiB。不能指定 Cron 或 Once。返回 `state=paused`、`script_status=pending`，代理可在 `timer list` 中查看同范围摘要。
+沿用 `POST /api/internal/timer/create` 的本人输入、轮次和权限校验。请求包含 `prompt`、`script: {language, code}`，可选 `interval_seconds`（60 到 86400，默认 60）和 `send`（同定时 CC 的 `off|approval|auto|always`）。解释器为 `sh`、`bash` 或 `python3`，源码最多 32 KiB。不能指定 Cron 或 Once。返回 `state=paused`、`script_status=pending`，代理可在 `timer list` 中查看同范围摘要。
 
-- `GET /api/cc?source_kind=script&source_ref=<订阅 ID>` 返回 `script_status`、可选的 `script_detail` 和 `next_at`，省略源码和内部运行记录。`next_at` 与 `timer list` 一致，取调度器的实际计划时间，未登记或检查进行中时省略。本人通过 `GET /api/cc/{id}` 获取含 `when.script.code` 的详情。不能用普通 PUT 创建、覆盖或启用脚本。
-- `POST /api/cc/{id}/script` 可选操作 `{"action":"test","binding_version":"<详情版本>"}` 仅限本人对待确认、暂停、待登录或受阻的已存脚本试运行。不能提交源码或边界。返回 `{status, detail, elapsed_ms}`，业务失败 `failed` 也算命中，`auth_required` 和 `blocked` 表示检查受阻。结果不保存，不启用、不推进基准、不入箱。版本过期返回 409，后台未运行返回 503。
-- `POST /api/cc/{id}/script` 仅限本人，传 `{"action":"enable","binding_version":"<详情版本>"}`，版本过期返回 409。待确认用 `enable`，监测中用 `pause`，暂停、需登录或受阻时用 `resume`。启用或恢复可提交完整 `boundary`（同定时 CC），省略则保留。监测没有总时限，业务成功或失败后面板不提供恢复。删除沿用本人 `DELETE /api/cc/{id}`。
+- `GET /api/cc?source_kind=script&source_ref=<订阅 ID>` 返回 `script_status`、可选的 `script_detail` 和 `next_at`，省略源码和内部运行记录。`next_at` 与 `timer list` 一致，取调度器的实际计划时间，未登记或检查进行中时省略。本人通过 `GET /api/cc/{id}` 获取含 `when.script.code` 和可选 `script_diagnostic` 的详情。异常详情仅在当前后台进程中按版本保留，脱敏后最多 1024 字符，不通过列表或轮次返回。不能用普通 PUT 创建、覆盖或启用脚本。
+- `POST /api/cc/{id}/script` 可选操作 `{"action":"test","binding_version":"<详情版本>"}` 仅限本人对待确认、暂停、待登录或受阻的已存脚本试运行。不能提交源码或边界。返回 `{status, detail, elapsed_ms, diagnostic?}`，业务失败 `failed` 也算命中，`auth_required` 和 `blocked` 表示检查受阻。结果不保存，不启用、不推进基准、不入箱。版本过期返回 409，后台未运行返回 503。
+- `POST /api/cc/{id}/script` 仅限本人，传 `{"action":"enable","binding_version":"<详情版本>"}`，版本过期返回 409。待确认用 `enable`，监测中用 `pause` 暂停或 `check` 立即检查。`check` 不接收边界，按原规则异步检查，允许提前结束退避，命中会唤醒 Stand。已派发或当前不可调度时返回 409，暂停、需登录或受阻时用 `resume`。启用或恢复可提交完整 `boundary`（同定时 CC），省略则保留。监测没有总时限，业务成功或失败后面板不提供恢复。删除沿用本人 `DELETE /api/cc/{id}`。
 - `POST /api/internal/timer/resume` 接受脚本业务命中轮次的 Proxy 传 `{"id":"<本条 CC ID>"}`。仅可恢复本轮对应的 `succeeded` 或 `failed`，不接受其他参数。核对活动轮次、来源、执行者、规则版本和命中事件。禁止跨 CC、启用草稿、覆盖暂停或恢复登录与检查异常。返回同一 `id`、`script_status=watching` 的规则回执。恢复时应用本次命中暂存的新基准，未提供则沿用当前基准。权限不变，下一次按原间隔检查。
 - 检查脚本从 `CC_STAND_BASELINE` 读取当前基准。`waiting` 可在首次检查时初始化 `baseline`，已有值时不得更改。`succeeded` 和 `failed` 可选返回 `baseline`（1 到 256 个英文字母、数字或 `._:-`），随事件入箱暂存在本条 CC 的 `script_run.next_baseline`。仅本次命中的 `resume` 成功后生效。本人暂停、重启和检查异常后的手动恢复均不推进基准。
 - 检查返回 `blocked` 且 `reason` 为 `unavailable` 或 `timeout`，或执行超时，调度器自动退避。`script_status` 保持 `watching`，列表和详情用只读的 `script_failures` 表示连续失败次数，成功后省略。`script_detail` 只显示固定的失败原因，不暴露原始错误。`next_at` 指向实际下次检查时间，检查执行期间省略。保留基准，不产生轮次。

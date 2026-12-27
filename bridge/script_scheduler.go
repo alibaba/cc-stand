@@ -10,6 +10,22 @@ import (
 	"github.com/alibaba/cc-stand/bridge/heartbeat"
 )
 
+type scriptDiagnostic struct {
+	version string
+	text    string
+}
+
+func (s *timerCCSource) recordDiagnostic(rule CCRule, text string) {
+	if s == nil {
+		return
+	}
+	if text == "" {
+		s.diagnostics.Delete(rule.ID)
+		return
+	}
+	s.diagnostics.Store(rule.ID, scriptDiagnostic{ccVersion(rule), text})
+}
+
 // 复用 timer 的计划点和 #82 的脚本槽。等待名额不占用脚本执行时限。
 func (e *Engine) scriptEntry(rule CCRule, schedule heartbeat.Schedule) heartbeat.Entry {
 	source := e.timerCCs.Load()
@@ -39,9 +55,11 @@ func (e *Engine) scriptEntry(rule CCRule, schedule heartbeat.Schedule) heartbeat
 			}
 			// 临时故障由同一条心跳退避重试，保留基准，不写停止结果或唤醒事件。
 			if result.Status == "blocked" && (result.Reason == "unavailable" || result.Reason == "timeout") {
+				source.recordDiagnostic(current, result.Diagnostic)
 				return errors.New(scriptBlockDetail(result.Reason))
 			}
 			if result.Status == "waiting" && result.Baseline == "" {
+				source.recordDiagnostic(current, "")
 				return nil
 			}
 			// 检查在锁外运行。写入前复核对话和定时总开关，避免暂停期间消耗唯一一次命中。
@@ -59,6 +77,7 @@ func (e *Engine) scriptEntry(rule CCRule, schedule heartbeat.Schedule) heartbeat
 				return err
 			}
 
+			source.recordDiagnostic(stored, result.Diagnostic)
 			e.timerChanged(rule.ID)
 			if stored.ScriptRun.EventID == 0 {
 				return nil

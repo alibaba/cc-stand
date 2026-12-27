@@ -457,7 +457,7 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
   })
 })
 
-describe("临时脚本 CC", () => {
+describe("脚本 CC", () => {
   const pending = rule("cc_script", {
     state: "paused", source: { kind: "script", ref: group.id }, prompt: "检查流水线 812",
     when: { schedule: { interval_seconds: 60 }, script: { language: "bash" } },
@@ -479,9 +479,9 @@ describe("临时脚本 CC", () => {
     await user.click(screen.getByText("检查脚本"))
     expect(code).toBeVisible()
     expect(screen.getByText(/无沙箱隔离/)).toBeVisible()
-    expect(screen.getByText(/评审助手 · 每隔 1 分钟/)).toBeVisible()
-    expect(screen.getByText("检查流水线 812")).toBeVisible()
-    expect(screen.getByText("未授权外发")).toBeVisible()
+    expect(screen.getByText("每隔 1 分钟")).toBeVisible()
+    expect(screen.getByRole("textbox", { name: "要求" })).toHaveValue("检查流水线 812")
+    expect(screen.queryByText("未授权外发")).toBeNull()
     expect(screen.queryByRole("switch")).toBeNull()
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull()
     expect(post).not.toHaveBeenCalled()
@@ -490,21 +490,23 @@ describe("临时脚本 CC", () => {
     await user.click(await screen.findByRole("button", { name: /脚本.*已启用/ }))
     expect(await screen.findByText("监测中")).toBeVisible()
     expect(screen.queryByRole("button", { name: "试运行" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "立即检查" }))
+    expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "check", binding_version: "reviewed" })
     await user.click(await screen.findByRole("button", { name: "暂停检查" }))
     expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "pause", binding_version: "reviewed" })
     expect(put).not.toHaveBeenCalled()
   })
 
-  it("显示摘要并折叠执行要求，试运行不启用，可单独确认", async () => {
-    const summary = "流水线结束后告诉我结果"
-    const task = { ...pending, when: { ...pending.when, script: { language: "bash" as const, summary } } }
-    const { post } = backend({ cc: [ownTake, task] })
-    const { user } = mount(<ConversationStandPanel subscription={group} />)
-    await user.click(await screen.findByText(summary))
-    expect(await screen.findByText("执行要求")).toBeVisible()
-    expect(screen.getByText(task.prompt!)).not.toBeVisible()
-    await user.click(screen.getByText("执行要求"))
-    expect(screen.getByText(task.prompt!)).toBeVisible()
+  it("只折叠脚本，试运行不启用，可单独确认", async () => {
+    const { post } = backend({ cc: [ownTake, { ...pending, script_detail: "待本人确认", disabled_reason: "待本人确认" }] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    expect(await screen.findByRole("textbox", { name: "要求" })).toHaveValue(pending.prompt)
+    expect(screen.getByRole("checkbox", { name: "回复" })).toBeVisible()
+    expect(document.querySelectorAll("details")).toHaveLength(1)
+    const script = screen.getByText("检查脚本")
+    expect(script.closest("summary")).toHaveTextContent("每隔 1 分钟检查脚本")
+    expect(script.closest("fieldset")?.querySelector("legend")).toHaveTextContent("触发器")
+    expect(screen.queryByText("待本人确认")).toBeNull()
     await user.click(screen.getByRole("button", { name: "试运行" }))
     expect(await screen.findByText(/检查成功，暂未命中 · 42 毫秒/)).toBeVisible()
     expect(post).toHaveBeenCalledTimes(1)
@@ -515,13 +517,13 @@ describe("临时脚本 CC", () => {
     expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "enable", binding_version: "reviewed" })
   })
 
-  it("旧规则预览首句，试运行失败不改变草稿", async () => {
+  it("显示完整要求和试运行异常，不改变草稿", async () => {
     const { post } = backend({ cc: [ownTake, { ...pending, prompt: "跟进流水线。内部执行步骤。" }] })
-    post.mockResolvedValueOnce({ status: "blocked", detail: "缺少检查所需的工具", elapsed_ms: 8 })
+    post.mockResolvedValueOnce({ status: "blocked", detail: "缺少检查所需的工具", diagnostic: "line 3: gh not found", elapsed_ms: 8 })
     const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
-    expect(await screen.findByText("跟进流水线。")).toBeVisible()
-    expect(screen.getByText(/内部执行步骤/)).not.toBeVisible()
+    expect(await screen.findByRole("textbox", { name: "要求" })).toHaveValue("跟进流水线。内部执行步骤。")
     await user.click(screen.getByRole("button", { name: "试运行" }))
+    expect(await screen.findByText("line 3: gh not found")).toBeVisible()
     expect(await screen.findByText(/试运行受阻 · 缺少检查所需的工具/)).toBeVisible()
     expect(screen.getByRole("button", { name: "确认并启用" })).toBeEnabled()
     expect(post).toHaveBeenCalledTimes(1)
@@ -530,11 +532,10 @@ describe("临时脚本 CC", () => {
   it("确认时可调整命中后的 Stand 权限，只保存本人选择的动作、插件动作和发送策略", async () => {
     const { post } = backend({ cc: [ownTake, pending] })
     const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
-    await user.click(await screen.findByText("执行权限"))
     const reply = await screen.findByRole("checkbox", { name: "回复" })
     expect(reply).not.toBeChecked()
     expect(radio("外发", "请求批准")).toBeChecked()
-    expect(screen.queryByRole("textbox")).toBeNull()
+    expect(screen.getByRole("textbox", { name: "要求" })).toHaveAttribute("readonly")
     expect(screen.queryByRole("checkbox", { name: /运维/ })).toBeNull()
     await user.click(reply)
     await user.click(await screen.findByRole("checkbox", { name: "日历 · 新建日程" }))
@@ -545,7 +546,6 @@ describe("临时脚本 CC", () => {
       boundary: { allowed_actions: ["reply", "plugin:calendar:create"], send_policy: "auto" },
     })
     await user.click(await screen.findByRole("button", { name: /脚本.*已启用/ }))
-    await user.click(await screen.findByText("执行权限"))
     expect(await screen.findByRole("checkbox", { name: "回复" })).toBeDisabled()
     await user.click(screen.getByRole("button", { name: "暂停检查" }))
     expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "pause", binding_version: "reviewed" })
@@ -557,7 +557,6 @@ describe("临时脚本 CC", () => {
     } }
     const { post } = backend({ cc: [ownTake, paused] })
     const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
-    await user.click(await screen.findByText("执行权限"))
     expect(await screen.findByRole("checkbox", { name: "回复" })).toBeChecked()
     expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).toBeChecked()
     expect(radio("外发", "一概放行")).toBeChecked()
@@ -596,7 +595,7 @@ describe("临时脚本 CC", () => {
 
   it("重试中的脚本仍然启用，列表和详情显示进度，仍可暂停", async () => {
     const { post } = backend({ cc: [ownTake, { ...pending, state: "active", script_status: "watching",
-      script_failures: 3, script_detail: "网络或查询服务暂时不可用", next_at: new Date("2030-06-21T17:45:23").toISOString() }] })
+      script_failures: 3, script_diagnostic: "DNS lookup failed", script_detail: "网络或查询服务暂时不可用", next_at: new Date("2030-06-21T17:45:23").toISOString() }] })
     const { user } = mount(<><ConversationStandButton subscription={group} tab="delegation" onOpen={vi.fn()} />
       <ConversationStandPanel subscription={group} /></>)
     const row = await screen.findByRole("button", { name: /脚本.*重试中/ })
@@ -607,7 +606,10 @@ describe("临时脚本 CC", () => {
     expect(screen.getByText(/下次检查 .*17:45:23/)).toBeVisible()
     expect(screen.getByRole("button", { name: "暂停检查" })).toBeVisible()
     expect(screen.queryByRole("button", { name: "恢复检查" })).toBeNull()
-    expect(post).not.toHaveBeenCalled()
+    expect(screen.getByText("DNS lookup failed")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "立即检查" }))
+    expect(post).toHaveBeenCalledExactlyOnceWith("/api/cc/cc_script/script", { action: "check", binding_version: "reviewed" })
+    expect(screen.getByRole("button", { name: "暂停检查" })).toBeVisible()
   })
 
   it("已命中的脚本不计入生效规则，只能查看或删除", async () => {

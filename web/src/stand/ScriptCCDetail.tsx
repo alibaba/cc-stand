@@ -1,10 +1,14 @@
 import { useState } from "react"
+import { ChevronDown } from "lucide-react"
 import { useDeleteCC, useScriptAction, useScriptCC, useScriptTrial } from "@/api/stands"
+import { StandAvatar } from "@/components/stand-avatar"
+import { Textarea } from "@/components/ui/input"
+import { DelegationSection } from "./CcStand"
 import { Button } from "@/components/ui/button"
 import type { Subscription } from "@/types/api"
 import { useStand } from "./api"
-import { ruleToTrigger, scriptStatus, scriptTask, triggerBoundary } from "./cc"
-import { BoundaryFields, outboundLabel } from "./DelegationFields"
+import { ruleToTrigger, scriptStatus, triggerBoundary } from "./cc"
+import { BoundaryFields } from "./DelegationFields"
 import type { ConversationTrigger } from "./stands"
 import { scheduleLabel, timerTime } from "./timer"
 
@@ -47,55 +51,68 @@ export function ScriptCCDetail({ id, pluginOptions, subscription, onDone }: {
   const boundary = draft && next?.action !== "pause" && triggerBoundary(draft, current)
   const reviewable = script?.language && script.code?.trim() && schedule?.interval_seconds && stand && rule.prompt?.trim()
   const error = change.error || remove.error || detail.error
-  const note = rule.script_detail || rule.disabled_reason
-  const task = scriptTask(rule)
+  const note = rule.script_status === "pending" ? undefined : rule.script_detail || rule.disabled_reason
   const editable = next && next.action !== "pause"
   const permissions = draft ?? current
-  const policy = permissions.allowedActions?.length === 0 && !permissions.pluginActions?.length
-    ? "未授权外发" : "外发 · " + outboundLabel(permissions.sendPolicy ?? "approval")
+  const watching = next?.action === "pause"
+  const checking = watching && !rule.unavailable && !rule.next_at && !!note
   const trialResult = trial.variables === version ? trial.data : undefined
   const trialError = trialResult?.status === "blocked" || trialResult?.status === "auth_required"
   const disabled = busy || !version || detail.isError || detail.isFetching || (!!editable && !reviewable)
   return (
     <div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="text-text-secondary">{stand?.name ?? "原 Stand 已删除"} · {schedule && scheduleLabel(schedule)}</span>
-          <span className={rule.script_failures ? "shrink-0 text-warning" : "shrink-0 text-text-secondary"}>{scriptStatus(rule)}</span>
+      <DelegationSection step="交给谁">
+        <div className="flex min-h-10 items-center gap-2 px-1">
+          {stand && <StandAvatar name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-9" />}
+          <span className="min-w-0 flex-1 truncate">{stand?.name ?? "原 Stand 已删除"}</span>
+          <span className={rule.script_failures ? "text-xs text-warning" : "text-xs text-text-secondary"}>{scriptStatus(rule)}</span>
         </div>
-        <p className="font-medium leading-relaxed">{task}</p>
+      </DelegationSection>
+      <DelegationSection step="触发器">
+        <div className="flow-root">
+          {watching && <Button className="float-right ml-2" variant="secondary" size="sm" disabled={disabled || rule.unavailable || checking}
+            title="按当前规则检查，命中会唤醒 Stand"
+            onClick={() => version && change.mutate({ action: "check", binding_version: version })}>
+            {checking || (change.isPending && change.variables.action === "check") ? "检查中…" : "立即检查"}
+          </Button>}
+          <details className="group">
+            <summary className="flex min-h-8 w-fit cursor-pointer list-none flex-wrap items-center gap-x-1 rounded-sm">
+              <span>{schedule && scheduleLabel(schedule)}</span>
+              <span className="inline-flex items-center gap-0.5 text-primary group-hover:underline">
+                检查脚本<ChevronDown aria-hidden className="size-3.5 group-open:rotate-180" />
+              </span>
+            </summary>
+            <div className="clear-both rounded-md bg-surface-muted p-2.5 text-xs">
+              <p className="mb-1 text-text-secondary">{script?.language}</p>
+              <pre dir="ltr" translate="no" className="max-h-64 overflow-auto whitespace-pre-wrap font-mono leading-relaxed">{script?.code}</pre>
+            </div>
+          </details>
+        </div>
+        {!script?.code?.trim() && <p role="alert" className="text-xs text-destructive">未取得完整脚本，无法启动检查。</p>}
+        {error && <p role="alert" className="text-xs text-destructive">{error.message}</p>}
         {rule.script_failures ? (
           <p className="rounded-md bg-warning-soft px-2 py-1.5 text-xs text-warning">
             {note} · 连续失败 {rule.script_failures} 次
           </p>
         ) : note && note !== scriptStatus(rule) && <p className="text-xs text-text-secondary">{note}</p>}
         {rule.next_at && <p className="text-xs text-text-secondary">下次检查 {timerTime(rule.next_at, schedule)}</p>}
-        {!!rule.script_failures && !rule.next_at && <p className="text-xs text-text-secondary">正在重新检查</p>}
-      </div>
-      <div className="divide-y divide-border border-y border-border">
-        {task !== rule.prompt?.trim() && <details>
-          <summary className="cursor-pointer py-2.5">执行要求</summary>
-          <p className="whitespace-pre-wrap pb-3 text-sm leading-relaxed text-text-secondary">{rule.prompt}</p>
-        </details>}
-        <details>
-          <summary className="cursor-pointer py-2.5">执行权限 <span className="float-right text-xs text-text-secondary">{policy}</span></summary>
-          <fieldset disabled={!editable || busy} className="min-w-0 space-y-2 pb-3">
-            <BoundaryFields value={permissions} pluginOptions={pluginOptions}
-              onChange={patch => setEdit({ ...permissions, ...patch })} />
-          </fieldset>
-        </details>
-        <details>
-          <summary className="cursor-pointer py-2.5">检查脚本 <span className="float-right text-xs text-text-secondary">{script?.language}</span></summary>
-          <pre dir="ltr" translate="no" className="mb-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-2.5 font-mono text-xs leading-relaxed">{script?.code}</pre>
-        </details>
-      </div>
-      {!script?.code?.trim() && <p role="alert" className="text-xs text-destructive">未取得完整脚本，无法启动检查。</p>}
+        {rule.script_diagnostic && <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-2.5 text-xs">{rule.script_diagnostic}</pre>}
+      </DelegationSection>
+      <DelegationSection step="要求">
+        <Textarea aria-label="要求" readOnly rows={3} className="max-h-64 [field-sizing:content]" value={rule.prompt ?? ""} />
+      </DelegationSection>
+      <DelegationSection step="边界">
+        <fieldset disabled={!editable || busy} className="min-w-0 space-y-2">
+          <BoundaryFields value={permissions} pluginOptions={pluginOptions}
+            onChange={patch => setEdit({ ...permissions, ...patch })} />
+        </fieldset>
+      </DelegationSection>
       {editable && <p className="text-xs leading-relaxed text-text-secondary">试运行和启用都会在本机执行脚本，无沙箱隔离，可访问文件和网络。请先核对脚本。</p>}
       {editable && trialResult && <p role="status" className={`rounded-md px-3 py-2 text-xs ${trialError ? "bg-warning-soft text-warning" : "bg-surface-muted text-text-secondary"}`}>
         {trialError ? "试运行受阻" : "试运行"} · {trialResult.detail} · {trialResult.elapsed_ms} 毫秒
       </p>}
+      {editable && trialResult?.diagnostic && <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-2.5 text-xs">{trialResult.diagnostic}</pre>}
       {editable && trial.variables === version && trial.error && <p role="alert" className="text-xs text-destructive">{trial.error.message}</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error.message}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button className="mr-auto" variant="ghost" size="sm" disabled={busy} onClick={() => remove.mutate(id, { onSuccess: onDone })}>删除</Button>
         {editable && <Button variant="secondary" size="sm" disabled={disabled}

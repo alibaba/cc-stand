@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 type timerCCSource struct {
 	ctx     context.Context
 	changed chan struct{}
+	// 仅本次 daemon 有效，每条脚本只留最近一次脱敏诊断，按版本核对后仅向本人展示。
+	diagnostics sync.Map // CC ID -> scriptDiagnostic
 }
 
 func (e *Engine) syncTimerCCs() {

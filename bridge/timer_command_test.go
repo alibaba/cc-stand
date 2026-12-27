@@ -108,16 +108,14 @@ func TestTimerCommandScriptDraft(t *testing.T) {
 	}
 	call("create", strings.Replace(scriptDraftRequest, `"sh"`, `"invalid"`, 1), 400)
 	call("create", strings.Replace(scriptDraftRequest, "printf", strings.Repeat("x", MaxScriptCodeBytes), 1), 400)
-	withSummary := strings.Replace(scriptDraftRequest, `"language"`, `"summary":"结束时提醒我","language"`, 1)
-	call("create", strings.Replace(withSummary, "结束时提醒我", strings.Repeat("字", 121), 1), 400)
-	draft := decodeStandAPIResponse[TimerReceipt](t, call("create", withSummary, 200))
+	draft := decodeStandAPIResponse[TimerReceipt](t, call("create", scriptDraftRequest, 200))
 	rule, ok, err := store.GetCC(draft.ID)
 	if err != nil || !ok || draft.ScriptStatus != "pending" || draft.NextAt != nil || draft.DisabledReason == "" ||
 		rule.Source != (CCSource{Kind: CCSourceScript, Ref: sub.ID}) || rule.State != CCStatePaused || rule.ScriptRun != nil ||
 		rule.StandID != source.StandID || rule.CreatedBy != "stand:"+source.StandID ||
 		rule.Boundary == nil || rule.Boundary.AllowedActions == nil || len(rule.Boundary.AllowedActions) != 0 ||
 		rule.EffectiveSendPolicy() != dingconfig.SendPolicyApproval || rule.When.Schedule.IntervalSeconds != 60 ||
-		rule.When.Script == nil || rule.When.Script.Summary != "结束时提醒我" || rule.When.Script.Language != "sh" || !strings.HasPrefix(rule.When.Script.Code, "printf") {
+		rule.When.Script == nil || rule.When.Script.Language != "sh" || !strings.HasPrefix(rule.When.Script.Code, "printf") {
 		t.Fatalf("invalid script draft receipt %+v: %v", draft, err)
 	}
 	type timerList struct {

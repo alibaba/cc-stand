@@ -25,7 +25,6 @@ func (s *CCSchedule) UnmarshalJSON(data []byte) error {
 
 // CCScript 是临时监测的单次检查，解释器参数由 Engine 固定。
 type CCScript struct {
-	Summary  string `yaml:"summary,omitempty" json:"summary,omitempty"` // 仅用于面板，执行时仍使用完整 Prompt。
 	Language string `yaml:"language" json:"language"`
 	Code     string `yaml:"code" json:"code,omitempty"`
 }

@@ -384,6 +384,31 @@ func TestRemovedEntryIsCanceledAndDoesNotReenterWhenReadded(t *testing.T) {
 	})
 }
 
+func TestCheckNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil)
+		log := newRunLog()
+		s.Sync("p", []Entry{{Key: "k", Rev: "v1", Schedule: Every(time.Hour), Run: func(_ context.Context, due time.Time) error {
+			log.add(due)
+			time.Sleep(2 * time.Minute)
+			return nil
+		}}})
+		stop := startScheduler(t, s)
+		defer stop()
+		if s.CheckNow("p", "k", "old") || !s.CheckNow("p", "k", "v1") {
+			t.Fatal("manual check must target current revision")
+		}
+		settle(time.Minute)
+		if s.CheckNow("p", "k", "v1") {
+			t.Fatal("must not enqueue while busy")
+		}
+		settle(60 * time.Minute)
+		log.want(t, 0)
+		settle(4 * time.Minute) // 让第二次检查也在结束测试前返回。
+		log.want(t, 0, 62)
+	})
+}
+
 func TestWake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(nil)

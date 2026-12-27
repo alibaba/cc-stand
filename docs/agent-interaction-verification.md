@@ -7,8 +7,10 @@
 
 ## 临时脚本 CC（L1 / L2 / L3）
 
-- **L1 · 面板试运行** `TestScriptTrial`、`TestScriptTrialUsesPausedBaseline` 以合成脚本验证本人操作、过期版本拒绝、未命中与业务命中、登录和网络异常。结果不含脚本输出，未写入新基准、入箱或唤醒 Stand。面板测试覆盖摘要回退、展开源码和要求、试运行后仍须确认、权限调整。未对真实监听执行试运行。
-- **L2 · 摘要代建** 在隔离环境用真实 Codex 回放一次合成分支监听请求。查阅 CLI 帮助后生成一条含 50 字摘要的 Python 草稿，返回本人确认提示并保持待确认，模拟 DWS 无调用。
+- **L1 · 面板试运行** `TestScriptTrial`、`TestScriptTrialUsesPausedBaseline` 以合成脚本验证本人操作、过期版本拒绝、未命中与业务命中、登录和网络异常。结果可包含脱敏错误详情，未写入新基准、入箱或唤醒 Stand。面板测试覆盖要求和权限默认展示、源码折叠、试运行后仍须确认、立即检查和错误详情。未对真实监听执行试运行。
+- **L1 · 立即检查** `TestCheckNow` 和 `TestScriptTransientFailureBacksOff` 验证版本、在途防重、提前重试及本人诊断。`TestScriptCheckNowDeliversHit` 用合成文件和模拟 DWS 验证命中后只向本人汇报一次。
+
+- **L2 · 代建脚本** 在隔离环境用真实 Codex 回放一次合成分支监听请求。模型查阅 CLI 帮助后生成一条待确认的 Python 草稿，包含基准读取、登录失效分支和持续监听的恢复要求。未启用或执行生成的脚本，模拟 DWS 无调用。
 
 - **L1 · 临时故障重试** `TestScriptTransientFailureBacksOff` 和 `TestScriptTimeoutRetries` 覆盖临时网络故障、进程超时、保留基准和不唤醒。`TestFailuresBackOffAndRecover` 覆盖连续失败时跳过中间周期、退避上限和成功后恢复。`TestScriptCheckFailureStopsAndCanResume` 覆盖权限和格式问题仍需本人处理。
 

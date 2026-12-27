@@ -75,7 +75,7 @@ export interface CCSchedule {
 
 export interface CCWhen {
   /** 源码只随本人打开的脚本详情返回 */
-  script?: { language: "sh" | "bash" | "python3"; code?: string; summary?: string }
+  script?: { language: "sh" | "bash" | "python3"; code?: string }
   schedule?: CCSchedule
   semantic_trigger?: { description: string }
   trigger_scope?: "all" | "others" | "me" | "none"
@@ -115,6 +115,7 @@ export interface CCRule {
   disabled_reason?: string
   script_status?: "pending" | "watching" | "paused" | "succeeded" | "failed" | "auth_required" | "blocked"
   script_detail?: string
+  script_diagnostic?: string
   script_failures?: number
   id: string
   stand_id: string
@@ -342,7 +343,7 @@ export function useScriptCC(id: string) {
   return useQuery({
     queryKey: [...standKeys.cc, "script", id],
     queryFn: () => api.get<CCRule>(`/api/cc/${enc(id)}`),
-    refetchInterval: ({ state: { data } }) => data?.script_status === "watching" && !data.unavailable ? 10000 : false,
+    refetchInterval: ({ state: { data } }) => data?.script_status === "watching" && !data.unavailable ? (data.next_at ? 10000 : 1000) : false,
     gcTime: 0,
     retry: false,
   })
@@ -351,7 +352,7 @@ export function useScriptCC(id: string) {
 export function useScriptTrial(id: string) {
   return useMutation({
     mutationFn: (version: string) =>
-      api.post<{ status: string; detail: string; elapsed_ms: number }>(`/api/cc/${enc(id)}/script`, { action: "test", binding_version: version }),
+      api.post<{ status: string; detail: string; diagnostic?: string; elapsed_ms: number }>(`/api/cc/${enc(id)}/script`, { action: "test", binding_version: version }),
     retry: false,
   })
 }
@@ -359,7 +360,7 @@ export function useScriptTrial(id: string) {
 export function useScriptAction(id: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (request: { action: "enable" | "pause" | "resume"; binding_version: string; boundary?: CCBoundary }) =>
+    mutationFn: (request: { action: "enable" | "pause" | "resume" | "check"; binding_version: string; boundary?: CCBoundary }) =>
       api.post<CCRule>(`/api/cc/${enc(id)}/script`, request),
     onSettled: () => client.invalidateQueries({ queryKey: standKeys.cc }),
   })

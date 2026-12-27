@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const MaxScriptCodeBytes = 32 << 10
@@ -25,9 +24,6 @@ func validateScriptCC(c CCRule) error {
 	script := c.When.Script
 	if script == nil || strings.TrimSpace(script.Code) == "" || len(script.Code) > MaxScriptCodeBytes || strings.ContainsRune(script.Code, 0) {
 		return ccInvalid("请提供非空脚本，最长 32 KiB")
-	}
-	if utf8.RuneCountInString(script.Summary) > 120 || strings.ContainsAny(script.Summary, "\r\n\x00") {
-		return ccInvalid("脚本摘要限一行，最多 120 字")
 	}
 	switch script.Language {
 	case "sh", "bash", "python3":
@@ -110,7 +106,7 @@ func (s *Store) updateScript(ctx context.Context, id, version string, edit func(
 	if err != nil {
 		return CCRule{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	rule, found, err := getCCTx(tx, id)
 	if err != nil {
 		return CCRule{}, err

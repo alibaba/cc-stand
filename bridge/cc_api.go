@@ -121,6 +121,13 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 			}
 			choice := s.engine.consoleCCChoice(rule)
 			choice.When.Script = rule.When.Script
+			if source := s.engine.timerCCs.Load(); source != nil {
+				if v, ok := source.diagnostics.Load(id); ok {
+					if d := v.(scriptDiagnostic); d.version == choice.Version {
+						choice.ScriptDiagnostic = d.text
+					}
+				}
+			}
 			return choice, nil
 		}
 		if rule.Source.Kind == CCSourceTimer {
@@ -144,6 +151,9 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		}
 		if err := s.engine.store.DeleteCC(id); err != nil {
 			return nil, ccAPIError(err)
+		}
+		if source := s.engine.timerCCs.Load(); source != nil {
+			source.diagnostics.Delete(id)
 		}
 		s.engine.discardCCSession(id)
 		s.Broadcast("cc_changed", map[string]any{"id": id})

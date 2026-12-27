@@ -87,6 +87,7 @@ type Entry struct {
 func New(groupLimits map[string]int) *Scheduler
 func (s *Scheduler) Run(ctx context.Context)              // 阻塞到 ctx 结束
 func (s *Scheduler) Sync(owner string, entries []Entry)   // 提交该 owner 的全部条目
+func (s *Scheduler) CheckNow(owner, key, rev string) bool // 本人要求当前版本立即检查
 func (s *Scheduler) Wake(owner, key string)               // 提前检查一次
 func (s *Scheduler) Status() []Status
 func (s *Scheduler) StatusFor(owner, key string) Status
@@ -120,6 +121,7 @@ func (s *Scheduler) StatusFor(owner, key string) Status
 | 分组已满 | 等待空位，**拿到空位后才调用 `Run`**，所以等待不占用执行时限 |
 | 等待空位时规则变了 | 旧计划的这一次作废，按新规则重新计算 |
 | 等待空位时内容变了 | 拿到空位后用新内容执行；换了分组则改等新分组的空位 |
+| `CheckNow` | 本人提前触发当前版本，允许跳过退避等待，保留失败计数。未登记、已撤销、版本变化或已派发时返回 false，不追加检查 |
 | `Wake` | 执行中则结束后再执行一次；还在等空位时，等到的那次就算；降频期间忽略。之后改了规则仍然有效，因为它表示外部有变化 |
 
 从结束时刻计算，是为了避免慢的一次刚结束又立刻开始。[收消息的循环](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/server.go#L5058)也是这样做的。

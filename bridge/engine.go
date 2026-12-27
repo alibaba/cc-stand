@@ -575,7 +575,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		// and expose interrupted async execution as failed instead of hiding it
 		// behind the reaction-only fallback.
 		// 定时追问等待执行时仍保留旧私报，不能将它当作审批草稿盖过中断恢复。
-		if item.ReplyDraft != "" && !(item.isTimer() && item.AsyncExec) {
+		if item.ReplyDraft != "" && (!item.isTimer() || !item.AsyncExec) {
 			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
 				i.Status = StatusDraft
 				i.UpdatedAt = time.Now()
@@ -5972,7 +5972,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			// 草稿，若在此阻断会让 execution 完成后永远卡在 draft、待审批条目不消失。
 			timerReport := item.isTimer() && strings.TrimSpace(agentText) != ""
 			// 追问时即使模型只发起异步执行，旧私报也不能转成待审批草稿。
-			if item.ReplyDraft != "" && item.SentAt == nil && !(pendingTimerReport && item.ActionPlan == nil) {
+			if item.ReplyDraft != "" && item.SentAt == nil && (!pendingTimerReport || item.ActionPlan != nil) {
 				e.updateItem(itemID, func(i *InboxItem) {
 					if i.Status != StatusProcessing {
 						return

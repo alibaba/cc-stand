@@ -65,8 +65,8 @@ func TestScriptCheckOutput(t *testing.T) {
 		{fmt.Sprintf(`{"status":"failed","message":"%s"}`, strings.Repeat("错", 257)), "", scriptCheckResult{Status: "failed", Message: strings.Repeat("错", 255) + "…"}},
 		{`{"status":"succeeded","message":{}}`, "", blockedCheck("invalid_output")},
 		{`{"status":"waiting","baseline":"abc","message":"ignored"}`, "", scriptCheckResult{Status: "waiting", Baseline: "abc"}},
-		{`{"status":"auth_required","message":"ignored"}`, "", scriptCheckResult{Status: "auth_required"}},
-		{`{"status":"blocked","reason":"not_found","message":"ignored"}`, "", blockedCheck("not_found")},
+		{`{"status":"auth_required","message":"登录已过期"}`, "", scriptCheckResult{Status: "auth_required", Diagnostic: "登录已过期"}},
+		{`{"status":"blocked","reason":"not_found","message":"未找到分支"}`, "", scriptCheckResult{Status: "blocked", Reason: "not_found", Diagnostic: "未找到分支"}},
 		{`{"status":"blocked","reason":"permission_denied"}`, "", blockedCheck("permission_denied")},
 		{`{"status":"blocked","reason":"unavailable"}`, "", blockedCheck("unavailable")},
 		{`{"status":"blocked","reason":"timeout"}`, "", blockedCheck("timeout")},
@@ -98,13 +98,16 @@ func TestScriptCheckExecutionFailure(t *testing.T) {
 		t.Skip("sh unavailable")
 	}
 	for code, reason := range map[string]string{
-		`echo private >&2; echo '{"status":"succeeded"}'; exit 9`: "execution_failed",
-		`echo '{"status":"succeeded"}'; printf '%70000s' ''`:      "output_limit",
+		`echo "line 12: failed" >&2; echo "Authorization: Bearer private" >&2; echo '{"status":"succeeded"}'; exit 9`: "execution_failed",
+		`echo '{"status":"succeeded"}'; printf '%70000s' ''`:                                                          "output_limit",
 		`echo private`: "invalid_output",
 	} {
 		got, err := runScriptCheck(t.Context(), dingconfig.CCScript{Language: "sh", Code: code}, "")
-		if err != nil || got != blockedCheck(reason) {
+		if err != nil || got.Status != "blocked" || got.Reason != reason || got.Message != "" || strings.Contains(got.Diagnostic, "private") {
 			t.Errorf("got %+v (%v), want %s", got, err, reason)
+		}
+		if reason == "execution_failed" && (!strings.Contains(got.Diagnostic, "line 12") || !strings.Contains(got.Diagnostic, "9")) {
+			t.Errorf("missing exit or diagnostic: %+v", got)
 		}
 	}
 	// 父上下文到期时即使已有合规输出，也不接收旧结果。

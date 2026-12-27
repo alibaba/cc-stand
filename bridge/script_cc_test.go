@@ -78,10 +78,10 @@ func TestScriptTrial(t *testing.T) {
 		{"succeeded", `,"message":"secret"`, "已命中"},
 		{"failed", "", "监测目标已失败"},
 		{"auth_required", "", "登录"},
-		{"blocked", `,"reason":"unavailable"`, "暂时不可用"},
+		{"blocked", `,"reason":"unavailable","message":"DNS failed\nCookie: secret"`, "DNS failed"},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
-			f, draft := scriptFixture(t, fmt.Sprintf(`echo '{"status":"%s"%s}'`, tc.status, tc.fields))
+			f, draft := scriptFixture(t, fmt.Sprintf(`printf '%%s' '{"status":"%s"%s}'`, tc.status, tc.fields))
 			stop := f.engine.startHeartbeat(t.Context())
 			defer stop()
 			path := "/api/cc/" + draft.ID + "/script"
@@ -526,11 +526,42 @@ func TestScriptWaitingHasNoDeadline(t *testing.T) {
 	}
 }
 
+func TestScriptCheckNowDeliversHit(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	marker := filepath.Join(t.TempDir(), "ready")
+	f, draft := scriptFixture(t, fmt.Sprintf(`if test -f "%s"; then
+  echo '{"status":"succeeded","message":"已完成"}'
+else
+  echo '{"status":"waiting"}'
+fi`, marker))
+	active := scriptAction(t, f, draft, "enable")
+	stop := f.engine.startHeartbeat(t.Context())
+	defer stop()
+	h := f.engine.heartbeat.Load()
+	waitFor(t, roundTestTimeout, func() bool { return !h.StatusFor(CCSourceTimer, active.ID).LastSuccess.IsZero() }, "initial check")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	scriptAction(t, f, active, "check")
+	waitFor(t, roundTestTimeout, func() bool {
+		r := scriptReload(t, f, active.ID)
+		return scriptStatus(r) == "succeeded" && f.store.ItemForEvent(r.ScriptRun.EventID) != nil
+	}, "manual check did not open a round")
+	done := scriptReload(t, f, active.ID)
+	item := f.store.ItemForEvent(done.ScriptRun.EventID)
+	f.waitItem(t, item.ID, StatusPendingReply)
+	if item.ScriptMessage != "已完成" || f.agent.promptCount() != 1 || f.dwsSends(t) != 0 {
+		t.Fatal("expected exactly one private report")
+	}
+}
+
 func TestScriptTransientFailureBacksOff(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("needs sh")
 	}
-	f, draft := scriptFixture(t, `echo '{"status":"blocked","reason":"unavailable","baseline":"new"}'`)
+	f, draft := scriptFixture(t, `echo 'DNS lookup failed' >&2; echo '{"status":"blocked","reason":"unavailable","baseline":"new"}'`)
 	active := scriptAction(t, f, draft, "enable")
 	active, err := f.store.acceptScriptResult(t.Context(), active, time.Now(), scriptCheckResult{Status: "waiting", Baseline: "old"})
 	if err != nil {
@@ -562,6 +593,17 @@ func TestScriptTransientFailureBacksOff(t *testing.T) {
 	h.Wake(CCSourceTimer, active.ID)
 	if st := h.StatusFor(CCSourceTimer, active.ID); !st.BackingOff || !st.NextDue.Equal(due) {
 		t.Fatal("extra wake bypassed backoff")
+	}
+	path := "/api/cc/" + active.ID
+	req := fmt.Sprintf(`{"action":"check","binding_version":%q}`, ccVersion(active))
+	requireStandAPIStatus(t, scriptRequest(f.server, "POST", path+"/script", req, true), 403)
+	requireStandAPIStatus(t, scriptRequest(f.server, "POST", path+"/script", strings.Replace(req, ccVersion(active), "old", 1), false), 409)
+	scriptAction(t, f, active, "check")
+	waitFor(t, roundTestTimeout, func() bool { return h.StatusFor(CCSourceTimer, active.ID).Failures == 3 }, "manual check during backoff")
+	rec := scriptRequest(f.server, "GET", path, "", false)
+	requireStandAPIStatus(t, rec, 200)
+	if decodeStandAPIResponse[ccChoice](t, rec).ScriptDiagnostic != "DNS lookup failed" || f.engine.consoleCCChoice(active).ScriptDiagnostic != "" {
+		t.Fatal("diagnostics should be available only in owner detail")
 	}
 	saved := scriptReload(t, f, active.ID)
 	if saved.ScriptRun.Baseline != "old" || saved.ScriptRun.EventID != 0 || len(f.store.ListInbox()) != 0 || f.agent.promptCount() != 0 {

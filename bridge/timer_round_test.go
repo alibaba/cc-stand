@@ -288,12 +288,12 @@ func TestTimerCCReplaysCurrentRuleAndRechecksBinding(t *testing.T) {
 }
 
 func TestTimerCCFollowupKeepsOriginalConversation(t *testing.T) {
-	s, sub, _, item := timerPromptFixture(t)
+	s, _, _, item := timerPromptFixture(t)
 	e := s.engine
 	// 模拟执行过程中同一个订阅 ID 换了目标。回传不能借用新对话身份。
 	e.pollMu.Lock()
 	e.cfg.Subscriptions[0].Source.TargetOpenID = "another-account"
-	sub = e.cfg.Subscriptions[0]
+	sub := e.cfg.Subscriptions[0]
 	e.pollMu.Unlock()
 	w := e.workerForItem(sub, item.ID)
 	in := w.resultRoundInput(ExecResultEvent{ItemID: item.ID, ExecID: "child", Result: "已整理"})

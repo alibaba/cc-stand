@@ -17,7 +17,7 @@ import (
 const timerUsage = `定时 CC · 仅限当前群聊或单聊中的 Proxy
 用法：cc-stand timer <操作> [参数]
   create (--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>) --stdin [--send off|approval|auto|always]
-  create --script-language sh|bash|python3 --stdin [--summary <任务摘要>] [--interval-seconds <秒>] [--send off|approval|auto|always]
+  create --script-language sh|bash|python3 --stdin [--interval-seconds <秒>] [--send off|approval|auto|always]
   list
   update --id <CC ID> [--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>] [--stdin] [--send off|approval|auto|always]
   pause | resume | delete  --id <CC ID>
@@ -31,14 +31,14 @@ const timerUsage = `定时 CC · 仅限当前群聊或单聊中的 Proxy
 
 临时监测一个明确的外部目标，默认命中一次即结束。本人明确要求持续监测时，在首行写清何时恢复原监听、何时结束。只提交脚本草稿，本人确认前不要运行。本人启用或恢复后立即查一次，之后默认每 60 秒检查，间隔可设 60 至 86400 秒。监测无总时限，单次检查限时 10 秒。
 用带引号的 here-document 传入，避免生成时执行脚本。stdin 首行写完整交办（目标、成功和失败时分别要做什么、结果去向），从第二行开始写只读检查脚本，源码最多 32 KiB。
-请用 --summary 写一句给本人看的摘要（最多 120 字），只说监听目标和命中后做什么，不写命令、凭据或执行步骤。摘要不代替首行完整交办。
-cc-stand timer create --script-language sh --summary '流水线 812 结束时向我汇报结果' --stdin <<'CC_SCRIPT'
+首行用简明的自然语言描述目标和命中后的动作，查询实现写在脚本里。
+cc-stand timer create --script-language sh --stdin <<'CC_SCRIPT'
 跟进流水线 812，成功汇报结果，失败说明原因。
 <此处填写只读脚本>
 CC_SCRIPT
 在 daemon 的临时目录中单次查询后退出，不循环、不外发、不装包、不写入凭据。文件用绝对路径。使用 Python 标准库或本机非交互 CLI，调用 CLI 时勿读取脚本 stdin。
 stdout 只输出一条 JSON，退出码为 0。必填 status，可选字段仅限 baseline、reason、message。仍在运行用 {"status":"waiting"}，业务成功或失败用 succeeded 或 failed。
-仅 succeeded 和 failed 会把可选字符串 message 作为外部数据交给 Stand，其余状态忽略。摘要最多 256 个字符，超长截断。勿包含凭据、文件正文或原始响应。
+仅 succeeded 和 failed 会把可选字符串 message 作为外部数据交给 Stand，最多 256 个字符。blocked 和 auth_required 时请用 message 简述失败环节和具体原因，仅供本人排查。勿包含凭据、文件正文、命令参数或原始响应。
 必须处理查询失败。明确登录失效用 auth_required，其他检查错误用 blocked。断网、限流或服务暂不可用时输出 {"status":"blocked","reason":"unavailable"}，查询超时可用 reason=timeout。以上情况由调度器自动退避重试，不要在脚本里循环。其他错误用 missing_tool、permission_denied、not_found 或 unrecognized，停止检查等本人处理。
 捕获 CLI 的退出码和输出，不能把未知结果当成等待。
 
@@ -66,7 +66,6 @@ func runTimerCommand(args []string, in io.Reader, out io.Writer) error {
 	}
 	op := args[0]
 	var req bridge.TimerRequest
-	var summary string
 	var stdin bool
 	fs := flag.NewFlagSet("timer "+op, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -86,7 +85,6 @@ func runTimerCommand(args []string, in io.Reader, out io.Writer) error {
 		fs.StringVar(&req.Send, "send", "", "外发策略")
 		fs.BoolVar(&stdin, "stdin", false, "读取完整任务")
 		if op == "create" {
-			fs.StringVar(&summary, "summary", "", "脚本 CC 任务摘要")
 			fs.Func("script-language", "脚本解释器", func(lang string) error {
 				if lang != "sh" && lang != "bash" && lang != "python3" {
 					return errors.New("请选择 sh、bash 或 python3")
@@ -114,11 +112,7 @@ func runTimerCommand(args []string, in io.Reader, out io.Writer) error {
 	default:
 		return errors.New("--send 请选择 off、approval、auto 或 always")
 	}
-	if summary != "" && req.Script == nil {
-		return errors.New("--summary 仅用于脚本 CC")
-	}
 	if req.Script != nil {
-		req.Script.Summary = strings.TrimSpace(summary)
 		if req.IntervalSeconds == 0 {
 			req.IntervalSeconds = 60
 		}

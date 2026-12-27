@@ -15,7 +15,6 @@ import { newCCId, useCCList } from "@/api/stands"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import { ScriptCCDetail } from "./ScriptCCDetail"
-import { scriptTask } from "./cc"
 import { TimerFields, useTimerPreview } from "./TimerFields"
 import { timerDraft, timerTime, type TimerDraft } from "./timer"
 import { BoundaryFields, ChoiceChips, outboundLabel, TriggerFields, triggerError } from "./DelegationFields"
@@ -218,7 +217,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
           <div className="flex min-w-0 items-center gap-2">
             {draft && !bare && <Button variant="ghost" size="icon" aria-label="返回CC 列表" onClick={() => returnToList()}><ArrowLeft className="size-4" /></Button>}
             <h2 ref={heading} tabIndex={-1} className={cn("truncate text-sm font-semibold", (bare && !draft || draft && !isTakeover && !script) && "sr-only")}>
-              {draft ? script ? "临时脚本 CC" : isTakeover ? ruleStand?.name ?? "本对话的 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
+              {draft ? script ? "脚本 CC" : isTakeover ? ruleStand?.name ?? "本对话的 Stand" : existing ? "编辑 CC" : "CC 给 Stand" : "CC"}
             </h2>
           </div>
           {/* CC 编辑时标题只给读屏：内容区顶部只有 启用 · 删除 · 保存 */}
@@ -427,7 +426,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                     aria-label={label}
                     leading={<DelegationLeading stands={recipients} />}
                     trigger={conversationTriggerLabel(rule)}
-                    meta={delegationMeta(rule.raw?.source.kind === "script" ? scriptTask(rule.raw) : rule.instruction || "未填要求")}
+                    meta={delegationMeta(rule.instruction || "未填要求")}
                     status={retrying ? <span className="text-warning">{state}</span> : reason || (isRouting(rule) ? "语义匹配中" : undefined)}
                     note={rule.schedule ? timerNote : pending ?? (isRouting(rule) ? <RouteElapsed routes={rule.routes} /> : run ? `触发 ${formatTime(run[1].at)}` : undefined)}
                     enabled={rule.enabled && !reason} />

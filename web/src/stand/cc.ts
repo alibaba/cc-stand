@@ -68,16 +68,6 @@ const scriptStatuses = {
   auth_required: "待登录", blocked: "检查受阻",
 }
 
-/** 旧脚本用交办的首句作预览，完整交办仍供 Stand 执行。 */
-export function scriptTask(rule: CCRule) {
-  const summary = rule.when?.script?.summary?.trim()
-  if (summary) return summary
-  const task = rule.prompt?.trim() ?? ""
-  const first = task.match(/^[^。！？\n]*[。！？]?/)?.[0] ?? task
-  const chars = Array.from(first)
-  return chars.length > 80 ? chars.slice(0, 80).join("") + "…" : first
-}
-
 export function scriptStatus(rule: CCRule) {
   if (rule.script_failures) return "重试中"
   return rule.script_status ? scriptStatuses[rule.script_status] : "状态未知"

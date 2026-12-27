@@ -204,6 +204,20 @@ func (s *Scheduler) Sync(owner string, entries []Entry) {
 	s.notify()
 }
 
+// CheckNow 是本人显式要求检查。允许提前结束退避，但不清零失败次数，
+// 也不在已派发的检查后追加一次。由原计时循环派发，复用取消、并发和改期逻辑。
+func (s *Scheduler) CheckNow(owner, key, rev string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it := s.items[entryID{owner, key}]
+	if it == nil || it.removed || it.entry.Rev != rev || it.busy {
+		return false
+	}
+	it.due = s.now()
+	s.notify()
+	return true
+}
+
 // Wake 让一个条目提前执行一次。正在执行时，结束后再执行一次；还在等名额时，等到的那次就算；降频期间忽略。
 // 它说的是「外部有变化」，之后改了计划也仍然有效。
 func (s *Scheduler) Wake(owner, key string) {

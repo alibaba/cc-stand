@@ -47,6 +47,21 @@ func (s *Server) controlScript(r *http.Request, id string) (any, error) {
 	if req.Action == "test" && req.Boundary == nil {
 		return s.engine.testScriptCC(r.Context(), id, req.Version)
 	}
+	if req.Action == "check" && req.Boundary == nil {
+		rule, found, err := s.engine.store.GetCC(id)
+		if err != nil {
+			return nil, err
+		}
+		if !found || ccVersion(rule) != req.Version || scriptStatus(rule) != "watching" {
+			return nil, httpError{status: http.StatusConflict, msg: errScriptChanged.Error()}
+		}
+		choice := s.engine.consoleCCChoice(rule)
+		h := s.engine.heartbeat.Load()
+		if choice.Unavailable || h == nil || !h.CheckNow(CCSourceTimer, id, req.Version) {
+			return nil, httpError{status: http.StatusConflict, msg: "正在检查或监听已停用，请稍后刷新"}
+		}
+		return s.engine.consoleCCChoice(rule), nil
+	}
 	rule, err := s.engine.store.updateScript(r.Context(), id, req.Version, func(_ *sql.Tx, c *CCRule) error {
 		state := scriptStatus(*c)
 		switch {
@@ -76,11 +91,14 @@ func (s *Server) controlScript(r *http.Request, id string) (any, error) {
 	if err != nil {
 		return nil, ccAPIError(err)
 	}
+	if source := s.engine.timerCCs.Load(); source != nil {
+		source.diagnostics.Delete(id)
+	}
 	s.engine.timerChanged(rule.ID)
 	return s.engine.consoleCCChoice(rule), nil
 }
 
-// 只运行本人查看的版本。试运行不走结果提交路径，不向页面返回脚本输出。
+// 只运行本人查看的版本。试运行不提交结果，仅将脱敏诊断返回给本人。
 func (e *Engine) testScriptCC(ctx context.Context, id, version string) (any, error) {
 	h := e.heartbeat.Load()
 	if h == nil {
@@ -123,7 +141,7 @@ func (e *Engine) testScriptCC(ctx context.Context, id, version string) (any, err
 	case "blocked":
 		detail = scriptBlockDetail(result.Reason)
 	}
-	return map[string]any{"status": result.Status, "detail": detail, "elapsed_ms": time.Since(start).Milliseconds()}, nil
+	return map[string]any{"status": result.Status, "detail": detail, "elapsed_ms": time.Since(start).Milliseconds(), "diagnostic": result.Diagnostic}, nil
 }
 
 func (e *Engine) scriptChoice(c *ccChoice, rule CCRule) {
@@ -155,7 +173,7 @@ func (e *Engine) scriptChoice(c *ccChoice, rule CCRule) {
 		case !st.StartedAt.IsZero():
 			c.ScriptDetail = "正在检查"
 		case !st.LastSuccess.IsZero():
-			c.ScriptDetail = "最近调度 " + st.LastSuccess.Local().Format("01-02 15:04")
+			c.ScriptDetail = "最近检查 " + st.LastSuccess.Local().Format("01-02 15:04:05")
 		}
 	} else if run := rule.ScriptRun; run != nil && run.EventID > 0 {
 		item := e.store.ItemForEvent(run.EventID)

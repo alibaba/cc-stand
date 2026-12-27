@@ -87,14 +87,14 @@ func TestTimerCLIScriptDraft(t *testing.T) {
 			var req bridge.TimerRequest
 			if r.URL.Path != "/api/internal/timer/create" || json.NewDecoder(r.Body).Decode(&req) != nil ||
 				req.Prompt != "监测文件变更" || req.IntervalSeconds != 60 || req.Script == nil ||
-				req.Script.Language != "sh" || req.Script.Summary != "文件变化时通知我" || req.Script.Code != script || req.Send != tc.send {
+				req.Script.Language != "sh" || req.Script.Code != script || req.Send != tc.send {
 				t.Error("invalid script draft request")
 			}
 			_, _ = io.WriteString(w, tc.reply)
 		}))
 		t.Setenv(serverAddrEnv, srv.URL)
 		var out bytes.Buffer
-		args := []string{"create", "--summary", "文件变化时通知我", "--script-language", "sh", "--stdin"}
+		args := []string{"create", "--script-language", "sh", "--stdin"}
 		if tc.send != "" {
 			args = append(args, "--send", tc.send)
 		}
@@ -171,7 +171,7 @@ func TestTimerCLIUsage(t *testing.T) {
 		t.Fatalf("help must work outside Proxy: %v", err)
 	}
 	for _, want := range []string{
-		"continuation wake", "--interval-seconds", "--script-language", "--summary", "auth_required", "script_status=pending",
+		"continuation wake", "--interval-seconds", "--script-language", "仅供本人排查", "auth_required", "script_status=pending",
 		"检查报错只提醒本人", "脚本 CC 命中后的执行和发送权限与普通定时 CC 相同", "监测无总时限", `{"status":"blocked","reason":"unavailable"}`, "reason=timeout", "自动退避重试", "off|approval|auto|always",
 		"timer resume --id", "script_status=watching", "命中条件已解除",
 		"必须读取环境变量 CC_STAND_BASELINE", "不要预读文件", "baseline、reason、message", "256 个字符",
