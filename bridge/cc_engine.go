@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -416,7 +417,8 @@ func (e *Engine) discardCCSession(ccID string) {
 }
 
 // ccStandPrompt 是接到 system prompt 末尾的 Stand 说明；不是 CC 的配置或 CC 用不了时为空。
-func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
+// command 是这个 Agent 调用 cc-stand 的命令前缀。
+func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig, command string) string {
 	if sub.CCID == "" {
 		return ""
 	}
@@ -434,14 +436,14 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig) string {
 		base = buildCCStandPrompt(b)
 	}
 	if pm := e.plugins.Load(); pm != nil {
-		if extra := buildStandPluginPromptSection(pm, b); extra != "" {
+		if extra := buildStandPluginPromptSection(pm, b, command); extra != "" {
 			return base + "\n" + extra
 		}
 	}
 	return base
 }
 
-func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
+func buildStandPluginPromptSection(pm *PluginManager, b ccBinding, command string) string {
 	if pm == nil {
 		return ""
 	}
@@ -453,7 +455,15 @@ func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
 	var sb strings.Builder
 	writePromptHeading(&sb, 3, "可用插件能力（已通过插件授权与当前 CC 边界）")
 	if len(actions) > 0 {
-		writePromptBullet(&sb, fmt.Sprintf("可通过 `cc-stand plugin act <plugin>:<action> --stand %s --cc %s --params '<json>'` 调用以下受控动作（后端会再次校验权限与 CC 边界）：", b.stand.ID, b.rule.ID))
+		writePromptBullet(&sb, fmt.Sprintf("可通过 `%s plugin act <plugin>:<action> --params '<json>'` 调用以下受控动作（按当前轮次的身份执行，后端会再次校验权限与 CC 边界）：", command))
+		if slices.ContainsFunc(actions, func(a StandPluginActionSummary) bool { return a.WritesExternally }) {
+			// 不按当前策略增减动作：系统提示词对三档发送策略相同，切换策略不换会话（见 docs/send-policy-design.md）。
+			if b.rule.Source.Kind == CCSourceChat {
+				writePromptBullet(&sb, "标着「对外写入」的动作在这个对话里不能执行：Stand 对话的发送策略固定为请求批准，不能改。不要调用，也不要建议本人切换策略，把要做的内容告诉本人，由本人在控制台操作。")
+			} else {
+				writePromptBullet(&sb, "标着「对外写入」的动作只有本轮 `send_policy` 是 `auto` 或 `always` 时才能执行，执行后立即生效。是 `approval` 时会被拒绝：不要调用，把要做的内容告诉本人，由本人在控制台操作。")
+			}
+		}
 		for _, item := range actions {
 			var params []string
 			for _, p := range item.Action.Params {
@@ -467,7 +477,11 @@ func buildStandPluginPromptSection(pm *PluginManager, b ccBinding) string {
 			if len(params) > 0 {
 				paramHint = "，参数：" + strings.Join(params, ", ")
 			}
-			writePromptBullet(&sb, fmt.Sprintf("`%s`（%s · %s）：%s%s", item.CommandRef, item.PluginName, item.Action.Name, item.Action.Description, paramHint))
+			effect := ""
+			if item.WritesExternally {
+				effect = " · 对外写入"
+			}
+			writePromptBullet(&sb, fmt.Sprintf("`%s`（%s · %s%s）：%s%s", item.CommandRef, item.PluginName, item.Action.Name, effect, item.Action.Description, paramHint))
 		}
 	}
 	if len(skills) > 0 {
