@@ -11,12 +11,8 @@ import (
 )
 
 func TestWorkspacePluginLifecycle(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := newTestStore(t)
+	dir := store.dataDir
 	pm := NewPluginManager(dir, store)
 	check := func(status string) {
 		t.Helper()
