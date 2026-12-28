@@ -109,6 +109,9 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
   return standCharacters.find(item => !taken.has(item)) ?? standCharacters[stands.length % standCharacters.length]
 }
 
+/** 一条 CC 都没有的 Stand：概览和侧栏说同一句。这是断言，读到了、确实没有才能说 */
+export const noCcText = "还没有 CC 给它，它暂时不会处理消息。到对话的 CC 面板里添加。"
+
 export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
 export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled">) {
