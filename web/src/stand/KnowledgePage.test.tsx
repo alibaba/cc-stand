@@ -31,25 +31,30 @@ const stands: StandInfo[] = [
 /** 带状态的假后端：一棵 workspace 树（目录、文件带 ETag）；没登记的请求直接报错 */
 function backend(init: {
   dirs?: Record<string, TreeEntry[]>
-  files?: Record<string, string>
+  files?: Record<string, string | { content: string; unversioned?: boolean }>
   recent?: RecentFile[]
+  versions?: Record<string, { commit_sha: string; committed_at: string; author: "owner" | "stand" | "cc-stand"; summary: string; content: string; diff: string }[]>
 } = {}) {
   let version = 1
   // 用例之间共用同一份初始数据：这里复制一份再改
   const state = {
     dirs: structuredClone({ "": [], ...init.dirs }) as Record<string, TreeEntry[]>,
-    files: Object.fromEntries(Object.entries(init.files ?? {}).map(([path, content]) => [path, { content, etag: `"v1-${path}"` }])),
+    files: Object.fromEntries(Object.entries(init.files ?? {}).map(([path, raw]) => {
+      const item = typeof raw === "string" ? { content: raw } : raw
+      return [path, { content: item.content, etag: `"v1-${path}"`, ...(item.unversioned ? { unversioned: true } : {}) }]
+    })),
+    versions: structuredClone(init.versions ?? {}),
   }
   const write = (path: string, content: string) => {
-    state.files[path] = { content, etag: `"v${++version}-${path}"` }
+    state.files[path] = { ...state.files[path], content, etag: `"v${++version}-${path}"` }
     return state.files[path].etag
   }
   const target = (raw: string) => {
     const url = new URL(raw, "http://test")
-    return { pathname: url.pathname, path: url.searchParams.get("path") ?? "" }
+    return { pathname: url.pathname, path: url.searchParams.get("path") ?? "", url }
   }
   const get = vi.spyOn(api, "get").mockImplementation(async (raw) => {
-    const { pathname, path } = target(raw)
+    const { pathname, path, url } = target(raw)
     if (pathname === "/api/stands") return { stands }
     if (pathname === "/api/prompt-profiles") return { roles: [], risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [] }
     if (pathname === "/api/tree/recent") return { files: init.recent ?? [] }
@@ -60,6 +65,16 @@ function backend(init: {
     if (pathname === "/api/tree/file") {
       if (!state.files[path]) throw new ApiError(404, "文件不存在")
       return { path, ...state.files[path] }
+    }
+    if (pathname === "/api/knowledge/history") {
+      const list = state.versions[path] ?? []
+      const commit = url.searchParams.get("commit_sha")
+      if (commit) {
+        const hit = list.find((item) => item.commit_sha === commit)
+        if (!hit) throw new ApiError(404, "版本不存在")
+        return { path, ...hit }
+      }
+      return { path, versioned: !state.files[path]?.unversioned, versions: list.map(({ content: _c, diff: _d, ...meta }) => meta) }
     }
     throw new Error(`Unexpected GET ${raw}`)
   })
@@ -88,6 +103,38 @@ function backend(init: {
       const { path, new_parent } = body as { path: string; new_parent: string }
       const name = path.split("/").pop()!
       return { kind: "file", name, path: new_parent ? `${new_parent}/${name}` : name }
+    }
+    if (raw === "/api/tree/reveal" || raw === "/api/knowledge/open") {
+      return { status: "opened" }
+    }
+    if (raw === "/api/knowledge/revert") {
+      const { path, commit_sha } = body as { path: string; commit_sha: string }
+      const hit = (state.versions[path] ?? []).find((item) => item.commit_sha === commit_sha)!
+      const etag = write(path, hit.content)
+      return { path, etag, restored_from: commit_sha, version_recorded: true, commit_sha: "restored-sha" }
+    }
+    if (raw === "/api/knowledge/remove") {
+      const { path } = body as { path: string }
+      delete state.files[path]
+      for (const list of Object.values(state.dirs)) {
+        const idx = list.findIndex((item) => item.path === path)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+      return { trash_id: `trash-${path}`, version_recorded: true }
+    }
+    if (raw === "/api/knowledge/unremove") {
+      const { trash_id } = body as { trash_id: string }
+      const path = trash_id.replace(/^trash-/, "")
+      state.files[path] = { content: "恢复的正文", etag: `"v99-${path}"` }
+      const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""
+      ;(state.dirs[parent] ??= []).push(file(path))
+      return { ...file(path), version_recorded: true }
+    }
+    if (raw === "/api/knowledge/import") {
+      const { target: dir, files: sent } = body as { target: string; files: { path: string; content: string }[] }
+      const imported = sent.map((item) => (dir ? `${dir}/${item.path}` : item.path))
+      for (let i = 0; i < sent.length; i++) write(imported[i], sent[i].content)
+      return { imported, skipped: [], version_recorded: true, commit_sha: "import-sha" }
     }
     throw new Error(`Unexpected POST ${raw}`)
   })
@@ -588,5 +635,94 @@ describe("documents", () => {
 
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "文件名" })).not.toBeInTheDocument())
     expect(post).not.toHaveBeenCalled()
+  })
+
+  it("查看版本历史并恢复到旧版本；不记版本的文件不显示历史按钮", async () => {
+    const { post } = backend({
+      dirs: { "": [folder("notes"), file("AGENTS.md"), file("USER.md")], notes: [file("notes/plan.md")] },
+      files: { ...files, "AGENTS.md": { content: "# 规则", unversioned: true } },
+      versions: {
+        "notes/plan.md": [
+          { commit_sha: "sha-2", committed_at: "2026-12-27T10:00:00Z", author: "owner", summary: "保存", content: files["notes/plan.md"], diff: "@@ -1 +1 @@\n-旧计划\n+# 计划" },
+          { commit_sha: "sha-1", committed_at: "2026-12-26T10:00:00Z", author: "stand", summary: "初稿", content: "# 旧计划\n\n周四发布", diff: "@@ -0,0 +1,3 @@\n+# 旧计划" },
+        ],
+      },
+    })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+
+    await user.click(screen.getByRole("button", { name: "历史" }))
+    const dialog = await screen.findByRole("dialog", { name: "历史" })
+    expect(await within(dialog).findByText(/-\s*旧计划/)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: /Stand · 初稿/ }))
+    await user.click(await within(dialog).findByRole("button", { name: "恢复到此版本" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      "/api/knowledge/revert",
+      { path: "notes/plan.md", commit_sha: "sha-1" },
+      { "If-Match": '"v1-notes/plan.md"' },
+    ))
+    expect(await screen.findByText("周四发布")).toBeInTheDocument()
+
+    cleanup()
+    mount("/knowledge?path=AGENTS.md")
+    await screen.findByRole("heading", { name: "规则", level: 1 })
+    expect(screen.queryByRole("button", { name: "历史" })).not.toBeInTheDocument()
+  })
+
+  it("右键删除文档移入回收站并从已打开移除，点击撤销可恢复；Stand 不显示删除", async () => {
+    const { post } = backend({
+      dirs: { "": [{ kind: "stand", name: "team", path: "team", id: "team" }, folder("notes")], team: [], notes: [file("notes/plan.md")] },
+      files,
+    })
+    const { user, router } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+
+    // Stand 目录右键菜单不含删除
+    fireEvent.contextMenu(await tree().findByRole("link", { name: "team" }))
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "删除" })).not.toBeInTheDocument()
+
+    // 文档右键菜单支持用本地应用打开与删除
+    fireEvent.contextMenu(tree().getByRole("link", { name: "plan" }))
+    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: "用本地应用打开" })).toBeInTheDocument()
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "删除" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/knowledge/remove", { path: "notes/plan.md" }))
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes" }))
+    expect(useOpenDocs.getState().paths).toEqual([])
+
+    const undoCall = vi.mocked(toast.success).mock.calls.find(([msg]) => msg === "已删除「plan」")
+    const onUndo = (undoCall?.[1] as { action?: { onClick: () => void } } | undefined)?.action?.onClick
+    expect(onUndo).toBeTypeOf("function")
+    onUndo!()
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/knowledge/unremove", { trash_id: "trash-notes/plan.md" }))
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/plan.md" }))
+    expect(await screen.findByText("恢复的正文")).toBeInTheDocument()
+  })
+
+  it("批量导入 Markdown 文档并自动过滤非 Markdown 与隐藏目录文件", async () => {
+    const { post } = backend({ dirs, files })
+    const { user, router } = mount("/knowledge?path=notes")
+    await screen.findByRole("heading", { name: "notes", level: 1 })
+
+    await user.click(screen.getByRole("button", { name: "导入文档" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "导入文档" }))
+    const picked = ["vault/faq.md", "vault/cover.png", "vault/.obsidian/workspace.md"].map((rel) => {
+      const item = new File([`# ${rel}`], rel.split("/").pop()!)
+      Object.defineProperties(item, { webkitRelativePath: { value: rel }, text: { value: async () => `# ${rel}` } })
+      return item
+    })
+    fireEvent.change(dialog.getByLabelText("选择要导入的文件夹"), { target: { files: picked } })
+
+    expect(await dialog.findByText("vault/faq.md")).toBeInTheDocument()
+    expect(dialog.getByText(/1 份文档/)).toHaveTextContent("另有 2 个其他文件不导入")
+    await user.click(dialog.getByRole("button", { name: "导入" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/knowledge/import", {
+      target: "notes",
+      files: [{ path: "vault/faq.md", content: "# vault/faq.md" }],
+    }))
+    expect(router.state.location.search).toEqual({ path: "notes" })
   })
 })
