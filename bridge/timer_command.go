@@ -13,7 +13,7 @@ import (
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
-// TimerRequest 只允许描述任务。来源对话、Stand 和权限上限均由服务端从本轮取得。
+// TimerRequest 只允许描述任务。来源对话和 Stand 由服务端从本轮取得。
 type TimerRequest struct {
 	ID              string               `json:"id,omitempty"`
 	At              string               `json:"at,omitempty"`
@@ -115,10 +115,13 @@ func (r TimerRequest) ValidSchedule() bool {
 	return validTimerChoice(r.At, r.Cron, r.IntervalSeconds)
 }
 
+// ValidSendPolicy 让命令和服务端沿用 CC 面板的发送策略校验。
+func (r TimerRequest) ValidSendPolicy() bool {
+	return validateCCBoundary(nil, r.Send) == nil
+}
+
 func (r TimerRequest) valid(op string) bool {
-	switch r.Send {
-	case "", "off", dingconfig.SendPolicyApproval, dingconfig.SendPolicyAuto, dingconfig.SendPolicyAlways:
-	default:
+	if !r.ValidSendPolicy() {
 		return false
 	}
 	if r.Script != nil {
@@ -178,7 +181,7 @@ func (e *Engine) applyTimerCommand(ctx context.Context, op string, req TimerRequ
 	if !timerOwnerInput(sub, item, actor.ProxyTurnContext) {
 		return nil, timerError(http.StatusForbidden, "请由本人在控制台交办，或在「我自己」中直接发送指令。")
 	}
-	// 使用本轮固定的消息 CC，面板刚放宽的权限不能在旧轮次中使用。写入时再核对当前规则。
+	// 消息 CC 确定代建的对话和 Stand。定时 CC 的动作和发送策略独立配置。
 	if !found || binding.broken != "" || source.Source.Kind != CCSourceConversation || source.Source.Ref != sub.ID ||
 		source.State != CCStateActive || source.StandID != item.StandID || source.Takeover == item.CCStacked || !compatibleTarget(item, source) {
 		return nil, timerError(http.StatusForbidden, "这条消息 CC 已变化，请重新选择 Stand。")
@@ -198,8 +201,7 @@ func (e *Engine) applyTimerCommand(ctx context.Context, op string, req TimerRequ
 			return nil, err
 		}
 		rule = CCRule{ID: id, StandID: source.StandID, Folder: conversationFolder(sub.Name),
-			Source: CCSource{Kind: CCSourceTimer, Ref: sub.ID}, CreatedBy: "stand:" + source.StandID,
-			Boundary: &CCBoundary{AllowedActions: []string{}}}
+			Source: CCSource{Kind: CCSourceTimer, Ref: sub.ID}, CreatedBy: "stand:" + source.StandID}
 	} else {
 		old, found, err = e.store.GetCC(req.ID)
 		if err != nil {
@@ -215,9 +217,7 @@ func (e *Engine) applyTimerCommand(ctx context.Context, op string, req TimerRequ
 	}
 	now := time.Now()
 	if op != "delete" {
-		if err := req.apply(op, &rule, source); err != nil {
-			return nil, err
-		}
+		req.apply(op, &rule)
 		if err := e.prepareTimerCC(&rule, old, now); err != nil {
 			if errors.Is(err, ErrCCInvalid) {
 				return nil, timerError(http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrCCInvalid.Error()+": "))
@@ -229,16 +229,31 @@ func (e *Engine) applyTimerCommand(ctx context.Context, op string, req TimerRequ
 	return []CCRule{stored}, err
 }
 
-func (r TimerRequest) apply(op string, rule *CCRule, source CCRule) error {
+func (r TimerRequest) apply(op string, rule *CCRule) {
 	switch op {
+	case "create":
+		rule.Boundary = &CCBoundary{
+			AllowedActions: []string{string(ActionTypeReply)},
+			SendPolicy:     firstNonEmpty(r.Send, dingconfig.SendPolicyApproval),
+		}
+	case "update":
+		if r.Send != "" {
+			// 保留面板配置的动作，不能改动版本复核使用的原规则。
+			var boundary CCBoundary
+			if rule.Boundary != nil {
+				boundary = *rule.Boundary
+			}
+			boundary.SendPolicy = r.Send
+			rule.Boundary = &boundary
+		}
 	case "pause":
 		rule.State = CCStatePaused
-		return nil
+		return
 	case "resume":
 		rule.State = CCStateActive
 	}
 	if r.Script != nil {
-		// 本人确认检查脚本后才启用。命中后的权限与普通定时 CC 一起校验。
+		// 本人确认检查脚本后才启用。业务命中沿用定时 CC 的动作和发送策略。
 		rule.Source.Kind, rule.State = CCSourceScript, CCStatePaused
 		rule.When.Script = r.Script
 		if r.IntervalSeconds == 0 {
@@ -251,33 +266,6 @@ func (r TimerRequest) apply(op string, rule *CCRule, source CCRule) error {
 	if r.Prompt != "" {
 		rule.Prompt = strings.TrimSpace(r.Prompt)
 	}
-	if r.Send == "off" {
-		rule.Boundary = &CCBoundary{AllowedActions: []string{}}
-	} else if r.Send != "" {
-		rule.Boundary = &CCBoundary{AllowedActions: []string{string(ActionTypeReply)}, SendPolicy: r.Send}
-	}
-
-	// 不能利用原先在面板建好的宽权限规则，绕过本轮动作上限。
-	var allowed []string
-	if source.Boundary != nil {
-		allowed = source.Boundary.AllowedActions
-	}
-	var requested []string
-	if rule.Boundary != nil {
-		requested = rule.Boundary.AllowedActions
-	}
-	if allowed != nil && requested == nil {
-		return timerError(http.StatusForbidden, "这条定时 CC 未限制动作。请本人在右侧 CC 面板缩小它的动作范围，或直接在面板管理。")
-	}
-	for _, action := range requested {
-		if !source.allows(ActionType(action)) {
-			return timerError(http.StatusForbidden, "当前消息 CC 未授权此动作。请本人在「右侧 CC → 对应消息 CC → 动作」调整。仅向本人汇报时，新建可省略 --send，修改可用 --send off。")
-		}
-	}
-	if sendPolicyRank(rule.EffectiveSendPolicy()) > sendPolicyRank(source.EffectiveSendPolicy()) {
-		return timerError(http.StatusForbidden, "发送策略超出当前消息 CC 的权限。请本人在「右侧 CC → 对应消息 CC → 外发」调整。如果本人接受先审批，创建或修改时可用 --send approval。")
-	}
-	return nil
 }
 
 // 校验与写入共用 Store 锁，避免检查后被改派的任务又被旧 Stand 改回或删除。

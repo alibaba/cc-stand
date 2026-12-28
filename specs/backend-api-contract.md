@@ -742,11 +742,11 @@ Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之�
 | `pause`、`resume` | `{"id":"<CC ID>"}` | 规则回执 |
 | `delete` | `{"id":"<CC ID>"}` | `{"id":"<CC ID>","status":"deleted"}` |
 
-规则回执包含 `id`、`state`、`prompt`、`schedule`、`boundary` 以及 `next_at` 或 `disabled_reason`。新建记录 `created_by=stand:<id>`。省略 `send` 时，新建禁止对外动作，编辑保留原边界。传 `approval`、`auto` 或 `always` 时动作范围替换为仅回复，`off` 清空动作。修改和恢复均受当前 CC 的动作和策略限制。并发改派或修改导致写入冲突时返回 409，先重新查询再决定如何处理。
+规则回执包含 `id`、`state`、`prompt`、`schedule`、`boundary` 以及 `next_at` 或 `disabled_reason`。新建记录 `created_by=stand:<id>`。新建只允许 `reply`，默认 `send_policy=approval`。`send` 仅接受 `approval`、`auto` 或 `always`，省略时保留原策略。修改策略不会改变 `allowed_actions`，动作权限在面板设置。消息 CC 仅决定代建范围，定时 CC 的动作和策略独立配置，改期和恢复保留原权限。并发改派或修改导致写入冲突时返回 409，先重新查询再决定如何处理。
 
 ### 临时脚本 CC
 
-沿用 `POST /api/internal/timer/create` 的本人输入、轮次和权限校验。请求包含 `prompt`、`script: {language, code}`，可选 `interval_seconds`（60 到 86400，默认 60）和 `send`（同定时 CC 的 `off|approval|auto|always`）。解释器为 `sh`、`bash` 或 `python3`，源码最多 32 KiB。不能指定 Cron 或 Once。返回 `state=paused`、`script_status=pending`，代理可在 `timer list` 中查看同范围摘要。
+沿用 `POST /api/internal/timer/create` 的本人输入、轮次和权限校验。请求包含 `prompt`、`script: {language, code}`，可选 `interval_seconds`（60 到 86400，默认 60）和 `send`（同定时 CC，默认仅允许回复，外发请求批准）。解释器为 `sh`、`bash` 或 `python3`，源码最多 32 KiB。不能指定 Cron 或 Once。返回 `state=paused`、`script_status=pending`，代理可在 `timer list` 中查看同范围摘要。
 
 - `GET /api/cc?source_kind=script&source_ref=<订阅 ID>` 返回 `script_status`、可选的 `script_detail` 和 `next_at`，省略源码和内部运行记录。`next_at` 与 `timer list` 一致，取调度器的实际计划时间，未登记或检查进行中时省略。本人通过 `GET /api/cc/{id}` 获取含 `when.script.code` 和可选 `script_diagnostic` 的详情。异常详情仅在当前后台进程中按版本保留，脱敏后最多 1024 字符，不通过列表或轮次返回。不能用普通 PUT 创建、覆盖或启用脚本。
 - `POST /api/cc/{id}/script` 可选操作 `{"action":"test","binding_version":"<详情版本>"}` 仅限本人对待确认、暂停、待登录或受阻的已存脚本试运行。不能提交源码或边界。返回 `{status, detail, elapsed_ms, diagnostic?}`，业务失败 `failed` 也算命中，`auth_required` 和 `blocked` 表示检查受阻。结果不保存，不启用、不推进基准、不入箱。版本过期返回 409，后台未运行返回 503。
@@ -755,7 +755,7 @@ Response: `{"cc":[CCRule],"semantic_trigger":true}`。列表项在 `CCRule` 之�
 - 检查脚本从 `CC_STAND_BASELINE` 读取当前基准。`waiting` 可在首次检查时初始化 `baseline`，已有值时不得更改。`succeeded` 和 `failed` 可选返回 `baseline`（1 到 256 个英文字母、数字或 `._:-`），随事件入箱暂存在本条 CC 的 `script_run.next_baseline`。仅本次命中的 `resume` 成功后生效。本人暂停、重启和检查异常后的手动恢复均不推进基准。
 - 检查返回 `blocked` 且 `reason` 为 `unavailable` 或 `timeout`，或执行超时，调度器自动退避。`script_status` 保持 `watching`，列表和详情用只读的 `script_failures` 表示连续失败次数，成功后省略。`script_detail` 只显示固定的失败原因，不暴露原始错误。`next_at` 指向实际下次检查时间，检查执行期间省略。保留基准，不产生轮次。
 - 脚本轮次沿用 `timer_due_at`，`script_result` 只含检查结果文案。业务命中的轮次可带 `script_message`，取自检查脚本的 `message` 字符串，最多 256 个字符，仅作为外部数据。业务命中时，轮次及派生执行、追问携带 `script_hit_event_id`，动作和发送权限沿用定时 CC。登录失效或检查受阻时仅向本人报告，Agent 不能执行任务、外发或使用跨订阅协调和 Mission。
-- 在平台对话中，本人可用 `POST /api/inbox/{id}/reply` 转发 `pending_reply` 的内容或编辑后的正文。服务端核对原目标，单次转发不要求 CC 授予 Agent 回复权限，不更改规则或发送策略。
+- 在平台对话中，本人可用 `POST /api/inbox/{id}/reply` 转发 `pending_reply` 的内容或编辑后的正文。服务端复核原目标和所属 CC 的 `reply` 权限，单次回复不更改规则或发送策略。脚本检查异常时，只有本人能在当前提醒上直接回复或批准草稿，恢复监听后旧提醒失效。
 
 ### POST `/api/cc/{id}/retry-route`
 

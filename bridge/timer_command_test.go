@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,8 @@ func TestTimerCommandDirectedStand(t *testing.T) {
 	rule, found, err := store.GetCC(got.ID)
 	if err != nil || !found || got.NextAt == nil || got.NextAt.In(time.Local).Hour() != 18 || rule.StandID != stand.ID ||
 		rule.Source != (CCSource{Kind: CCSourceTimer, Ref: sub.ID}) || rule.CreatedBy != "stand:"+stand.ID ||
-		rule.Boundary == nil || rule.Boundary.AllowedActions == nil || len(rule.Boundary.AllowedActions) != 0 {
+		rule.Boundary == nil || !slices.Equal(rule.Boundary.AllowedActions, []string{"reply"}) ||
+		rule.Boundary.SendPolicy != dingconfig.SendPolicyApproval {
 		t.Fatalf("receipt=%+v rule=%+v err=%v", got, rule, err)
 	}
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/internal/timer/create", dailyTimerRequest, headers), 403)
@@ -113,8 +115,8 @@ func TestTimerCommandScriptDraft(t *testing.T) {
 	if err != nil || !ok || draft.ScriptStatus != "pending" || draft.NextAt != nil || draft.DisabledReason == "" ||
 		rule.Source != (CCSource{Kind: CCSourceScript, Ref: sub.ID}) || rule.State != CCStatePaused || rule.ScriptRun != nil ||
 		rule.StandID != source.StandID || rule.CreatedBy != "stand:"+source.StandID ||
-		rule.Boundary == nil || rule.Boundary.AllowedActions == nil || len(rule.Boundary.AllowedActions) != 0 ||
-		rule.EffectiveSendPolicy() != dingconfig.SendPolicyApproval || rule.When.Schedule.IntervalSeconds != 60 ||
+		rule.Boundary == nil || !slices.Equal(rule.Boundary.AllowedActions, []string{"reply"}) ||
+		rule.Boundary.SendPolicy != dingconfig.SendPolicyApproval || rule.When.Schedule.IntervalSeconds != 60 ||
 		rule.When.Script == nil || rule.When.Script.Language != "sh" || !strings.HasPrefix(rule.When.Script.Code, "printf") {
 		t.Fatalf("invalid script draft receipt %+v: %v", draft, err)
 	}
@@ -158,7 +160,7 @@ func TestTimerCommandManagement(t *testing.T) {
 	s, store, _, _ := consoleTargetFixture(t)
 	sub, _ := s.engine.rawSubscription("d1")
 	source := mustTakeoverCC(t, store, sub.ID)
-	source.Boundary = &CCBoundary{AllowedActions: []string{"reply"}, SendPolicy: "auto"}
+	source.Boundary = &CCBoundary{AllowedActions: []string{}}
 	source = mustPutCCRule(t, store, source)
 	s.engine.reloadCCs()
 	item := newRoundItem(sub, nil, []UserInstruction{{OwnerAuthored: true, Content: "调整提醒"}})
@@ -209,26 +211,33 @@ func TestTimerCommandManagement(t *testing.T) {
 	script := decodeStandAPIResponse[TimerReceipt](t, call("create", `{"send":"auto",`+scriptDraftRequest[1:], 200))
 	if script.ScriptStatus != "pending" || script.Boundary == nil || script.Boundary.SendPolicy != outbound.Boundary.SendPolicy ||
 		len(script.Boundary.AllowedActions) != 1 || script.Boundary.AllowedActions[0] != "reply" {
-		t.Fatalf("script must use the same permission ceiling but wait for owner review: %+v", script)
+		t.Fatalf("script must keep its own policy and wait for owner review: %+v", script)
 	}
-	call("create", `{"send":"always",`+scriptDraftRequest[1:], 403)
 	call("pause", id, 200)
-	call("resume", id, 403) // 面板原先允许全部动作，本轮仅允许回复。
-	denied := call("update", `{"id":"`+rule.ID+`","send":"always"}`, 403).Body.String()
-	if !strings.Contains(denied, "对应消息 CC → 外发") || !strings.Contains(denied, "--send approval") {
-		t.Fatalf("missing send policy guidance: %s", denied)
+	call("resume", id, 200)
+	updated := decodeStandAPIResponse[TimerReceipt](t, call("update", `{"id":"`+rule.ID+`","send":"always"}`, 200))
+	if updated.Boundary == nil || updated.Boundary.SendPolicy != "always" || updated.Boundary.AllowedActions != nil {
+		t.Fatalf("timer unexpectedly inherited the message CC policy: %+v", updated)
 	}
 	at := time.Now().Add(24 * time.Hour).Format(time.RFC3339)
 	call("update", `{"id":"`+rule.ID+`","at":"`+at+`","prompt":"提醒我开会","send":"auto"}`, 200)
 	got := decodeStandAPIResponse[TimerReceipt](t, call("resume", id, 200))
 	live, _, _ := store.GetCC(rule.ID)
 	if got.State != CCStateActive || live.CreatedBy != "user" || got.Schedule.OnceAt != at || got.Schedule.CronExpr != "" ||
-		got.Prompt != "提醒我开会" || !live.allows(ActionTypeReply) || live.allows(ActionTypeTodoCreate) || live.EffectiveSendPolicy() != "auto" {
+		got.Prompt != "提醒我开会" || !live.allows(ActionTypeReply) || !live.allows(ActionTypeTodoCreate) || live.EffectiveSendPolicy() != "auto" {
 		t.Fatalf("updated %+v", got)
 	}
-	call("update", `{"id":"`+rule.ID+`","send":"off"}`, 200)
-	if live, _, _ := store.GetCC(rule.ID); live.allows(ActionTypeReply) {
-		t.Fatal("reply still allowed")
+	call("update", `{"id":"`+rule.ID+`","send":"off"}`, 400)
+	// 只有面板能改变动作。禁用全部动作和只允许插件的规则均不能通过改策略获得回复权限。
+	for _, actions := range [][]string{{}, {"plugin:todos:todo_create"}} {
+		live.Boundary = &CCBoundary{AllowedActions: actions, SendPolicy: "approval"}
+		live = mustPutCCRule(t, store, live)
+		call("update", `{"id":"`+rule.ID+`","send":"auto"}`, 200)
+		call("update", `{"id":"`+rule.ID+`","prompt":"只向我汇报"}`, 200)
+		live, _, _ = store.GetCC(rule.ID)
+		if live.allows(ActionTypeReply) || live.EffectiveSendPolicy() != "auto" || !slices.Equal(live.Boundary.AllowedActions, actions) {
+			t.Fatalf("changed panel permissions: got %+v, want actions %v", live.Boundary, actions)
+		}
 	}
 	call("delete", id, 200)
 	call("delete", id, 404)
@@ -284,11 +293,18 @@ func TestTimerCommandOwnerEvidence(t *testing.T) {
 	restricted.Boundary = &CCBoundary{AllowedActions: []string{}}
 	mustPutCCRule(t, s.engine.store, restricted)
 	s.engine.reloadCCs()
-	blocked := standAPIRequest(handler, http.MethodPost, "/api/internal/timer/create", `{"cron":"0 18 * * *","prompt":"发到本群","send":"approval"}`, h)
-	requireStandAPIStatus(t, blocked, 403)
-	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/internal/timer/create", `{"send":"approval",`+scriptDraftRequest[1:], h), 403)
-	if !strings.Contains(blocked.Body.String(), "对应消息 CC → 动作") {
-		t.Fatalf("missing action guidance: %s", blocked.Body)
+	// 来源禁止动作并不影响新 CC 的审批默认值。
+	for _, body := range []string{dailyTimerRequest, scriptDraftRequest} {
+		path := "/api/internal/timer/create"
+		requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, path, `{"send":"off",`+body[1:], h), 400)
+		rec := standAPIRequest(handler, http.MethodPost, path, body, h)
+		requireStandAPIStatus(t, rec, 200)
+		got := decodeStandAPIResponse[TimerReceipt](t, rec)
+		rule, ok, err := s.engine.store.GetCC(got.ID)
+		if err != nil || !ok || !rule.allows(ActionTypeReply) || rule.allows(ActionTypeTodoCreate) ||
+			rule.EffectiveSendPolicy() != dingconfig.SendPolicyApproval {
+			t.Fatalf("boundary=%+v err=%v", rule.Boundary, err)
+		}
 	}
 }
 

@@ -483,6 +483,17 @@ type externalExecuteProcess struct {
 
 const actionPlanRecoveryTimeout = 15 * time.Minute
 
+// 定时私报和待审批回复共用 ReplyDraft。追问期间旧私报仍在，只有提交平台
+// 动作才有 ActionPlan，不能因为追问中断就把旧正文变成待发草稿。
+func restoreReplyAfterInterruption(i *InboxItem, reportError string) {
+	if i.isTimer() && i.ReplyDraft != "" && i.ActionPlan == nil && i.SentAt == nil {
+		i.Status = StatusPendingReply
+		i.Error = reportError
+		return
+	}
+	i.Status = StatusDraft
+}
+
 // RecoverStaleRounds 在启动时清理上一个进程遗留的在途轮次。
 // 新进程没有任何 goroutine 在处理普通 processing/queued 条目：有草稿的
 // 回落为 draft，其余标记 failed 供重跑。唯一例外是已完整发送 continuation
@@ -577,7 +588,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		// 定时追问等待执行时仍保留旧私报，不能将它当作审批草稿盖过中断恢复。
 		if item.ReplyDraft != "" && (!item.isTimer() || !item.AsyncExec) {
 			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				i.Status = StatusDraft
+				restoreReplyAfterInterruption(i, "进程重启导致追问中断，已保留原汇报")
 				i.UpdatedAt = time.Now()
 			}); err != nil {
 				slog.Error("recover reply draft failed", "item", item.ID, "error", err)
@@ -5666,7 +5677,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 					return
 				}
 				if i.ReplyDraft != "" || i.ExecutionResult != "" || len(i.ExecResults) > 0 || len(i.ExecutionProgress) > 0 {
-					i.Status = StatusDraft
+					restoreReplyAfterInterruption(i, "追问中断，已保留原汇报")
 				} else {
 					i.Status = StatusFailed
 					i.Error = "轮次退出但状态未推进"
@@ -5775,7 +5786,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 						i.Status = StatusFailed
 						i.Error = "terminal_plan_missing: execution result was delivered but no terminal plan was submitted"
 					} else if i.ReplyDraft != "" {
-						i.Status = StatusDraft
+						restoreReplyAfterInterruption(i, "")
 					} else {
 						i.Status = StatusFailed
 						i.Error = "没有待处理的新消息（可能已在上一轮投递），可点击重跑"

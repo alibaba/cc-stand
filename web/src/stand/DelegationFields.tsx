@@ -107,22 +107,30 @@ export function OutboundField({ name, value, onChange }: {
 
 type BoundaryDraft = Pick<ConversationTrigger, "allowedActions" | "pluginActions" | "sendPolicy">
 
-export function BoundaryFields({ value, pluginOptions, onChange }: {
+export function BoundaryFields({ value, scheduled, pluginOptions, onChange }: {
   value: BoundaryDraft
+  scheduled: boolean
   pluginOptions: { value: string; label: string }[]
   onChange: (change: BoundaryDraft) => void
 }) {
   const name = useId()
-  // 未限制动作时，已授权的插件也全部可用。改动任一项后保存两组实际勾选值。
+  // 消息 CC 只显示和保存显式勾选的插件。定时和脚本 CC 在未限制时列出全部可用动作。
   const allowed = value.allowedActions ?? delegationActions.map(action => action.value)
-  const plugins = value.pluginActions ?? (value.allowedActions == null ? pluginOptions.map(option => option.value) : [])
+  const plugins = value.pluginActions ?? (scheduled && value.allowedActions == null ? pluginOptions.map(option => option.value) : [])
+  function changeActions(allowedActions: DelegationAction[], pluginActions: string[]) {
+    if (!scheduled && !pluginActions.length) {
+      onChange({ allowedActions: allowedActions.length === delegationActions.length ? undefined : allowedActions, pluginActions: undefined })
+    } else {
+      onChange({ allowedActions, pluginActions })
+    }
+  }
   return <>
     <ActionsField
       allowed={allowed}
-      onChange={allowedActions => onChange({ allowedActions, pluginActions: plugins })}
+      onChange={allowedActions => changeActions(allowedActions, plugins)}
       pluginOptions={pluginOptions}
       selectedPluginActions={plugins}
-      onPluginActionsChange={pluginActions => onChange({ allowedActions: allowed, pluginActions })}
+      onPluginActionsChange={pluginActions => changeActions(allowed, pluginActions)}
     />
     <OutboundField name={name} value={value.sendPolicy} onChange={sendPolicy => onChange({ sendPolicy })} />
   </>

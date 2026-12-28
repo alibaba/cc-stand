@@ -3,8 +3,10 @@ package bridge
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alibaba/cc-stand/dingconfig"
+	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 func TestTimerManagementPrompt(t *testing.T) {
@@ -24,26 +26,51 @@ func TestTimerManagementPrompt(t *testing.T) {
 			if tc.global {
 				sub.AgentRole = dingconfig.AgentRoleGlobal
 			}
-			prompt := buildTurnSystemMessage(sub, t.TempDir(), "", proxySystemMessageContext{TimerCC: tc.timer})
-			if strings.Contains(prompt, " timer --help") != tc.wantHelp {
-				t.Fatalf("timer --help visible, want %t", tc.wantHelp)
+			system := buildTurnSystemMessage(sub, t.TempDir(), "", proxySystemMessageContext{TimerCC: tc.timer})
+			if strings.Contains(system, "timer --help") || strings.Contains(system, "CC_STAND_BASELINE") {
+				t.Error("timer management leaked into the system prompt")
 			}
-			if !tc.wantHelp {
-				return
+			if tc.global && !strings.Contains(system, "schedule add|list") {
+				t.Error("missing legacy schedule guidance")
 			}
-			for _, want := range []string{
-				"稍后继续当前事项", " continuation wake ", "本人本轮明确要求", "独立任务", "成功回执后才能说已创建", "下次执行时间",
-				"临时监测", "只读脚本草稿", "timer create --script-language", "命中后要做的事", "按交办和定时 CC 的权限执行",
-				"CC_STAND_BASELINE", "不要预读文件或写死指纹", "何时恢复原监听、何时结束", "每次有变化都提醒", "命中也要返回本次的 baseline",
-				"默认只向本人汇报", "仅本人明确要求外发", "--send", "调度器自动重试", "检查报错只提醒本人", "不能声称已开始监测", "查不到就明确说未建成",
-			} {
-				if !strings.Contains(prompt, want) {
-					t.Errorf("missing timer guidance %q", want)
-				}
+
+			item := newRoundItem(sub, nil, []UserInstruction{{OwnerAuthored: true, Content: "每天汇总"}})
+			if tc.timer {
+				now := time.Now()
+				item.TimerDueAt = &now
 			}
-			if tc.global && !strings.Contains(prompt, "明确指定旧订阅定时任务") {
-				t.Error("global schedule usage must be distinct from new timer CCs")
+			prompt := buildIncomingUserMessage(sub, item)
+			if strings.Contains(prompt, "timer --help") != tc.wantHelp || strings.Contains(prompt, "CC_STAND_BASELINE") {
+				t.Errorf("unexpected timer guidance, want help=%t", tc.wantHelp)
 			}
 		})
 	}
+}
+
+func TestTimerHelpOnlyForNewOwnerInput(t *testing.T) {
+	sub := ccTestSubscription("self", "我自己", "user")
+	sub.CCID, sub.OwnerName = "main", "我"
+	msg := agentSentSelfMessage("self-message", platformapi.AgentSentNo)
+	msg.IsSelf, msg.Content = true, "帮我跟进"
+	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
+	check := func(name string, want bool) {
+		t.Helper()
+		if got := strings.Contains(buildIncomingUserMessage(sub, item), "timer --help"); got != want {
+			t.Errorf("%s: timer help visible=%t, want %t", name, got, want)
+		}
+	}
+	check("background", false)
+	item.TriggeredMessageIDs = []string{msg.ID}
+	check("owner message", true)
+	item.DeliveredMsgCount = 1
+	item.Instructions = []UserInstruction{{Content: "补充背景"}}
+	check("past owner message", false)
+	item.Instructions = append(item.Instructions, UserInstruction{OwnerAuthored: true, Content: "每天检查"})
+	check("owner steer", true)
+	item.Continuation = &Continuation{ID: "internal"}
+	check("continuation", false)
+	item.Continuation = nil
+	item.DeliveredInstrCount = len(item.Instructions)
+	item.ExecutionResult = "处理完成"
+	check("execution result", false)
 }

@@ -270,12 +270,23 @@ fi`, file)
 	requireStandAPIStatus(t, scriptRequest(f.server, "POST", "/api/cc/"+rule.ID+"/script", fmt.Sprintf(`{"action":"resume","binding_version":%q}`, ccVersion(saved)), false), 400)
 }
 
-func TestScriptOwnerForward(t *testing.T) {
-	for _, status := range []string{"succeeded", "auth_required"} {
-		t.Run(status, func(t *testing.T) {
+func TestScriptReportReply(t *testing.T) {
+	for _, tc := range []struct{ status, action string }{
+		{"succeeded", "reply"}, {"succeeded", "off"},
+		{"auth_required", "reply"}, {"auth_required", "off"},
+		{"blocked", "approve"}, {"auth_required", "resume"}, {"auth_required", "revoke"},
+		{"auth_required", "edit_after_preflight"},
+	} {
+		t.Run(tc.status+"/"+tc.action, func(t *testing.T) {
 			f, draft := scriptFixture(t, "exit 1")
-			active := scriptAction(t, f, draft, "enable")
-			saved, err := f.store.acceptScriptResult(t.Context(), active, time.Now(), scriptCheckResult{Status: status})
+			actions := `["reply"]`
+			if tc.action == "off" {
+				actions = "[]"
+			}
+			body := fmt.Sprintf(`{"action":"enable","binding_version":%q,"boundary":{"allowed_actions":%s,"send_policy":"always"}}`, ccVersion(draft), actions)
+			requireStandAPIStatus(t, scriptRequest(f.server, "POST", "/api/cc/"+draft.ID+"/script", body, false), 200)
+			active := scriptReload(t, f, draft.ID)
+			saved, err := f.store.acceptScriptResult(t.Context(), active, time.Now(), scriptCheckResult{Status: tc.status})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,11 +297,72 @@ func TestScriptOwnerForward(t *testing.T) {
 				t.Fatal("missing report")
 			}
 			item = f.waitItem(t, item.ID, StatusPendingReply)
-			if f.engine.ccActionAllowed(item, ActionTypeReply) == nil || f.dwsSends(t) != 0 {
-				t.Fatal("report granted agent send permission")
+			if item.scriptAlert() {
+				_, err := f.engine.SubmitActionPlan(t.Context(), item.ID, ActionPlanRequest{
+					Revision: item.CurrentRevision(),
+					Actions:  []ActionRequest{{Ref: "console-reply", Type: ActionTypeReply, Content: "未授权"}},
+				}, ActionPlanAuthorization{})
+				if err == nil {
+					t.Fatal("agent could publish a script alert")
+				}
 			}
-			if err := f.engine.Reply(t.Context(), item.ID, timerTestReply); err != nil {
-				t.Fatal(err)
+			if f.dwsSends(t) != 0 {
+				t.Fatal("a private report was sent automatically")
+			}
+			switch tc.action {
+			case "approve":
+				if err := f.engine.ConvertToDraft(item.ID); err != nil {
+					t.Fatal(err)
+				}
+				path := "/api/inbox/" + item.ID + "/approve"
+				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, "{}", true), 403)
+				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, "{}", false), 200)
+			case "edit_after_preflight":
+				// 本人点发送时平台暂不可用，计划应退回草稿，编辑不能继承之前的批准。
+				e := f.engine
+				e.platformsMu.Lock()
+				platforms := e.platforms
+				e.platforms = nil
+				e.platformsMu.Unlock()
+				err := e.Reply(t.Context(), item.ID, timerTestReply)
+				e.publishPlatforms(platforms)
+				draft := f.store.ItemSnapshot(item.ID)
+				if err == nil || draft.Status != StatusDraft || draft.ActionPlanApproved || draft.ActionPlan == nil ||
+					len(draft.ActionPlan.Actions) != 1 || !actionAttemptsAllPending(draft.ActionAttempts) {
+					t.Fatalf("expected a pending draft after preflight failed: %v", err)
+				}
+				plan := draft.ActionPlan
+				next, err := e.ReplacePendingActionPlanReply(t.Context(), item.ID, plan.PlanID, plan.Actions[0].ActionID, "修改后的提醒")
+				if err != nil {
+					t.Fatal(err)
+				}
+				edited := f.store.ItemSnapshot(item.ID)
+				if next == plan.PlanID || edited.Status != StatusDraft || edited.ActionPlanApproved || edited.ReplyDraft != "修改后的提醒" {
+					t.Fatal("editing must create a new unapproved draft")
+				}
+				if e.ExecuteActionPlan(t.Context(), item.ID) == nil || e.ApproveExpected(t.Context(), item.ID, plan.PlanID) == nil || f.dwsSends(t) != 0 {
+					t.Fatal("always policy or stale approval sent the edited reminder")
+				}
+				if err := e.ApproveExpected(t.Context(), item.ID, next); err != nil {
+					t.Fatal(err)
+				}
+			case "reply":
+				if err := f.engine.Reply(t.Context(), item.ID, timerTestReply); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if tc.action == "resume" {
+					scriptAction(t, f, saved, "resume")
+				} else if tc.action == "revoke" {
+					f.engine.beforeOutboundActionClaim = func(_, _, _ string) {
+						body := fmt.Sprintf(`{"action":"resume","binding_version":%q,"boundary":{"allowed_actions":[]}}`, ccVersion(saved))
+						requireStandAPIStatus(t, scriptRequest(f.server, "POST", "/api/cc/"+saved.ID+"/script", body, false), 200)
+					}
+				}
+				if err := f.engine.Reply(t.Context(), item.ID, timerTestReply); err == nil || f.dwsSends(t) != 0 {
+					t.Fatal("sent without permission or from an obsolete alert")
+				}
+				return
 			}
 			if err := f.engine.Reply(t.Context(), item.ID, timerTestReply); err == nil || f.dwsSends(t) != 1 {
 				t.Fatal("expected a single owner-initiated send")

@@ -101,16 +101,11 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 	// cannot authorize an approval draft or another forbidden shape. Legacy
 	// reaction compatibility calls this helper with continuationCommit=false and
 	// remains a separate internal sequence, never reachable through `act`.
-	// 本人主动转发只核对原绑定。Agent 可自行填写 Ref，必须同时有本人入口的授权。
-	ownerForward := authorization.HumanAuthorized && item.Status == StatusPendingReply &&
-		len(request.Actions) == 1 && request.Actions[0].Type == ActionTypeReply && request.Actions[0].Ref == "console-reply"
-	var ccActions []ActionType
-	if !ownerForward {
-		for _, action := range request.Actions {
-			ccActions = append(ccActions, action.Type)
-		}
+	ccActions := make([]ActionType, 0, len(request.Actions))
+	for _, action := range request.Actions {
+		ccActions = append(ccActions, action.Type)
 	}
-	if err := e.ccActionAllowed(item, ccActions...); err != nil {
+	if err := e.checkCCActions(item, authorization.HumanAuthorized, ccActions...); err != nil {
 		e.pollMu.RUnlock()
 		w.mu.Unlock()
 		return ActionPlanResult{}, err
@@ -167,7 +162,6 @@ func (e *Engine) submitActionPlan(ctx context.Context, itemID string, request Ac
 		w.mu.Unlock()
 		return ActionPlanResult{}, err
 	}
-	plan.OwnerForward = ownerForward
 	e.bindActionPlanMessageTargets(item, plan)
 	if validation := ValidateActionPlan(commitSub, actionPlanValidationItem(item, authorization.HumanAuthorized), plan); validation != nil {
 		if actionPlanValidationIsStale(validation) {

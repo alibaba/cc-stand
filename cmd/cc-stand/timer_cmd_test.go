@@ -31,7 +31,7 @@ func TestTimerCLIProxy(t *testing.T) {
 		{[]string{"list"}, `{}`, `{"timers":[` + ack + `]}`, at},
 		{[]string{"update", "--id", "daily", "--stdin"}, `{"id":"daily","prompt":"汇总本群"}`, ack, at},
 		{[]string{"update", "--id", "daily", "--interval-seconds", "90"}, `{"id":"daily","interval_seconds":90}`, ack, at},
-		{[]string{"update", "--id", "daily", "--send", "off"}, `{"id":"daily","send":"off"}`, ack, at},
+		{[]string{"update", "--id", "daily", "--send", "approval"}, `{"id":"daily","send":"approval"}`, ack, at},
 		{[]string{"pause", "--id", "daily"}, `{"id":"daily"}`, `{"id":"daily","state":"paused"}`, "paused"},
 		{[]string{"resume", "--id", "daily"}, `{"id":"daily"}`, ack, at},
 		{[]string{"delete", "--id", "daily"}, `{"id":"daily"}`, `{"id":"daily","status":"deleted"}`, "deleted"},
@@ -76,7 +76,7 @@ func TestTimerCLIScriptDraft(t *testing.T) {
 	const input = "监测文件变更\n" + script
 	const pending = `{"id":"watch","state":"paused","script_status":"pending","disabled_reason":"待本人确认"}`
 	for _, tc := range []struct{ reply, send string }{
-		{pending, ""}, {pending, "off"}, {pending, "approval"}, {pending, "auto"}, {pending, "always"},
+		{pending, ""}, {pending, "approval"}, {pending, "auto"}, {pending, "always"},
 		{`{"id":"watch","next_at":"2031-05-12T18:00:00+08:00"}`, ""},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,9 +108,11 @@ func TestTimerCLIScriptDraft(t *testing.T) {
 			t.Fatal("accepted normal timer response for a script")
 		}
 	}
-	badSend := []string{"create", "--script-language", "sh", "--stdin", "--send", "invalid"}
-	if err := runTimerCommand(badSend, strings.NewReader(input), io.Discard); err == nil || !strings.Contains(err.Error(), "--send") {
-		t.Errorf("invalid send policy not rejected locally: %v", err)
+	for _, send := range []string{"off", "invalid"} {
+		badSend := []string{"create", "--script-language", "sh", "--stdin", "--send", send}
+		if err := runTimerCommand(badSend, strings.NewReader(input), io.Discard); err == nil || !strings.Contains(err.Error(), "--send") {
+			t.Errorf("invalid send policy %q not rejected locally: %v", send, err)
+		}
 	}
 	for _, args := range [][]string{
 		{"create", "--script-language", "bash", "--stdin", "--interval-seconds", "15"},
@@ -172,8 +174,9 @@ func TestTimerCLIUsage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"continuation wake", "--interval-seconds", "--script-language", "仅供本人排查", "auth_required", "script_status=pending",
-		"检查报错只提醒本人", "脚本 CC 命中后的执行和发送权限与普通定时 CC 相同", "监测无总时限", `{"status":"blocked","reason":"unavailable"}`, "reason=timeout", "自动退避重试", "off|approval|auto|always",
+		"检查报错只提醒本人", "脚本 CC 命中后的执行和发送权限与普通定时 CC 相同", "监测无总时限", `{"status":"blocked","reason":"unavailable"}`, "reason=timeout", "自动退避重试", "--send approval|auto|always",
 		"timer resume --id", "script_status=watching", "命中条件已解除",
+		"默认仅允许回复，外发请求批准", "省略 --send", "--send 只设置外发策略", "动作权限由本人在 CC 面板调整",
 		"必须读取环境变量 CC_STAND_BASELINE", "不要预读文件", "baseline、reason、message", "256 个字符",
 		"不能用 waiting 改动已有基准", "成功恢复后才生效", "不另写进度文件", "本次命中位置即可恢复",
 		`{"status":"waiting","baseline":`, `{"status":"succeeded","message":`,
@@ -195,7 +198,7 @@ func TestTimerCLIUsage(t *testing.T) {
 		{"create", "--interval-seconds", "-1", "--stdin"},
 		{"create", "--interval-seconds", "1.5", "--stdin"},
 		{"create", "--interval-seconds", "60", "--at", "later", "--stdin"},
-		{"update", "--id", "daily", "--interval-seconds", "0", "--send", "off"},
+		{"update", "--id", "daily", "--interval-seconds", "0", "--send", "approval"},
 		{"update", "--id", "daily", "--interval-seconds", "60", "--cron", "0 18 * * *"},
 	} {
 		if err := runTimerCommand(args, strings.NewReader("汇总本群"), io.Discard); err == nil || !strings.Contains(err.Error(), "interval-seconds") {

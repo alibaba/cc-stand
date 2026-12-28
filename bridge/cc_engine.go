@@ -641,6 +641,10 @@ func buildCCMemorySnapshot(conversationDir, workDir string) string {
 // ccActionAllowed 检查 CC 轮次的对外动作是否在这条 CC 的边界内。
 // 轮次属于某条 CC 但这条 CC 已经查不到时，一律拒绝，不按旧订阅放行。
 func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
+	return e.checkCCActions(item, false, actions...)
+}
+
+func (e *Engine) checkCCActions(item *InboxItem, approved bool, actions ...ActionType) error {
 	if item.continuationInternalOnly() {
 		return errContinuationInternal
 	}
@@ -662,9 +666,6 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		}
 		rule = stored
 	}
-	if len(actions) > 0 && !rule.allowsRoundActions(item) {
-		return fmt.Errorf("脚本检查异常仅可向本人汇报")
-	}
 	if !compatibleTarget(item, rule) || item.isTimer() && !item.sameTimerTarget(rule) {
 		return fmt.Errorf("cc binding changed")
 	}
@@ -672,8 +673,8 @@ func (e *Engine) ccActionAllowed(item *InboxItem, actions ...ActionType) error {
 		return errContinuationChanged
 	}
 	for _, a := range actions {
-		if !rule.allows(a) {
-			return fmt.Errorf("cc %s does not allow action %q", item.CCID, a)
+		if err := rule.checkRoundAction(item, a, approved && len(actions) == 1); err != nil {
+			return err
 		}
 	}
 	return nil

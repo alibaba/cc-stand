@@ -103,7 +103,7 @@ export function ScriptCCDetail({ id, pluginOptions, subscription, onDone }: {
       </DelegationSection>
       <DelegationSection step="边界">
         <fieldset disabled={!editable || busy} className="min-w-0 space-y-2">
-          <BoundaryFields value={permissions} pluginOptions={pluginOptions}
+          <BoundaryFields value={permissions} scheduled pluginOptions={pluginOptions}
             onChange={patch => setEdit({ ...permissions, ...patch })} />
         </fieldset>
       </DelegationSection>

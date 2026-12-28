@@ -370,12 +370,20 @@ func TestTimerCCReportNotification(t *testing.T) {
 	}
 }
 
-func TestTimerOwnerForward(t *testing.T) {
-	for _, change := range []string{"actions", "deleted", "reassigned", "recipient"} {
+func TestTimerReportReply(t *testing.T) {
+	for _, change := range []string{"allowed", "actions", "deleted", "reassigned", "recipient"} {
 		t.Run(change, func(t *testing.T) {
 			f := newTimerApprovalFixture(t, dingconfig.SendPolicyApproval)
 			f.engine.updateItem(f.item.ID, func(item *InboxItem) { item.Status = StatusProcessing })
 			f.engine.markPendingReply(f.item.ID, "仅给本人看的原文")
+			if change == "allowed" {
+				path := "/api/inbox/" + f.item.ID + "/reply"
+				body := `{"content":"` + timerTestReply + `"}`
+				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, body, true), 403)
+				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, body, false), 200)
+				f.requireSent(t, true)
+				return
+			}
 			if change == "actions" {
 				f.changeBefore(t, change, "submit")
 				// Agent 伪造同名 ref 也不能使用本人的权限。
@@ -386,16 +394,11 @@ func TestTimerOwnerForward(t *testing.T) {
 				if err == nil || f.dwsSends(t) != 0 {
 					t.Fatal("agent bypassed the action boundary")
 				}
-				path := "/api/inbox/" + f.item.ID + "/reply"
-				body := `{"content":"` + timerTestReply + `"}`
-				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, body, true), 403)
-				requireStandAPIStatus(t, scriptRequest(f.server, "POST", path, body, false), 200)
-				f.requireSent(t, true)
-				return
+			} else {
+				f.changeBefore(t, change, "claim")
 			}
-			f.changeBefore(t, change, "claim")
 			if err := f.engine.Reply(t.Context(), f.item.ID, timerTestReply); err == nil || f.dwsSends(t) != 0 {
-				t.Fatal("manual forward followed a changed target")
+				t.Fatal("manual reply bypassed permissions or target validation")
 			}
 		})
 	}

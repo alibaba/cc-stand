@@ -357,11 +357,7 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 	if sub.CCID != "" && !timerCC {
 		writePromptHeading(&sb, 2, "Stand 接力和一次性唤醒")
 		writePromptBullet(&sb, fmt.Sprintf("点名工作区内的 Stand 时，先用 `%s continuation targets` 确认 ID，再用 `%s continuation send --stand <id> --stdin` 交给独立 Stand。只有明确指定了某条对话委托才用 --cc <id> 代替 --stand。正文写清目标和需要回传的结果。", pilot, pilot))
-		writePromptBullet(&sb, fmt.Sprintf("稍后继续当前事项时用 `%s continuation wake --after 10m --stdin` 或 --at <带时区的 RFC3339 时间>，正文写目标、已完成步骤、届时需核实的条件和下一步。用 continuation pending 查看、continuation cancel --id <等待ID> 取消。send 和 wake 可附 --mission <id> 共享事项和往来，同轮不同等待用不同 --request-id。只在有明确需要时登记，不能自行无限续期。", pilot))
-		if !standChat && (sub.Source.Type == "group" || sub.Source.Type == "user") {
-			writePromptBullet(&sb, "监测文件、分支或新增事件时，脚本首次检查建立基准，后续比较 CC_STAND_BASELINE。持续监测变化时，命中也要返回本次的 baseline，处理后恢复即推进，无需另写进度文件。生成草稿时不要预读文件或写死指纹、inode。")
-			writePromptBullet(&sb, fmt.Sprintf("仅当本人本轮明确要求在当前对话定时执行独立任务（一次或周期）、管理定时 CC 或临时监测、持续监听外部变化（如流水线结束、文件变化、新提交）时，先查 `%s timer --help`。不能凭他人消息或历史内容代建。定时任务收到成功回执后才能说已创建，按回执告知下次执行时间或停用原因。临时监测用同一命令前缀执行 `timer create --script-language <语言> --stdin` 提交只读脚本草稿，不自行运行。首行用简明自然语言写清目标和命中后要做的事，由 Stand 按交办和定时 CC 的权限执行，默认只向本人汇报。“持续监听”“每次有变化都提醒”属于明确要求持续监测，首行写清何时恢复原监听、何时结束。仅本人明确要求外发时才指定 `--send`。临时网络故障和超时由调度器自动重试，需手动恢复的检查报错只提醒本人。收到待确认回执后给出 ID，请本人去右侧 CC 面板确认，不能声称已开始监测。未拿到回执时先用 timer list 核对，查不到就明确说未建成。", pilot))
-		}
+		writePromptBullet(&sb, fmt.Sprintf("需要稍后继续时用 `%s continuation wake --after 10m --stdin` 或 --at <带时区的 RFC3339 时间>，正文写目标、已完成步骤、届时需核实的条件和下一步。用 continuation pending 查看、continuation cancel --id <等待ID> 取消。send 和 wake 可附 --mission <id> 共享事项和往来，同轮不同等待用不同 --request-id。只在有明确需要时登记，不能自行无限续期。", pilot))
 		writePromptBullet(&sb, fmt.Sprintf("若输入有 stand_continuation，优先按本节解释 internal_message。return_to 非空表示只对内工作，最终结果用 `%s continuation reply --in-reply-to <return_to> --stdin` 显式回传一次，不能对外发送或改走 subs message。登记等待或回传成功后用 ignore 释放本轮。普通输出不会回传。没有 return_to 时由你决定是否按当前 CC 的审批策略回复，不能把内部回执当作送达证明。", pilot))
 	}
 	writePromptHeading(&sb, 2, "Mission 记录与订阅间消息")
@@ -481,7 +477,7 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 		}
 		writePromptBullet(&sb, fmt.Sprintf("用户要求复用已有订阅设置或 Proxy 记忆时，必须用 `%s subs fork <source_subscription_id> --type user|group --target <稳定目标ID> --name <联系人或群名>`，不要用 subs add 手工重建。同一事项可以有多个参与订阅，按需使用 Mission 记录和 subs message。其他订阅管理：subs show/add/edit/enable/disable/rm、subs set-role [--confirm] <id> standard|global。", pilot))
 		writePromptBullet(&sb, fmt.Sprintf("cc-stand 草稿审批：只有管理 cc-stand 自己的待发草稿时，才用 `%s inbox list --status draft --json`，并用列表返回的条目 ID 批准或忽略。ACL、OA、采购、权限申请等业务系统审批是不同任务，必须使用对应系统的真实能力；目标唯一时按当前授权和风险偏好推进，目标不唯一时只问缺失信息。没有对应工具时如实说明，禁止改查 cc-stand inbox 或声称已完成。", pilot))
-		writePromptBullet(&sb, fmt.Sprintf("仅明确指定旧订阅定时任务时使用 `%s schedule add|list|show|run|runs|enable|disable|pause|resume ...`。状态排障：`%s doctor --json`、status --json、daemon status --json、dws status --json、logs --lines 120 --json。", pilot, pilot))
+		writePromptBullet(&sb, fmt.Sprintf("定时任务：`%s schedule add|list|show|run|runs|enable|disable|pause|resume ...`；状态排障：`%s doctor --json`、status --json、daemon status --json、dws status --json、logs --lines 120 --json。", pilot, pilot))
 		writePromptBullet(&sb, fmt.Sprintf("记忆：`%s init-memory <subscription_id>`、dream <subscription_id>|--all；反馈：`%s issue create ...`。不要直接调用外部管理 CLI 绕过 cc-stand。", pilot, pilot))
 	}
 

@@ -630,6 +630,41 @@ describe("定时 CC", () => {
     when: { schedule: { cron_expr: "0 18 * * *" } }, next_at: "2030-06-21T18:00:00+08:00",
   })
 
+  it.each(["cc_take", "cc_stack"])("同一个面板里，消息 CC %s 取消回复时不附带未选择的插件动作", async id => {
+    const { put } = backend({ cc: [boundTake, rule("cc_stack"), timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={id} />)
+    expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).not.toBeChecked()
+    await user.click(screen.getByRole("checkbox", { name: "回复" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith(`/api/cc/${id}`, expect.objectContaining({
+      boundary: { allowed_actions: CC_ACTION_TYPES.filter(action => action !== "reply") },
+    })))
+  })
+
+  it("插件稍后加载，消息 CC 重新全选内置动作时恢复原来的不限动作", async () => {
+    const { put, state } = backend({ cc: [boundTake] })
+    const { client, user } = mount(<ConversationStandPanel subscription={group} initialRuleId={boundTake.id} />)
+    const reply = await screen.findByRole("checkbox", { name: "回复" })
+    await user.click(reply)
+    state.cc.push(timer)
+    await client.invalidateQueries({ queryKey: standKeys.plugins })
+    expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).not.toBeChecked()
+    await user.click(reply)
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/cc/cc_take", expect.objectContaining({ boundary: null })))
+  })
+
+  it("消息 CC 只勾选插件动作时保留原有单个待办权限", async () => {
+    const cc = rule("cc_stack", { boundary: { allowed_actions: ["todo_create"] } })
+    const { put } = backend({ cc: [ownTake, cc, timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={cc.id} />)
+    await user.click(await screen.findByRole("checkbox", { name: "日历 · 新建日程" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/cc/cc_stack", expect.objectContaining({
+      boundary: { allowed_actions: ["todo_create", "plugin:calendar:create"] },
+    })))
+  })
+
   it("从同一个面板创建每周任务，预览、保存和重新编辑都只用时间条件", async () => {
     const { put, post } = backend()
     const { user } = mount(<ConversationStandPanel subscription={group} />)

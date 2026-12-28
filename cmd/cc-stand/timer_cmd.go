@@ -16,10 +16,10 @@ import (
 
 const timerUsage = `定时 CC · 仅限当前群聊或单聊中的 Proxy
 用法：cc-stand timer <操作> [参数]
-  create (--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>) --stdin [--send off|approval|auto|always]
-  create --script-language sh|bash|python3 --stdin [--interval-seconds <秒>] [--send off|approval|auto|always]
+  create (--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>) --stdin [--send approval|auto|always]
+  create --script-language sh|bash|python3 --stdin [--interval-seconds <秒>] [--send approval|auto|always]
   list
-  update --id <CC ID> [--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>] [--stdin] [--send off|approval|auto|always]
+  update --id <CC ID> [--at <RFC3339> | --cron '<五字段>' | --interval-seconds <秒>] [--stdin] [--send approval|auto|always]
   pause | resume | delete  --id <CC ID>
 
 仅按本人在本轮的明确要求，管理当前对话中交给自己的定时 CC。先用 list 核对 ID。
@@ -28,6 +28,10 @@ const timerUsage = `定时 CC · 仅限当前群聊或单聊中的 Proxy
 --interval-seconds 按固定间隔重复，填正整数秒，例如每隔 2 小时用 --interval-seconds 7200。改期和恢复沿用原创建时间计算，以下次执行时间为准。
 时间或意图不明确时先确认。--stdin 读取完整任务，写清范围、要求和结果去向，不能依赖当前聊天上下文。
 例如：echo '汇总本群当天进展，只向我汇报' | cc-stand timer create --cron '0 18 * * *' --stdin
+
+脚本 CC 命中后的执行和发送权限与普通定时 CC 相同。新建默认仅允许回复，外发请求批准，独立于消息 CC。
+“只向我汇报”“不要发群”写进任务要求，省略 --send。动作权限由本人在 CC 面板调整。
+--send 只设置外发策略。approval 先审批，auto 允许自动发送，always 连草稿也直接发送。仅本人明确要求自动外发时才指定 auto 或 always。更新时未指定的项保持原样。
 
 临时监测一个明确的外部目标，默认命中一次即结束。本人明确要求持续监测时，在首行写清何时恢复原监听、何时结束。只提交脚本草稿，本人确认前不要运行。本人启用或恢复后立即查一次，之后默认每 60 秒检查，间隔可设 60 至 86400 秒。监测无总时限，单次检查限时 10 秒。
 用带引号的 here-document 传入，避免生成时执行脚本。stdin 首行写完整交办（目标、成功和失败时分别要做什么、结果去向），从第二行开始写只读检查脚本，源码最多 32 KiB。
@@ -51,8 +55,6 @@ succeeded 和 failed 的 baseline 在本次命中处理完并成功恢复后才�
 收到 script_status=pending 后只说已生成草稿并告知 id，请本人在右侧 CC 面板核对脚本、交办和发送策略，再确认启用。不要声称已启用。list 可核对脚本状态。启用、暂停、检查受阻后的手动恢复和删除均由本人在面板操作。
 脚本业务命中轮次仅可用 timer resume --id <本条 CC ID> 恢复原监听，无需 list。交办明确要求持续监测时，新增内容处理到本次命中位置即可恢复；冲突、告警等状态需确认命中条件已解除。恢复后等一个检查间隔再查。收到本条 ID 和 script_status=watching 才能说已恢复。
 
-脚本 CC 命中后的执行和发送权限与普通定时 CC 相同。新建默认只向本人汇报。仅本人明确要求外发时用 --send，权限不能超过当前 CC。指定策略会将动作范围设为仅回复，off 禁止全部对外动作。
-approval 先审批，auto 允许自动发送，always 连草稿也直接发送。更新时不填的项保持原样。
 只在收到成功回执后说已创建，并附 id 和带时区的 next_at。有 disabled_reason 时说明当前无法触发。
 失败时说明原因，结果不明时先 list 核对，避免重复创建。`
 
@@ -107,10 +109,8 @@ func runTimerCommand(args []string, in io.Reader, out io.Writer) error {
 	if fs.NArg() != 0 || needsID && strings.TrimSpace(req.ID) == "" {
 		return errors.New(timerUsage)
 	}
-	switch req.Send {
-	case "", "off", dingconfig.SendPolicyApproval, dingconfig.SendPolicyAuto, dingconfig.SendPolicyAlways:
-	default:
-		return errors.New("--send 请选择 off、approval、auto 或 always")
+	if !req.ValidSendPolicy() {
+		return errors.New("--send 请选择 approval、auto 或 always")
 	}
 	if req.Script != nil {
 		if req.IntervalSeconds == 0 {

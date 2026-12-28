@@ -3261,6 +3261,12 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.AddInstruction(ctx, id, body.Content)
 	case "approve":
+		// 异常提醒转为草稿后，批准与直接回复都只允许本人操作。
+		if item.scriptAlert() {
+			if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
+				return nil, err
+			}
+		}
 		var body struct {
 			PlanID string `json:"plan_id"`
 		}

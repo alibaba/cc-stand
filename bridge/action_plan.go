@@ -157,8 +157,6 @@ type ActionPlan struct {
 	SupersedesPlanID string   `json:"supersedes_plan_id,omitempty"`
 	ContinueTurn     bool     `json:"continue_turn,omitempty"`
 	Actions          []Action `json:"actions"`
-	// 仅由服务端在本人转发「对你说」时写入。批准 Agent 的外发草稿不设置该标记。
-	OwnerForward bool `json:"owner_forward,omitempty"`
 	// MessageTargets is populated by bridge, never accepted in model requests.
 	MessageTargets []platformapi.Message `json:"message_targets,omitempty"`
 }

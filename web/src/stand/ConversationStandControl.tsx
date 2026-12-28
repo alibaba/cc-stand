@@ -338,7 +338,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               )}
             </DelegationSection>
             <DelegationSection step="边界" number={isTakeover ? 3 : undefined}>
-              <BoundaryFields value={draft} pluginOptions={pluginActionOptions} onChange={change => setDraft({ ...draft, ...change })} />
+              <BoundaryFields value={draft} scheduled={!!draft.schedule} pluginOptions={pluginActionOptions} onChange={change => setDraft({ ...draft, ...change })} />
               <Link to="/plugins" className="inline-block text-xs text-text-secondary hover:text-primary">更多动作：安装插件 ›</Link>
             </DelegationSection>
           </form>

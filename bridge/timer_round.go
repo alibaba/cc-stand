@@ -60,6 +60,28 @@ func (rule CCRule) allowsRoundActions(item *InboxItem) bool {
 		item.ScriptHitEventID > 0 && item.ScriptHitEventID == rule.ScriptRun.EventID)
 }
 
+// 提交计划和认领投递都须核对同一条 CC。检查异常时只能由本人确认一条回复，
+// 恢复监听或再次命中后，旧提醒不能借用新事件的权限。
+func (rule CCRule) checkRoundAction(item *InboxItem, action ActionType, manualSingle bool) error {
+	if !rule.allows(action) {
+		if rule.scheduled() {
+			return fmt.Errorf("定时 CC 不允许动作 %q", action)
+		}
+		return fmt.Errorf("cc %s does not allow action %q", rule.ID, action)
+	}
+	if rule.allowsRoundActions(item) {
+		return nil
+	}
+	if manualSingle && action == ActionTypeReply && item.scriptAlert() && item.EventID > 0 &&
+		rule.ScriptRun != nil && rule.ScriptRun.EventID == item.EventID && !rule.scriptHit() {
+		return nil
+	}
+	if item.scriptAlert() {
+		return fmt.Errorf("脚本检查异常仅支持本人回复当前提醒")
+	}
+	return fmt.Errorf("本次脚本命中已失效")
+}
+
 func (item *InboxItem) timerTaskCurrent(rule CCRule) bool {
 	if !item.matchesTimer(rule) {
 		return false
@@ -92,23 +114,21 @@ func (s *Store) mutateTimerActionLocked(item *InboxItem, policy *string, fn func
 	if policy != nil {
 		*policy = rule.EffectiveSendPolicy()
 	}
+	// 本人发送提醒时预检失败会留下未批准的草稿。允许编辑已有草稿，
+	// 但不能据此创建计划或把任何动作从 pending 推进到 sending。
+	editingAlert := item.scriptAlert() && item.Status == StatusDraft && !item.ActionPlanApproved &&
+		item.ActionPlan != nil && actionAttemptsAllPending(item.ActionAttempts)
 	fn(item)
-	// 本人点「发给对方」只授权这条回复。审批也会置 ActionPlanApproved，须区分来源。
-	if plan := item.ActionPlan; plan != nil && plan.OwnerForward && item.ActionPlanApproved &&
-		len(plan.Actions) == 1 && plan.Actions[0].Type == ActionTypeReply {
-		return nil
-	}
-	if !rule.allowsRoundActions(item) {
-		return fmt.Errorf("脚本检查异常仅可向本人汇报")
-	}
 	// 草稿的生成和编辑不产生外发。只有自动认领投递时才要求原任务仍然有效。
 	if !item.ActionPlanApproved && actionPlanHasSendingDelivery(item) && !item.timerTaskCurrent(rule) {
 		return fmt.Errorf("定时 CC 已变更或暂停，无法自动外发")
 	}
-	if item.ActionPlan != nil {
-		for _, action := range item.ActionPlan.Actions {
-			if !rule.allows(action.Type) {
-				return fmt.Errorf("定时 CC 不允许动作 %q", action.Type)
+	if plan := item.ActionPlan; plan != nil {
+		pendingEdit := editingAlert && item.Status == StatusDraft && actionAttemptsAllPending(item.ActionAttempts)
+		manualSingle := len(plan.Actions) == 1 && (item.ActionPlanApproved || pendingEdit)
+		for _, action := range plan.Actions {
+			if err := rule.checkRoundAction(item, action.Type, manualSingle); err != nil {
+				return err
 			}
 		}
 	}
