@@ -10,6 +10,44 @@ import (
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
+func TestWorkspacePluginLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	pm := NewPluginManager(dir, store)
+	check := func(status string) {
+		t.Helper()
+		entry, found, err := pm.Get("workspace")
+		if err != nil || !found || !entry.Official || entry.Status != status ||
+			entry.PageKind != "builtin" || entry.Page != "/workspace" ||
+			entry.Enabled != (status == "active") || entry.Installed != (status != "available") ||
+			len(entry.Permissions)+len(entry.Actions)+len(entry.Triggers) != 0 {
+			t.Fatalf("工作区插件状态应为 %s，得到 %+v，错误 %v", status, entry, err)
+		}
+	}
+	check("available")
+	if _, err := pm.Install("workspace", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if report := CheckPluginDir(filepath.Join(dir, "plugins", "workspace")); !report.OK || len(report.Warnings) != 0 {
+		t.Fatalf("工作区插件清单或说明有误：%v，%v", report.Errors, report.Warnings)
+	}
+	pm = NewPluginManager(dir, store)
+	check("active")
+	enabled := false
+	if _, err := pm.Update("workspace", PluginPatch{Enabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	check("disabled")
+	if err := pm.Uninstall("workspace", false); err != nil {
+		t.Fatal(err)
+	}
+	check("available")
+}
+
 func TestPluginManagerSQLiteLifecycleReapprovalAndDataIsolation(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

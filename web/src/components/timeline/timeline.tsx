@@ -147,8 +147,9 @@ function needsAnnotation(item: InboxItem): boolean {
   }
 }
 
-export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity }: {
+export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity, compact }: {
   subscription: Subscription
+  compact?: boolean
   focusedInboxId?: string | null
   onOpenMission: (id: string) => void
   agentOnly?: boolean
@@ -625,7 +626,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className={`flex py-4 ${pageFrame}`}>
+        <div className={compact ? "mx-auto flex w-full max-w-4xl px-3 py-2" : `flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
           <div className="min-w-0 flex-1 pr-2">
             {messagesQuery.isLoading && (
@@ -734,7 +735,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
             </ol>
           </div>
           {/* Zero height keeps navigation from adding an empty viewport to short conversations. */}
-          <div className="sticky top-1/2 flex h-0 w-12 shrink-0 self-start flex-col items-center justify-center translate-x-[10px] opacity-30 transition-opacity duration-200 hover:opacity-100">
+          <div className={`sticky top-1/2 flex h-0 ${compact ? "w-0 -translate-x-3" : "w-12 translate-x-[10px]"} shrink-0 self-start flex-col items-center justify-center opacity-30 transition-opacity duration-200 hover:opacity-100`}>
             {showScrollBottom && (
               <button
                 type="button"
@@ -755,7 +756,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       </div>
 
       {bubbleIdentity && !agentOnly && <ConversationProgress subscriptionId={subscription.id} />}
-      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} />
+      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} compact={compact} />
     </div>
   )
 }

@@ -32,7 +32,7 @@ export function StandChatPage() {
   )
 }
 
-function StandChat({ stand }: { stand: Stand }) {
+export function StandChat({ stand, compact = false }: { stand: Stand; compact?: boolean }) {
   const chat = useStandChat(stand.id)
   const newChat = useNewStandChat()
   const items = chat.data?.items ?? []
@@ -47,12 +47,12 @@ function StandChat({ stand }: { stand: Stand }) {
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={`与${stand.name}的对话`}>
-      <header className={`flex shrink-0 items-center gap-2 pb-3 pt-6 sm:pt-8 ${pageFrame}`}>
-        <Link to="/stands/$standId" params={{ standId: stand.id }} title="Stand 配置" aria-label={`打开${stand.name}的配置`}
+      <header className={compact ? "flex shrink-0 items-center justify-end gap-2 px-2 pt-1" : `flex shrink-0 items-center gap-2 pb-3 pt-6 sm:pt-8 ${pageFrame}`}>
+        {!compact && <Link to="/stands/$standId" params={{ standId: stand.id }} title="Stand 配置" aria-label={`打开${stand.name}的配置`}
           className="shrink-0 rounded-md transition-opacity hover:opacity-75 focus-visible:outline-2 focus-visible:outline-primary">
           <StandAvatar name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-11" />
-        </Link>
-        <h1 className={`min-w-16 flex-1 truncate ${pageTitle}`}>{stand.name}</h1>
+        </Link>}
+        {!compact && <h1 className={`min-w-16 flex-1 truncate ${pageTitle}`}>{stand.name}</h1>}
         {running && (
           <Button variant="ghost" size="sm" disabled={interrupt.isPending} title="停止这一轮"
             onClick={() => interrupt.mutate({ id: running.id }, { onError: (error) => errorToast(`没停下来：${error.message}`) })}>
@@ -66,15 +66,15 @@ function StandChat({ stand }: { stand: Stand }) {
         </Button>
       </header>
       <div ref={log} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
-        <div className="mx-auto max-w-conversation-input py-6">
+        <div className={compact ? "mx-auto max-w-conversation-input py-2" : "mx-auto max-w-conversation-input py-6"}>
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
-            : <StandChatLog stand={stand} items={items}
+            : <StandChatLog stand={stand} items={items} compact={compact}
               empty={chat.isLoading ? "读取中…" : "还没有说过话。它在自己的目录和工作指南下回答。"} />}
         </div>
       </div>
       {/* 和订阅对话同一个输入框：图片、粘贴截图、Enter 发送、回复中再发会并进这一轮 */}
-      <div className="pb-16">
-        <UnifiedComposer stand={stand} activeItem={running} />
+      <div className={compact ? "" : "pb-16"}>
+        <UnifiedComposer stand={stand} activeItem={running} compact={compact} />
       </div>
     </section>
   )

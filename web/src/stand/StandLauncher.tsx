@@ -31,8 +31,8 @@ function loadLauncher(): LauncherState {
   }
 }
 
-// 左下角是全局工具（设置，底边 16px、高 36px），贴左边时停在它上方
-const leftToolsHeight = edge + 36 + 8
+// 左下角为设置和侧栏开关留出两行，每行 36px，行间距 4px。
+const leftToolsHeight = edge + 36 * 2 + 4 + 8
 
 function clampBottom(bottom: number, side: LauncherState["side"]) {
   return Math.min(Math.max(bottom, side === "left" ? leftToolsHeight : edge), window.innerHeight - fabSize - edge)
@@ -153,18 +153,19 @@ export function StandLauncher() {
     setDragAt(null)
   }
 
+  const bottom = clampBottom(launcher.bottom, launcher.side)
   const fabStyle = dragAt
     ? { left: dragAt.x, top: dragAt.y, transition: "none" }
-    : { [launcher.side]: edge, bottom: launcher.bottom }
+    : { [launcher.side]: edge, bottom }
   // 对话窗：拖过就停在拖到的地方；没拖过跟着浮标，浮标在下半屏时向上弹出，在上半屏时向下弹出
   const viewport = typeof window === "undefined" ? 800 : window.innerHeight
-  const opensUp = launcher.bottom < viewport / 2
+  const opensUp = bottom < viewport / 2
   const placed = panelAt ?? launcher.panel
   const panelStyle = placed
     ? { left: placed.x, top: placed.y, height: `min(36rem, calc(100dvh - ${placed.y + edge}px))` }
     : opensUp
-      ? { [launcher.side]: edge, bottom: launcher.bottom + fabSize + 8, height: `min(36rem, calc(100dvh - ${launcher.bottom + fabSize + 8 + edge}px))` }
-      : { [launcher.side]: edge, top: viewport - launcher.bottom + 8, height: `min(36rem, calc(100dvh - ${viewport - launcher.bottom + 8 + edge}px))` }
+      ? { [launcher.side]: edge, bottom: bottom + fabSize + 8, height: `min(36rem, calc(100dvh - ${bottom + fabSize + 8 + edge}px))` }
+      : { [launcher.side]: edge, top: viewport - bottom + 8, height: `min(36rem, calc(100dvh - ${viewport - bottom + 8 + edge}px))` }
 
   function clampPanel(x: number, y: number, width: number) {
     return { x: Math.min(Math.max(x, edge), window.innerWidth - width - edge), y: Math.min(Math.max(y, edge), window.innerHeight - 160) }

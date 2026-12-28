@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ResizeHandle, SidebarWidthHandle } from "@/components/sidebar/resize-handle"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { Activity, ChevronRight, CopyX, FilePlus, FileText, Folder, FolderPlus, ListTree, PanelRightClose, Pencil, Plus, UserRound, X } from "lucide-react"
@@ -6,12 +6,13 @@ import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
 import { ApiError, api } from "@/api/client"
-import { useMoveTreeNode, useRenameTreeNode, useSaveTreeFile, useTreeDir, useTreeFile, useTreeRecent, type TreeEntry } from "@/api/stands"
+import { useMoveTreeNode, useRenameTreeNode, useSaveTreeFile, useTreeDir, useTreeFile, useTreeRecent, type TreeEntry, type TreeFile } from "@/api/stands"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
+import { usePaneEditor } from "@/workspace/editing"
 import { GlobalBadge } from "./CcStand"
 import { KnowledgeActionDialog, type KnowledgeAction } from "./KnowledgeDialogs"
 import { folderLabel, whenLabel } from "./knowledge"
@@ -501,10 +502,10 @@ function Location({ path, onRelocated }: { path: string; onRelocated?: (from: st
 }
 
 /** 知识库每一页顶上的同一条：左边是路径（或页名），右边是这一页的操作。文件夹、文档、动态都放在同一个位置，切换时不跳 */
-function KnowledgeBar({ children, actions }: { children: React.ReactNode; actions?: React.ReactNode }) {
+function KnowledgeBar({ children, actions, compact }: { children: React.ReactNode; actions?: React.ReactNode; compact?: boolean }) {
   return (
     <div className="sticky top-0 z-10 bg-background/95 backdrop-blur">
-      <div className={knowledgeGutter + " flex min-h-11 items-center justify-between gap-3"}>
+      <div className={(compact ? "px-3" : knowledgeGutter) + " flex min-h-11 items-center justify-between gap-3"}>
         {children}
         {actions}
       </div>
@@ -565,19 +566,52 @@ function RenameCrumb({ path, onRelocated }: { path: string; onRelocated: (from: 
   )
 }
 
+// 嵌入工作区时，文件导航仅改变所属窗格，不触发路由切换。
+export function KnowledgePane({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+  const [action, setAction] = useState<KnowledgeAction | null>(null)
+  const relocate = (_from: string, to: string) => onOpen(to)
+  return <>
+    {isMarkdownPath(path)
+      ? <KnowledgeDocumentView key={path} path={path} onAction={setAction} onOpen={onOpen} onRelocated={relocate} />
+      : <KnowledgeFolderView key={path} path={path} onOpen={onOpen} onRelocated={relocate}
+          actions={<NewButtons parent={path} onAction={setAction} />} />}
+    <KnowledgeActionDialog action={action} onClose={() => setAction(null)} onCreated={onOpen} />
+  </>
+}
+
+function PaneCrumbs({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+  return <nav aria-label="当前位置" className="flex min-w-0 items-center gap-1 overflow-x-auto text-xs text-text-muted">
+    {["", ...ancestorPaths(path)].map((crumb, index) => (
+      <Fragment key={crumb}>
+        {index > 0 && <ChevronRight className="size-3 shrink-0" aria-hidden />}
+        <button type="button" className="shrink-0 hover:text-primary disabled:text-text-secondary"
+          onClick={() => onOpen(crumb)} disabled={crumb === path}>
+          {entryLabel(crumb, folderLabel(baseName(crumb))) || "全部"}
+        </button>
+      </Fragment>
+    ))}
+  </nav>
+}
+
 /** 一个文件夹（或 Stand 的目录）里的一层内容，可以在这里新建 */
-function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated: (from: string, to: string) => void }) {
+function KnowledgeFolderView({ path, onRelocated, onOpen, actions }: {
+  path: string; onRelocated: (from: string, to: string) => void; onOpen?: (path: string) => void; actions?: React.ReactNode
+}) {
+  const heading = useId()
   const dir = useTreeDir(path)
   const stands = useStands()
   const stand = stands.find(item => item.path === path)
   const missing = dir.error instanceof ApiError && dir.error.status === 404
   const title = path === "" ? "全部" : stand ? stand.name : folderLabel(baseName(path))
   return (
-    <section aria-labelledby="knowledge-folder" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <KnowledgeBar>{path === "" ? <span className="text-xs text-text-muted">全部</span> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}</KnowledgeBar>
-      <div className={`${knowledgeGutter} space-y-4 pb-16 pt-2`}>
+    <section aria-labelledby={heading} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <KnowledgeBar compact={!!onOpen} actions={actions}>
+        {onOpen ? <PaneCrumbs path={path} onOpen={onOpen} /> :
+          path === "" ? <span className="text-xs text-text-muted">全部</span> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
+      </KnowledgeBar>
+      <div className={`${onOpen ? "px-2" : knowledgeGutter} space-y-4 pb-16 pt-2`}>
         {/* 名字已经在顶上路径的最后一段（点它重命名），这里不再重复大标题 */}
-        <h1 id="knowledge-folder" className="sr-only">{title}</h1>
+        <h1 id={heading} className="sr-only">{title}</h1>
         {dir.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
           : missing ? <p className="text-sm text-text-muted">这个文件夹不存在，可能已被重命名或移走。</p>
             : dir.error ? <p role="alert" className="text-sm text-destructive">读取失败：{dir.error instanceof Error ? dir.error.message : String(dir.error)}</p>
@@ -585,7 +619,9 @@ function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated:
                 <ul aria-label="文件夹内容" className="space-y-0.5">
                   {dir.entries.map(entry => (
                     <li key={entry.path}>
-                      <Link to="/knowledge" search={{ path: entry.path }} className="flex min-w-0 items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-muted">
+                      <Link to="/knowledge" search={{ path: entry.path }}
+                        onClick={onOpen ? event => { event.preventDefault(); onOpen(entry.path) } : undefined}
+                        className="flex min-w-0 items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-muted">
                         <EntryIcon entry={entry} />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium">{entryName(entry)}</span>
                         <span className="shrink-0 text-xs text-text-muted">{entry.kind === "stand" ? "Stand" : entry.kind === "folder" ? "文件夹" : ""}</span>
@@ -600,7 +636,10 @@ function KnowledgeFolderView({ path, onRelocated }: { path: string; onRelocated:
   )
 }
 
-function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: (action: KnowledgeAction) => void; onRelocated: (from: string, to: string) => void }) {
+function KnowledgeDocumentView({ path, onRelocated, onOpen }: {
+  path: string; onAction: (action: KnowledgeAction) => void; onRelocated: (from: string, to: string) => void; onOpen?: (path: string) => void
+}) {
+  const heading = useId()
   const article = useRef<HTMLElement>(null)
   const file = useTreeFile(path)
   const save = useSaveTreeFile()
@@ -610,12 +649,20 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
   const title = documentTitle(path)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState("")
+  const original = useRef("")
+  const draftETag = useRef<string>()
+  const [conflict, setConflict] = useState<TreeFile>()
+  const [saving, setSaving] = useState(false)
   const [headings, setHeadings] = useState<{ title: string; level: number; element: HTMLHeadingElement }[]>([])
   const [active, setActive] = useState(0)
   const docked = useOutlineDock((state) => state.docked)
   const setDocked = useOutlineDock((state) => state.setDocked)
   const editor = useRef<KnowledgeEditorHandle>(null)
   if (missing && !editing) setEditing(true)
+
+  useLayoutEffect(() => {
+    if (conflict && article.current) article.current.scrollTop = 0
+  }, [conflict])
 
   useLayoutEffect(() => {
     // 只看正文里的小标题；不到两个时不显示大纲
@@ -632,6 +679,9 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
   const hasOutline = (editing ? draftHeadings.length : Math.max(headings.length, sourceHeadings(markdown).length)) >= 2
   const startEditing = () => {
     if (editing || file.isLoading || file.error) return
+    original.current = markdown
+    draftETag.current = file.data?.etag
+    setConflict(undefined)
     setDraft(markdown)
     setEditing(true)
   }
@@ -643,32 +693,49 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
       setActive(index)
     } }))
 
-  const saveDraft = () => save.mutate({ path, content: draft, ifMatch: file.data?.etag }, {
-    onSuccess: () => {
+  const checkConflict = async (creating: boolean) => {
+    const latest = await file.refetch()
+    if (creating && latest.error instanceof ApiError && latest.error.status === 404) return false
+    if (latest.isSuccess && latest.data.etag) setConflict(latest.data)
+    else errorToast("未能读取最新版本。草稿已保留，请稍后再试。")
+    return true
+  }
+  const saveDraft = async (overwrite?: TreeFile) => {
+    if (saving || (conflict && !overwrite)) return false
+    setSaving(true)
+    try {
+      // 新文档只有路径，另一个窗格可能已先保存同名文件。
+      const ifMatch = overwrite?.etag ?? draftETag.current
+      if (!ifMatch && await checkConflict(true)) return false
+      await save.mutateAsync({ path, content: draft, ifMatch })
+      setConflict(undefined)
       setEditing(false)
       toast.success("已保存")
-    },
-    onError: (error) => {
-      if (error instanceof ApiError && error.status === 409) {
-        errorToast("文档已被别处修改，已重新读取；你的改动还在编辑框里，请合并后再保存")
-        void file.refetch()
-        return
-      }
-      errorToast(error instanceof Error ? error.message : "保存失败")
-    },
-  })
+      return true
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) await checkConflict(false)
+      else errorToast(error instanceof Error ? error.message : "保存失败")
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+  usePaneEditor(editing && (missing || conflict || draft !== original.current || saving) ? {
+    kind: "document", path, saving, save: saveDraft,
+    discard: () => { setDraft(original.current); setEditing(false) },
+  } : undefined)
 
   // 和本地编辑器一样三栏：左边目录，中间文档铺满，右边大纲贴边、整高、可收起
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
-      <article ref={article} aria-labelledby="knowledge-document" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <article ref={article} aria-labelledby={heading} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {/* 顶上一条贴住不动：路径和编辑/保存，像编辑器的标签栏；滚动正文时也在 */}
-        <KnowledgeBar actions={<>
+        <KnowledgeBar compact={!!onOpen} actions={<>
           {editing ? (
             <div className="flex shrink-0 items-center gap-1">
-              <span className="text-xs text-text-subtle">⌘S 保存 · Esc 取消</span>
-              {!missing && <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>取消</Button>}
-              <Button type="button" size="sm" disabled={save.isPending} onClick={saveDraft}>保存</Button>
+              {!onOpen && <span className="text-xs text-text-subtle">⌘S 保存 · Esc 取消</span>}
+              {!missing && <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setEditing(false)}>取消</Button>}
+              <Button type="button" size="sm" disabled={saving || !!conflict} onClick={() => saveDraft()}>保存</Button>
             </div>
           ) : (
             <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={file.isLoading || !!file.error}
@@ -677,14 +744,23 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
             </Button>
           )}
         </>}>
-          {path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
+          {onOpen ? <PaneCrumbs path={path} onOpen={onOpen} /> : path === ABOUT_YOU_PATH ? <p className="text-xs text-text-muted">所有 Stand 共用</p> : <Location path={path} onRelocated={missing ? undefined : onRelocated} />}
         </KnowledgeBar>
-        <div className={`${knowledgeGutter} space-y-4 pb-16 pt-2`}>
+        <div className={`${onOpen ? "px-3" : knowledgeGutter} space-y-4 pb-16 pt-2`}>
           {/* 文件名已经在顶上的路径里，这里不再重复一个大标题；读屏仍然从这里知道是哪篇 */}
-          <h1 id="knowledge-document" className="sr-only">{title}</h1>
+          <h1 id={heading} className="sr-only">{title}</h1>
+          {editing && conflict && <div role="alert" className="space-y-2 rounded-lg border border-border bg-surface-muted p-3 text-sm">
+            <p className="font-medium">文档已在别处修改</p>
+            <p className="text-xs text-text-secondary">请对照最新版本编辑下方草稿。覆盖会用草稿替换整篇文档。</p>
+            <pre aria-label="最新版本" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-background p-2 text-xs">
+              {conflict.content || "（空文档）"}
+            </pre>
+            <Button type="button" size="sm" variant="secondary" disabled={saving}
+              onClick={() => saveDraft(conflict)}>用草稿覆盖此版本</Button>
+          </div>}
           {editing ? (
             <KnowledgeEditor key={path} ref={editor} ariaLabel={`编辑${title}`} value={draft} onChange={setDraft} onSave={saveDraft}
-              onCancel={missing ? undefined : () => setEditing(false)} />
+              onCancel={missing || saving ? undefined : () => setEditing(false)} />
           ) : file.isLoading ? (
             <p className="text-sm text-text-muted">读取中…</p>
           ) : file.error ? (
@@ -697,7 +773,7 @@ function KnowledgeDocumentView({ path, onRelocated }: { path: string; onAction: 
           ) : <button type="button" onClick={startEditing} className="text-sm text-text-muted hover:text-primary">还没写，点这里开始写</button>}
         </div>
       </article>
-      {hasOutline && (docked ? (
+      {!onOpen && hasOutline && (docked ? (
         <aside aria-label="大纲" className="hidden w-60 shrink-0 flex-col border-l border-border/60 bg-surface-muted/35 lg:flex">
           <div className="flex h-11 shrink-0 items-center justify-between pl-4 pr-2">
             <h2 className="text-xs font-medium text-text-subtle">大纲</h2>

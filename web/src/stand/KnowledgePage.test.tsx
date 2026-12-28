@@ -356,7 +356,7 @@ describe("documents", () => {
     expect(putWithMeta).not.toHaveBeenCalled()
   })
 
-  it("keeps the draft in the editor on a 409, tells the user and refetches so the next save can succeed", async () => {
+  it("冲突后需对照新版本明确覆盖，期间再有修改仍需确认", async () => {
     const { putWithMeta, write, get, state } = backend({ dirs, files })
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
@@ -370,18 +370,23 @@ describe("documents", () => {
     const readsBefore = reads()
     await user.click(screen.getByRole("button", { name: "保存" }))
 
-    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("文档已被别处修改，已重新读取；你的改动还在编辑框里，请合并后再保存"))
+    expect(await screen.findByLabelText("最新版本")).toHaveTextContent("别处的改动")
     expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByRole("textbox", { name: "编辑plan" })).toHaveValue("我的改动")
     expect(state.files["notes/plan.md"].content).toBe("别处的改动")
     await waitFor(() => expect(reads()).toBe(readsBefore + 1))
 
-    // 重新读到了新的 ETag：再存一次就能存上
-    await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeEnabled())
-    await user.click(screen.getByRole("button", { name: "保存" }))
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled()
+    const newest = write("notes/plan.md", "另外的修改")
+    await user.click(screen.getByRole("button", { name: "用草稿覆盖此版本" }))
     await waitFor(() => expect(putWithMeta).toHaveBeenLastCalledWith(planUrl, { content: "我的改动" }, { "If-Match": theirs }))
+    await waitFor(() => expect(screen.getByLabelText("最新版本")).toHaveTextContent("另外的修改"))
+    expect(state.files["notes/plan.md"].content).toBe("另外的修改")
+    await user.type(editor, "和另外的修改")
+    await user.click(screen.getByRole("button", { name: "用草稿覆盖此版本" }))
+    await waitFor(() => expect(putWithMeta).toHaveBeenLastCalledWith(planUrl, { content: "我的改动和另外的修改" }, { "If-Match": newest }))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已保存"))
-    expect(state.files["notes/plan.md"].content).toBe("我的改动")
+    expect(state.files["notes/plan.md"].content).toBe("我的改动和另外的修改")
   })
 
   it("reports other save failures and keeps the editor open", async () => {

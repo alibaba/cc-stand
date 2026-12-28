@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import type { StandInfo } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { PluginEntry } from "@/stand/plugins"
-import { useStandView } from "@/stand/stands"
+import { useNavLayout, useStandView } from "@/stand/stands"
 import { Header, NavRail } from "./header"
 
 const stands: StandInfo[] = [
@@ -26,7 +26,7 @@ function backend(plugins: PluginEntry[] = []) {
 
 function mount(url = "/", Nav = Header) {
   const rootRoute = createRootRoute({ component: () => <TooltipProvider><Nav /></TooltipProvider> })
-  const paths = ["/", "/knowledge", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId", "/runtime", "/conversation-defaults"]
+  const paths = ["/", "/knowledge", "/workspace", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId", "/runtime", "/conversation-defaults"]
   const router = createRouter({
     routeTree: rootRoute.addChildren(paths.map(path => createRoute({ getParentRoute: () => rootRoute, path }))),
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -43,6 +43,15 @@ beforeEach(() => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+const workspace: PluginEntry = { id: "workspace", name: "工作区", page: "/workspace", installed: true, enabled: true, status: "active" }
+
+it.each([Header, NavRail])("启用后在导航中标记工作区为当前页 · %s", async Nav => {
+  backend([workspace])
+  mount("/workspace", Nav)
+  const nav = await findNav()
+  expect(await nav.findByRole("link", { name: "工作区" })).toHaveAttribute("aria-current", "page")
+})
 
 describe("Header", () => {
   it("offers Stand, 对话, 知识库 and 添加插件, without 设置 or 用量 tabs", async () => {
@@ -121,6 +130,7 @@ describe("Header", () => {
     backend([
       { id: "calendar", name: "日程", page: "/plugins/calendar", installed: true, enabled: true },
       { id: "off", name: "停用的", page: "/plugins/off", installed: true, enabled: false },
+      { ...workspace, enabled: false, status: "disabled" },
       { id: "missing", name: "没装的", page: "/plugins/missing", installed: false, enabled: true },
       { id: "pageless", name: "没有页面的", installed: true, enabled: true },
     ])
@@ -133,6 +143,33 @@ describe("Header", () => {
 })
 
 describe("NavRail", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useNavLayout.setState({ wide: false })
+  })
+
+  it.each([true, false])("窄屏临时只显示图标，拉宽后恢复导航偏好 wide=%s", async wide => {
+    backend([workspace])
+    useNavLayout.setState({ wide })
+    mount("/workspace", NavRail)
+    const nav = await findNav()
+    const link = await nav.findByRole("link", { name: "工作区" })
+    const toggle = wide ? "收窄导航" : "展开导航"
+    expect(nav.getByRole("button", { name: toggle })).toBeInTheDocument()
+
+    vi.stubGlobal("innerWidth", 511)
+    fireEvent.resize(window)
+    expect(nav.queryByRole("button", { name: /收窄导航|展开导航/ })).not.toBeInTheDocument()
+    expect(link).toHaveAttribute("title", "工作区")
+    expect(link).not.toHaveTextContent("工作区")
+    expect(useNavLayout.getState().wide).toBe(wide)
+
+    vi.stubGlobal("innerWidth", 512)
+    fireEvent.resize(window)
+    expect(nav.getByRole("button", { name: toggle })).toBeInTheDocument()
+    expect(link.textContent).toBe(wide ? "工作区" : "")
+  })
+
   it.each([
     ["/", "对话"],
     ["/conversation-defaults", "对话"],
