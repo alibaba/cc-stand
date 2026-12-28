@@ -93,7 +93,8 @@ export function TriggerFields({ name, group, value, onChange }: {
         <Input value={value.keywords} onChange={event => onChange({ keywords: event.target.value })} placeholder="例如：评审，会议安排" required />
       </label>}
       <ChoiceChips name={`${name}-sender`} label="谁发的" value={value.senderScope ?? "others"}
-        options={(Object.keys(senderScopeLabels) as SenderScope[]).map(scope => ({ value: scope, label: senderScopeLabels[scope] }))}
+        options={(Object.keys(senderScopeLabels) as SenderScope[]).filter(scope => scope !== "none" || value.senderScope === "none")
+          .map(scope => ({ value: scope, label: senderScopeLabels[scope] }))}
         onChange={scope => onChange({ senderScope: scope === "others" ? undefined : scope })} />
       <label className="flex items-center gap-2 text-xs text-text-secondary">
         <span className="w-14 shrink-0">贴表情</span>

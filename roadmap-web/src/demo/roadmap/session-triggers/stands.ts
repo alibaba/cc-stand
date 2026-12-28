@@ -112,7 +112,8 @@ export function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>
 }
 
-export type SenderScope = "others" | "all" | "me"
+/** none：先不处理，消息照常同步但不触发 */
+export type SenderScope = "others" | "all" | "me" | "none"
 
 /** 本对话的 Stand 的配置：与 CC 用同一套触发器、要求与边界；standId 为绑定的已有 Stand。 */
 export type DefaultDelegation = Partial<Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction" | "enabled" | "instruction" | "allowedActions" | "sendPolicy">> & { standId?: string }
@@ -136,7 +137,7 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
   return standCharacters.find(item => !taken.has(item)) ?? standCharacters[stands.length % standCharacters.length]
 }
 
-export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己" }
+export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
 export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope">) {
   const what = trigger.condition === "mention" ? "有人 @ 我时"

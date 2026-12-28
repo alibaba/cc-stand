@@ -3,7 +3,8 @@ import { demoUsage } from "./usage-data"
 import { createSubscription, demoEvent, demoMessage, demoNow, demoSelf, markDemoSent } from "./data"
 import { getDemoState } from "./store"
 import { isRoadmapMode } from "./roadmap/mode"
-import { handleRoadmapRequest, harnessConfig, refreshLastActive, saveHarnessConfig } from "./roadmap/session-triggers/backend"
+import { handleRoadmapRequest, harnessConfig, outboundBlock, refreshLastActive, saveHarnessConfig } from "./roadmap/session-triggers/backend"
+import { adoptConversation, handleConversationRuleRequest, sendAsOwner, withRuleInfo } from "./roadmap/session-triggers/conversation-rules-backend"
 
 export const isDemoMode = import.meta.env.MODE === "demo" || window.location.pathname === "/help/demo"
 let activeDesignCase = new URLSearchParams(location.search).get("case")
@@ -128,7 +129,7 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
   const body = json(init?.body) as Record<string, string>
   const { pathname } = url
 
-  const roadmapReply = handleRoadmapRequest(method, pathname, url.searchParams, body)
+  const roadmapReply = handleConversationRuleRequest(method, pathname, body) ?? handleRoadmapRequest(method, pathname, url.searchParams, body)
   if (roadmapReply) return response(roadmapReply.data, roadmapReply.status)
 
   if (method === "GET" && pathname === "/api/status") {
@@ -167,8 +168,9 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
   if (method === "POST" && pathname === "/api/prompt-preview") return response(promptPreview(body.subscription_id))
   if (method === "GET" && pathname === "/api/reaction-emojis") return response({ random_value: "random", emojis: ["👍", "✅", "👀"] })
   if (method === "GET" && pathname === "/api/subscriptions") {
-    if (isRoadmapMode()) refreshLastActive()
-    return response(state.subscriptions)
+    if (!isRoadmapMode()) return response(state.subscriptions)
+    refreshLastActive()
+    return response(state.subscriptions.map(withRuleInfo))
   }
   if (method === "GET" && pathname === "/api/inbox") {
     const subscriptionId = url.searchParams.get("subscription_id")
@@ -224,7 +226,8 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
       state.subscriptions = [subscription, ...state.subscriptions]
       state.config.subscriptions = state.subscriptions
       state.messages[subscription.id] = { messages: [], pending: [], has_more: false }
-      return response(subscription)
+      adoptConversation(subscription)
+      return response(withRuleInfo(subscription))
     }
     const initMemory = pathname.match(/^\/api\/subscriptions\/([^/]+)\/init-memory$/)
     if (method === "POST" && initMemory) return response({ status: "accepted" })
@@ -250,6 +253,7 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
       state.messages[subscriptionId].messages.push(entry.message)
       return response(entry, 201)
     }
+    if (method === "POST" && action === "send" && isRoadmapMode()) return response(sendAsOwner(subscriptionId, body.content), 201)
     if (method === "POST" && action === "new-session") { subscription.session_id = `demo-session-${Date.now()}`; return response({ status: "ok", session_id: subscription.session_id, work_dir: subscription.session_work_dir, agent_type: "qwen" }) }
     if (method === "POST" && action === "dismiss-all") { state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["draft", "failed"].includes(entry.status)).forEach((entry) => { entry.status = "ignored" }); return response({ dismissed: 1 }) }
     if (method === "GET" && action === "agents-md") return response({ content: `# ${subscription.name}\n\n${subscription.rules}\n\n${subscription.execution_rules}` })
@@ -264,7 +268,7 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
     const subscription = state.subscriptions.find((entry) => entry.id === id)
     if (!subscription) return response({ error: "Demo 订阅不存在" }, 404)
     if (method === "PUT") Object.assign(subscription, body)
-    return response(subscription)
+    return response(isRoadmapMode() ? withRuleInfo(subscription) : subscription)
   }
 
   match = pathname.match(/^\/api\/inbox\/([^/]+)(?:\/(.+))?$/)
@@ -275,6 +279,9 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
     const action = match[2]
     if (method === "GET" && !action) return response(entry)
     if (method === "POST" && action === "approve") {
+      // 批准的是草稿的内容，不等于本人写的：对话受「不外发」约束时照样不发，草稿留着
+      const block = isRoadmapMode() ? outboundBlock(entry.subscription_id) : undefined
+      if (block) return response({ error: `${block}。可以忽略这份草稿，或到对话页自己发。` }, 409)
       markDemoSent(entry)
       approvalListeners.forEach((listener) => listener(entry.id))
     }
