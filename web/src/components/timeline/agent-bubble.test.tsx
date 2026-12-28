@@ -457,3 +457,13 @@ describe("AgentBubble command and token presentation", () => {
     expect(screen.queryByText("输出 999")).not.toBeInTheDocument()
   })
 })
+
+it("渲染器的指令不在处理过程展开原始模型", () => {
+  const item = pendingReply()
+  item.status = "processing"
+  item.ui_actor = "renderer"
+  item.ui_instance_id = "width"
+  item.instructions = [{ content: 'A2UI · renderer · {"message":{"rendererFunctionResponse":{"value":900}},"data_model":{"note":"隐藏原文"}}' }]
+  renderBubble(item)
+  expect(screen.queryByText(/隐藏原文/)).toBeNull()
+})

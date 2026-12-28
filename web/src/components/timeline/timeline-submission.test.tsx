@@ -78,6 +78,18 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it("只有终端发布的交互界面时不再提示发消息开始对话", async () => {
+  client.setQueryData(["ui-surfaces", { subscription_id: subscription.id }, undefined], { surfaces: [{
+    instance_id: "schedule", item_id: "", summary: "场次选择", version: 1,
+    messages: [{ version: "1.0", createSurface: {
+      surfaceId: "schedule", catalogId: "cc-stand", components: [{ id: "root", component: "Text", text: "周五晚场" }],
+    } }],
+  }] })
+  render(view())
+  expect(await screen.findByText("周五晚场")).toBeVisible()
+  expect(screen.queryByText("还没有消息")).toBeNull()
+})
+
 it("uploads image-only input and hands preview over to the durable private instruction", async () => {
   const request = deferred<InboxItem>()
   const post = vi.spyOn(api, "post").mockReturnValue(request.promise)

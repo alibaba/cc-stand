@@ -10,7 +10,7 @@ import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
 import { GlobalBadge } from "./CcStand"
-import { StandChatLog } from "./StandChatLog"
+import { newChatHint, StandChatLog, useStandChatLog } from "./StandChatLog"
 import { useNewStandChat, useSendStandChat, useStandChat } from "./chat"
 import { isNamedStand, useStandView } from "./stands"
 import { useStands } from "./api"
@@ -56,8 +56,7 @@ export const useStandLauncherControl = create<{
   openForStand: (standId, quiet) => set((state) => ({ signal: state.signal + 1, targetStandId: standId, quiet })),
 }))
 
-// 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
-// 旁边的按钮也可以和当前 Stand 重新开始。
+// 切换 Stand 时接续原对话，只有「新对话」会清空当前会话的卡片和答卷。
 export function StandLauncher() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [draft, setDraft] = useState("")
@@ -99,6 +98,7 @@ export function StandLauncher() {
   const sendChat = useSendStandChat(current?.id ?? "")
   const newChat = useNewStandChat()
   const items = chat.data?.items ?? []
+  const chatLog = useStandChatLog(current?.id ?? "", items, chat.data?.session_id, open && !!chat.data)
   const busy = items.some(item => item.status === "queued" || item.status === "processing")
 
   useEffect(() => {
@@ -127,8 +127,6 @@ export function StandLauncher() {
     if (standId === current?.id) return
     setLauncher(state => ({ ...state, standId }))
     if (standId !== globalStand?.id) rememberStand(standId)
-    // 在这里选一个 Stand 就是和它开一次新对话；它上一轮还没处理完时开不了，接着原来的看
-    newChat.mutate(standId)
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -245,7 +243,7 @@ export function StandLauncher() {
             <ChevronDown className={cn("size-3.5 shrink-0 text-text-muted transition-transform", menuOpen && "rotate-180")} aria-hidden />
           </button>
           {current && (
-            <button type="button" aria-label="新对话" title="新对话：之前的内容不再显示，它从头开始" disabled={newChat.isPending || busy || !items.length}
+            <button type="button" aria-label="新对话" title={newChatHint} disabled={newChat.isPending || busy || (!items.length && !chatLog.cards.size)}
               onClick={() => newChat.mutate(current.id, { onError: (error) => errorToast(`没开成：${error.message}`) })}
               className="ml-auto grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary disabled:cursor-default disabled:opacity-40">
               <SquarePen className="size-4" aria-hidden />
@@ -286,7 +284,7 @@ export function StandLauncher() {
         <DialogDescription className="sr-only">与 {currentName} 对话。</DialogDescription>
         <div ref={log} role="log" aria-label={`与${currentName}的对话`} className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
-            : current && <StandChatLog stand={current} items={items} compact
+            : current && <StandChatLog stand={current} {...chatLog} compact
               empty={chat.isLoading ? "读取中…" : current.global ? "不知道交给谁时，先告诉我。我来接手、分派或汇总。" : `和${spaced(currentName)}说点什么。它在自己的目录和工作指南下回答。`} />}
         </div>
         <form className="mx-3 mb-3 flex shrink-0 items-end gap-2 rounded-2xl bg-surface-muted/70 p-1.5"

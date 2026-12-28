@@ -27,6 +27,8 @@ Pi 的安装、RPC 会话、权限边界和终端恢复见 [Pi](pi.md)。
 
 ## 场景问答
 
+- [怎样在对话里放一张可填写、提交和回看的表单？](./a2ui.md)
+
 - [如何把任务交给另一个 Stand，或让它稍后再检查？](./configuration.md#stand-接力与一次性唤醒)
 
 - [不加群机器人，怎么让 Claude Code 或 Codex 帮我回钉钉？](./dingtalk-personal-assistant.md)

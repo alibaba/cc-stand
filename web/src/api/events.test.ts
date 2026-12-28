@@ -72,6 +72,17 @@ describe("startEventStream", () => {
     expect(invalidate).toHaveBeenCalledTimes(1)
   })
 
+  it("刷新有界面更新的查询，不改轮次时间线", async () => {
+    const queryClient = new QueryClient()
+    const ui = ["ui-surfaces", { subscription_id: "team" }]
+    queryClient.setQueryData(ui, { surfaces: [] })
+    queryClient.setQueryData(["inbox"], [])
+    startEventStream(queryClient)
+    FakeEventSource.latest?.emit("ui_changed")
+    await waitFor(() => expect(queryClient.getQueryState(ui)?.isInvalidated).toBe(true))
+    expect(queryClient.getQueryState(["inbox"])?.isInvalidated).toBe(false)
+  })
+
   it("keeps the initial snapshot and refreshes active data after reconnect", async () => {
     const queryClient = new QueryClient()
     const queryKey = ["snapshot"] as const

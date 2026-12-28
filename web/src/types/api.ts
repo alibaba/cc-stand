@@ -427,6 +427,8 @@ export interface KnowledgeRead {
 }
 
 export interface InboxItem {
+  ui_actor?: string
+  ui_instance_id?: string
   /** 后端验证的 Agent App 临时对话出站记录；不属于 YAML 订阅。 */
   talk_id?: string
   subscription_message?: SubscriptionInternalMessage
@@ -941,6 +943,7 @@ export interface BrowserNotification {
 }
 
 export type SseEventName =
+  | "ui_changed"
   | "subscriptions_changed"
   | "config_changed"
   | "message_received"

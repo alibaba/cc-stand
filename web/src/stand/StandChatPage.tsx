@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/empty-state"
 import { errorToast } from "@/lib/error-toast"
 import type { Stand } from "./stands"
-import { StandChatLog } from "./StandChatLog"
+import { newChatHint, StandChatLog, useStandChatLog } from "./StandChatLog"
 import { useNewStandChat, useStandChat } from "./chat"
 import { UnifiedComposer } from "@/components/composer/composer"
 import { useStand, useStands } from "./api"
@@ -38,6 +38,7 @@ export function StandChat({ stand, compact = false }: { stand: Stand; compact?: 
   const newChat = useNewStandChat()
   const [confirmNew, setConfirmNew] = useState(false)
   const items = chat.data?.items ?? []
+  const chatLog = useStandChatLog(stand.id, items, chat.data?.session_id, !!chat.data)
   const busy = items.some(item => item.status === "queued" || item.status === "processing")
   const running = items.find(item => item.status === "processing" && !item.steered_to) ?? null
   const interrupt = useInterruptItem()
@@ -63,20 +64,20 @@ export function StandChat({ stand, compact = false }: { stand: Stand; compact?: 
             <Square className="size-3 fill-current" aria-hidden />停止
           </Button>
         )}
-        <Button variant="ghost" size="sm" disabled={newChat.isPending || busy || !items.length}
-          title="之前的内容不再显示，它从头开始"
+        <Button variant="ghost" size="sm" disabled={newChat.isPending || busy || (!items.length && !chatLog.cards.size)}
+          title={newChatHint}
           onClick={() => setConfirmNew(true)}>
           <SquarePen className="size-3.5" aria-hidden />新对话
         </Button>
         <Link to="/stands/$standId" params={{ standId: stand.id }} className="rounded-md border border-border px-2.5 py-1 text-xs text-text-secondary hover:bg-surface-muted">Stand 配置</Link>
-        {confirmNew && <ConfirmAction title="新建对话" description={"重新开始与「" + stand.name + "」的对话？之前的内容将不再显示。"}
+        {confirmNew && <ConfirmAction title="新建对话" description={"重新开始与「" + stand.name + "」的对话？" + newChatHint + "。"}
           pending={newChat.isPending} onCancel={() => setConfirmNew(false)} confirm="新建对话"
           onConfirm={() => newChat.mutate(stand.id, { onSettled: () => setConfirmNew(false), onError: error => errorToast("新建对话失败，" + error.message) })} />}
       </header>
       <div ref={log} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
         <div className={compact ? "mx-auto max-w-conversation-input py-2" : "mx-auto max-w-conversation-input py-6"}>
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
-            : <StandChatLog stand={stand} items={items} compact={compact}
+            : <StandChatLog stand={stand} {...chatLog} compact={compact}
               empty={chat.isLoading ? "读取中…" : "还没有说过话。它在自己的目录和工作指南下回答。"} />}
         </div>
       </div>

@@ -64,6 +64,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
   }
 
   source.addEventListener("mission_updated", () => { invalidate({queryKey: ["missions"]}) })
+  source.addEventListener("ui_changed", () => invalidate({ queryKey: ["ui-surfaces"] }))
 
   source.addEventListener("subscriptions_changed", () => {
     invalidate({ queryKey: queryKeys.subscriptions })

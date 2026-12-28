@@ -1,4 +1,6 @@
 import { ApiError } from "@/api/client"
+import { useSurfaceCards } from "@/a2ui/SurfaceCards"
+import { uiInstruction } from "@/a2ui/instruction"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 import * as React from "react"
 import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
@@ -336,7 +338,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       queue.push({
         key: item.id, item, at: toMillis(item.created_at), targetId,
         standName: bubbleIdentity?.(current)?.name,
-        content: item.owner_command?.content || item.instructions!.map((instruction) => instruction.content).join("\n"),
+        content: item.owner_command?.content || item.instructions!.map(({ content }) => uiInstruction(item, content)?.content ?? content).join("\n"),
         attachments: item.instructions?.flatMap((instruction) => instruction.attachments ?? []),
       })
     }
@@ -527,14 +529,15 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       const instructions = item.instructions || []
       for (let i = 0; i < instructions.length; i++) {
         const inst = instructions[i]
+        const interaction = uiInstruction(item, inst.content)
         const at = toMillis(inst.at) || toMillis(item.created_at)
         result.push({
           kind: "instruction",
           at,
           key: `inst-${item.id}-${i}`,
-          content: inst.content,
+          content: interaction?.content ?? inst.content,
           attachments: inst.attachments,
-          sender: inst.owner_authored ? "你" : "引导",
+          sender: interaction?.sender ?? (inst.owner_authored ? "你" : "引导"),
           item,
         })
       }
@@ -564,6 +567,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     queue.sort((a, b) => a.at - b.at)
     return { entries: result, activeItem: active, queuedMessages: queue, reviewItems: items }
   }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, rules, bubbleIdentity])
+  const cards = useSurfaceCards({ subscription_id: subscription.id }, entries.flatMap(entry => entry.kind === "agent" ? [entry.item.id] : []))
 
   const prevNewestRef = React.useRef<number>(0)
   const isInitialRef = React.useRef(true)
@@ -681,7 +685,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 <span className="whitespace-pre-wrap break-words">{olderWarning}</span>
               </CopyableError>
             )}
-            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
+            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length === 0 && cards.size === 0 && queuedMessages.length === 0 && !syncError && (
               <EmptyState icon={MessageSquare} title="还没有消息" description="发条消息，开始对话。" />
             )}
             <ol className="min-w-0 space-y-3" aria-label="对话时间线">
@@ -721,7 +725,8 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                   ) : entry.kind === "internal" ? (
                     <InternalMessageCard item={entry.item} onOpenMission={onOpenMission} annotation={!shouldShowAgentBubble(entry.item) ? <StatusAnnotation item={entry.item} /> : undefined} />
                   ) : entry.kind === "instruction" ? (
-                    <InstructionBar content={entry.content} sender={entry.sender} at={entry.at} subscriptionId={entry.item.subscription_id} attachments={entry.attachments} />
+                    <InstructionBar content={entry.content} sender={entry.sender} at={entry.at}
+                      subscriptionId={entry.item.ui_actor ? undefined : entry.item.subscription_id} attachments={entry.attachments} />
                   ) : bubbleIdentity && replyDraftAction(entry.item) ? (
                     // 对话页：只有一条回复的轮次用回复气泡，其余轮次用 Stand 处理气泡；完整处理过程都收在里面
                     <DraftBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
@@ -735,9 +740,11 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                     <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
                       replyContext={replyContext?.itemId === entry.item.id ? replyContext : undefined} />
                   )}
+                  {entry.kind === "agent" && cards.get(entry.item.id)}
                 </li>
                 )
               })}
+              {cards.has("") && <li>{cards.get("")}</li>}
             </ol>
           </div>
           {/* Zero height keeps navigation from adding an empty viewport to short conversations. */}
