@@ -571,15 +571,7 @@ func sanitizeProxyTurnInput(input *proxyTurnInput) {
 	}
 	cleanMessages(input.SessionBootstrap.RecentMessages.Messages)
 	for index := range input.MissionContext.Records {
-		r := &input.MissionContext.Records[index]
-		r.Goal = clean(r.Goal)
-		r.Context = clean(r.Context)
-		r.Progress = clean(r.Progress)
-		if r.Requester != nil {
-			requester := *r.Requester
-			requester.Name, requester.Text = clean(requester.Name), clean(requester.Text)
-			r.Requester = &requester
-		}
+		input.MissionContext.Records[index].clean(clean)
 	}
 	if input.InternalMessage != nil {
 		input.InternalMessage.Content = clean(input.InternalMessage.Content)

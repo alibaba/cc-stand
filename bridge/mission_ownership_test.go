@@ -88,6 +88,10 @@ func (w *missionWorld) reassign(stand string) CCRule {
 	return rule
 }
 
+func (w *missionWorld) confirm(id, stand string) (MissionRecordView, error) {
+	return w.e.MissionOwnerCommand(context.Background(), "confirm-stand", id, MissionOwnerRequest{StandID: stand})
+}
+
 func (w *missionWorld) ledger(id string) []mission.Entry {
 	w.t.Helper()
 	entries, more, err := w.e.store.missionLedgerTail(context.Background(), id, 500)
@@ -303,7 +307,6 @@ func TestMissionConsoleTargetFollowsOrigin(t *testing.T) {
 
 func TestMissionStopsAfterReassignUntilOwnerConfirms(t *testing.T) {
 	w := newMissionWorld(t)
-	ctx := context.Background()
 	before := w.round(w.origin, "round-before", missionMessage("m1", "u-jia", "甲", "看下登录报错"))
 	record := before.start("登录报错", "")
 	if err := before.progress(record.ID, "已定位到网关"); err != nil {
@@ -328,12 +331,12 @@ func TestMissionStopsAfterReassignUntilOwnerConfirms(t *testing.T) {
 
 	// 本人看到的是上一个 Stand，这时已经换了人。
 	for _, stale := range []string{w.origin.StandID, w.side.StandID, ""} {
-		if _, err := w.e.ConfirmMissionStand(ctx, record.ID, stale); !errors.Is(err, mission.ErrStandChanged) {
+		if _, err := w.confirm(record.ID, stale); !errors.Is(err, mission.ErrStandChanged) {
 			t.Fatalf("confirm %q: %v", stale, err)
 		}
 	}
 	for range 2 { // 再点一次不多记
-		view, err := w.e.ConfirmMissionStand(ctx, record.ID, w.other.ID)
+		view, err := w.confirm(record.ID, w.other.ID)
 		if err != nil || view.Assignment.State != mission.StateActive || view.Assignment.ConfirmedStandID != w.other.ID {
 			t.Fatalf("confirm: %+v %v", view.Assignment, err)
 		}
@@ -379,7 +382,7 @@ func TestMissionWithDeletedOriginCC(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn.refused(record.ID, "mission_cc_required")
-	if _, err := w.e.ConfirmMissionStand(context.Background(), record.ID, w.side.StandID); !errors.Is(err, mission.ErrStandChanged) {
+	if _, err := w.confirm(record.ID, w.side.StandID); !errors.Is(err, mission.ErrStandChanged) {
 		t.Fatalf("confirmed a deleted CC: %v", err)
 	}
 	// 本人照样能写、能结束。
@@ -573,7 +576,7 @@ func TestMissionWithoutOriginCCKeepsWorking(t *testing.T) {
 	if _, err := side.do("archive", MissionRecordRequest{ID: old.ID, Reason: mission.ReasonDone}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.e.ConfirmMissionStand(context.Background(), old.ID, w.side.StandID); !errors.Is(err, mission.ErrStandChanged) {
+	if _, err := w.confirm(old.ID, w.side.StandID); !errors.Is(err, mission.ErrStandChanged) {
 		t.Fatalf("an old mission has nothing to confirm: %v", err)
 	}
 }

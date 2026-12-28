@@ -945,11 +945,19 @@ cc-stand mission show <mission_id> --offset 0 --limit 25
 printf '%s' '请确认接口兼容情况' | cc-stand subs message --to <subscription_id> --mission <mission_id> --stdin
 printf '%s' '阶段进展：测试仍在进行' | cc-stand subs message --to <subscription_id> --mission <mission_id> --in-reply-to <message_id> --stdin
 printf '%s' '{"progress":"等待兼容测试，容量尚未确认"}' | cc-stand mission update <mission_id> --stdin
+printf '%s' '{"brief":{"agreed":"周三前给结论","blocked":"测试环境没好","next":"环境好了就跑兼容测试"}}' | cc-stand mission update <mission_id> --stdin
+printf '%s' '查了网关日志，超时设成了 1 秒' | cc-stand mission note <mission_id> --message <message_id> --stdin
+printf '%s' '测试环境恢复' | cc-stand mission expect <mission_id> --who requester --stdin
+cc-stand mission expect <mission_id> --drop <序号>
 cc-stand mission archive <mission_id> --reason done
 cc-stand mission reopen <mission_id>
 ```
 
 一件事由建立它的那条 CC 维护。同一对话里别的 CC 看得到，改不了；把事情用接力委托出去时，接手的那一轮直接带着完整背景，结果回来后由原来的 CC 记进去。`mission start` 合并了多条触发消息时，用 `source_message_id` 写明依据的是哪一条，cc-stand 据此记下发起人。目标、背景和进展每次被覆盖，新旧内容都留在 `mission show` 的 `ledger` 里。
+
+`mission note` 一条条追加查到了什么、约定了什么，写过的不改；`--message` 指明依据的是本轮哪条触发消息，原话会一起留下。`mission expect` 记下在等谁的什么，`--who` 可以是 `requester`（发起人）、`member`（关注成员，加 `--name`）、`owner`（你）或 `external`（对话之外的事）；Stand 建的同时最多 3 条，不会自己过期，也不会因此发消息。`brief` 是当前工作摘要里由人写的三部分，每次整段覆盖，旧版留在 `ledger` 里；它只供阅读，不会触发任何动作。`mission show` 的 `work` 是系统从经过里算出来的现状。
+
+开着长期跟进的事，Stand 的 `mission archive` 只记成提议，返回 `end_proposed`，由你决定要不要结束。长期跟进、关注成员和发起人只有你能改，Agent 改不了。
 
 把这条 CC 改交给另一个 Stand 之后，它名下没结束的事会先停下：新的 Stand 只能读，等你确认由它接着跟。换回原来的 Stand 不用确认。
 

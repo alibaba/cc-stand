@@ -2,7 +2,7 @@
 
 ## 事项台账（schema 15）
 
-`mission_ledger` 以事项和序号为主键，只追加，和引起它的那次 `mission_records` 写入在同一个事务里提交。`(mission_id, handoff_id, event_id)` 唯一，用来认出重放；没有外部上报时 `handoff_id` 为空。`round_item_id` 记为这条记录起过的那一轮，属于投递状态。归属、种类和清理规则见[事项设计](cross-subscription-mission-design.md#归属改派与台账)。事项记录多出的归属字段在行内 JSON 里，不改 `mission_records` 的结构，旧事项没有这些字段。
+`mission_ledger` 以事项和序号为主键，只追加，和引起它的那次 `mission_records` 写入在同一个事务里提交。`(mission_id, handoff_id, event_id)` 唯一，用来认出重放；没有外部上报时 `handoff_id` 为空。`round_item_id` 记为这条记录起过的那一轮，属于投递状态。归属、种类和清理规则见[事项设计](cross-subscription-mission-design.md#归属改派与台账)。事项记录多出的归属、长期跟进、关注成员和摘要字段在行内 JSON 里，不改 `mission_records` 的结构，旧事项没有这些字段。台账以后增加种类也不用改表。
 
 新库、JSON 导入和旧库都先走到 14，再在一个事务里建表并把版本从 14 改为 15。失败时停在 14，不留下半张表。早期开发版在 schema 13 的库里建过同名的表，没有升版本号；升级时按现在的样子重建，原来的记录和序号照搬。那时另外两张表 `mission_handoffs`、`execution_grants` 不读、不改、不删。旧程序不能直接打开升级后的库，回退应恢复升级前备份。程序拒绝打开版本相同但缺少 `mission_ledger` 的开发库。
 

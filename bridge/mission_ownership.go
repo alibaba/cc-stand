@@ -17,6 +17,7 @@ const (
 	missionTitleMaxRunes   = 200  // 摘要里的标题
 	missionLedgerShown     = 50   // mission show 带的最近几条经过
 	missionLedgerTextRunes = 2000 // 其中每条正文的长度
+	missionRecentTextRunes = 300  // 清单和轮次上下文里每条跟进记录的长度
 )
 
 // MissionRequester 是任务的发起人和来源消息。建事项时抄下：消息历史会被本人清理，事项可能活得更久。
@@ -47,31 +48,50 @@ func newMissionRequester(m platformapi.Message) *MissionRequester {
 	}
 }
 
-// fillMissionOrigin 从建事项的那一轮取归属和发起人，Agent 不能自己填。指明的来源消息必须是本轮的触发消息；
-// 没有指明时，只有一条触发消息才取它，合并了多条的留空，不替 Agent 猜。
-func fillMissionOrigin(r *MissionRecord, item *InboxItem, sourceMessageID string) error {
+// quote 是抄进台账的那一份，不带定位字段。
+func (r *MissionRequester) quote() *mission.Quote {
+	return &mission.Quote{
+		MessageID: r.SourceMessageID, UserID: r.UserID, Name: r.Name, SentAt: r.SentAt,
+		AgentSent: string(r.AgentSent), Self: r.Source != nil && r.Source.IsSelf, Text: r.Text,
+	}
+}
+
+// missionTriggers 是这一轮的触发消息；上下文里别的消息和历史消息都不算。
+func missionTriggers(item *InboxItem) []platformapi.Message {
 	var triggers []platformapi.Message
 	if item != nil {
-		r.OriginCCID, r.OriginStandID = item.CCID, item.StandID
 		for _, m := range item.AllMessages() {
 			if m.ID != "" && slices.Contains(item.TriggeredMessageIDs, m.ID) {
 				triggers = append(triggers, m)
 			}
 		}
 	}
-	if sourceMessageID == "" {
-		if len(triggers) == 1 {
-			r.Requester = newMissionRequester(triggers[0])
-		}
-		return nil
-	}
-	for _, m := range triggers {
-		if m.ID == sourceMessageID {
-			r.Requester = newMissionRequester(m)
-			return nil
+	return triggers
+}
+
+func missionTrigger(item *InboxItem, messageID string) (*MissionRequester, error) {
+	for _, m := range missionTriggers(item) {
+		if m.ID == messageID {
+			return newMissionRequester(m), nil
 		}
 	}
-	return errors.New("message_not_in_round")
+	return nil, errors.New("message_not_in_round")
+}
+
+// fillMissionOrigin 从建事项的那一轮取归属和发起人，Agent 不能自己填。指明的来源消息必须是本轮的触发消息；
+// 没有指明时，只有一条触发消息才取它，合并了多条的留空，不替 Agent 猜。
+func fillMissionOrigin(r *MissionRecord, item *InboxItem, sourceMessageID string) (err error) {
+	if item != nil {
+		r.OriginCCID, r.OriginStandID = item.CCID, item.StandID
+	}
+	if sourceMessageID != "" {
+		r.Requester, err = missionTrigger(item, sourceMessageID)
+		return err
+	}
+	if triggers := missionTriggers(item); len(triggers) == 1 {
+		r.Requester = newMissionRequester(triggers[0])
+	}
+	return nil
 }
 
 // MissionRecordView 是事项给读者看的样子：记录本身，加上按归属和读者现算的几项，都不落库。
@@ -79,6 +99,8 @@ type MissionRecordView struct {
 	MissionRecord
 	// Assignment 是来源 CC 此刻的归属；没有来源 CC 的旧事项没有这一项。
 	Assignment *MissionAssignment `json:"assignment,omitempty"`
+	// Work 是这件事此刻的样子：状态、在等什么、停住的原因、对方最近的原话。
+	Work *mission.Work `json:"work,omitempty"`
 	// SummaryOnly 表示只给了标题、状态和发起人，全文用 mission show 查。
 	SummaryOnly bool   `json:"summary_only,omitempty"`
 	ReadOnly    bool   `json:"read_only,omitempty"`
@@ -128,22 +150,40 @@ func (reader missionReader) outside(r MissionRecord) bool {
 }
 
 // view 按读者决定给多少。同一对话里别的 CC 和还没确认的 Stand 只给摘要，full 时给全；被接力委托来办
-// 这件事的那一轮总是给全。没有来源 CC 的旧事项照原来的给。
-func (reader missionReader) view(r MissionRecord, owner mission.Owner, full bool) MissionRecordView {
+// 这件事的那一轮总是给全。没有来源 CC 的旧事项照原来的给。最近的跟进记录只放在不带台账的那一份里。
+func (reader missionReader) view(r MissionRecord, owner mission.Owner, work mission.Work, full bool) MissionRecordView {
 	v := MissionRecordView{MissionRecord: publicMissionRecord(r)}
 	if state := owner.State(); state != mission.StateNone {
 		v.Assignment = &MissionAssignment{State: state, StandID: owner.Current, ConfirmedStandID: owner.ConfirmedStand()}
 	}
 	if reader.owner {
+		work.Recent = nil
+		v.Work = &work
 		return v
 	}
 	if reader.outside(r) {
 		v.OriginCCID, v.OriginStandID, v.Requester, v.Assignment = "", "", nil, nil
+		v.Follow, v.Members, v.Brief = nil, nil, nil
 		return v
 	}
+	// 用户 ID、轮次 ID 和平台的 Agent 代发标识不给 Agent。
 	if v.Requester != nil {
-		v.Requester.UserID = ""
+		v.Requester.UserID, v.Requester.AgentSent = "", ""
 	}
+	for i := range v.Members {
+		v.Members[i].UserID = ""
+	}
+	if v.Brief != nil {
+		v.Brief.ByRound = ""
+	}
+	work = work.ForAgent()
+	if full {
+		work.Recent = nil
+	}
+	for i := range work.Recent {
+		work.Recent[i].Text = truncatePromptRunes(work.Recent[i].Text, missionRecentTextRunes)
+	}
+	v.Work = &work
 	if owner.CCID == "" {
 		return v
 	}
@@ -167,19 +207,20 @@ func (reader missionReader) view(r MissionRecord, owner mission.Owner, full bool
 		v.SummaryOnly = true
 		v.Goal = truncatePromptRunes(v.Goal, missionTitleMaxRunes)
 		v.Context, v.Progress, v.SourceMessageIDs, v.Participants = "", "", nil, nil
+		v.Follow, v.Members, v.Brief, v.Work = nil, nil, nil, &mission.Work{Status: work.Status}
 	}
 	return v
 }
 
 func (e *Engine) missionView(ctx context.Context, reader missionReader, r MissionRecord, full bool) (MissionRecordView, error) {
-	owner, err := e.store.missionOwner(ctx, &r)
+	owner, work, err := e.store.missionWork(ctx, &r)
 	if err != nil {
 		return MissionRecordView{}, err
 	}
-	return reader.view(r, owner, full), nil
+	return reader.view(r, owner, work, full), nil
 }
 
-// missionLedgerView 取最近的经过给读者看。轮次 ID 只给本人，和事项记录里的来源轮次一样不给 Agent。
+// missionLedgerView 取最近的经过给读者看。
 func (e *Engine) missionLedgerView(ctx context.Context, reader missionReader, r MissionRecord) ([]mission.Entry, bool, error) {
 	if reader.outside(r) {
 		return []mission.Entry{}, false, nil
@@ -188,7 +229,7 @@ func (e *Engine) missionLedgerView(ctx context.Context, reader missionReader, r 
 	for i := range entries {
 		entries[i].Text = truncatePromptRunes(entries[i].Text, missionLedgerTextRunes)
 		if !reader.owner {
-			entries[i].ByRound = ""
+			entries[i] = entries[i].ForAgent()
 		}
 	}
 	return entries, more, err
@@ -226,14 +267,39 @@ func (s *Store) missionsFromMessage(ctx context.Context, r *MissionRecord) ([]Mi
 	return refs, rows.Err()
 }
 
-// ConfirmMissionStand 记下本人确认由 standID 接着跟这件事。来源 CC 这时又换了人就拒绝，请本人重看。
-// 只给本人：由接口在检查点按 mission.stand.confirm 判定。
-func (e *Engine) ConfirmMissionStand(ctx context.Context, missionID, standID string) (MissionRecordView, error) {
-	record, err := e.store.mutateMission(ctx, missionWriter{owner: true}, missionID, func(c *missionChange) error {
-		return c.confirmStand(strings.TrimSpace(standID))
-	})
-	if err != nil {
-		return MissionRecordView{}, err
+// clean 过一遍带进轮次输入的文字：它们都来自这一轮之外。
+func (v *MissionRecordView) clean(clean func(string) string) {
+	v.Goal, v.Context, v.Progress = clean(v.Goal), clean(v.Context), clean(v.Progress)
+	if v.Requester != nil {
+		requester := *v.Requester
+		requester.Name, requester.Text = clean(requester.Name), clean(requester.Text)
+		v.Requester = &requester
 	}
-	return e.missionView(ctx, missionReader{owner: true}, *record, true)
+	v.Members = slices.Clone(v.Members)
+	for i := range v.Members {
+		v.Members[i].Name = clean(v.Members[i].Name)
+	}
+	if v.Brief != nil {
+		brief := *v.Brief
+		brief.Agreed, brief.Blocked, brief.Next = clean(brief.Agreed), clean(brief.Blocked), clean(brief.Next)
+		v.Brief = &brief
+	}
+	if v.Work == nil {
+		return
+	}
+	work := *v.Work
+	work.Waiting = slices.Clone(work.Waiting)
+	for i := range work.Waiting {
+		work.Waiting[i].Name, work.Waiting[i].Text = clean(work.Waiting[i].Name), clean(work.Waiting[i].Text)
+	}
+	if work.Feedback != nil {
+		feedback := *work.Feedback
+		feedback.Message.Name, feedback.Message.Text = clean(feedback.Message.Name), clean(feedback.Message.Text)
+		work.Feedback = &feedback
+	}
+	work.Recent = slices.Clone(work.Recent)
+	for i := range work.Recent {
+		work.Recent[i].Text = clean(work.Recent[i].Text)
+	}
+	v.Work = &work
 }

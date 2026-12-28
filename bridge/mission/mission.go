@@ -1,4 +1,4 @@
-// Package mission 是事项的规则：一件事归谁、谁能写，台账怎么追加。
+// Package mission 是事项的规则：一件事归谁、谁能写，台账怎么追加、怎么折成现状。
 //
 // 规则：
 //   - 一件事归建立它的那条 CC（来源 CC）。写只归它，读随对话共享。
@@ -103,7 +103,12 @@ func (o Owner) CheckConfirm(stand string) error {
 type Kind string
 
 const (
-	KindFollowup       Kind = "followup"        // 经过：抄下的目标、背景、进展
+	KindFollowup       Kind = "followup"        // 经过：跟进记录，和抄下的目标、背景、进展、摘要
+	KindQuestion       Kind = "question"        // 这件事在等的一样东西；现在只有等待条件
+	KindPending        Kind = "pending"         // 等本人定的一样东西；现在只有结束提议
+	KindDismissed      Kind = "dismissed"       // 撤掉一条等待条件，或者不采纳一条结束提议
+	KindFollowChanged  Kind = "follow_changed"  // 本人开、关长期跟进，或改提醒天数
+	KindMembersChanged Kind = "members_changed" // 本人改关注成员或发起人
 	KindStateChanged   Kind = "state_changed"   // 结束或重新打开
 	KindStandConfirmed Kind = "stand_confirmed" // 本人确认由哪个 Stand 接着跟
 	KindCleared        Kind = "cleared"         // 本人清理了对话的处理记录，此前带正文的记录已删除
@@ -122,6 +127,15 @@ const (
 
 	ReasonDone      = "done"
 	ReasonCancelled = "cancelled"
+
+	ExpectsCondition = "condition" // question 等的是一个条件成立
+	PurposeEnd       = "end"       // pending 是 Stand 提议结束这件事
+
+	StateOn        = "on"
+	StateOff       = "off"
+	StateAdded     = "added"
+	StateRemoved   = "removed"
+	StateRequester = "requester"
 )
 
 // Entry 是台账里的一条记录。序号在一件事里单调递增，由状态库在写入时分配。
@@ -147,6 +161,14 @@ type Data struct {
 
 	State  string `json:"state,omitempty"`
 	Reason string `json:"reason,omitempty"`
+
+	Ref          int64    `json:"ref,omitempty"` // 这条了结的是第几条
+	Expects      string   `json:"expects,omitempty"`
+	Purpose      string   `json:"purpose,omitempty"`
+	WaitFor      *WaitFor `json:"wait_for,omitempty"`
+	Message      *Quote   `json:"message,omitempty"` // 依据的群消息；换发起人时是原来那位的来源消息
+	Person       *Person  `json:"person,omitempty"`
+	ReminderDays int      `json:"reminder_days,omitempty"`
 }
 
 // CheckReplay 判断带着同一个标识再来的内容：和第一次一样是重放，不一样是冲突。

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,11 @@ type MissionRecord struct {
 	OriginCCID    string            `json:"origin_cc_id,omitempty"`
 	OriginStandID string            `json:"origin_stand_id,omitempty"`
 	Requester     *MissionRequester `json:"requester,omitempty"`
+
+	// 长期跟进和关注成员只有本人能改；Brief 是当前工作摘要里由人写的部分，没有任何判断看它。
+	Follow  *mission.Follow  `json:"follow,omitempty"`
+	Members []mission.Person `json:"members,omitempty"`
+	Brief   *mission.Brief   `json:"brief,omitempty"`
 }
 
 // SubscriptionMessage is immutable internal correspondence. Its ID is distinct
@@ -73,6 +79,19 @@ type MissionRecordRequest struct {
 	Reason              string  `json:"reason,omitempty"`            // archive：done 或 cancelled
 	Offset              int     `json:"offset,omitempty"`
 	Limit               int     `json:"limit,omitempty"`
+
+	Brief     *MissionBriefRequest `json:"brief,omitempty"`      // update
+	Text      string               `json:"text,omitempty"`       // note、expect 的正文
+	MessageID string               `json:"message_id,omitempty"` // note：依据的是本轮哪条触发消息
+	WaitFor   *mission.WaitFor     `json:"wait_for,omitempty"`   // expect
+	Seq       int64                `json:"seq,omitempty"`        // drop：撤第几条
+}
+
+// MissionBriefRequest 整段覆盖摘要里由人写的部分；不带的部分不改。
+type MissionBriefRequest struct {
+	Agreed  *string `json:"agreed,omitempty"`
+	Blocked *string `json:"blocked,omitempty"`
+	Next    *string `json:"next,omitempty"`
 }
 
 type SubscriptionMessageRequest struct {
@@ -105,6 +124,11 @@ func publicMissionRecord(r MissionRecord) MissionRecord {
 		requester := *r.Requester
 		requester.Source = nil
 		r.Requester = &requester
+	}
+	r.Members = slices.Clone(r.Members)
+	if r.Brief != nil {
+		brief := *r.Brief
+		r.Brief = &brief
 	}
 	return r
 }
@@ -416,6 +440,15 @@ func cloneMissionRecord(record *MissionRecord) *MissionRecord {
 			requester.Source = &source
 		}
 		c.Requester = &requester
+	}
+	if record.Follow != nil {
+		follow := *record.Follow
+		c.Follow = &follow
+	}
+	c.Members = slices.Clone(record.Members)
+	if record.Brief != nil {
+		brief := *record.Brief
+		c.Brief = &brief
 	}
 	return &c
 }

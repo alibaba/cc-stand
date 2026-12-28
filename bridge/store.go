@@ -35,6 +35,8 @@ type Store struct {
 	// enters State, even when loading or saving a full snapshot.
 	messageSources map[string]string
 	archiveEpoch   atomic.Uint64
+	// missionClock 只供测试拨时钟；为空就用 time.Now。
+	missionClock func() time.Time
 	// Durable cleanup admission watermarks; rebuilt from SQLite meta at startup.
 	cleanupCutoffs map[string]time.Time
 	streamCutoffs  map[string]time.Time

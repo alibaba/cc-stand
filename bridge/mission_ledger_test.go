@@ -300,7 +300,7 @@ func TestMissionSurvivesCrashAfterEachCommit(t *testing.T) {
 		{"结束", func() error { _, err := turn.do("archive", MissionRecordRequest{ID: record.ID}); return err }},
 		{"重开", func() error { _, err := turn.do("reopen", MissionRecordRequest{ID: record.ID}); return err }},
 		{"改派", func() error { next = w.reassign(w.other.ID); return nil }},
-		{"确认", func() error { _, err := w.e.ConfirmMissionStand(ctx, record.ID, w.other.ID); return err }},
+		{"确认", func() error { _, err := w.confirm(record.ID, w.other.ID); return err }},
 		{"新 Stand 接着写", func() error {
 			return w.round(next, "round-2", missionMessage("m2", "u-jia", "甲", "进展")).progress(record.ID, "接着跟")
 		}},
@@ -385,11 +385,19 @@ func seedCleanupMissions(t *testing.T, s *Store) {
 				{Kind: mission.KindFollowup, Data: mission.Data{By: mission.ByStand, Text: sid + "-私聊原文"}},
 				{Kind: mission.KindStandConfirmed, Data: mission.Data{By: mission.ByOwner, StandID: "stand-b"}},
 				{Kind: mission.KindFollowup, Data: mission.Data{By: mission.ByStand, Text: sid + "-另一句原文"}},
+				{Kind: mission.KindQuestion, Data: mission.Data{By: mission.ByStand, Expects: mission.ExpectsCondition, Text: "等样例"}},
+				{Kind: mission.KindPending, Data: mission.Data{By: mission.ByStand, Purpose: mission.PurposeEnd}},
+				{Kind: mission.KindDismissed, Data: mission.Data{By: mission.ByOwner, Ref: 5}},
+				{Kind: mission.KindFollowChanged, Data: mission.Data{By: mission.ByOwner, State: mission.StateOn}},
+				{Kind: mission.KindMembersChanged, Data: mission.Data{By: mission.ByOwner, Message: &mission.Quote{Text: sid + "-原来那位的话"}}},
 			} {
 				if _, err := c.append(entry); err != nil {
 					return err
 				}
 			}
+			c.record.Follow = &mission.Follow{ReminderDays: 7}
+			c.record.Members = []mission.Person{{UserID: "u-yi", Name: "乙"}}
+			c.record.Brief = &mission.Brief{Next: "等样例", LedgerSeq: 8}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -415,10 +423,10 @@ func checkCleanedMissions(t *testing.T, db *sql.DB) {
 		}
 		return out
 	}
-	if got, want := read("mission_target"), "2 stand_confirmed {\"by\":\"owner\",\"stand_id\":\"stand-b\"}\n4 cleared {\"by\":\"owner\"}\n"; got != want {
+	if got, want := read("mission_target"), "2 stand_confirmed {\"by\":\"owner\",\"stand_id\":\"stand-b\"}\n9 cleared {\"by\":\"owner\"}\n"; got != want {
 		t.Fatalf("cleaned ledger:\n%s\nwant\n%s", got, want)
 	}
-	if got := read("mission_target-other"); strings.Count(got, "\n") != 3 || !strings.Contains(got, "target-other-私聊原文") {
+	if got := read("mission_target-other"); strings.Count(got, "\n") != 8 || !strings.Contains(got, "target-other-私聊原文") {
 		t.Fatalf("another conversation lost its ledger:\n%s", got)
 	}
 }
@@ -434,11 +442,15 @@ func TestSubscriptionCleanupClearsMissionLedger(t *testing.T) {
 	}
 	checkCleanedMissions(t, f.store.db.db)
 	ctx := context.Background()
-	if len(f.store.state.MissionRecords) != 2 {
-		t.Fatal("the shared record itself must stay")
+	kept := f.store.state.MissionRecords["mission_target"]
+	if len(f.store.state.MissionRecords) != 2 || kept.Follow == nil || len(kept.Members) != 1 || kept.Brief == nil || kept.Brief.Next != "等样例" {
+		t.Fatalf("the shared record itself must stay: %+v", kept)
+	}
+	if _, work, err := f.store.missionWork(ctx, kept); err != nil || work.Status != mission.StatusFollowing || work.Waiting != nil || work.Stopped != nil || work.Behind != nil {
+		t.Fatalf("cleaned mission: %+v %v", work, err)
 	}
 	other, _, err := f.store.missionLedgerTail(ctx, "mission_target-other", 10)
-	if err != nil || len(other) != 3 {
+	if err != nil || len(other) != 8 {
 		t.Fatalf("other conversation: %+v %v", other, err)
 	}
 	// 中断后重做不多记；之后接着写，序号不回头。
@@ -460,7 +472,7 @@ func TestSubscriptionCleanupClearsMissionLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, _, err := f.store.missionLedgerTail(ctx, "mission_target", 10)
-	if err != nil || entries[len(entries)-1].Seq != 5 {
+	if err != nil || entries[len(entries)-1].Seq != 10 {
 		t.Fatalf("sequence went back: %+v %v", entries, err)
 	}
 }
@@ -512,6 +524,10 @@ func TestMissionOwnershipSurvivesFullSave(t *testing.T) {
 	if err := w.running("round-1").progress(record.ID, "已定位"); err != nil {
 		t.Fatal(err)
 	}
+	next := "等样例"
+	w.ownerDo("follow", record.ID, MissionOwnerRequest{On: boolPointer(true)})
+	w.ownerDo("members", record.ID, MissionOwnerRequest{Change: "add", UserID: "u-yi", Name: "乙"})
+	w.ownerDo("update", record.ID, MissionRecordRequest{Brief: &MissionBriefRequest{Next: &next}})
 	want := *cloneMissionRecord(w.e.store.state.MissionRecords[record.ID])
 	if err := w.e.store.Save(); err != nil {
 		t.Fatal(err)
@@ -523,15 +539,16 @@ func TestMissionOwnershipSurvivesFullSave(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	got := s.state.MissionRecords[record.ID]
-	if got.OriginCCID != want.OriginCCID || got.OriginStandID != want.OriginStandID || !reflect.DeepEqual(got.Requester, want.Requester) {
+	if got.OriginCCID != want.OriginCCID || got.OriginStandID != want.OriginStandID || !reflect.DeepEqual(got.Requester, want.Requester) ||
+		!reflect.DeepEqual([]any{got.Follow, got.Members, got.Brief}, []any{want.Follow, want.Members, want.Brief}) {
 		t.Fatalf("full save lost ownership: %+v", got)
 	}
-	if entries, _, err := s.missionLedgerTail(context.Background(), record.ID, 10); err != nil || len(entries) != 1 {
+	if entries, _, err := s.missionLedgerTail(context.Background(), record.ID, 10); err != nil || len(entries) != 4 {
 		t.Fatalf("full save touched the ledger: %+v %v", entries, err)
 	}
 	copied := cloneMissionRecord(got)
-	copied.Requester.Source.Sender = "改了副本"
-	if got.Requester.Source.Sender == "改了副本" {
-		t.Fatal("clone shares the requester")
+	copied.Requester.Source.Sender, copied.Follow.ReminderDays, copied.Members[0].Name, copied.Brief.Next = "改了副本", 99, "改了副本", "改了副本"
+	if got.Requester.Source.Sender == "改了副本" || got.Follow.ReminderDays == 99 || got.Members[0].Name == "改了副本" || got.Brief.Next == "改了副本" {
+		t.Fatal("clone shares its parts")
 	}
 }

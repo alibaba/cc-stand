@@ -109,6 +109,26 @@ func missionLedgerTail(ctx context.Context, q missionQuerier, missionID string, 
 	return entries, more, rows.Err()
 }
 
+// missionHistory 读整本台账来折现状。抄下的旧版目标、背景、进展可能很长，折现状用不着，只读开头。
+func missionHistory(ctx context.Context, q missionQuerier, missionID string) (mission.Ledger, error) {
+	rows, err := q.QueryContext(ctx, `SELECT seq,kind,event_id,body_digest,
+ CASE WHEN json_extract(data,'$.part') IS NULL THEN data ELSE json_set(data,'$.text',substr(json_extract(data,'$.text'),1,200)) END,created_at
+ FROM mission_ledger WHERE mission_id=? ORDER BY seq`, missionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ledger mission.Ledger
+	for rows.Next() {
+		entry, err := scanMissionEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		ledger = append(ledger, entry)
+	}
+	return ledger, rows.Err()
+}
+
 // appendMissionEntryTx 追加一条并填上序号。带着见过的标识再来：内容一样就返回第一次那条，不一样就拒绝。
 func appendMissionEntryTx(ctx context.Context, tx *sql.Tx, missionID string, entry *mission.Entry) (replayed bool, err error) {
 	if entry.EventID != "" {
@@ -163,6 +183,36 @@ func (s *Store) missionOwner(ctx context.Context, r *MissionRecord) (mission.Own
 	return missionOwner(ctx, db.db, r)
 }
 
+// missionWork 读一件事的归属和此刻的样子，两样取自同一刻的库。
+func (s *Store) missionWork(ctx context.Context, r *MissionRecord) (mission.Owner, mission.Work, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return mission.Owner{}, mission.Work{}, err
+	}
+	defer unlock()
+	owner, err := missionOwner(ctx, db.db, r)
+	if err != nil {
+		return owner, mission.Work{}, err
+	}
+	ledger, err := missionHistory(ctx, db.db, r.ID)
+	if err != nil {
+		return owner, mission.Work{}, err
+	}
+	facts := mission.Facts{Ended: r.ArchivedAt != nil, Follow: r.Follow, Active: owner.State() == mission.StateActive,
+		Summarized: r.Brief != nil || r.Progress != ""}
+	if r.Brief != nil {
+		facts.SummarySeq = r.Brief.LedgerSeq
+	}
+	return owner, ledger.Work(facts, s.missionTime()), nil
+}
+
+func (s *Store) missionTime() time.Time {
+	if s.missionClock != nil {
+		return s.missionClock().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func (s *Store) missionLedgerTail(ctx context.Context, missionID string, limit int) ([]mission.Entry, bool, error) {
 	db, unlock, err := s.lockDB()
 	if err != nil {
@@ -199,11 +249,12 @@ func (c *missionChange) by() mission.Data {
 	return mission.Data{By: mission.ByStand, StandID: c.item.StandID, ByRound: c.item.ID}
 }
 
-func (c *missionChange) append(entry mission.Entry) (replayed bool, err error) {
+// append 追加一条，返回记下的那条；是重放就返回第一次那条。
+func (c *missionChange) append(entry mission.Entry) (mission.Entry, error) {
 	entry.CreatedAt = c.now
-	replayed, err = appendMissionEntryTx(c.ctx, c.tx, c.record.ID, &entry)
+	replayed, err := appendMissionEntryTx(c.ctx, c.tx, c.record.ID, &entry)
 	c.dirty = c.dirty || err == nil && !replayed
-	return replayed, err
+	return entry, err
 }
 
 // mutateMission 是改一件已有事项的唯一写入口。来源 CC 之外的轮次、没有确认的 Stand 在这里拒绝；
@@ -219,7 +270,7 @@ func (s *Store) mutateMission(ctx context.Context, w missionWriter, id string, f
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	c := &missionChange{ctx: ctx, tx: tx, now: time.Now().UTC(), writer: w, item: s.state.Inbox[w.itemID]}
+	c := &missionChange{ctx: ctx, tx: tx, now: s.missionTime(), writer: w, item: s.state.Inbox[w.itemID]}
 	if c.record, err = readMissionRecord(ctx, tx, id); err != nil {
 		return nil, err
 	}
@@ -256,8 +307,11 @@ func (c *missionChange) request(op string, req MissionRecordRequest) (eventID, d
 	if req.RequestID == "" {
 		return "", "", false, nil
 	}
-	parts := []string{op, req.Reason}
-	for _, text := range []*string{req.Goal, req.Context, req.Progress} {
+	parts, texts := []string{op, req.Reason}, []*string{req.Goal, req.Context, req.Progress}
+	if req.Brief != nil {
+		texts = append(texts, req.Brief.Agreed, req.Brief.Blocked, req.Brief.Next)
+	}
+	for _, text := range texts {
 		if text == nil {
 			parts = append(parts, "-")
 			continue
@@ -284,7 +338,7 @@ func (c *missionChange) copied(part string) (bool, error) {
 	return found, err
 }
 
-// update 整段覆盖目标、背景、进展。覆盖前后的内容都抄进台账。
+// update 整段覆盖目标、背景、进展和摘要里由人写的部分。覆盖前后的内容都抄进台账。
 func (c *missionChange) update(req MissionRecordRequest) error {
 	if req.Goal != nil && strings.TrimSpace(*req.Goal) == "" {
 		return errors.New("goal is required")
@@ -293,9 +347,21 @@ func (c *missionChange) update(req MissionRecordRequest) error {
 	if err != nil || replayed {
 		return err
 	}
-	r := c.record
+	r, brief := c.record, mission.Brief{}
+	if r.Brief != nil {
+		brief = *r.Brief
+	}
 	targets := []*string{&r.Goal, &r.Context, &r.Progress}
 	parts := []mission.Part{{Name: "goal", Next: req.Goal}, {Name: "context", Next: req.Context}, {Name: "progress", Next: req.Progress}}
+	if b := req.Brief; b != nil {
+		for _, text := range []*string{b.Agreed, b.Blocked, b.Next} {
+			if err := mission.CheckBrief(text); err != nil {
+				return err
+			}
+		}
+		targets = append(targets, &brief.Agreed, &brief.Blocked, &brief.Next)
+		parts = append(parts, mission.Part{Name: "agreed", Next: b.Agreed}, mission.Part{Name: "blocked", Next: b.Blocked}, mission.Part{Name: "next", Next: b.Next})
+	}
 	for i := range parts {
 		parts[i].Text = *targets[i]
 		if parts[i].Copied, err = c.copied(parts[i].Name); err != nil {
@@ -315,10 +381,29 @@ func (c *missionChange) update(req MissionRecordRequest) error {
 			*targets[i] = *part.Next
 		}
 	}
+	if req.Goal == nil && req.Progress == nil && req.Brief == nil {
+		return nil
+	}
+	// 写摘要的人核对过现状，文字没有变也算这一版写到了这里。
+	by := c.by()
+	brief.By, brief.ByRound, brief.StandID, brief.UpdatedAt = by.By, by.ByRound, by.StandID, c.now
+	if brief.LedgerSeq, err = c.lastSeq(); err != nil {
+		return err
+	}
+	r.Brief, c.dirty = &brief, true
 	return nil
 }
 
-// setArchived 结束或重新打开一件事；已经是那个样子就什么都不记。
+func (c *missionChange) lastSeq() (seq int64, err error) {
+	err = c.tx.QueryRowContext(c.ctx, "SELECT COALESCE(MAX(seq),0) FROM mission_ledger WHERE mission_id=?", c.record.ID).Scan(&seq)
+	return seq, err
+}
+
+func (c *missionChange) history() (mission.Ledger, error) {
+	return missionHistory(c.ctx, c.tx, c.record.ID)
+}
+
+// setArchived 结束或重新打开一件事；已经是那个样子就什么都不记。结束时长期跟进一起收起，重新打开不恢复。
 func (c *missionChange) setArchived(archived bool, req MissionRecordRequest) error {
 	op, data := "reopen", c.by()
 	data.State = mission.StateReopened
@@ -329,13 +414,22 @@ func (c *missionChange) setArchived(archived bool, req MissionRecordRequest) err
 	if err != nil || replayed || archived == (c.record.ArchivedAt != nil) {
 		return err
 	}
+	if archived {
+		ledger, err := c.history()
+		if err != nil {
+			return err
+		}
+		if proposal := ledger.EndProposal(); proposal != nil {
+			data.Ref = proposal.Seq
+		}
+	}
 	if _, err := c.append(mission.Entry{Kind: mission.KindStateChanged, Data: data, EventID: eventID, Digest: digest}); err != nil {
 		return err
 	}
 	c.record.ArchivedAt = nil
 	if archived {
 		at := c.now
-		c.record.ArchivedAt = &at
+		c.record.ArchivedAt, c.record.Follow = &at, nil
 	}
 	return nil
 }

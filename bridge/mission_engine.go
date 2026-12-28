@@ -128,6 +128,11 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 	defer release()
 	req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 	reader := missionReader{owner: owner, subID: req.ProxySubscriptionID, item: e.store.ItemSnapshot(turn.ItemID)}
+	// 写错地方的内容要说出来，不能收下又丢掉。
+	if req.Brief != nil && operation != "update" ||
+		(req.Text != "" || req.MessageID != "" || req.WaitFor != nil) && operation != "note" && operation != "expect" {
+		return nil, errors.New("field does not belong to this command")
+	}
 	switch operation {
 	case "start":
 		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
@@ -195,7 +200,7 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			visible.Records = append(visible.Records, view)
 		}
 		return visible, nil
-	case "show", "update", "archive", "reopen":
+	case "show", "update", "archive", "reopen", "note", "expect", "drop":
 		r, err := e.store.MissionRecord(ctx, req.ID)
 		if err != nil {
 			return nil, err
@@ -229,14 +234,17 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			return nil, errors.New("invalid archive reason")
 		}
 		writer := missionWriter{subID: req.ProxySubscriptionID, itemID: turn.ItemID, revision: turn.Revision, owner: owner}
-		updated, err := e.store.mutateMission(ctx, writer, req.ID, func(c *missionChange) error {
-			if operation == "update" {
-				return c.update(req)
-			}
-			return c.setArchived(operation == "archive", req)
+		var result *MissionCommandResult
+		updated, err := e.store.mutateMission(ctx, writer, req.ID, func(c *missionChange) (err error) {
+			result, err = c.apply(operation, req)
+			return err
 		})
 		if err != nil {
 			return nil, err
+		}
+		if result != nil {
+			result.MissionID = req.ID
+			return *result, nil
 		}
 		return e.missionView(ctx, reader, *updated, true)
 	default:
@@ -453,9 +461,18 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 		if r.Requester != nil {
 			fields = append(fields, &r.Requester.Text)
 		}
+		if r.Work != nil && r.Work.Feedback != nil {
+			fields = append(fields, &r.Work.Feedback.Message.Text)
+		}
 		for _, v := range fields {
 			if len([]rune(*v)) > 1200 {
 				*v = truncatePromptRunes(*v, 1200)
+				result.Truncated = true
+			}
+		}
+		if r.Work != nil {
+			if len(r.Work.Waiting) > 8 {
+				r.Work.Waiting = r.Work.Waiting[:8]
 				result.Truncated = true
 			}
 		}

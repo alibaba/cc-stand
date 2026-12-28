@@ -35,11 +35,14 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 		if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
 			return nil, httpError{status: 403, msg: "use the Turn-scoped mission API"}
 		}
+		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/missions"), "/")
+		if id, name, _ := strings.Cut(path, "/"); missionOwnerOperations[name] != "" {
+			return s.handleMissionOwnerOperation(w, r, id, name)
+		}
 		if err := s.checkManagement(r, checkpoint.OpMissionRecordsManage); err != nil {
 			return nil, err
 		}
 		owner = true
-		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/missions"), "/")
 		if r.Method == http.MethodGet {
 			if path != "" {
 				op = "show"
@@ -51,14 +54,9 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 			req.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
 			req.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
 		} else if r.Method == http.MethodPost {
-			var body struct {
-				MissionRecordRequest
-				StandID string `json:"stand_id"` // confirm-stand：本人看到的那个 Stand
-			}
-			if err := decodeMissionInternalJSON(w, r, &body); err != nil {
+			if err := decodeMissionInternalJSON(w, r, &req); err != nil {
 				return nil, httpError{status: 400, msg: err.Error()}
 			}
-			req = body.MissionRecordRequest
 			if path == "start" {
 				op = "start"
 			} else {
@@ -68,9 +66,6 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 				}
 				req.ID = parts[0]
 				op = parts[1]
-			}
-			if op == "confirm-stand" {
-				return s.confirmMissionStand(r, req.ID, body.StandID)
 			}
 			if !missionOperationWrites(op) {
 				return nil, methodNotAllowed()
@@ -90,15 +85,27 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 }
 
 func missionOperationWrites(op string) bool {
-	return op == "start" || op == "update" || op == "archive" || op == "reopen"
+	switch op {
+	case "start", "update", "archive", "reopen", "note", "expect", "drop":
+		return true
+	}
+	return false
 }
 
-// confirmMissionStand 只走控制台这一侧的接口，在检查点单独登记：全局 Agent 能改派 CC，不能替本人确认。
-func (s *Server) confirmMissionStand(r *http.Request, id, standID string) (any, error) {
-	if err := s.checkManagement(r, checkpoint.OpMissionStandConfirm); err != nil {
+// handleMissionOwnerOperation 是只给本人的操作，各按自己的操作名在检查点判定：全局 Agent 能改派 CC，
+// 不能替本人确认，也开不了长期跟进、加不了要听的人。
+func (s *Server) handleMissionOwnerOperation(w http.ResponseWriter, r *http.Request, id, op string) (any, error) {
+	if err := s.checkManagement(r, missionOwnerOperations[op]); err != nil {
 		return nil, err
 	}
-	view, err := s.engine.ConfirmMissionStand(r.Context(), id, standID)
+	if r.Method != http.MethodPost {
+		return nil, methodNotAllowed()
+	}
+	var req MissionOwnerRequest
+	if err := decodeMissionInternalJSON(w, r, &req); err != nil {
+		return nil, httpError{status: 400, msg: err.Error()}
+	}
+	view, err := s.engine.MissionOwnerCommand(r.Context(), op, id, req)
 	if err != nil {
 		return nil, missionAPIError(err)
 	}
@@ -139,13 +146,17 @@ func missionAPIError(err error) error {
 	// familiar word such as "denied".
 	status := http.StatusBadRequest
 	switch err.Error() {
-	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "mission_cc_required", "mission_stand_unconfirmed", "cross_subscription_messages_disabled", "turn_context_forbidden":
+	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "mission_cc_required", "mission_stand_unconfirmed", "condition_not_own", "cross_subscription_messages_disabled", "turn_context_forbidden":
 		status = http.StatusForbidden
-	case "stale_turn", "request_id_conflict", "mission_stand_changed", "participant_endpoint_changed", "turn_context_unavailable":
+	case "stale_turn", "request_id_conflict", "mission_stand_changed", "mission_archived", "proposal_settled", "too_many_members", "requester_missing", "participant_endpoint_changed", "turn_context_unavailable":
 		status = http.StatusConflict
-	case "reply_message_not_found":
+	case "reply_message_not_found", "condition_not_found", "source_message_not_found":
 		status = http.StatusNotFound
+	case "throttled":
+		status = http.StatusTooManyRequests
 	case "source_subscription_unavailable", "subscription_unavailable", "invalid_target_subscription",
+		"text is required", "text is too long", "mission brief is too long", "invalid wait_for", "member_not_found",
+		"field does not belong to this command", "on is required", "invalid reminder days", "invalid change", "user_id_required",
 		"message_not_in_round", "invalid archive reason", "goal is required", "mission content is too large", "invalid mission scope", "unknown mission operation",
 		"message content must contain 1 to 64000 bytes", "reply_message_scope_mismatch":
 		// Invalid user input remains actionable without exposing internal errors.
