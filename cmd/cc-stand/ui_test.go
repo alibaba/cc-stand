@@ -39,6 +39,49 @@ func TestUICommandDispatch(t *testing.T) {
 	}
 }
 
+func TestUIReadOwnerCredential(t *testing.T) {
+	resetMissionTestCapability(t)
+	token := strings.Repeat("a", 32)
+	t.Setenv(bridge.OwnerControlTokenEnv, token)
+	t.Setenv(bridge.ExecIDEnv, "")
+	t.Setenv(bridge.ProxySubscriptionEnv, "")
+	t.Setenv(bridge.ProxyTurnCapabilityEnv, "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ui/surfaces" {
+			t.Errorf("不应跟随跳转到 %s", r.URL.Path)
+			return
+		}
+		want := token
+		if r.Header.Get(bridge.ProxyTurnCapabilityHeader) != "" {
+			want = ""
+		}
+		if r.Header.Get(bridge.OwnerControlTokenHeader) != want {
+			t.Error("界面读取未按调用者区分本人凭据")
+		}
+		if r.URL.Query().Get("instance_id") == "redirect" {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return
+		}
+		_, _ = fmt.Fprintln(w, `{"surfaces":[]}`)
+	}))
+	defer server.Close()
+	t.Setenv(serverAddrEnv, server.URL)
+	var out bytes.Buffer
+	for _, args := range [][]string{{"list", "--stand-id", "owner"}, {"get", "--instance-id", "s1"}} {
+		if err := runUI(args, nil, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runUI([]string{"get", "--instance-id", "redirect"}, nil, &out); apiRequestStatus(err) != http.StatusFound {
+		t.Fatalf("跳转应被拒绝，实际 %v", err)
+	}
+	t.Setenv(bridge.ProxySubscriptionEnv, "sub")
+	t.Setenv(bridge.ProxyTurnCapabilityEnv, "turn")
+	if err := runUI([]string{"list"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUIFormCLI(t *testing.T) {
 	resetMissionTestCapability(t)
 	t.Setenv(bridge.ExecIDEnv, "")
