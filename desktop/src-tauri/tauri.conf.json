@@ -16,6 +16,11 @@
       "csp": null
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["cc-stand"] }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["dmg", "nsis", "msi"],

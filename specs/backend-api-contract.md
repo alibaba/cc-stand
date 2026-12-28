@@ -818,6 +818,20 @@ Response:
 
 写请求返回 `accepted`、`instance_id`、`surface_id` 和 `version`，交互另有受理事件标识。相同操作号用于同一请求重试。参数错误为 400，越权为 403，版本冲突或重复交卷为 409，目标失效为 410。成功表示已受理。详见[交互派发](../docs/event-pipeline-design.md#对话内的交互界面)。
 
+### 单卡邀请
+
+本人通过控制台的 `/api/ui/share?instance_id=<id>` 管理。GET 返回 `enabled`、`version`、`preview` 和 `public_paths`，已邀请时带 `guest_id`，服务开启时附 `url`。POST 提交 `{version, public_paths}`，须与预览一致，重复确认复用原邀请。DELETE 撤销该邀请，停用分享后也可撤销。
+
+独立监听器只注册以下路径。受邀客户端从 URL 片段读取邀请凭据，按 `Authorization: Bearer <token>` 传递。表单参与者按来源和 `guest_id` 在本机生成 32 位小写十六进制标识，通过 `X-CC-Participant` 传递。请求不带 Cookie，不跟随重定向。两个数据接口提供 OPTIONS 预检。
+
+| 方法与路径 | 契约 |
+| --- | --- |
+| GET `/cc-stand/a2ui/` | 安装与打开客户端的静态引导页 |
+| GET `/cc-stand/a2ui/surface` | 返回公开声明、摘要、版本及当前客户端的答卷。查询版本相同且无答卷时返回 `{"unchanged":true}` |
+| POST `/cc-stand/a2ui/action` | `{version,operation_id,message,data_model?}`，只接收本卡声明的动作，成功返回 `{"accepted":true}`。邀请决定目标 |
+
+撤销或失效返回 410。版本或重复交卷冲突返回 409。来客身份不具有控制台管理权限。
+
 ### GET `/api/plugins`
 
 返回已安装插件、官方内置插件（`todos`、`calendar`、`workspace`）与社区 Gallery 插件列表。社区列表支持 `?sort=stars|updated`，默认按 `stars` 降序。

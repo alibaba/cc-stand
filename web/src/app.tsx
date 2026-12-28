@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RootLayout } from "@/routes/root"
+import { JoinPage } from "@/a2ui/JoinPage"
 import { InboxPage } from "@/routes/inbox"
 import { SettingsPage } from "@/routes/settings"
 import { StandsPage } from "@/stand/StandsPage"
@@ -56,6 +57,12 @@ const subscriptionRoute = createRoute({
     side: search.side === "cc" || search.side === "activity" ? search.side : undefined,
   }),
   component: InboxPage,
+})
+
+const joinRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/a2ui/join",
+  component: JoinPage,
 })
 
 const settingsRoute = createRoute({
@@ -179,6 +186,7 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   workspaceRoute,
   subscriptionRoute,
+  joinRoute,
   settingsRoute,
   standsRoute,
   standDetailRoute,

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -21,6 +22,10 @@ const uiUsage = `用法：cc-stand ui <操作> [参数]
   list                              查询当前对话的所有界面
   get --instance-id <实例>           读取指定界面的当前状态
   emit --stdin                       发布一张卡片的 JSON、JSONL 或 JSON 数组，逐条返回回执
+  share --instance-id <实例>         本人查看来客预览、版本、公开路径和已有邀请
+  share --instance-id <实例> --version 1 --public-paths '["/days"]'
+                                     本人按预览确认分享，无公开字段时传 '[]'
+  unshare --instance-id <实例>       本人撤销邀请
   action --stdin                     本人提交一次操作，输入含 instance_id、version、operation_id 和 message 的 JSON，交卷时另带 data_model
 
 Stand 仅使用当前轮次。本人 list 和创建卡片时指定 --stand-id <id> 或 --subscription-id <id>。
@@ -62,10 +67,12 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 		fs.StringVar(&req.StandID, "stand-id", "", "目标 Stand")
 		fs.StringVar(&req.SubscriptionID, "subscription-id", "", "目标订阅")
 	}
-	if op == "get" || op == "emit" {
+	share := op == "share" || op == "unshare"
+	if op == "get" || op == "emit" || share {
 		fs.StringVar(&req.InstanceID, "instance-id", "", "界面实例")
 	}
 	var stdin bool
+	var paths string
 	switch op {
 	case "emit":
 		fs.StringVar(&req.Summary, "summary", "", "界面的文字说明")
@@ -80,7 +87,10 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 		fs.BoolVar(&stdin, "stdin", false, "从标准输入读取消息")
 	case "action":
 		fs.BoolVar(&stdin, "stdin", false, "从标准输入读取操作")
-	case "get", "list":
+	case "share":
+		fs.IntVar(&req.Version, "version", 0, "预览版本")
+		fs.StringVar(&paths, "public-paths", "", "预览中的公开路径 JSON 数组")
+	case "get", "list", "unshare":
 	default:
 		return errors.New(uiUsage)
 	}
@@ -89,7 +99,7 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	} else if err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || op == "get" && req.InstanceID == "" || (op == "emit" || op == "action") && !stdin {
+	if fs.NArg() != 0 || (op == "get" || share) && req.InstanceID == "" || (op == "emit" || op == "action") && !stdin {
 		return errors.New(uiUsage)
 	}
 	if os.Getenv(bridge.ExecIDEnv) != "" {
@@ -97,7 +107,7 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	}
 	turn := hasImplicitProxyContext() || currentTurnCapability() != ""
 	target := req.StandID != "" || req.SubscriptionID != ""
-	if turn && (op == "action" || target) {
+	if turn && (op == "action" || share || target) {
 		return errors.New("轮次只能读取或发布当前对话的界面")
 	}
 	needsTarget := op == "list" || op == "emit" && req.InstanceID == ""
@@ -115,6 +125,23 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	var data json.RawMessage
 	switch op {
+	case "share", "unshare":
+		method := http.MethodGet
+		var body any
+		if op == "unshare" {
+			method = http.MethodDelete
+		} else if req.Version != 0 || paths != "" {
+			var confirmed []string
+			if req.Version < 1 || json.Unmarshal([]byte(paths), &confirmed) != nil || confirmed == nil {
+				return errors.New("请按预览提供 --version 和 --public-paths JSON 数组")
+			}
+			method = http.MethodPost
+			body = map[string]any{"version": req.Version, "public_paths": confirmed}
+		}
+		if err := apiRequest(*config, method, "/api/ui/share?instance_id="+url.QueryEscape(req.InstanceID), body, &data); err != nil {
+			return err
+		}
+		return enc.Encode(data)
 	case "list", "get":
 		query := url.Values{}
 		for key, value := range map[string]string{"instance_id": req.InstanceID, "stand_id": req.StandID, "subscription_id": req.SubscriptionID} {

@@ -190,9 +190,14 @@ func runServer(args []string) {
 	configPath := fs.String("config", "", "config path")
 	dataDir := fs.String("data-dir", "", "data directory")
 	addr := fs.String("addr", "", "listen address")
+	shareAddr := fs.String("share-addr", "", "单卡分享的独立监听地址，默认关闭")
+	shareURL := fs.String("share-url", "", "来客访问分享服务的 HTTP(S) 源地址，如 https://forms.example.org")
 	open := fs.Bool("open", false, "open web console in browser")
 	startDaemon := fs.Bool("start-daemon", false, "start the in-process daemon with the server")
 	_ = fs.Parse(args)
+	if *shareURL != "" && *shareAddr == "" {
+		log.Fatal("--share-url 需要同时指定 --share-addr")
+	}
 	paths := resolveServerPaths(*configPath, *dataDir)
 	// The same signal context covers both the pre-bind handoff wait and bounded
 	// service shutdown after the listener is acquired.
@@ -233,6 +238,11 @@ func runServer(args []string) {
 	srv.SetBuildInfo(bridge.BuildInfo{Version: version, Commit: commit, BuildTime: buildTime})
 	srv.SetListenAddr(listen)
 	srv.SetWebFS(embeddedWebFS())
+	if *shareAddr != "" {
+		if err := srv.StartUIShare(*shareAddr, *shareURL); err != nil {
+			log.Fatalf("启动卡片分享失败：%v", err)
+		}
+	}
 	var cleanupRestartRequested, cleanupResumeDaemon atomic.Bool
 	executable, executableErr := os.Executable()
 	if runtime.GOOS != "windows" && executableErr == nil {
@@ -278,7 +288,7 @@ func runServer(args []string) {
 			}
 			log.Fatalf("close store before cleanup restart: %v", err)
 		}
-		if err := restartServerProcess(executable, subscriptionCleanupRestartArgs(paths.ConfigPath, cfg.Runtime.DataDir, listener.Addr().String(), cleanupResumeDaemon.Load())); err != nil {
+		if err := restartServerProcess(executable, subscriptionCleanupRestartArgs(paths.ConfigPath, cfg.Runtime.DataDir, listener.Addr().String(), *shareAddr, *shareURL, cleanupResumeDaemon.Load())); err != nil {
 			log.Fatalf("restart for subscription cleanup: %v", err)
 		}
 	}
@@ -287,8 +297,14 @@ func runServer(args []string) {
 	}
 }
 
-func subscriptionCleanupRestartArgs(configPath, dataDir, addr string, resumeDaemon bool) []string {
+func subscriptionCleanupRestartArgs(configPath, dataDir, addr, shareAddr, shareURL string, resumeDaemon bool) []string {
 	args := []string{"server", "--config", configPath, "--data-dir", dataDir, "--addr", addr}
+	if shareAddr != "" {
+		args = append(args, "--share-addr", shareAddr)
+	}
+	if shareURL != "" {
+		args = append(args, "--share-url", shareURL)
+	}
 	if resumeDaemon {
 		args = append(args, "--start-daemon")
 	}

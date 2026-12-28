@@ -107,13 +107,17 @@ it("只把界面产生的指令转成操作摘要，区分本人和渲染器，�
   render(<QueryClientProvider client={new QueryClient()}>
     <Log stand={stand} items={[item, { ...item, id: "width", ui_actor: "renderer", instructions: [
       { content: 'A2UI · renderer · {"message":{"rendererFunctionResponse":{"value":600}}}' },
+    ] }, { ...item, id: "participant", ui_actor: "guest:seat1", instructions: [
+      { content: 'A2UI · guest:seat1 · {"message":{"action":{"name":"confirm","context":{"note":"个人备注"}}}}' },
     ] }, { ...item, id: "manual", ui_instance_id: undefined, instructions: [{ content: "A2UI · owner · 示例原文" }] }]} />
   </QueryClientProvider>)
   expect(screen.getByText("界面")).toBeVisible()
   expect(screen.getByText("界面已返回结果")).toBeVisible()
-  expect(screen.getByText("选择时间 · 日期 周五")).toHaveTextContent("我：选择时间")
+  expect(screen.getByText("受邀参与者")).toBeVisible()
+  expect(screen.getByText("已操作卡片")).toBeVisible()
+  expect(screen.getByText("选择时间")).toHaveTextContent("我：选择时间")
   expect(screen.getByText("A2UI · owner · 示例原文")).toBeVisible()
-  expect(screen.queryByText(/仅内部/)).toBeNull()
+  expect(screen.queryByText(/仅内部|个人备注|周五|seat1|confirm/)).toBeNull()
 })
 
 it("同一会话的对话页和浮窗只接一次渲染器调用，共用未提交的字段", async () => {
@@ -152,7 +156,7 @@ it("不支持的卡片只呈现一次摘要，缺少子组件时不显示无文�
   ] })
   render(<QueryClientProvider client={new QueryClient()}><Log stand={stand} items={[]} /></QueryClientProvider>)
   await screen.findByText("正常内容")
-  expect(screen.queryByRole("button")).toBeNull()
+  expect(screen.queryByRole("button", { name: "" })).toBeNull()
   expect(screen.getByText("查看进度")).toBeVisible()
   expect(screen.getByText("缺少标题")).toBeVisible()
 })

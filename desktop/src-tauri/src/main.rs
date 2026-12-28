@@ -1,5 +1,5 @@
 use cc_stand_desktop::{
-    navigation::is_internal_cc_stand_url,
+    navigation::{invitation_target, is_internal_cc_stand_url},
     service::{ServiceConfig, ServiceManager, ServiceState},
     updates::{compare_versions, parse_manifest, platform_key, select_download, UpdateCheck},
 };
@@ -10,6 +10,7 @@ use tauri::{
     webview::NewWindowResponse,
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_deep_link::DeepLinkExt;
 
 struct AppState {
     service: Arc<ServiceManager>,
@@ -126,6 +127,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main_window(app);
         }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let mut config = ServiceConfig::discover().map_err(|e| e.to_string())?;
@@ -152,7 +154,26 @@ fn main() {
             app.manage(AppState {
                 service: service.clone(),
             });
-            create_main_window(app.handle(), &state.url).map_err(|e| e.to_string())?;
+            let port = state.port;
+            let start = app
+                .deep_link()
+                .get_current()
+                .ok()
+                .flatten()
+                .and_then(|links| invitation_target(port, &links));
+            let url = start
+                .as_ref()
+                .map_or(state.url.as_str(), |link| link.as_str());
+            create_main_window(app.handle(), url).map_err(|e| e.to_string())?;
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                if let Some(target) = invitation_target(port, &event.urls()) {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        focus_main_window(&handle);
+                        let _ = window.navigate(target);
+                    }
+                }
+            });
             create_tray(app.handle()).map_err(|e| e.to_string())?;
             Ok(())
         })

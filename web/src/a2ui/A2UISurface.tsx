@@ -206,18 +206,23 @@ class SurfaceSession {
 
 const sessions = new Map<string, SurfaceSession>()
 
-export function SurfaceContent({ snapshot, onMessage }: {
+export function SurfaceContent({ snapshot, participant, onMessage }: {
+  participant?: string
   snapshot: SurfaceSnapshot
   onMessage: Props["onMessage"]
 }) {
   const { messages, instance_id, version, submit_actions, submission } = snapshot
-  if (!submit_actions?.length) return <A2UISurface instanceID={instance_id} messages={messages} onMessage={onMessage} />
-  const key = "cc-stand:a2ui:draft:" + instance_id
+  if (!submit_actions?.length) return <A2UISurface instanceID={participant ?? instance_id} messages={messages} onMessage={onMessage} />
+  if (participant === "") return <>
+    <p role="status" className="text-xs text-text-muted">当前只能查看表单，请允许浏览器使用本地存储后刷新。</p>
+    <fieldset disabled className="min-w-0"><A2UISurface messages={messages} onMessage={async () => {}} /></fieldset>
+  </>
+  const key = "cc-stand:a2ui:draft:" + (participant ? participant + ":" : "") + instance_id
   if (submission) return <SurfaceBoundary fallback={<p role="status">已提交，暂时无法显示回答。</p>}>
     <FormRecord snapshot={snapshot} submission={submission} draftKey={key} />
   </SurfaceBoundary>
   return <A2UISurface key={key} instanceID={key} messages={messages}
-    form={{ key, version, submitActions: submit_actions }} onMessage={onMessage} />
+    form={{ key, version, submitActions: submit_actions, guest: !!participant }} onMessage={onMessage} />
 }
 
 export function A2UISurface({ messages, onMessage, summary, instanceID, form }: Props) {
@@ -242,7 +247,7 @@ export function A2UISurface({ messages, onMessage, summary, instanceID, form }: 
   if (!surface) return fallback
   return (
     <SurfaceBoundary key={surface.id} fallback={fallback}>
-      {form && <p className="mb-3 text-xs leading-5 text-text-muted">试算或提交会将全部字段（含预填值）交给 Stand。</p>}
+      {form && <p className="mb-3 text-xs leading-5 text-text-muted">{form.guest ? "试算或提交会将表中的填写内容交给分享人。" : "试算或提交会将全部字段（含预填值）交给 Stand。"}</p>}
       <fieldset className="min-w-0 text-sm text-text-primary" disabled={sending || conflict || accepted} aria-busy={sending}>
         <Renderer surface={surface} />
       </fieldset>

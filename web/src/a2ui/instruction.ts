@@ -5,14 +5,13 @@ export function uiInstruction(item: InboxItem, content: string) {
   if (!item.ui_instance_id) return
   const prefix = `A2UI · ${item.ui_actor || "owner"} · `
   if (!content.startsWith(prefix)) return
-  const sender = item.ui_actor ? "界面" : "你"
+  const sender = item.ui_actor === "renderer" ? "界面" : item.ui_actor ? "受邀参与者" : "你"
   try {
     const { message } = JSON.parse(content.slice(prefix.length))
     if (message.action) {
-      const action = message.action
-      const fields = Object.entries(action.context ?? {}).map(([key, value]) =>
-        key + " " + (typeof value === "object" ? JSON.stringify(value) : String(value)))
-      return { sender, content: [action.name, ...fields].join(" · ") }
+      // context 可能包含本人或受邀者填写的字段。对话气泡只显示动作，不复述输入。
+      const name = String(message.action.name || "")
+      return { sender, content: /^[a-z_][a-z0-9_.-]*$/i.test(name) ? "已操作卡片" : name || "已操作卡片" }
     }
     if (message.callAgentFunction) {
       return { sender, content: "请求 " + message.callAgentFunction.callFunction["@call"] }

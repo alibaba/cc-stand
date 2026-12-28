@@ -221,3 +221,53 @@ func TestUIOwnerActionCLI(t *testing.T) {
 		t.Fatalf("本人提交失败 %v %s", err, &out)
 	}
 }
+
+func TestUIShareCLIRequiresPreviewConfirmation(t *testing.T) {
+	resetMissionTestCapability(t)
+	t.Setenv(bridge.ExecIDEnv, "")
+	t.Setenv(bridge.ProxySubscriptionEnv, "")
+	t.Setenv(bridge.ProxyTurnCapabilityEnv, "")
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ui/share" || r.URL.Query().Get("instance_id") != "S1" {
+			t.Error("未定位原卡片")
+		}
+		calls = append(calls, r.Method)
+		if r.Method == http.MethodPost {
+			var confirmation struct {
+				Version int
+				Paths   []string `json:"public_paths"`
+			}
+			if json.NewDecoder(r.Body).Decode(&confirmation) != nil || confirmation.Version != 2 || !slices.Equal(confirmation.Paths, []string{"/days"}) {
+				t.Error("缺少预览版本和路径")
+			}
+		}
+		_, _ = fmt.Fprintln(w, `{"enabled":true,"version":2,"public_paths":["/days"]}`)
+	}))
+	defer server.Close()
+	t.Setenv(serverAddrEnv, server.URL)
+	for _, args := range [][]string{
+		{"share", "--instance-id", "S1"},
+		{"share", "--instance-id", "S1", "--version", "2", "--public-paths", `["/days"]`},
+		{"unshare", "--instance-id", "S1"},
+	} {
+		var out bytes.Buffer
+		if err := runUI(args, nil, &out); err != nil || !json.Valid(out.Bytes()) {
+			t.Fatalf("%s: %v %s", args[0], err, &out)
+		}
+	}
+	for _, extra := range [][]string{{"--version", "2"}, {"--public-paths", "[]"}, {"--version", "2", "--public-paths", "null"}} {
+		if runUI(append([]string{"share", "--instance-id", "S1"}, extra...), nil, &bytes.Buffer{}) == nil {
+			t.Errorf("不应允许 %q", extra)
+		}
+	}
+	t.Setenv(bridge.ProxySubscriptionEnv, "group")
+	for _, op := range []string{"share", "unshare"} {
+		if runUI([]string{op, "--instance-id", "S1"}, nil, &bytes.Buffer{}) == nil {
+			t.Errorf("本轮不应允许 %s", op)
+		}
+	}
+	if !slices.Equal(calls, []string{"GET", "POST", "DELETE"}) {
+		t.Fatalf("意外请求 %q", calls)
+	}
+}

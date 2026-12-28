@@ -1128,8 +1128,10 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
 	if item.UIInstanceID != "" {
 		source := "本人操作"
-		if item.UIActor != "" {
+		if item.UIActor == "renderer" {
 			source = "渲染器回传"
+		} else if item.UIActor != "" {
+			source = "来客操作"
 		}
 		return fmt.Sprintf("- %s 界面%s → %s\n", now.Format("15:04"), source, item.Status)
 	}

@@ -74,10 +74,12 @@ type Server struct {
 	schedules         *ScheduleScheduler
 	waitDaemonRestart func()
 
-	a2aExec   *agentExecutor
-	webFS     fs.FS
-	workspace tree.Workspace
-	versions  *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
+	a2aExec    *agentExecutor
+	webFS      fs.FS
+	uiShare    *http.Server
+	uiShareURL string
+	workspace  tree.Workspace
+	versions   *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
 
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
@@ -452,6 +454,9 @@ func (s *Server) runtimeDistribution() RuntimeDistribution {
 // provider session IDs remain available for normal resume on the next start.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		if s.uiShare != nil {
+			_ = s.uiShare.Close()
+		}
 		if s.usageMaintenanceCancel != nil {
 			s.usageMaintenanceCancel()
 			<-s.usageMaintenanceDone
@@ -779,6 +784,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/knowledge/", s.json(s.handleKnowledge))
 	mux.HandleFunc("/api/stands", s.json(s.handleStands))
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
+	mux.HandleFunc("/api/ui/share", s.json(s.handleUIShare))
 	mux.HandleFunc("/api/ui/surfaces", s.json(s.handleUISurfaces))
 	mux.HandleFunc("/api/ui/emit", s.json(s.handleUIEmit))
 	mux.HandleFunc("/api/ui/action", s.json(s.handleUIAction))
