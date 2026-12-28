@@ -9748,7 +9748,7 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
 		actualPrompt := buildSystemMessage(sub, proxyDir, ownerName, promptContext)
-		if standPrompt := e.ccStandPrompt(sub); standPrompt != "" {
+		if standPrompt := e.ccStandPrompt(sub, e.proxyCommandPrefix(agentCfg.Type, proxyDir, sub.Lane)); standPrompt != "" {
 			actualPrompt += "\n" + standPrompt
 		}
 		opts["system_prompt"] = actualPrompt

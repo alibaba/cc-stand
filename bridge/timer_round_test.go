@@ -436,6 +436,11 @@ func TestTimerPluginOnOwnerFollowup(t *testing.T) {
 			t.Fatalf("plugin: want %d, got %v", want, err)
 		}
 	}
+	rule.Boundary = &CCBoundary{SendPolicy: dingconfig.SendPolicyApproval}
+	mustPutCCRule(t, e.store, rule)
+	check(http.StatusForbidden)
+	rule.Boundary.SendPolicy = dingconfig.SendPolicyAuto
+	mustPutCCRule(t, e.store, rule)
 	check(http.StatusBadRequest)
 	// 继承了控制台标志的执行回传或非本人指令，不得据此跳过原任务校验。
 	item.OriginItemID = origin.ID

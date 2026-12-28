@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
+	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -191,7 +192,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
 	var timerItem *InboxItem
-	// 受托和定时轮次的限制取自真实的 Turn，不能从 body 另选一条可写 CC。
+	itemID := strings.TrimSpace(body.ItemID)
+	// Agent 只能以当前轮次的身份调用：没填的按轮次补上，不能借用另一条更宽松的 CC。
+	inTurn := false
 	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
 		turn, err := s.engine.ResolveProxyTurnContext(r.Header.Get(ProxySubscriptionHeader))
 		if err != nil || turn.Capability != r.Header.Get(ProxyTurnCapabilityHeader) {
@@ -204,20 +207,19 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		if item.isTimer() {
 			timerItem = item
 		}
-		if item.Continuation != nil || item.isTimer() {
-			if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID {
-				return nil, httpError{status: http.StatusForbidden, msg: "目标与当前轮次不匹配"}
-			}
-			ccID, standID = item.CCID, item.StandID
+		if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID || itemID != "" && itemID != item.ID {
+			return nil, httpError{status: http.StatusForbidden, msg: "stand、cc、item 必须是当前轮次的，可以不填"}
 		}
+		ccID, standID, itemID, inTurn = item.CCID, item.StandID, item.ID, true
 	}
-	if ccID == "" && strings.TrimSpace(body.ItemID) != "" && s.engine != nil && s.engine.Store() != nil {
-		if item := s.engine.Store().ItemSnapshot(strings.TrimSpace(body.ItemID)); item != nil {
+	if ccID == "" && itemID != "" && s.engine != nil && s.engine.Store() != nil {
+		if item := s.engine.Store().ItemSnapshot(itemID); item != nil {
 			ccID = strings.TrimSpace(item.CCID)
 		}
 	}
 
 	// 若带有 CC，先反查 CC 校验归属与第四层边界（allowed_actions）
+	needsApproval := inTurn // 轮次不属于任何 CC 时没有发送策略可依据，按需要批准处理
 	if ccID != "" && s.engine != nil && s.engine.Store() != nil {
 		rule, ok, err := s.engine.Store().GetCC(ccID)
 		if err != nil {
@@ -240,11 +242,21 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 				msg:    fmt.Sprintf("CC %q 的动作边界未允许执行 plugin:%s:%s", ccID, pluginID, actionID),
 			}
 		}
+		policy := rule.EffectiveSendPolicy()
+		needsApproval = policy != dingconfig.SendPolicyAuto && policy != dingconfig.SendPolicyAlways
 	}
 
 	// 前三层闸门：插件激活 ∩ 权限已授 ∩ Stand 白名单
-	if _, _, _, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID); err != nil {
+	manifest, _, action, err := s.pluginManager().AuthorizeAction(pluginID, actionID, standID)
+	if err != nil {
 		return nil, pluginAPIError(err)
+	}
+	// 插件动作还没有「批准后再执行」的流程（#74），需要批准的先拒绝，不能跳过批准直接写。
+	if needsApproval && pluginActionWritesExternally(manifest, action) {
+		return nil, httpError{
+			status: http.StatusForbidden,
+			msg:    fmt.Sprintf("没有执行 %s:%s：当前发送策略要求本人批准，而插件动作还不支持批准后执行。不要重试，把要做的内容告诉本人，由本人在控制台操作", pluginID, actionID),
+		}
 	}
 
 	params := body.Params

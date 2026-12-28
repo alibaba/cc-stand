@@ -25,6 +25,22 @@ func pilotBinaryPath() string {
 	return "cc-stand"
 }
 
+// proxyCommandArgs 是提示词里每条 cc-stand 命令都要带的前置参数。
+// Local agents inherit the turn identity through their tool process env.
+// An existing OpenClaw Gateway cannot inherit its ACP client's new env.
+func proxyCommandArgs(definition agentruntime.Definition, proxyWorkDir, lane string) []string {
+	if !definition.Prompt.ContextFile {
+		return nil
+	}
+	return []string{"--context-file", proxyContextFilePathForLane(proxyWorkDir, lane)}
+}
+
+// proxyCommandPrefix 是某种 Agent 在提示词里调用 cc-stand 的完整命令前缀。
+func (e *Engine) proxyCommandPrefix(agentType, proxyWorkDir, lane string) string {
+	definition, _ := e.agents().Lookup(agentType)
+	return shellCommandPrefix(runtime.GOOS, pilotBinaryPath(), proxyCommandArgs(definition, proxyWorkDir, lane)...)
+}
+
 type proxySystemMessageContext struct {
 	Agents            *agentruntime.Registry
 	Platform          *platformPromptContext
@@ -123,16 +139,11 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 		features = *ctxOpt[0].Platform
 	}
 	binary := pilotBinaryPath()
-	var prefixArgs []string
-	// Local agents inherit the turn identity through their tool process env.
-	// An existing OpenClaw Gateway cannot inherit its ACP client's new env.
 	agentDefinition := agentruntime.Definition{}
 	if len(ctxOpt) > 0 {
 		agentDefinition, _ = selectAgentRegistry([]*agentruntime.Registry{ctxOpt[0].Agents}).Lookup(ctxOpt[0].AgentType)
 	}
-	if agentDefinition.Prompt.ContextFile {
-		prefixArgs = []string{"--context-file", proxyContextFilePathForLane(proxyWorkDir, sub.Lane)}
-	}
+	prefixArgs := proxyCommandArgs(agentDefinition, proxyWorkDir, sub.Lane)
 	pilot := shellCommandPrefix(runtime.GOOS, binary, prefixArgs...)
 	_, standChat := standChatScopeStand(sub.ID)
 	// 定时和额外消息 CC 都有独立通道，只有后者的历史查询限于本轮输入。

@@ -405,6 +405,8 @@ type StandPluginActionSummary struct {
 	PluginName string
 	Action     PluginAction
 	CommandRef string // "<plugin_id>:<action_id>"
+	// WritesExternally：会写入外部系统，发送策略要求批准时不能执行。
+	WritesExternally bool
 }
 
 // AllowedActionsForCC 返回指定 Stand 在当前 CC 边界下实际可调用的插件动作清单（四层闸门交集）。
@@ -435,10 +437,26 @@ func (m *PluginManager) AllowedActionsForCC(standID string, boundary *CCBoundary
 				PluginName: entry.Name,
 				Action:     act,
 				CommandRef: entry.ID + ":" + act.ID,
+
+				WritesExternally: pluginActionWritesExternally(PluginManifest{Permissions: entry.Permissions}, act),
 			})
 		}
 	}
 	return out
+}
+
+// pluginActionWritesExternally 判断一个动作会不会写入外部系统。没写 side_effect 的按会写处理；
+// 动作自己写得比所用权限轻时，以权限为准。
+func pluginActionWritesExternally(manifest PluginManifest, action PluginAction) bool {
+	if strings.TrimSpace(action.SideEffect) == "" || normalizePermissionRisk(action.SideEffect) == "external_write" {
+		return true
+	}
+	for _, p := range manifest.Permissions {
+		if p.ID == strings.TrimSpace(action.RequiresPermission) && normalizePermissionRisk(p.Risk) == "external_write" {
+			return true
+		}
+	}
+	return false
 }
 
 func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoundary) bool {

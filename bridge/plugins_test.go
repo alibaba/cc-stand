@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
+	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 func TestPluginManagerSQLiteLifecycleReapprovalAndDataIsolation(t *testing.T) {
@@ -251,9 +252,25 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 			},
 		},
 	}
-	section := buildStandPluginPromptSection(pm, binding)
+	section := buildStandPluginPromptSection(pm, binding, "/opt/cc-stand")
 	if !strings.Contains(section, "calendar:event_create") || strings.Contains(section, "calendar:event_delete") {
 		t.Fatalf("unexpected Stand plugin prompt section:\n%s", section)
+	}
+	for _, want := range []string{"`/opt/cc-stand plugin act <plugin>:<action> --params '<json>'`", "建日程 · 对外写入", "`approval` 时会被拒绝"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("Stand plugin prompt section misses %q:\n%s", want, section)
+		}
+	}
+	chat := binding
+	chat.rule.Source = CCSource{Kind: CCSourceChat, Ref: "stand_ops"}
+	if got := buildStandPluginPromptSection(pm, chat, "/opt/cc-stand"); !strings.Contains(got, "发送策略固定为请求批准") || strings.Contains(got, "`auto`") {
+		t.Fatalf("a Stand chat must not suggest switching the policy:\n%s", got)
+	}
+	// 切换发送策略不能改变系统提示词，否则会话会被换掉。
+	auto := binding
+	auto.rule.Boundary = &CCBoundary{AllowedActions: binding.rule.Boundary.AllowedActions, SendPolicy: dingconfig.SendPolicyAuto}
+	if buildStandPluginPromptSection(pm, auto, "/opt/cc-stand") != section {
+		t.Fatal("the prompt section depends on the send policy")
 	}
 	// 仅整理信息（AllowedActions 为空数组）时不应注入任何动作
 	bindingReadOnly := binding
