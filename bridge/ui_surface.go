@@ -29,11 +29,12 @@ type UISurface struct {
 
 // UISubmission 只随本人的视图返回。保留提交时的题目和答案，不重放函数消息。
 type UISubmission struct {
-	Version     int               `json:"version"`
-	Summary     string            `json:"summary"`
-	Action      string            `json:"action"`
-	SubmittedAt time.Time         `json:"submitted_at"`
-	Messages    []json.RawMessage `json:"messages"`
+	Version           int               `json:"version"`
+	Summary           string            `json:"summary"`
+	Action            string            `json:"action"`
+	SourceComponentID string            `json:"source_component_id,omitempty"`
+	SubmittedAt       time.Time         `json:"submitted_at"`
+	Messages          []json.RawMessage `json:"messages"`
 }
 
 type UIEmitRequest struct {

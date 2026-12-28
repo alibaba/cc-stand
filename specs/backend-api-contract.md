@@ -806,7 +806,7 @@ Response:
 
 ### GET `/api/ui/surfaces`
 
-本人指定 `stand_id`、`subscription_id` 或 `instance_id`。轮次凭据只查本通道，受限轮次只查来源实例。返回 `{surfaces: [...]}`，不可见实例不在结果内。每项含 `instance_id`、`surface_id`、`version`、`summary`、`messages` 和归属信息。`item_id` 可为空，同一创建轮次可包含多个实例。`messages[0]` 是最新的 `createSurface`，其后为待处理的函数消息。表单另有 `submit_actions`，本人已提交时返回 `submission`，含当时的版本、摘要、动作、时间和填好值的原声明。
+本人指定 `stand_id`、`subscription_id` 或 `instance_id`。轮次凭据只查本通道，受限轮次只查来源实例。返回 `{surfaces: [...]}`，不可见实例不在结果内。每项含 `instance_id`、`surface_id`、`version`、`summary`、`messages` 和归属信息。`item_id` 可为空，同一创建轮次可包含多个实例。`messages[0]` 是最新的 `createSurface`，其后为待处理的函数消息。表单另有 `submit_actions`，本人已提交时返回 `submission`，含当时的版本、摘要、动作、触发组件 `source_component_id`、时间和填好值的原声明。多个按钮可声明同名动作，回显按触发组件在原声明里找按钮文字。
 
 ### POST `/api/ui/emit`
 

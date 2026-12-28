@@ -359,7 +359,8 @@ func (s *Server) handleUIAction(_ http.ResponseWriter, r *http.Request) (any, er
 			}
 			action.submission = &UISubmission{
 				Version: u.Version, Summary: u.Summary, Action: uiString(body, "name"),
-				SubmittedAt: time.Now().UTC(), Messages: snapshot.Messages,
+				SourceComponentID: uiString(body, "sourceComponentId"),
+				SubmittedAt:       time.Now().UTC(), Messages: snapshot.Messages,
 			}
 		}
 	}

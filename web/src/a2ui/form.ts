@@ -5,6 +5,7 @@ export type Submission = {
   version: number
   summary: string
   action: string
+  source_component_id?: string
   submitted_at: string
   messages: Message[]
 }
@@ -58,7 +59,7 @@ export function describeForm(messages: Message[], liveModel?: DataModel) {
   const components = new Map(create?.components?.map(c => [c.id, c]))
   const fields: Field[] = []
   const texts = new Map<string, string>()
-  const actions = new Map<string, string>()
+  const actions: { id: string; name: string; label: string }[] = []
   const visited = new Set<string>()
 
   function visit(id: string, base = "/", prompt = ""): string | undefined {
@@ -75,7 +76,7 @@ export function describeForm(messages: Message[], liveModel?: DataModel) {
     switch (c.component) {
       case "Button": {
         const name = c.action?.event?.name
-        if (name) actions.set(name, text(components.get(c.child ?? "")?.text) || label || name)
+        if (name) actions.push({ id, name, label: text(components.get(c.child ?? "")?.text) || label || name })
         break
       }
       case "Text": {

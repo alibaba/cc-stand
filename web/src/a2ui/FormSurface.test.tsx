@@ -151,6 +151,28 @@ it("回执使用提交时的题目和选项，独立展示最新摘要与结果�
   expect(send).not.toHaveBeenCalled()
 })
 
+it("同名动作按原题的按钮 ID 展示答案，缺少来源时不猜选项", () => {
+  const choices = [
+    { id: "root", component: "Row", children: ["friday", "saturday"] },
+    { id: "friday", component: "Button", child: "fri", action: { event: { name: "choose" } } },
+    { id: "fri", component: "Text", text: path("friday") },
+    { id: "saturday", component: "Button", child: "sat", action: { event: { name: "choose" } } },
+    { id: "sat", component: "Text", text: "周六" },
+  ]
+  const receipt = (source_component_id?: string) => <SurfaceContent onMessage={vi.fn()} snapshot={{
+    ...form, version: 3, submit_actions: ["choose"], messages: messages({ friday: "改期" }, choices),
+    submission: { ...submission, action: "choose", source_component_id, messages: messages({}, choices) },
+  }} />
+  const view = render(receipt("friday"))
+  expect(screen.getByText("周五")).toBeVisible()
+  expect(screen.queryByText("周六")).toBeNull()
+  view.rerender(receipt("saturday"))
+  expect(screen.getByText("周六")).toBeVisible()
+  view.rerender(receipt())
+  expect(screen.getByText("已提交")).toBeVisible()
+  expect(screen.queryByText(/周五|周六|改期|choose/)).toBeNull()
+})
+
 it("同一表单换版只重置输入，待答函数正常返回且不重放", async () => {
   const send = vi.fn().mockResolvedValue({})
   const start = messages({}, [

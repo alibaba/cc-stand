@@ -42,6 +42,9 @@ export function FormRecord({ snapshot, submission, draftKey }: {
     }
   }, [draftKey])
   const { fields, texts, actions } = describeForm(submission.messages)
+  const matches = actions.filter(({ id, name }) => name === submission.action &&
+    (!submission.source_component_id || id === submission.source_component_id))
+  const action = matches.length === 1 ? matches[0].label : ""
   const labels = new Set(fields.map(field => field.label))
   const prompts = [...texts].filter(([, value]) => value && value !== submission.summary && !labels.has(value))
   const summary = snapshot.summary !== submission.summary ? snapshot.summary : ""
@@ -55,7 +58,7 @@ export function FormRecord({ snapshot, submission, draftKey }: {
         <span role="status" className="inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-1 text-xs font-medium text-primary">
           <CheckCircle2 className="size-3.5" aria-hidden />已提交
         </span>
-        <span className="font-medium" title={submission.action}>{actions.get(submission.action) || submission.action}</span>
+        {action && <span className="font-medium" title={submission.action}>{action}</span>}
         <time className="ml-auto text-xs text-text-muted" dateTime={submission.submitted_at}>
           {new Date(submission.submitted_at).toLocaleString("zh-CN", { hour12: false })}
         </time>

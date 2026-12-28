@@ -88,13 +88,24 @@ func checkUISubmission(t *testing.T, view UISurface, answer string, version int)
 func TestUIFormReceiptSurvivesUpdatesAndRestart(t *testing.T) {
 	f := newStandChatFixture(t, false)
 	f.engine.skipProactiveProcessingForTest = true
+	// 两个按钮共用 choose，只有来源组件能区分所选日期。
+	const form = `{"version":"1.0","createSurface":{"surfaceId":"plan","catalogId":"cc-stand","sendDataModel":true,
+		"components":[
+			{"id":"root","component":"Column","children":["note","friday","saturday"]},
+			{"id":"note","component":"TextField","label":"备注","value":{"@path":"/title"}},
+			{"id":"friday","component":"Button","child":"fri","action":{"event":{"name":"choose"}}},
+			{"id":"fri","component":"Text","text":"周五"},
+			{"id":"saturday","component":"Button","child":"sat","action":{"event":{"name":"choose"}}},
+			{"id":"sat","component":"Text","text":"周六"}
+		],"dataModel":{"title":""}}}`
 	created := submitUI(t, f.server, "emit", UIEmitRequest{StandID: f.stand.ID, Summary: "选择日期",
-		SubmitActions: []string{"choose"}, Message: json.RawMessage(testUICreate)}, ownerOrigin, 200)
+		SubmitActions: []string{"choose"}, Message: json.RawMessage(form)}, ownerOrigin, 200)
 	id := created.InstanceID
 	call := UIEmitRequest{InstanceID: id, Version: 1, Message: json.RawMessage(`{"version":"1.0","callRendererFunction":{"functionCallId":"a","callFunction":{"@call":"viewportWidth"}}}`)}
 	submitUI(t, f.server, "emit", call, ownerOrigin, 200)
-	req := UIActionRequest{InstanceID: id, Version: 1, OperationID: "submit", Message: json.RawMessage(testUIChoose),
-		DataModel: json.RawMessage(`{"title":"周三"}`)}
+	req := UIActionRequest{InstanceID: id, Version: 1, OperationID: "submit",
+		Message:   json.RawMessage(`{"version":"1.0","action":{"surfaceId":"plan","name":"choose","sourceComponentId":"friday"}}`),
+		DataModel: json.RawMessage(`{"title":"下午"}`)}
 	submitUI(t, f.server, "action", req, ownerOrigin, 409)
 	req.Version = 2
 	receipt := submitUI(t, f.server, "action", req, ownerOrigin, 200)
@@ -104,12 +115,19 @@ func TestUIFormReceiptSurvivesUpdatesAndRestart(t *testing.T) {
 	submitUI(t, f.server, "action", UIActionRequest{InstanceID: id, OperationID: "function", Version: 2,
 		Message: json.RawMessage(`{"version":"1.0","rendererFunctionResponse":{"functionCallId":"a","value":320}}`)}, ownerOrigin, 409)
 	update := UIEmitRequest{InstanceID: id, Version: 2, Summary: "报名已结束",
-		Message: json.RawMessage(`{"version":"1.0","updateComponents":{"surfaceId":"plan","components":[{"id":"root","component":"Text","text":"已结束"}]}}`)}
+		Message: json.RawMessage(`{"version":"1.0","updateComponents":{"surfaceId":"plan","components":[
+			{"id":"root","component":"Text","text":"已结束"},
+			{"id":"friday","component":"Text","text":"不可选"},
+			{"id":"fri","component":"Text","text":"已过期"}
+		]}}`)}
 	submitUI(t, f.server, "emit", update, ownerOrigin, 200)
 	if deleted, _, err := f.store.EventInbox().Prune(time.Now().Add(time.Hour), time.Time{}); err != nil || deleted != 1 {
 		t.Fatalf("未清理已派发事件 %d %v", deleted, err)
 	}
 	f.restart(t, false)
+	if retry := submitUI(t, f.server, "action", req, ownerOrigin, 200); retry != receipt || len(f.store.ListInbox()) != 1 {
+		t.Fatalf("重放未返回原回执 %+v", retry)
+	}
 	rec := standAPIRequest(f.server.Handler(), "GET", "/api/ui/surfaces?instance_id="+id, "", ownerOrigin)
 	requireStandAPIStatus(t, rec, 200)
 	list := decodeStandAPIResponse[struct{ Surfaces []UISurface }](t, rec)
@@ -117,9 +135,10 @@ func TestUIFormReceiptSurvivesUpdatesAndRestart(t *testing.T) {
 		!slices.Equal(list.Surfaces[0].SubmitActions, []string{"choose"}) {
 		t.Fatal("找不到最新公共展示")
 	}
-	checkUISubmission(t, list.Surfaces[0], "周三", 2)
-	if retry := submitUI(t, f.server, "action", req, ownerOrigin, 200); retry != receipt || len(f.store.ListInbox()) != 1 {
-		t.Fatalf("重放未返回原回执 %+v", retry)
+	checkUISubmission(t, list.Surfaces[0], "下午", 2)
+	answer := list.Surfaces[0].Submission
+	if !strings.Contains(rec.Body.String(), `"source_component_id":"friday"`) || !strings.Contains(string(answer.Messages[0]), `"text":"周五"`) {
+		t.Fatal("未保留所选的第一个按钮及提交时的原始文案")
 	}
 	req.OperationID = "again"
 	submitUI(t, f.server, "action", req, ownerOrigin, 409)
