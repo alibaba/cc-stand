@@ -100,6 +100,9 @@ func (s *Store) RotateStandChat(standID, sessionID string, now time.Time) (Stand
 		return StandChat{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("DELETE FROM console_surfaces WHERE scope=?", standChatScopeID(standID)); err != nil {
+		return StandChat{}, err
+	}
 	if _, err := tx.Exec(`INSERT INTO stand_chats(stand_id,session_id,started_at) VALUES(?,?,?)
  ON CONFLICT(stand_id) DO UPDATE SET session_id=excluded.session_id, started_at=excluded.started_at`,
 		standID, sessionID, now.UnixMilli()); err != nil {
@@ -154,6 +157,9 @@ func (s *Store) DeleteStandChat(standID string) error {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM cc WHERE source_kind=? AND source_ref=?", CCSourceChat, standID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM console_surfaces WHERE scope=?", standChatScopeID(standID)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM stand_chats WHERE stand_id=?", standID); err != nil {

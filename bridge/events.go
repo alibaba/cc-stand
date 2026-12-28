@@ -37,6 +37,7 @@ const (
 	// 事件来源：哪一类插件写入的事件。
 	eventSourceStand    = "stand"    // 工作区内部委托、回传、一次性唤醒
 	eventSourceIM       = "im"       // 消息平台：对话里来了消息
+	eventSourceUI       = "ui"       // 控制台界面交互
 	eventSourceConsole  = "console"  // 控制台、CLI、TUI 里本人的操作
 	eventSourceCron     = "cron"     // 定时任务到期
 	eventSourcePlugin   = "plugin"   // 插件触发器检查命中（见 trigger_scheduler.go）
@@ -44,12 +45,13 @@ const (
 	eventSourceSystem   = "system"   // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
-	eventKindTimer       = "timer" // 定时 CC 的计划点
-	eventKindCCResume    = "cc_resume"
-	eventKindMessage     = "message"     // 对话里的一条消息
-	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
-	eventKindStandChat   = "stand_chat"  // 本人对某个 Stand 说的一句话
-	eventKindProactive   = "proactive"   // 主动发起的一轮（手动、定时、插件触发、本人在对话里发的命令、开场指令）
+	eventKindTimer         = "timer" // 定时 CC 的计划点
+	eventKindCCResume      = "cc_resume"
+	eventKindMessage       = "message"     // 对话里的一条消息
+	eventKindInstruction   = "instruction" // 本人对某个对话下的一条指令
+	eventKindUIInteraction = "interaction"
+	eventKindStandChat     = "stand_chat" // 本人对某个 Stand 说的一句话
+	eventKindProactive     = "proactive"  // 主动发起的一轮（手动、定时、插件触发、本人在对话里发的命令、开场指令）
 
 	// eventReplayWindow：启动时只重新交付这段时间内接收的未结束事件，更早的记为过期。
 	// 和轮询补历史的上限（profileCatchupMaxWindow）一致：停机更久之后，不再对旧事件自动开轮次。
@@ -80,6 +82,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
+		d.Handle(eventSourceUI, eventKindUIInteraction, e.handleUIInteractionEvent)
 		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceDocument, eventSourceSystem} {
 			d.Handle(source, eventKindProactive, e.handleProactiveEvent)
 		}
@@ -434,7 +437,63 @@ func (e *Engine) handleStandChatEvent(_ context.Context, ev eventinbox.Event) (d
 	if err := json.Unmarshal(ev.Payload, &payload); err != nil {
 		return dispatch.Outcome{}, fmt.Errorf("decode stand chat event: %w", err)
 	}
-	item, err := e.openStandChatRound(payload.StandID, payload.Content, payload.Attachments, ev.ID)
+	item, err := e.openStandChatRound(payload.StandID, payload.Content, payload.Attachments, ev.ID, nil)
+	if err != nil {
+		return dispatch.Outcome{}, err
+	}
+	return dispatch.Outcome{Ref: item.ID, Value: item}, nil
+}
+
+func (e *Engine) handleUIInteractionEvent(_ context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	if item := e.roundForEvent(ev); item != nil {
+		return dispatch.Outcome{Ref: item.ID, Value: item}, nil
+	}
+	var input uiInteraction
+	if err := json.Unmarshal(ev.Payload, &input); err != nil {
+		return dispatch.Outcome{}, err
+	}
+	u, err := e.uiInstance(input.InstanceID)
+	if err != nil {
+		return dispatch.Outcome{}, err
+	}
+	if u.SubscriptionID != ev.Scope || ev.Actor == "" {
+		return dispatch.Outcome{}, uiGone()
+	}
+	text := "A2UI · " + ev.Actor + " · " + string(ev.Payload)
+	var item *InboxItem
+	if u.ChatSession != "" {
+		item, err = e.openStandChatRound(u.StandID, text, nil, ev.ID, &uiChatInput{u.ChatSession, ev.Actor, u.InstanceID})
+	} else {
+		sub, ok := e.subscription(u.SubscriptionID)
+		if !ok {
+			return dispatch.Outcome{}, uiGone()
+		}
+		var mark func(*InboxItem)
+		if u.CCID != "" {
+			rule, found, getErr := e.store.GetCC(u.CCID)
+			if getErr != nil || !found || rule.StandID != u.StandID {
+				return dispatch.Outcome{}, uiGone()
+			}
+			choice := e.consoleCCChoice(rule)
+			target := &consoleTarget{CCID: u.CCID, StandID: u.StandID, Version: choice.Version}
+			if choice.ActiveTask != nil {
+				target.TaskID = choice.ActiveTask.ID
+			}
+			sub, mark, err = e.prepareTargetedInstruction(instructionEventPayload{
+				SubscriptionID: u.SubscriptionID, Target: target, ContextHash: routingFingerprint([]string(nil)),
+			})
+			if err != nil {
+				return dispatch.Outcome{}, err
+			}
+		}
+		item, err = e.openConsoleRound(sub, text, nil, func(item *InboxItem) {
+			item.EventID = ev.ID
+			if mark != nil {
+				mark(item)
+			}
+			markUIActor(item, ev.Actor, u.InstanceID)
+		})
+	}
 	if err != nil {
 		return dispatch.Outcome{}, err
 	}

@@ -804,6 +804,20 @@ Response:
 
 这个 Stand 的对话还有轮次在 `queued` 或 `processing` 时返回 409 `{"error":"这个对话还有一轮在处理，等它结束或中断后再新开会话"}`，会话不变。
 
+### GET `/api/ui/surfaces`
+
+本人指定 `stand_id`、`subscription_id` 或 `instance_id`。轮次凭据只查本通道，受限轮次只查来源实例。返回 `{surfaces: [...]}`，不可见实例不在结果内。每项含 `instance_id`、`surface_id`、`version`、`summary`、`messages` 和归属信息。`item_id` 可为空，同一创建轮次可包含多个实例。`messages[0]` 是最新的 `createSurface`，其后为待处理的函数消息。表单另有 `submit_actions`，本人已提交时返回 `submission`，含当时的版本、摘要、动作、时间和填好值的原声明。
+
+### POST `/api/ui/emit`
+
+请求为 `{operation_id, message, ...}`。`message` 是一条 A2UI 1.0 消息。创建须带 `summary`，可指定 `submit_actions`。本人指定 `stand_id` 或 `subscription_id`，轮次由服务端确定目标。更新和删除必须携带 `instance_id` 和读取时的正整数 `version`。组件按 ID 替换，模型按 JSON Pointer 更新。`surfaceId` 是发布方逻辑名，删除后同名重建会分配新实例。
+
+### POST `/api/ui/action`
+
+本人传 `{instance_id, version, operation_id, message, data_model?}`。按钮动作须匹配声明的来源组件与动作名。表单的结束动作须带 `data_model`，交卷不会改写公共模型或版本。渲染器函数和回执通过 `functionCallId` 配对。轮次不能代替本人点击。
+
+写请求返回 `accepted`、`instance_id`、`surface_id` 和 `version`，交互另有受理事件标识。相同操作号用于同一请求重试。参数错误为 400，越权为 403，版本冲突或重复交卷为 409，目标失效为 410。成功表示已受理。详见[交互派发](../docs/event-pipeline-design.md#对话内的交互界面)。
+
 ### GET `/api/plugins`
 
 返回已安装插件、官方内置插件（`todos`、`calendar`、`workspace`）与社区 Gallery 插件列表。社区列表支持 `?sort=stars|updated`，默认按 `stars` 降序。
