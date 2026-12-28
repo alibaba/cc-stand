@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,15 +45,31 @@ func printPluginUsage() {
   cc-stand plugin act   <plugin>:<action> [flags]       经由四层权限闸门执行受控插件动作`)
 }
 
+// parseWithPositionals 解析 flags 和位置参数混排的命令行。标准库的 flag 遇到第一个位置参数就停下，
+// 写在它后面的 flags 会被悄悄忽略。
+func parseWithPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positionals []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return positionals, nil
+		}
+		positionals = append(positionals, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
 func runPluginCheck(args []string) {
 	fs := flag.NewFlagSet("plugin check", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "output JSON report")
-	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
+	dirs, _ := parseWithPositionals(fs, args)
+	if len(dirs) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin check <plugin-dir> [--json]")
 		os.Exit(2)
 	}
-	dir := fs.Arg(0)
+	dir := dirs[0]
 	if strings.HasPrefix(dir, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, dir[2:])
@@ -143,8 +162,24 @@ func runPluginList(args []string) {
 	}
 }
 
+// errPluginActUsage：命令行写错了，还没有发出请求。
+var errPluginActUsage = errors.New("usage: cc-stand plugin act <plugin>:<action> [--stand <id>] [--cc <id>] [--params '<json>']")
+
 func runPluginAct(args []string) {
-	fs := flag.NewFlagSet("plugin act", flag.ExitOnError)
+	err := runPluginActCommand(args, os.Stdout)
+	switch {
+	case err == nil || errors.Is(err, flag.ErrHelp):
+	case errors.Is(err, errPluginActUsage):
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	default:
+		fmt.Fprintf(os.Stderr, "plugin act failed: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runPluginActCommand(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("plugin act", flag.ContinueOnError)
 	configPath := fs.String("config", "", "config path")
 	standID := fs.String("stand", "", "stand id")
 	ccID := fs.String("cc", "", "cc rule id")
@@ -157,21 +192,25 @@ func runPluginAct(args []string) {
 	due := fs.String("due", "", "shortcut param: due_at")
 	location := fs.String("location", "", "shortcut param: location")
 	desc := fs.String("desc", "", "shortcut param: description")
-	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: cc-stand plugin act <plugin>:<action> [--stand <id>] [--cc <id>] [--params '<json>']")
-		os.Exit(2)
+	targets, err := parseWithPositionals(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return err
 	}
-	parts := strings.SplitN(strings.TrimSpace(fs.Arg(0)), ":", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		fmt.Fprintln(os.Stderr, "action target must be <plugin>:<action>, e.g. calendar:event_create")
-		os.Exit(2)
+	if err != nil {
+		return fmt.Errorf("%w\n%v", errPluginActUsage, err)
+	}
+	if len(targets) != 1 {
+		// 多半是 --params 的 JSON 没有加引号，被 shell 拆开了；不能丢掉多出来的部分照样执行。
+		return fmt.Errorf("%w\nexpected exactly one <plugin>:<action>, got %d arguments", errPluginActUsage, len(targets))
+	}
+	pluginID, actionID, _ := strings.Cut(strings.TrimSpace(targets[0]), ":")
+	if pluginID == "" || actionID == "" {
+		return fmt.Errorf("%w\naction target must be <plugin>:<action>, e.g. calendar:event_create", errPluginActUsage)
 	}
 	params := map[string]any{}
 	if strings.TrimSpace(*paramsJSON) != "" {
-		if err := json.Unmarshal([]byte(*paramsJSON), &params); err != nil {
-			fmt.Fprintf(os.Stderr, "invalid --params JSON: %v\n", err)
-			os.Exit(2)
+		if err := json.Unmarshal([]byte(*paramsJSON), &params); err != nil || params == nil {
+			return fmt.Errorf("%w\n--params must be a JSON object", errPluginActUsage)
 		}
 	}
 	if strings.TrimSpace(*title) != "" {
@@ -206,13 +245,21 @@ func runPluginAct(args []string) {
 		"item_id":  strings.TrimSpace(*itemID),
 		"params":   params,
 	}
-	apiPath := fmt.Sprintf("/api/plugins/%s/actions/%s", url.PathEscape(parts[0]), url.PathEscape(parts[1]))
-	var out map[string]any
-	if err := apiRequest(cfgPath, "POST", apiPath, payload, &out); err != nil {
-		fmt.Fprintf(os.Stderr, "plugin act failed: %v\n", err)
-		os.Exit(1)
+	if os.Getenv(bridge.ExecIDEnv) != "" {
+		return errors.New("当前处于 Execution 轮次，不能调用插件动作，请将结果交还 Proxy")
 	}
-	enc := json.NewEncoder(os.Stdout)
+	if hasImplicitProxyContext() {
+		// 有的 Agent 会话只带对话的标识，要先换到当前轮次的凭证，否则会被当成本人的匿名请求。
+		if _, err := resolveImplicitProxyTurn(cfgPath); err != nil {
+			return sanitizeTurnContextError(err)
+		}
+	}
+	apiPath := fmt.Sprintf("/api/plugins/%s/actions/%s", url.PathEscape(pluginID), url.PathEscape(actionID))
+	var out map[string]any
+	if err := apiRequest(cfgPath, http.MethodPost, apiPath, payload, &out); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(out)
+	return enc.Encode(out)
 }

@@ -217,7 +217,11 @@ stateDiagram-v2
 1. 插件必须满足 `installed && enabled && status == "active"`。
 2. `granted_permissions` 必须包含该触发器或动作声明的 `requires_permission`。
 3. 调用方属于某个 Stand 时，`stand_ids` 必须为 `NULL` 或包含该 `stand_id`（`skills/` 也仅注入给白名单内的 Stand）。
-4. 属于 CC 触发或 Stand 调用动作时，必须通过该 CC 的 `boundary.allowed_actions` 检查；凡 `side_effect == "external_write"` 的动作，一律进入 Action Plan 并遵守 CC 的 `send_policy`（`approval` / `auto` / `always`）与幂等/unknown 恢复机制。
+4. 属于 CC 触发或 Stand 调用动作时，必须通过该 CC 的 `boundary.allowed_actions` 检查；对外写入的动作遵守 CC 的 `send_policy`：`auto` / `always` 直接执行，`approval` 时拒绝并说明原因。
+
+第 4 层的 CC 和 Stand 取自当前轮次，请求里填了别的就拒绝，没填的按轮次补上。是不是对外写入，看动作的 `side_effect` 和所用权限的 `risk`，任一个是 `external_write` 就算，没写 `side_effect` 也算。
+
+**已知缺口**：插件动作还没有「提交后等本人批准再执行」的流程，也不进 Action Plan，结果不明时没有记录可核对，等 [#74](https://github.com/alibaba/cc-stand/issues/74)。Stand 对话的发送策略固定为请求批准，所以在对话里不能让 Stand 执行对外写入的插件动作。
 
 ## 扩展点设计
 
@@ -264,7 +268,7 @@ sequenceDiagram
 - CC 边界兼容：`CCBoundary.AllowedActions` 保留既有内置动作名（如 `reply`、`react`、`todo_create` 等）兼容存量数据；新增插件动作统一使用 `plugin:<plugin_id>:<action_id>` 格式（如 `plugin:calendar:event_create`），由 `PluginManager` 动态并入合法动作集合。
 - 存量待办动作归口：`todo_create`、`todo_update`、`todo_done` 归口受 `todos` 插件的 `todo.write` 权限与 `stand_ids` 约束；3.x 升级上来的存量用户默认启用 `todos` 插件，避免既有规则升级后中断。
 - 执行载体与 Stand 调用入口：
-  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --stand <id> --cc <cc_id> --params '<json>'` 调用插件动作；后端先按 CC `boundary.allowed_actions` 做第四层边界核验，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单）。
+  - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --params '<json>'` 调用插件动作（CLI 先换到当前轮次的凭证，`--stand`、`--cc` 不用填；执行会话不能调用）；后端先按 CC `boundary.allowed_actions` 做第四层边界核验，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单）。
   - `Engine.SetPluginManager` 装配后，Stand 提示词上下文会自动按当前 Stand 与 CC 边界注入允许调用的插件动作说明及 `skills/` 文档（只读且防目录逃逸）。
   - 一期支持 `runtime.kind: builtin`，在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力。
   - 后续阶段按同一动作协议（输入 `params` + `stand_id`，输出结构化结果）平滑扩展 `cli`（独立子进程、最小环境变量、JSON stdin/stdout、超时上限 30s）、`http`（受控 HTTP 请求）与 `mcp`（`bridge` 作为客户端托管 MCP Server，按 `stand_ids` 过滤暴露工具、写工具过审批、外部凭据走 OS Keychain）。

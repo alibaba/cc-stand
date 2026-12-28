@@ -655,7 +655,11 @@ Response: `{"id": "todos", "recipe": "# 待办..."}`
 
 ### POST `/api/plugins/{id}/actions/{action}`
 
-Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行四层权限检查：若带有 `cc_id` 或 `item_id`，校验 CC 归属与 `boundary.allowed_actions`；再通过 `AuthorizeAction` 校验插件激活、权限已授与 `stand_ids` 白名单，任一层不满足返回 403。
+Stand 受控执行插件动作的统一入口（供 `cc-stand plugin act <plugin>:<action>` 调用）。后端强制执行权限检查，任一项不满足返回 403：
+
+- 请求带轮次凭证时，CC、Stand、轮次取自当前轮次；`cc_id`、`stand_id`、`item_id` 可以不填，填了必须一致。
+- 带有 CC 时，校验归属与 `boundary.allowed_actions`；再校验插件激活、权限已授与 `stand_ids` 白名单。
+- 对外写入的动作在 CC 的发送策略为 `approval`，或轮次不属于任何 CC 时拒绝。
 
 Request: `{"stand_id": "root", "cc_id": "cc-xxx", "item_id": "", "params": {"title": "..."}}`
 
@@ -1275,6 +1279,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-28 | `POST /api/plugins/{id}/actions/{action}` 在轮次里以当前轮次的 CC 和 Stand 为准；发送策略为 `approval` 时拒绝对外写入 |
 | 2026-12-25 | 新增 `GET /api/plugins/watches`；插件的 `triggers[]` 新增 `command`、`timeout_sec`；日历新增 `after_event`、待办新增 `overdue` 触发器；插件触发的轮次归触发它的 CC（`cc_id`、`stand_id`、`cc_stacked`），消息 id 以 `plugin-event-` 开头 |
 | 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |
 | 2026-12-19 | Stand 对话是独立的范围：轮次的 `subscription_id` 为 `standchat_<stand id>`，各 Stand 的对话各自排队；`POST /api/stands/{id}/chat` 不再因为没有「我自己」对话返回 409。叠加 CC 的轮次在自己的通道上排队，不再等对话自己的轮次 |
