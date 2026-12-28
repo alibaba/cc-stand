@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { QueryClient, useQuery } from "@tanstack/react-query"
-import { ArrowUpRight, Copy, Radio } from "lucide-react"
+import { ArrowUpRight, Copy, Ellipsis, LogOut, Radio } from "lucide-react"
 import { copyToClipboard } from "@/lib/clipboard"
 import { Button } from "@/components/ui/button"
+import { floatingPanelClass } from "@/components/ui/styles"
 import { ReceiptActions } from "./ReceiptActions"
 import { useSurfaceAction } from "./action"
 import type { SurfaceSnapshot } from "./form"
@@ -59,6 +60,42 @@ async function read(invite: URL, previous: Snapshot | null | undefined, signal: 
   }
 }
 
+function InviteMenu({ invite, inline, leave }: { invite: URL; inline: boolean; leave?: () => void }) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const close = () => { setOpen(false); trigger.current?.focus() }
+  const item = "flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm cursor-pointer hover:bg-surface-muted focus-visible:bg-surface-muted"
+  return <div className="relative shrink-0" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }} onKeyDown={event => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation()
+      close()
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+    event.preventDefault()
+    if (!open) return setOpen(true)
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const index = items.indexOf(event.target as HTMLElement)
+    items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus()
+  }}>
+    <Button ref={trigger} variant="ghost" size="icon" aria-label="更多" aria-haspopup="menu" aria-expanded={open}
+      onClick={() => setOpen(!open)}><Ellipsis className="size-4" aria-hidden /></Button>
+    {open && <div role="menu" aria-label="邀请操作" className={floatingPanelClass + " absolute top-full right-0 z-20 w-40 p-1"}
+      onMouseDown={event => event.preventDefault()} onClick={close}>
+      <button role="menuitem" type="button" autoFocus className={item} onClick={() => void copyToClipboard(invite.href)}>
+        <Copy className="size-4" aria-hidden />复制邀请链接
+      </button>
+      {inline && <a role="menuitem" className={item} href={"/a2ui/join#" + encodeURIComponent(invite.href)} target="_blank" rel="noreferrer">
+        <ArrowUpRight className="size-4" aria-hidden />单独打开
+      </a>}
+      {leave && <button role="menuitem" type="button" className={item} onClick={leave}>
+        <LogOut className="size-4" aria-hidden />退出共享
+      </button>}
+    </div>}
+  </div>
+}
+
 export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?: boolean }) {
   const container = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(!inline || typeof IntersectionObserver === "undefined")
@@ -103,18 +140,12 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
 
   return <section ref={container} aria-label={"外部共享 " + invite.host}
     className="my-2 min-w-0 space-y-3 whitespace-normal [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-3 text-text-primary shadow-sm sm:p-4">
-    <header className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-      <span className="inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-1 font-medium text-primary">
+    <header className="flex items-center gap-2 text-xs text-text-muted">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-soft px-2 py-1 font-medium text-primary">
         <Radio className="size-3.5" aria-hidden />外部共享
       </span>
-      <span className="min-w-0 flex-1 break-all">{invite.host}</span>
-      {inline && <a className="rounded p-1 hover:bg-surface-muted hover:text-primary" aria-label="单独打开共享界面"
-        title="单独打开" href={"/a2ui/join#" + encodeURIComponent(invite.href)} target="_blank" rel="noreferrer">
-        <ArrowUpRight className="size-4" />
-      </a>}
-      <button type="button" className="rounded p-1 hover:bg-surface-muted hover:text-primary" aria-label="复制邀请链接" title="复制邀请链接"
-        onClick={() => void copyToClipboard(invite.href)}><Copy className="size-3.5" /></button>
-      {data !== null && !paused && <button type="button" className="hover:text-text-primary" onClick={() => setPaused(true)}>退出共享</button>}
+      <span className="min-w-0 flex-1">{invite.host}</span>
+      <InviteMenu invite={invite} inline={inline} leave={data !== null && !paused ? () => setPaused(true) : undefined} />
     </header>
     {data === null ? <p role="status" className="py-2 text-sm text-text-muted">邀请已失效，请向分享人索取新链接。</p>
       : paused ? <Button variant="secondary" size="sm" onClick={() => setPaused(false)}>重新加入</Button>

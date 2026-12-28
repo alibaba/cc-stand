@@ -40,7 +40,7 @@ it("收到的邀请在进入可见区域后直接展示共享界面，保留复�
     observe() {}
     disconnect() {}
   })
-  const fetch = vi.fn().mockResolvedValue(Response.json({
+  const fetch = vi.fn(async () => Response.json({
     version: 1, summary: "日程",
     messages: [{ version: "1.0", createSurface: { surfaceId: "plan", catalogId: "cc-stand",
       components: [{ id: "root", component: "Text", text: "周五例会" }] } }],
@@ -49,18 +49,31 @@ it("收到的邀请在进入可见区域后直接展示共享界面，保留复�
   render(<TheirBubble message={{ id: "m", open_message_id: "m", content: "请加入 " + url + "。" }} />)
   expect(screen.getByText("外部共享")).toBeVisible()
   expect(screen.getByText("192.168.5.3:8431")).toBeVisible()
-  const link = screen.getByRole("link", { name: "单独打开共享界面" })
+  const more = screen.getByRole("button", { name: "更多" })
+  expect(more).toHaveAttribute("aria-expanded", "false")
+  fireEvent.keyDown(more, { key: "ArrowDown" })
+  const copy = screen.getByRole("menuitem", { name: "复制邀请链接" })
+  expect(copy).toHaveFocus()
+  fireEvent.keyDown(copy, { key: "ArrowDown" })
+  const link = screen.getByRole("menuitem", { name: "单独打开" })
+  expect(link).toHaveFocus()
   expect(link).toHaveAttribute("href", "/a2ui/join#" + encodeURIComponent(url))
   expect(link).toHaveAttribute("rel", "noreferrer")
-  fireEvent.click(screen.getByRole("button", { name: "复制邀请链接" }))
+  fireEvent.keyDown(link, { key: "Escape" })
+  expect(more).toHaveFocus()
+  expect(screen.queryByRole("menu")).toBeNull()
+  fireEvent.click(more)
+  fireEvent.click(screen.getByRole("menuitem", { name: "复制邀请链接" }))
   expect(await navigator.clipboard.readText()).toBe(url)
   expect(fetch).not.toHaveBeenCalled()
   act(() => observe([{ isIntersecting: true }]))
   expect(await screen.findByText("周五例会")).toBeVisible()
   expect(fetch).toHaveBeenCalledTimes(1)
+  fireEvent.click(more)
   fireEvent.click(screen.getByText("退出共享"))
   expect(screen.queryByText("周五例会")).toBeNull()
-  expect(screen.getByText("重新加入")).toBeVisible()
+  fireEvent.click(screen.getByText("重新加入"))
+  expect(await screen.findByText("周五例会")).toBeVisible()
 })
 
 it("自己发送、代发和自己的回显都不占用访客席位", () => {

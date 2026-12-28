@@ -3,7 +3,7 @@ import { A2uiSurface as Renderer } from "@a2ui/react"
 import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { catalogs } from "./catalog"
-import { watchDraft, type DraftState, type Form, type SurfaceSnapshot } from "./form"
+import { describeForm, watchDraft, type DraftState, type Form, type SurfaceSnapshot } from "./form"
 import { DraftBar, FormRecord } from "./FormRecord"
 
 type Message = Record<string, unknown>
@@ -98,6 +98,7 @@ class SurfaceBoundary extends Component<{ children: ReactNode; fallback: ReactNo
 
 type View = {
   surface?: ReturnType<Processor["getSurface"]>
+  canPreview?: boolean
   draft?: DraftState
   sending?: boolean
   accepted?: boolean
@@ -180,7 +181,13 @@ class SurfaceSession {
       // 表单换版只重置输入，不重建处理器，保留待答和已处理的函数调用。
       const reset = !!form && form.version !== live.draft?.version
       if (reset) live.draft?.unsubscribe()
-      applySnapshot(live, first, reset, () => this.update({ conflict: true }))
+      const actions = form?.guest ? describeForm(messages).actions : []
+      const submits = actions.filter(action => form?.submitActions.includes(action.name))
+      // 只突出唯一的提交按钮，保留题面指定的样式和多个选项的同等权重。
+      const primary = submits.length === 1 && !first.components?.some(c => c.variant === "primary") && submits[0]
+      const display = primary ? { ...first, components: first.components?.map(c =>
+        c.id === primary.id && !c.variant ? { ...c, variant: "primary" } : c) } : first
+      applySnapshot(live, display, reset, () => this.update({ conflict: true }))
       const surface = live.processor.getSurface(first.surfaceId)
       if (form && surface && reset) {
         live.draft = watchDraft(form, messages, surface.dataModel, draft => this.update({ draft }))
@@ -195,7 +202,7 @@ class SurfaceSession {
         live.processor.processMessages(message as ProcessableMessage)
       }
       const model = live.processor.getSurface(first.surfaceId)
-      this.update({ surface: model?.componentsModel.has("root") ? model : undefined })
+      this.update({ surface: model?.componentsModel.has("root") ? model : undefined, canPreview: actions.length > submits.length })
     } catch {
       live.processor.dispose()
       this.live = undefined
@@ -226,7 +233,7 @@ export function SurfaceContent({ snapshot, participant, onMessage }: {
 }
 
 export function A2UISurface({ messages, onMessage, summary, instanceID, form }: Props) {
-  const [{ surface, conflict, sending, accepted, problem, draft }, setView] = useState<View>({})
+  const [{ surface, conflict, sending, accepted, problem, draft, canPreview }, setView] = useState<View>({})
   const current = useRef<SurfaceSession>()
   const submit = useRef(onMessage)
   submit.current = onMessage
@@ -247,7 +254,9 @@ export function A2UISurface({ messages, onMessage, summary, instanceID, form }: 
   if (!surface) return fallback
   return (
     <SurfaceBoundary key={surface.id} fallback={fallback}>
-      {form && <p className="mb-3 text-xs leading-5 text-text-muted">{form.guest ? "试算或提交会将表中的填写内容交给分享人。" : "试算或提交会将全部字段（含预填值）交给 Stand。"}</p>}
+      {form && <p className="mb-3 text-xs leading-5 text-text-muted">{form.guest
+        ? canPreview ? "试算和提交都会将填写内容发给分享人。" : "提交后，分享人会收到你的回答。"
+        : "试算或提交会将全部字段（含预填值）交给 Stand。"}</p>}
       <fieldset className="min-w-0 text-sm text-text-primary" disabled={sending || conflict || accepted} aria-busy={sending}>
         <Renderer surface={surface} />
       </fieldset>

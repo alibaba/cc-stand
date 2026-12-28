@@ -46,6 +46,8 @@ it("相同来源签发两次邀请也各用各的身份和草稿，重复展示�
   const second = new URL(base + "#" + "B".repeat(32))
   render(<>{view()}{view()}{view(second)}</>)
   await waitFor(() => expect(screen.getAllByLabelText("备注")).toHaveLength(3))
+  expect(screen.getAllByText("提交后，分享人会收到你的回答。")).toHaveLength(3)
+  expect(screen.getAllByRole("button", { name: "提交" })[0]).toHaveClass("bg-primary")
   const fields = screen.getAllByLabelText("备注")
   fireEvent.change(fields[0], { target: { value: "个人备注" } })
   expect(fields[1]).toHaveValue("个人备注")
@@ -65,6 +67,24 @@ it("相同来源签发两次邀请也各用各的身份和草稿，重复展示�
   expect(body).not.toHaveProperty("instance_id")
   expect(screen.getByLabelText("备注")).toHaveValue("")
   expect(JSON.stringify(localStorage)).not.toContain("个人备注")
+})
+
+it("试算也回传给分享人，同名提交选项不自动突出其中一项", async () => {
+  const extra = messages()
+  const items = extra[0].createSurface.components
+  items[0].children!.push("later", "preview")
+  items.push(
+    { id: "later", component: "Button", child: "skip", action: { event: { name: "confirm" } } },
+    { id: "skip", component: "Text", text: "改天" },
+    { id: "preview", component: "Button", child: "check", action: { event: { name: "preview" } } },
+    { id: "check", component: "Text", text: "试算" },
+  )
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...form, messages: extra })))
+  render(view(new URL(base + "#" + "P".repeat(32))))
+  expect(await screen.findByText("试算和提交都会将填写内容发给分享人。")).toBeVisible()
+  for (const name of ["提交", "改天", "试算"]) {
+    expect(screen.getByRole("button", { name })).not.toHaveClass("bg-primary")
+  }
 })
 
 it("禁止本地存储时只能查看公开题面", async () => {
