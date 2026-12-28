@@ -681,9 +681,7 @@ func (w *subWorker) newExecutionResultRound(sub dingconfig.SubscriptionConfig, i
 	// without parsing the deterministic result-round ID.
 	item.OriginItemID = strings.TrimSpace(input.Event.ItemID)
 	if origin := w.engine.store.ItemSnapshot(item.OriginItemID); origin != nil {
-		// 结果回到发起执行的那条 CC，不改由对话或别的 CC 处理。
-		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
-		item.ChatSession = origin.ChatSession
+		item.inheritCCRoute(origin)
 		inheritContinuation(item, origin)
 	}
 	// Carry the complete origin episode identity while advancing the delivery
@@ -728,8 +726,7 @@ func (w *subWorker) newExecutionProgressRound(sub dingconfig.SubscriptionConfig,
 		}
 		item.ControlOnly = origin.ControlOnly
 		item.ConsoleOrigin = origin.ConsoleOrigin
-		item.CCID, item.StandID, item.CCStacked = origin.CCID, origin.StandID, origin.CCStacked
-		item.ChatSession = origin.ChatSession
+		item.inheritCCRoute(origin)
 		inheritContinuation(item, origin)
 		messages := origin.AllMessages()
 		if len(messages) > 0 {
@@ -1060,12 +1057,19 @@ func (w *subWorker) beginRound(itemID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	live, configured := w.engine.subscriptionWithConfigLockHeld(w.subID)
-	if !configured || !live.IsEnabled() || w.engine.talkOwnsSource(live) {
+	item := w.engine.store.Item(itemID)
+	// 暂停对话后不接收新触发，已有定时报告仍能接收本人追问和在途执行的回传。
+	if !configured || (!live.IsEnabled() && !item.timerFollowup()) || w.engine.talkOwnsSource(live) {
 		return false
 	}
-	if item := w.engine.store.Item(itemID); item != nil && item.SteeredTo != "" {
+	if item != nil && item.SteeredTo != "" {
 		return false
 	}
+	return w.beginRoundLocked(itemID)
+}
+
+// 调用方持有 w.mu。当前通道忙时交给 endRound 依次启动。
+func (w *subWorker) beginRoundLocked(itemID string) bool {
 	if w.running[itemID] {
 		return false
 	}

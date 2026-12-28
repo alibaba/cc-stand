@@ -93,6 +93,8 @@ it("identifies owner instructions, preserves task sources and follows the input 
     if (path.startsWith("/api/inbox?")) return [
       { ...base, id: "owner", console_origin: true, instructions: [{ at: base.created_at, content: input, owner_authored: true }], events: [{ at: base.updated_at, role: "proxy", type: "result", content: output, done: true }] },
       { ...base, id: "scheduled", message: { id: "proactive-scheduled", sender: "你（定时任务）", content: "核实监控进展。" } },
+      { ...base, id: "daily", timer_due_at: base.created_at, status: "pending_reply", reply_draft: "监控正常。",
+        message: { id: "proactive-timer-1", sender: "定时 CC", content: "汇总监控情况。" } },
       { ...base, id: "legacy", instructions: [{ at: base.created_at, content: "历史引导。" }] },
     ]
     throw new Error(`Unexpected GET ${path}`)
@@ -107,6 +109,9 @@ it("identifies owner instructions, preserves task sources and follows the input 
   const scheduled = screen.getByText("核实监控进展。").closest("article")!
   expect(within(scheduled).getByText("你（定时任务）")).toBeVisible()
   expect(within(scheduled).queryByText("你")).not.toBeInTheDocument()
+  const timer = inputs.find((entry) => within(entry).queryByText("汇总监控情况。"))!
+  expect(timer.closest("li")).toHaveAttribute("data-inbox-id", "daily")
+  expect(screen.getByText("监控正常。").closest("li")).toHaveAttribute("data-inbox-id", "daily")
   const legacy = screen.getByText("历史引导。").closest("article")!
   expect(within(legacy).getByText("引导")).toBeVisible()
   expect(within(legacy).queryByText("你")).not.toBeInTheDocument()

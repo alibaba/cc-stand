@@ -1369,6 +1369,10 @@ func (s *Store) UpsertItem(item *InboxItem) error {
 func (s *Store) InsertItem(item *InboxItem) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.insertItemLocked(item)
+}
+
+func (s *Store) insertItemLocked(item *InboxItem) (bool, error) {
 	if _, exists := s.state.Inbox[item.ID]; exists {
 		return false, nil
 	}
@@ -1565,6 +1569,10 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 		return nil
 	}
 	cp := *item
+	if item.TimerDueAt != nil {
+		due := *item.TimerDueAt
+		cp.TimerDueAt = &due
+	}
 	cp.ConsoleContext = append([]string(nil), item.ConsoleContext...)
 	cp.RoutedContext = append([]routeBackground(nil), item.RoutedContext...)
 	cp.RouteIDs = append([]string(nil), item.RouteIDs...)
@@ -1675,16 +1683,29 @@ func cloneAnyMap(src map[string]any) map[string]any {
 }
 
 func (s *Store) MutateItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
-	return s.mutateItem(id, nil, fn)
+	return s.mutateItem(id, func(item *InboxItem) error {
+		fn(item)
+		return nil
+	})
 }
 
-// mutateActionItem 在同一把 Store 锁内验证接力通道和提交动作，防止并发改绑
-// 落在权限检查与实际认领之间。普通轮次不需要额外查询。
-func (s *Store) mutateActionItem(id string, fn func(*InboxItem)) (*InboxItem, error) {
-	return s.mutateItem(id, s.checkContinuationActionLocked, fn)
+// mutateActionItem 在同一把 Store 锁内验证接力通道、定时规则并提交动作，防止并发改绑
+// 落在权限检查与实际认领之间。定时轮次在调用 fn 之前用当前策略更新传入的
+// policy，普通轮次不需要额外查询。
+func (s *Store) mutateActionItem(id string, policy *string, fn func(*InboxItem)) (*InboxItem, error) {
+	return s.mutateItem(id, func(item *InboxItem) error {
+		if err := s.checkContinuationActionLocked(item); err != nil {
+			return err
+		}
+		if item.isTimer() {
+			return s.mutateTimerActionLocked(item, policy, fn)
+		}
+		fn(item)
+		return nil
+	})
 }
 
-func (s *Store) mutateItem(id string, guard func(*InboxItem) error, fn func(*InboxItem)) (*InboxItem, error) {
+func (s *Store) mutateItem(id string, fn func(*InboxItem) error) (*InboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, err := s.rehydrateItemLocked(id)
@@ -1694,13 +1715,10 @@ func (s *Store) mutateItem(id string, guard func(*InboxItem) error, fn func(*Inb
 	if item == nil {
 		return nil, os.ErrNotExist
 	}
-	if guard != nil {
-		if err := guard(item); err != nil {
-			return nil, err
-		}
-	}
 	candidate := cloneInboxItem(item)
-	fn(candidate)
+	if err := fn(candidate); err != nil {
+		return nil, err
+	}
 	s.state.Inbox[id] = candidate
 	size, err := s.persistInboxItemLocked(id)
 	if err != nil {

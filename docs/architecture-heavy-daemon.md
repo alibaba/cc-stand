@@ -44,7 +44,7 @@ daemon 启动安装 lifecycle，轮询按现有订阅/profile 规则对账目标
 状态后，管理员才可显式清理对应 hold 再重启。不能循环清理或重启绕过 retryable/cooldown。
 切换 DWS 二进制或重新启用已停用的 Stream 需要重启 daemon，期间轮询继续提供消息同步。
 
-## 统一调度（内核已启动，尚未接入来源）
+## 统一调度
 
 调度内核（`bridge/heartbeat`）由 Engine 持有，插件、定时 CC 等来源共用一个，和收消息的循环互不等待。
 它属于 daemon generation：每次启动新建一个，停止时取消在途的执行，最多等 5 秒。
@@ -53,8 +53,8 @@ daemon 启动安装 lifecycle，轮询按现有订阅/profile 规则对账目标
 调度条目、降频和检查状态只在内存里，按当前的 CC 与授权重新生成；停止之后才返回的结果作废。
 命中先写入事件收件箱，再记「已触发」。
 
-目前 daemon 不启动 `triggerScheduler`，内核里没有条目；现有的日历、待办检查不变。接入时必须在同一个改动里
-移除旧的检查，不能两套同时运行。详见 [统一调度框架](plugin-heartbeat-design.md)。
+[定时 CC](timer-cc-design.md) 按 `owner=timer` 登记到共享内核。daemon 启动时从 CC 恢复，规则和对话配置变更后同步，停止时随内核取消。
+[临时脚本 CC](script-cc-design.md) 也由 `owner=timer` 统一登记。只有本人确认过且未记录停止结果的规则会接受检查。检查脚本在 Store 锁外执行。停止结果与唤醒事件在同一事务内提交。业务命中由 Stand 按定时 CC 权限执行，检查异常只提醒本人。插件由 `Server.startPluginTriggers` 启动，日历、待办和插件脚本复用同一个内核。详情见[统一调度框架](plugin-heartbeat-design.md)。
 
 ## 2026-09-15 平台插件边界
 

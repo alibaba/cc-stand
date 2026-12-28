@@ -1,11 +1,11 @@
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApiError, api } from "@/api/client"
-import type { CCRule, RouteDecision, StandInfo } from "@/api/stands"
+import { CC_ACTION_TYPES, standKeys, type CCRule, type RouteDecision, type StandInfo } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import { useAppStore } from "@/stores/app-store"
 import type { InboxItem, Subscription } from "@/types/api"
@@ -64,6 +64,17 @@ function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscrip
   const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/stands") return { stands: state.stands }
     if (path === "/api/cc") return { cc: state.cc, routing }
+    if (path === "/api/plugins" && state.cc.some(r => r.source.kind === "script" || r.source.kind === "timer")) return { plugins: [
+      { id: "calendar", name: "日历", installed: true, enabled: true, stand_ids: ["review"], actions: [{ id: "create", name: "新建日程" }] },
+      { id: "ops", name: "运维", installed: true, enabled: true, stand_ids: ["ops"], actions: [{ id: "retry", name: "重试" }] },
+    ] }
+    if (path === "/api/cc/cc_script") {
+      const script = state.cc.find(r => r.id === "cc_script")!
+      return {
+        ...script, binding_version: "reviewed",
+        when: { ...script.when, script: { ...script.when?.script, code: "echo '<script>query</script>'" } },
+      }
+    }
     if (path === "/api/cc?source_kind=conversation&source_ref=sub-1") {
       return { cc: state.cc, routing, pending_cc_ids: Object.keys(deadlines), aggregate_until_ms: deadlines }
     }
@@ -90,6 +101,17 @@ function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscrip
     return { status: "deleted" }
   })
   const post = vi.spyOn(api, "post").mockImplementation(async (path, body) => {
+    if (path === "/api/cc/timer/preview" || path === "/api/cc/timer/preview?cc_id=cc_timer") {
+      return { next_at: new Date("2030-06-21T17:45:23").toISOString() }
+    }
+    if (path === "/api/cc/cc_script/script") {
+      if ((body as { action: string }).action === "test") return { status: "waiting", detail: "检查成功，暂未命中", elapsed_ms: 42 }
+      const pause = (body as { action: string }).action === "pause"
+      state.cc = state.cc.map(r => r.id !== "cc_script" ? r : {
+        ...r, state: pause ? "paused" : "active", script_status: pause ? "paused" : "watching",
+      })
+      return state.cc.find(r => r.id === "cc_script")
+    }
     if (path !== "/api/tree/nodes") throw new Error(`Unexpected POST ${path}`)
     const { name } = body as { name: string }
     state.stands = [...state.stands, { id: "stand_new", name, path: name, parent_id: "root", cc_count: 0 }]
@@ -116,7 +138,7 @@ function mount(ui: ReactNode) {
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
-  return { router, user: userEvent.setup() }
+  return { router, client, user: userEvent.setup() }
 }
 
 const saveButton = () => screen.getByRole("button", { name: "保存" })
@@ -435,6 +457,414 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
   })
 })
 
+describe("脚本 CC", () => {
+  const pending = rule("cc_script", {
+    state: "paused", source: { kind: "script", ref: group.id }, prompt: "检查流水线 812",
+    when: { schedule: { interval_seconds: 60 }, script: { language: "bash" } },
+    script_status: "pending", binding_version: "list", boundary: { allowed_actions: [], send_policy: "approval" },
+  })
+
+  it("脚本不能批量启用，查看原文后才能确认所见版本，监测中可以单独暂停", async () => {
+    const { get, put, post } = backend({ cc: [ownTake, pending, stacked, rule("cc_other")] })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    const row = await screen.findByRole("button", { name: /脚本 · 每隔 1 分钟，交给评审助手，待确认/ })
+    expect(get).not.toHaveBeenCalledWith("/api/cc/cc_script")
+    await user.click(screen.getByRole("button", { name: "选择" }))
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2)
+    expect(screen.queryByRole("checkbox", { name: /脚本/ })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "完成" }))
+    await user.click(row)
+    const code = await screen.findByText("echo '<script>query</script>'")
+    expect(code).not.toBeVisible()
+    await user.click(screen.getByText("检查脚本"))
+    expect(code).toBeVisible()
+    expect(screen.getByText(/无沙箱隔离/)).toBeVisible()
+    expect(screen.getByText("每隔 1 分钟")).toBeVisible()
+    expect(screen.getByRole("textbox", { name: "要求" })).toHaveValue("检查流水线 812")
+    expect(screen.queryByText("未授权外发")).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "确认并启用" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_script/script", { action: "enable", binding_version: "reviewed" })
+    await user.click(await screen.findByRole("button", { name: /脚本.*已启用/ }))
+    expect(await screen.findByText("监测中")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "试运行" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "立即检查" }))
+    expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "check", binding_version: "reviewed" })
+    await user.click(await screen.findByRole("button", { name: "暂停检查" }))
+    expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "pause", binding_version: "reviewed" })
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it("只折叠脚本，试运行不启用，可单独确认", async () => {
+    const { post } = backend({ cc: [ownTake, { ...pending, script_detail: "待本人确认", disabled_reason: "待本人确认" }] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    expect(await screen.findByRole("textbox", { name: "要求" })).toHaveValue(pending.prompt)
+    expect(screen.getByRole("checkbox", { name: "回复" })).toBeVisible()
+    expect(document.querySelectorAll("details")).toHaveLength(1)
+    const script = screen.getByText("检查脚本")
+    expect(script.closest("summary")).toHaveTextContent("每隔 1 分钟检查脚本")
+    expect(script.closest("fieldset")?.querySelector("legend")).toHaveTextContent("触发器")
+    expect(screen.queryByText("待本人确认")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "试运行" }))
+    expect(await screen.findByText(/检查成功，暂未命中 · 42 毫秒/)).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_script/script", { action: "test", binding_version: "reviewed" })
+    expect(screen.getByText("待确认")).toBeVisible()
+    expect(screen.getByRole("button", { name: "重新试运行" })).toBeEnabled()
+    await user.click(screen.getByRole("button", { name: "确认并启用" }))
+    expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "enable", binding_version: "reviewed" })
+  })
+
+  it("显示完整要求和试运行异常，不改变草稿", async () => {
+    const { post } = backend({ cc: [ownTake, { ...pending, prompt: "跟进流水线。内部执行步骤。" }] })
+    post.mockResolvedValueOnce({ status: "blocked", detail: "缺少检查所需的工具", diagnostic: "line 3: gh not found", elapsed_ms: 8 })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    expect(await screen.findByRole("textbox", { name: "要求" })).toHaveValue("跟进流水线。内部执行步骤。")
+    await user.click(screen.getByRole("button", { name: "试运行" }))
+    expect(await screen.findByText("line 3: gh not found")).toBeVisible()
+    expect(await screen.findByText(/试运行受阻 · 缺少检查所需的工具/)).toBeVisible()
+    expect(screen.getByRole("button", { name: "确认并启用" })).toBeEnabled()
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it("确认时可调整命中后的 Stand 权限，只保存本人选择的动作、插件动作和发送策略", async () => {
+    const { post } = backend({ cc: [ownTake, pending] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    const reply = await screen.findByRole("checkbox", { name: "回复" })
+    expect(reply).not.toBeChecked()
+    expect(radio("外发", "请求批准")).toBeChecked()
+    expect(screen.getByRole("textbox", { name: "要求" })).toHaveAttribute("readonly")
+    expect(screen.queryByRole("checkbox", { name: /运维/ })).toBeNull()
+    await user.click(reply)
+    await user.click(await screen.findByRole("checkbox", { name: "日历 · 新建日程" }))
+    await user.click(radio("外发", "替我决定"))
+    await user.click(screen.getByRole("button", { name: "确认并启用" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_script/script", {
+      action: "enable", binding_version: "reviewed",
+      boundary: { allowed_actions: ["reply", "plugin:calendar:create"], send_policy: "auto" },
+    })
+    await user.click(await screen.findByRole("button", { name: /脚本.*已启用/ }))
+    expect(await screen.findByRole("checkbox", { name: "回复" })).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "暂停检查" }))
+    expect(post).toHaveBeenLastCalledWith("/api/cc/cc_script/script", { action: "pause", binding_version: "reviewed" })
+  })
+
+  it("恢复检查时单独改发送策略，保留原允许动作的细分权限", async () => {
+    const paused: CCRule = { ...pending, script_status: "paused", boundary: {
+      allowed_actions: ["reply", "todo_create", "plugin:calendar:create"], send_policy: "always",
+    } }
+    const { post } = backend({ cc: [ownTake, paused] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    expect(await screen.findByRole("checkbox", { name: "回复" })).toBeChecked()
+    expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).toBeChecked()
+    expect(radio("外发", "一概放行")).toBeChecked()
+    await user.click(radio("外发", "请求批准"))
+    await user.click(screen.getByRole("button", { name: "恢复检查" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_script/script", {
+      action: "resume", binding_version: "reviewed",
+      boundary: { allowed_actions: paused.boundary?.allowed_actions, send_policy: "approval" },
+    })
+  })
+
+  it("详情没有完整源码时禁止确认，不能从列表直接启用", async () => {
+    const { get, post } = backend({ cc: [ownTake, pending] })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    const row = await screen.findByRole("button", { name: /脚本.*待确认/ })
+    get.mockResolvedValueOnce(pending)
+    await user.click(row)
+    expect(await screen.findByText(/未取得完整脚本/)).toBeVisible()
+    expect(screen.getByRole("button", { name: "试运行" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "确认并启用" })).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["auth_required", "登录已失效，请在运行 cc-stand 的电脑上重新登录对应工具，再到 CC 面板恢复检查", /重新登录对应工具/],
+    ["blocked", "检查受阻，无权访问检查目标", /无权访问检查目标/],
+    ["blocked", "检查受阻，缺少检查所需的工具", /缺少检查所需的工具/],
+  ] as const)("%s 详情从 Stand 链接打开，只在本人点击时恢复（%s）", async (script_status, script_detail, note) => {
+    const { post } = backend({ cc: [ownTake, { ...pending, state: "active", script_status, script_detail }] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={pending.id} />)
+    expect(await screen.findByText(note)).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "恢复检查" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/cc_script/script", { action: "resume", binding_version: "reviewed" })
+  })
+
+  it("重试中的脚本仍然启用，列表和详情显示进度，仍可暂停", async () => {
+    const { post } = backend({ cc: [ownTake, { ...pending, state: "active", script_status: "watching",
+      script_failures: 3, script_diagnostic: "DNS lookup failed", script_detail: "网络或查询服务暂时不可用", next_at: new Date("2030-06-21T17:45:23").toISOString() }] })
+    const { user } = mount(<><ConversationStandButton subscription={group} tab="delegation" onOpen={vi.fn()} />
+      <ConversationStandPanel subscription={group} /></>)
+    const row = await screen.findByRole("button", { name: /脚本.*重试中/ })
+    expect(row).toHaveTextContent("重试中")
+    expect(screen.getByRole("button", { name: "CC，2 条 CC 生效" })).toBeVisible()
+    await user.click(row)
+    expect(await screen.findByText(/网络或查询服务暂时不可用 · 连续失败 3 次/)).toBeVisible()
+    expect(screen.getByText(/下次检查 .*17:45:23/)).toBeVisible()
+    expect(screen.getByRole("button", { name: "暂停检查" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "恢复检查" })).toBeNull()
+    expect(screen.getByText("DNS lookup failed")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "立即检查" }))
+    expect(post).toHaveBeenCalledExactlyOnceWith("/api/cc/cc_script/script", { action: "check", binding_version: "reviewed" })
+    expect(screen.getByRole("button", { name: "暂停检查" })).toBeVisible()
+  })
+
+  it("已命中的脚本不计入生效规则，只能查看或删除", async () => {
+    const { remove } = backend({ cc: [ownTake, { ...pending, state: "active", script_status: "succeeded" }] })
+    const { user } = mount(<><ConversationStandButton subscription={group} tab="delegation" onOpen={vi.fn()} />
+      <ConversationStandPanel subscription={group} initialRuleId={pending.id} /></>)
+    expect(await screen.findByText("已成功")).toBeVisible()
+    expect(screen.getByRole("button", { name: "CC，1 条 CC 生效" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: /确认并启用|恢复检查|暂停检查/ })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "删除" }))
+    expect(remove).toHaveBeenCalledWith("/api/cc/cc_script")
+  })
+})
+
+describe("定时 CC", () => {
+  const timer = rule("cc_timer", {
+    source: { kind: "timer", ref: group.id }, binding_version: "opened", prompt: "汇总今天的进展",
+    when: { schedule: { cron_expr: "0 18 * * *" } }, next_at: "2030-06-21T18:00:00+08:00",
+  })
+
+  it.each(["cc_take", "cc_stack"])("同一个面板里，消息 CC %s 取消回复时不附带未选择的插件动作", async id => {
+    const { put } = backend({ cc: [boundTake, rule("cc_stack"), timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={id} />)
+    expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).not.toBeChecked()
+    await user.click(screen.getByRole("checkbox", { name: "回复" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith(`/api/cc/${id}`, expect.objectContaining({
+      boundary: { allowed_actions: CC_ACTION_TYPES.filter(action => action !== "reply") },
+    })))
+  })
+
+  it("插件稍后加载，消息 CC 重新全选内置动作时恢复原来的不限动作", async () => {
+    const { put, state } = backend({ cc: [boundTake] })
+    const { client, user } = mount(<ConversationStandPanel subscription={group} initialRuleId={boundTake.id} />)
+    const reply = await screen.findByRole("checkbox", { name: "回复" })
+    await user.click(reply)
+    state.cc.push(timer)
+    await client.invalidateQueries({ queryKey: standKeys.plugins })
+    expect(await screen.findByRole("checkbox", { name: "日历 · 新建日程" })).not.toBeChecked()
+    await user.click(reply)
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/cc/cc_take", expect.objectContaining({ boundary: null })))
+  })
+
+  it("消息 CC 只勾选插件动作时保留原有单个待办权限", async () => {
+    const cc = rule("cc_stack", { boundary: { allowed_actions: ["todo_create"] } })
+    const { put } = backend({ cc: [ownTake, cc, timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={cc.id} />)
+    await user.click(await screen.findByRole("checkbox", { name: "日历 · 新建日程" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/cc/cc_stack", expect.objectContaining({
+      boundary: { allowed_actions: ["todo_create", "plugin:calendar:create"] },
+    })))
+  })
+
+  it("从同一个面板创建每周任务，预览、保存和重新编辑都只用时间条件", async () => {
+    const { put, post } = backend()
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "评审助手" }))
+    await user.click(radio("触发方式", "按时间"))
+    expect(screen.queryByText("发送人")).not.toBeInTheDocument()
+    expect(screen.queryByText("匹配方式")).not.toBeInTheDocument()
+    expect(screen.getByLabelText("要求")).toBeRequired()
+    expect(saveButton()).toBeDisabled()
+    await user.selectOptions(screen.getByLabelText("重复"), "每周")
+    await user.selectOptions(screen.getByLabelText("星期"), "周五")
+    fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: "17:45" } })
+    expect(post).toHaveBeenLastCalledWith("/api/cc/timer/preview", { cron_expr: "45 17 * * 5" })
+    expect(await screen.findByText(/下次执行 .*17:45/)).toBeInTheDocument()
+    await user.type(screen.getByLabelText("要求"), "发周报")
+    await user.click(radio("外发", "替我决定"))
+    await user.click(saveButton())
+    const row = await screen.findByRole("button", { name: "每周五 17:45，交给评审助手，已启用" })
+    const saved = put.mock.calls[0][1] as CCRule
+    expect(saved).not.toHaveProperty("binding_version")
+    expect(saved).toMatchObject({ source: timer.source, prompt: "发周报", boundary: { send_policy: "auto" } })
+    expect(saved.when).toEqual({ schedule: { cron_expr: "45 17 * * 5" } })
+    await user.click(row)
+    expect(screen.queryByRole("radiogroup", { name: "触发方式" })).not.toBeInTheDocument()
+    expect(screen.getByLabelText("星期")).toHaveValue("5")
+    expect(screen.getByLabelText("执行时间")).toHaveValue("17:45")
+  })
+
+  it("取消最后一个插件动作后保留五组内置动作的原始授权", async () => {
+    const builtin = richTake.boundary!.allowed_actions!
+    const cc = { ...timer, boundary: { allowed_actions: [...builtin, "plugin:calendar:create" as const] } }
+    const { put } = backend({ cc: [ownTake, cc] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={cc.id} />)
+    const plugin = await screen.findByRole("checkbox", { name: "日历 · 新建日程" })
+    expect(plugin).toBeChecked()
+    await user.click(plugin)
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledWith("/api/cc/cc_timer", expect.objectContaining({
+      binding_version: "opened", boundary: { allowed_actions: builtin },
+    })))
+  })
+
+  it("未限制的规则显示插件已勾选，取消后只授权内置动作", async () => {
+    const { put } = backend({ cc: [ownTake, timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={timer.id} />)
+    const plugin = await screen.findByRole("checkbox", { name: "日历 · 新建日程" })
+    expect(plugin).toBeChecked()
+    await user.click(plugin)
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect((put.mock.calls[0][1] as CCRule).boundary?.allowed_actions).toEqual(CC_ACTION_TYPES)
+  })
+
+  it("编辑期间列表刷新不替换原版本，冲突后保留草稿", async () => {
+    const { put, state } = backend({ cc: [ownTake, timer] })
+    const { client, user } = mount(<ConversationStandPanel subscription={group} initialRuleId={timer.id} />)
+    const prompt = await screen.findByLabelText("要求")
+    await user.type(prompt, "并总结风险")
+    state.cc = [ownTake, { ...timer, binding_version: "changed", state: "paused" }]
+    await client.invalidateQueries({ queryKey: standKeys.cc })
+    put.mockRejectedValueOnce(new ApiError(409, "定时 CC 已变化"))
+    await user.click(saveButton())
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("定时 CC 已变化"))
+    expect(put.mock.calls[0][1]).toMatchObject({ binding_version: "opened" })
+    expect(screen.getByLabelText("要求")).toHaveValue("汇总今天的进展并总结风险")
+  })
+
+  it("批量暂停只给定时 CC 提交原始版本", async () => {
+    const { put } = backend({ cc: [ownTake, timer, { ...stacked, binding_version: "message" }] })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "选择" }))
+    for (const box of screen.getAllByRole("checkbox")) await user.click(box)
+    await user.click(screen.getByRole("button", { name: "暂停" }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put).toHaveBeenCalledWith("/api/cc/cc_timer", expect.objectContaining({ state: "paused", binding_version: "opened" }))
+    expect(put).toHaveBeenCalledWith("/api/cc/cc_stack", { ...stacked, state: "paused" })
+  })
+
+  it("已暂停的单次任务恢复时必须通过时间预览，过期后需要改期", async () => {
+    const once: CCRule = { ...timer, state: "paused", when: { schedule: { once_at: "2020-01-01T00:00:00Z" } }, next_at: undefined }
+    const { put, post } = backend({ cc: [ownTake, once] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={once.id} />)
+    post.mockRejectedValueOnce(new Error("没有未来的触发时间，请检查计划时间"))
+    await user.click(await screen.findByRole("switch", { name: "启用" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("没有未来的触发时间")
+    expect(saveButton()).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: "2030-06-21T17:45" } })
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0][1]).toMatchObject({ state: "active", binding_version: "opened" })
+  })
+
+  it("新建固定间隔默认一分钟，拒绝非正整数，按秒保存并回显单位", async () => {
+    const { put, post } = backend()
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "评审助手" }))
+    await user.click(radio("触发方式", "按时间"))
+    await user.type(screen.getByLabelText("要求"), "检查进度")
+    await user.selectOptions(screen.getByLabelText("重复"), "固定间隔")
+    expect(post).toHaveBeenLastCalledWith("/api/cc/timer/preview", { interval_seconds: 60 })
+    expect(await screen.findByText(/预计下次执行 .*17:45:23/)).toBeInTheDocument()
+    const field = screen.getByRole("spinbutton", { name: "每隔" })
+    expect(field).toHaveValue(1)
+    expect(screen.getByLabelText("间隔单位")).toHaveValue("分钟")
+    for (const value of ["", "0", "-1", "1.5"]) {
+      fireEvent.change(field, { target: { value } })
+      expect(saveButton()).toBeDisabled()
+    }
+    await user.selectOptions(screen.getByLabelText("间隔单位"), "小时")
+    fireEvent.change(field, { target: { value: "2" } })
+    expect(post).toHaveBeenLastCalledWith("/api/cc/timer/preview", { interval_seconds: 7200 })
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    await user.click(saveButton())
+    await user.click(await screen.findByRole("button", { name: /每隔 2 小时.*已启用/ }))
+    expect((put.mock.calls[0][1] as CCRule).when).toEqual({ schedule: { interval_seconds: 7200 } })
+    expect(screen.getByLabelText("每隔")).toHaveValue(2)
+    expect(screen.getByLabelText("间隔单位")).toHaveValue("小时")
+  })
+
+  it("改为固定间隔和恢复时携带原 CC 预览，暂停、恢复保留秒数", async () => {
+    const { post, put } = backend({ cc: [ownTake, timer] })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: /每天 18:00.*已启用/ }))
+    await user.selectOptions(screen.getByLabelText("重复"), "固定间隔")
+    await user.selectOptions(screen.getByLabelText("间隔单位"), "秒")
+    fireEvent.change(screen.getByLabelText("每隔"), { target: { value: "90" } })
+    const schedule = { interval_seconds: 90 }
+    expect(post).toHaveBeenLastCalledWith("/api/cc/timer/preview?cc_id=cc_timer", schedule)
+    await user.click(screen.getByRole("switch", { name: "启用" }))
+    await user.click(saveButton())
+    await user.click(await screen.findByRole("button", { name: /每隔 90 秒.*已暂停/ }))
+    expect((put.mock.calls[0][1] as CCRule).when).toEqual({ schedule })
+    post.mockClear()
+    await user.click(screen.getByRole("switch", { name: "启用" }))
+    expect(post).toHaveBeenCalledWith("/api/cc/timer/preview?cc_id=cc_timer", schedule)
+    await user.click(saveButton())
+    expect(await screen.findByRole("button", { name: /每隔 90 秒.*已启用/ })).toBeInTheDocument()
+    expect((put.mock.calls[1][1] as CCRule).when).toEqual({ schedule })
+  })
+
+  it("单聊可选仅一次，空时间和后端拒绝的时间不可保存", async () => {
+    const { post, put } = backend()
+    const { user } = mount(<ConversationStandPanel subscription={direct} />)
+    await user.click(await screen.findByRole("button", { name: "CC 给 Stand" }))
+    await user.click(await screen.findByRole("radio", { name: "评审助手" }))
+    await user.click(radio("触发方式", "按时间"))
+    await user.selectOptions(screen.getByLabelText("重复"), "仅一次")
+    await user.type(screen.getByLabelText("要求"), "提醒跟进")
+    expect(saveButton()).toBeDisabled()
+    post.mockRejectedValueOnce(new Error("没有未来的触发时间"))
+    fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: "2020-01-01T08:00" } })
+    expect(await screen.findByRole("alert")).toHaveTextContent("没有未来的触发时间")
+    expect(saveButton()).toBeDisabled()
+    const date = "2030-06-21T17:45"
+    fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: date } })
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0][1]).toMatchObject({
+      source: { kind: "timer", ref: direct.id }, when: { schedule: { once_at: new Date(date).toISOString() } },
+    })
+  })
+
+  it("定时任务沿用启停、改期和删除操作，过期任务仍能编辑", async () => {
+    const ended = { ...timer, when: { schedule: { once_at: "2020-01-01T06:30:00Z" } }, next_at: undefined, disabled_reason: "已结束" }
+    const { post, put, remove } = backend({ cc: [ownTake, ended] })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: /仅一次.*已结束/ }))
+    expect(saveButton()).toBeEnabled()
+    expect(post).not.toHaveBeenCalled()
+    await user.selectOptions(screen.getByLabelText("重复"), "周一至周五")
+    await user.click(screen.getByRole("switch", { name: "启用" }))
+    await user.click(saveButton())
+    await user.click(await screen.findByRole("button", { name: /周一至周五.*已暂停/ }))
+    expect(put.mock.calls[0][1]).toMatchObject({ source: timer.source, state: "paused", when: { schedule: { cron_expr: "0 18 * * 1-5" } } })
+    await user.click(screen.getByRole("switch", { name: "启用" }))
+    await user.click(saveButton())
+    await user.click(await screen.findByRole("button", { name: /周一至周五.*已启用/ }))
+    await user.click(screen.getByRole("button", { name: "删除" }))
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("/api/cc/cc_timer"))
+  })
+
+  it("执行者缺失时提示改派，保留无法简写的自定义 Cron", async () => {
+    const missing = { ...timer, stand_id: "gone", next_at: undefined, disabled_reason: "执行 Stand 已删除，请改派或删除",
+      when: { schedule: { cron_expr: "0 9,18 * * 1-5" } } }
+    const { put } = backend({ cc: [ownTake, missing] })
+    const { user } = mount(<ConversationStandPanel subscription={group} initialRuleId={missing.id} />)
+    expect(await screen.findByLabelText("表达式")).toHaveValue("0 9,18 * * 1-5")
+    expect(saveButton()).toBeDisabled()
+    await user.click(await screen.findByRole("radio", { name: "值班助手" }))
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0][1]).toMatchObject({ stand_id: "ops", when: missing.when })
+  })
+})
+
 describe("ConversationStandPanel adding a stacked CC", () => {
   it("adds a group CC from the ＋Stand button: 保存 waits for a Stand, the default trigger is 有人 @ 我, no takeover flag", async () => {
     const { put } = backend()
@@ -555,6 +985,7 @@ describe("ConversationStandPanel adding a stacked CC", () => {
 
     await user.click(await screen.findByRole("button", { name: `配置${ownName}` }))
     expect(optionsOf("发送人")).toEqual(["他人", "所有人", "仅自己"])
+    expect(screen.queryByRole("radiogroup", { name: "触发方式" })).not.toBeInTheDocument()
     await user.click(radio("发送人", "所有人"))
     const reaction = screen.getByRole("combobox", { name: "触发后贴表情" })
     await waitFor(() => expect(within(reaction).getAllByRole("option").map(option => option.textContent)).toEqual(["不贴表情", "随机", "赞", "收到"]))

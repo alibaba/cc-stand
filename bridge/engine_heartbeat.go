@@ -21,6 +21,7 @@ func (e *Engine) startHeartbeat(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	h := newEngineHeartbeat()
 	e.heartbeat.Store(h)
+	e.startTimerCCs(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); h.Run(ctx) }()
 	return func() {

@@ -99,15 +99,25 @@ it("lets you stop a round that is still running", async () => {
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/interrupt", undefined)
 })
 
-it("sends what the Stand said to you on to the conversation, as is or edited", async () => {
+const timer = { cc_id: "daily", timer_due_at: "2026-12-17T10:00:00Z" }
+it.each([
+  ["普通回复", {}],
+  ["定时汇报", timer],
+  ["脚本命中", { ...timer, script_result: "条件已满足", script_hit_event_id: 23 }],
+  ["脚本异常提醒", { ...timer, script_result: "需要重新登录" }],
+] as const)("%s 使用普通的「对你说」气泡，本人可编辑后发送", async (_, source) => {
   const post = vi.spyOn(api, "post").mockResolvedValue({})
-  const user = mount(<RoundBubble item={round({ status: "pending_reply", reply_draft: "周五下午可以" })} />)
-  expect(screen.getByText("对你说")).toBeInTheDocument()
+  const user = mount(<RoundBubble item={round({ ...source, status: "pending_reply", reply_draft: "周五下午可以" })} />)
+  expect(screen.getByText("对你说")).toBeVisible()
+  expect(screen.getByText("周五下午可以")).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "改这句话" }))
   const box = screen.getByRole("textbox", { name: "改这句话" })
   await user.clear(box)
   await user.type(box, "周五下午三点可以")
+  expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "发给对方" }))
+  expect(post).toHaveBeenCalledTimes(1)
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/reply", { content: "周五下午三点可以" })
 })
 
