@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { getDemoState } from "../../store"
 import { roadmapScripts } from "../index"
-import { resetScriptState, roadmapDb, scriptQuietRuleId, scriptStandId, seedDb } from "./backend"
-import { allHandsId, operationsId } from "./scenarios"
+import { resetScriptState, roadmapDb, scriptBigGroupRuleId, scriptDevStandId, scriptPaymentRuleId, scriptQuietRuleId, scriptStandId, seedDb } from "./backend"
+import { allHandsId, operationsId, paymentGroupIds } from "./scenarios"
 import { setScriptUi } from "./stands"
 
 // 剧本从头播到尾：按播放器的走法放每一步，看文字和页面。网址要在应用模块载入前就是演示模式
@@ -199,3 +199,127 @@ it("takes its own rule away when another script starts, and leaves the rules you
   expect(ids()).toEqual(["mine"])
   expect(getDemoState().inbox.filter(({ status }) => status === "draft").length).toBeGreaterThan(0)
 })
+
+it("plays 新来的群照规矩办 to the end: hold new groups, leave big ones out, then filter, preview and start", async () => {
+  const user = userEvent.setup()
+  // 宽屏：CC 面板停在对话右侧，和对话一起看得见
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("min-width"), media: query, addEventListener() {}, removeEventListener() {} }))
+  const { script, step } = await playScript("new-groups")
+  expect(script.steps.map(({ title }) => title)).toEqual(["建一条规则", "新群来了", "再建一条", "没有建立的", "选出支付群", "看预览", "开始处理"])
+  const [reconciliation, gateway, integration] = paymentGroupIds
+  const listed = (name: string) => screen.queryByRole("button", { name: new RegExp(`^${name}`) })
+  const rounds = (id: string) => getDemoState().inbox.filter(item => item.subscription_id === id)
+  const ruleIds = () => roadmapDb.getState().conversationRules.map(({ id }) => id)
+
+  // 建一条规则：群名含「支付」，建立但先不处理，交给研发 Stand
+  step(0)
+  const editor = await region("新建规则")
+  expect(editor.getByRole("textbox", { name: "名字含" })).toHaveValue("支付")
+  expect(editor.getByRole("radio", { name: "建立但先不处理" })).toBeChecked()
+  await waitFor(() => expect(editor.getByRole("radio", { name: "研发 Stand" })).toBeChecked())
+  expect(editor.getByRole("button", { name: "保存" })).toBeDisabled()
+  expect(ruleIds()).toEqual([])
+
+  // 新群来了：建好了，没有唤醒，委托执行关着
+  step(1)
+  const panel = within(await screen.findByRole("complementary", { name: "对话侧栏" }))
+  expect(await panel.findByText("本对话交给它")).toBeInTheDocument()
+  expect(panel.getByRole("button", { name: "配置研发 Stand" })).toBeInTheDocument()
+  expect(panel.getByText(/^先不处理：消息照常同步，Stand 不会被唤醒/)).toBeInTheDocument()
+  expect(panel.getByRole("switch", { name: "委托执行" })).not.toBeChecked()
+  expect(panel.getByText("按规则「支付群先不处理」建立，默认关闭")).toBeInTheDocument()
+  const timeline = within(screen.getByRole("list", { name: "对话时间线" }))
+  expect(timeline.getByText("@林岚 对账接口下周联调，排期帮忙确认一下？")).toBeInTheDocument()
+  expect(timeline.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
+  expect(rounds(reconciliation)).toEqual([])
+
+  // 再建一条：200 人以上不建立；已有的不受影响，人数未知的新群也先不建立
+  step(2)
+  const second = await region("新建规则")
+  expect(second.getByRole("radio", { name: "不建立" })).toBeChecked()
+  const preview = await region("预览")
+  expect(preview.getByRole("heading", { name: "以后符合条件的新对话：不建立" })).toBeInTheDocument()
+  expect(preview.getByText(/^已有的 \d+ 个对话不受影响/)).toBeInTheDocument()
+  expect(preview.getByText(/人数查不到的新对话先不建立/)).toBeInTheDocument()
+  expect(preview.queryByText(/现在会管住/)).not.toBeInTheDocument()
+  expect(ruleIds()).toEqual([scriptPaymentRuleId])
+
+  // 没有建立的：规则挡下的和人数未知的分开写，对话列表里没有
+  step(3)
+  const skipped = await region("未自动建立的对话")
+  await waitFor(() => expect(rowsOf(skipped.getByRole("group", { name: "规则写明不建立的 1 个" }))).toEqual([expect.stringMatching(/^全员通知群群聊 · 312 人 · 规则「大群不建立」不建立/)]))
+  expect(rowsOf(skipped.getByRole("group", { name: "判不了的 1 个，先不建立，下次看到再判" }))).toEqual([expect.stringMatching(/^供应商沟通群群聊 · 停在规则「大群不建立」：人数未知/)])
+  expect(listed("全员通知群")).not.toBeInTheDocument()
+  expect(listed("供应商沟通群")).not.toBeInTheDocument()
+  expect(ruleIds()).toEqual([scriptPaymentRuleId, scriptBigGroupRuleId])
+  const cards = screen.getAllByRole("article").map(card => card.textContent)
+  expect(cards).toEqual([expect.stringMatching(/^支付群先不处理群聊，名字含「支付」 · 新对话建立但先不处理最近按它建立：支付对账群/), expect.stringMatching(/^大群不建立群聊，200 人以上 · 新对话不建立只管以后的新对话/)])
+
+  // 选出支付群：人数未知的不选中，单独列出
+  step(4)
+  await screen.findByRole("heading", { name: "符合的 2 个" })
+  const picker = within(screen.getByRole("dialog", { name: "按条件选对话" }))
+  const names = (group: HTMLElement) => within(group).getAllByRole("listitem").map(item => item.textContent)
+  expect(names(picker.getByRole("region", { name: "符合条件的对话" }))).toEqual(["支付网关群", "支付对账群", "支付联调群人数未知"])
+  expect(names(picker.getByRole("group", { name: "判不了的对话" }))).toEqual(["支付联调群人数未知"])
+  await user.click(picker.getByRole("button", { name: "选中这 2 个" }))
+  const checked = () => screen.getAllByRole("checkbox", { checked: true }).map(item => item.textContent).sort()
+  expect(checked()).toEqual([expect.stringMatching(/^支付对账群/), expect.stringMatching(/^支付网关群/)])
+
+  // 看预览：逐个写明从什么变成什么；应用之后逐个写结果
+  step(5)
+  const plan = await screen.findByRole("list", { name: "预览" })
+  const dialog = within(screen.getByRole("dialog", { name: "开始处理" }))
+  expect(names(plan)).toEqual(["支付网关群先不处理 → 有人 @ 我时委托执行仍然关着", "支付对账群先不处理 → 有人 @ 我时委托执行仍然关着"])
+  await user.click(dialog.getByRole("button", { name: "开始处理 2 个对话" }))
+  expect(names(await dialog.findByRole("list", { name: "结果" }))).toEqual(["支付网关群已改", "支付对账群已改"])
+  const scopes = () => paymentGroupIds.map(id => roadmapDb.getState().defaultDelegations[id].senderScope)
+  expect(scopes()).toEqual(["others", "others", "none"])
+  expect([reconciliation, gateway, integration].flatMap(rounds)).toEqual([])
+
+  // 开始处理：新来的 @ 才处理，之前那条不回头；没选中的还是先不处理，委托执行仍然关着
+  step(6)
+  const bubble = within(await screen.findByRole("article", { name: "Agent 处理气泡" }))
+  expect(await bubble.findByText("对账接口的排期我今天和研发核一下，下班前回复你。")).toBeInTheDocument()
+  expect(bubble.getByText("研发 Stand")).toBeInTheDocument()
+  expect(bubble.getByRole("button", { name: "发送" })).toBeEnabled()
+  expect(rounds(reconciliation).map(({ message }) => message.content)).toEqual(["@林岚 对账接口的排期定了吗？"])
+  expect(scopes()).toEqual(["others", "others", "none"])
+  for (const id of [reconciliation, gateway]) expect(getDemoState().subscriptions.find(item => item.id === id)?.execution_policy).toBe("disabled")
+
+  expect(script.steps.map(words).join("\n")).not.toMatch(/会话|订阅|session|执行目标|代码目录/i)
+
+  // 换剧本：规则和研发 Stand 都撤掉
+  act(() => roadmapScripts.find(({ id }) => id === "delegate")!.apply(0))
+  expect(ruleIds()).toEqual([])
+  expect(roadmapDb.getState().stands.map(({ id }) => id)).not.toContain(scriptDevStandId)
+})
+
+/** 等页面不再变化：换页、读数据、打开对话框都结束 */
+async function settled() {
+  let last = ""
+  while (last !== document.body.innerHTML) {
+    last = document.body.innerHTML
+    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+  }
+}
+
+it.each(["quiet-groups", "new-groups"])("never says 会话 or 订阅 on any page of %s, and offers no execution target or directory", async (id) => {
+  const user = userEvent.setup()
+  const { script, step } = await playScript(id)
+  const spoken = () => [document.body.textContent, ...[...document.querySelectorAll("[aria-label], [title], [placeholder]")]
+    .flatMap(item => ["aria-label", "title", "placeholder"].map(name => item.getAttribute(name)))].join("\n")
+  const forbidden = /会话|订阅|session|执行目标|代码目录/i
+  for (const [index, { route }] of script.steps.entries()) {
+    step(index)
+    await waitFor(() => expect(window.location.hash).toBe(`#${route}`))
+    await settled()
+    expect(spoken()).not.toMatch(forbidden)
+    // 没有对话框挡着时，顺便看筛选条件
+    if (screen.queryByRole("dialog")) continue
+    const filters = screen.getByRole("button", { name: "筛选对话" })
+    if (filters.getAttribute("aria-expanded") === "false") await user.click(filters)
+    expect(within(screen.getByRole("group", { name: "筛选条件" })).getByText("对话类型")).toBeInTheDocument()
+    expect(spoken()).not.toMatch(forbidden)
+  }
+}, 20_000)

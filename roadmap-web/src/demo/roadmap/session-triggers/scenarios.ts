@@ -3,16 +3,17 @@ import { createSubscription, demoAgo, demoMessage } from "../../data"
 import { getDemoState } from "../../store"
 import {
   approveAllDrafts, approveRound, bindScriptConversation, ensureScriptStand, nameConversationStand, newConversationId,
-  processMessage, roadmapDb, scriptQuietRuleId, scriptStandDraft, scriptStandId, setScriptConversationRule, setScriptRule, setStandChat,
+  processMessage, roadmapDb, scriptBigGroupRuleId, scriptDevStandId, scriptPaymentRuleId, scriptQuietRuleId, scriptStandDraft, scriptStandId,
+  setScriptConversationRule, setScriptRule, setStandChat,
 } from "./backend"
 import { reviewArtifacts } from "./background"
-import type { ConversationRule } from "./conversation-rules"
-import { addConversation, receiveConversation, type NewConversation } from "./conversation-rules-backend"
+import type { ConversationRule, RuleClause } from "./conversation-rules"
+import { addConversation, receiveConversation, startConversations, type NewConversation } from "./conversation-rules-backend"
 import { roundUri } from "./resources"
 import { groupId, groupReviewRoundIds, groupRoute, prepareBase, processGroupMessage, reviewRoute, setMentionRules } from "./scenario"
 import { globalStandId, reviewStandId, setScriptUi, type ConversationTrigger } from "./stands"
 
-// 场景 3～11 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
+// 场景 3～12 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
 
 /** 托付一件事之后的状态：那条 CC 在，周杨的消息已到，三个 Stand 各出了草稿 */
 function afterDelegation() {
@@ -312,6 +313,79 @@ const quietGroupsScript = {
   },
 } satisfies RoadmapScript
 
+export const devStandDraft = { name: "研发 Stand", description: "跟进支付相关的联调和排期。", character: "data" as const }
+
+const paymentRule: ConversationRule = {
+  id: scriptPaymentRuleId, name: "支付群先不处理", enabled: true,
+  when: { any: [{ kinds: ["group"], title_contains: ["支付"] }] },
+  admission: { action: "create", template: { standId: scriptDevStandId, senderScope: "none" } },
+}
+const bigGroupRule: ConversationRule = {
+  id: scriptBigGroupRuleId, name: "大群不建立", enabled: true,
+  when: { any: [{ kinds: ["group"], member_count_gte: 200 }] }, admission: { action: "skip" },
+}
+
+const reconciliation: ScriptGroup = { conversation_id: "payment-reconciliation", title: "支付对账群", member_count: 18 }
+const gateway: ScriptGroup = { conversation_id: "payment-gateway", title: "支付网关群", member_count: 24 }
+/** 平台没给人数：按名字能建立，按人数选的时候判不了 */
+const integration: ScriptGroup = { conversation_id: "payment-integration", title: "支付联调群" }
+export const paymentGroupIds = [reconciliation, gateway, integration].map(({ conversation_id }) => `sub-${conversation_id}`)
+const reconciliationRoute = `/subscriptions/${paymentGroupIds[0]}`
+/** 选出要开始处理的：支付相关、50 人以内 */
+const smallPaymentGroups: RuleClause = { kinds: ["group"], title_contains: ["支付"], member_count_lte: 50 }
+
+const newGroupsScript = {
+  id: "new-groups",
+  name: "新来的群照规矩办",
+  subtitle: "场景 12 · 新群建不建立、先不先处理，由你定的规则说了算",
+  goal: "新群来了照规矩建好，准备好了再一起开始处理。",
+  trigger: "支付项目陆续拉群，每个群里都有人 @ 你；同时还有几百人的通知群。",
+  outcome: "支付群都建好、交给研发 Stand，看过预览后一起开始处理；大群没有建立，写明是哪条规则。",
+  track: "roadmap",
+  route: "/conversation-defaults",
+  steps: [
+    { title: "建一条规则", caption: "在对话规则里写：群名含「支付」的新群，建立但先不处理，交给研发 Stand。",
+      plot: "建立和处理是两件事：先把群收进来，Stand 等你点了开始才动。", operation: "点新建规则，填条件，选建立但先不处理，交给研发 Stand。", route: "/conversation-defaults" },
+    { title: "新群来了", caption: "支付对账群里有人 @ 你，对话自动建好、交给研发 Stand；它没有被唤醒，委托执行也关着。",
+      plot: "消息照常同步，连引发建立的那条 @ 也不处理。", operation: "看 CC 面板：先不处理，委托执行写着默认关闭。", route: `${reconciliationRoute}?side=cc` },
+    { title: "再建一条", caption: "200 人以上的群不建立。预览写明：已有的对话不受影响，人数查不到的新群也先不建立。",
+      plot: "建不建立只管以后的新对话；从上往下看，支付那条在前，先说了算。", operation: "点新建规则，填 200 人以上，选不建立，看预览。", route: "/conversation-defaults" },
+    { title: "没有建立的", caption: "全员通知群有 312 人，被规则挡下；供应商沟通群查不到人数，先不建立。两种分开写。",
+      plot: "判不了的不猜：下次看到再判，确实要的自己建立。", operation: "看「未自动建立的对话」，每行都能建立对话。", route: "/conversation-defaults" },
+    { title: "选出支付群", caption: "支付群陆续建好了三个。按名字含「支付」、50 人以内选出两个；支付联调群人数未知，不选中，单独列出。",
+      plot: "和对话规则用同一套条件，由后端判定。", operation: "点多选对话，再点按条件选。", route: reconciliationRoute },
+    { title: "看预览", caption: "两个群都从先不处理变成有人 @ 我时触发，委托执行仍然关着。",
+      plot: "应用的就是列出来的这一份；之后被单独改过的会跳过，不覆盖。", operation: "点开始处理，核对每个群会变成什么。", route: reconciliationRoute },
+    { title: "开始处理", caption: "支付对账群里又有人 @ 你，研发 Stand 起草了回复，等你批准；之前那条没有回头处理。",
+      plot: "没选中的支付联调群还是先不处理。", operation: "看气泡里的草稿。", route: reconciliationRoute },
+  ],
+  apply(stepIndex: number) {
+    prepareBase()
+    ensureScriptStand(scriptDevStandId, devStandDraft)
+    // 放上去的排在最前，所以后建的先放：支付那条在前
+    setScriptConversationRule(bigGroupRule, stepIndex >= 3)
+    setScriptConversationRule(paymentRule, stepIndex >= 1)
+    if (stepIndex >= 1) mentionIn(reconciliation, { id: "payment-first", sender: "周杨", text: "@林岚 对账接口下周联调，排期帮忙确认一下？", minutes: 8 })
+    if (stepIndex >= 3) {
+      mentionIn(allHands, { id: "skipped-all-hands", sender: "许清", text: "@林岚 请确认一下参会名单。", minutes: 5 })
+      mentionIn(suppliers, { id: "skipped-suppliers", sender: "陈曦", text: "@林岚 报价单发你了。", minutes: 4 })
+    }
+    if (stepIndex >= 4) {
+      mentionIn(gateway, { id: "payment-gateway-first", sender: "陈曦", text: "@林岚 网关超时的阈值定多少？", minutes: 3 })
+      mentionIn(integration, { id: "payment-integration-first", sender: "周敏", text: "@林岚 联调环境准备好了。", minutes: 2 })
+    }
+    if (stepIndex >= 6) {
+      startConversations(paymentGroupIds.slice(0, 2), "others")
+      mentionIn(reconciliation, { id: "payment-second", sender: "周杨", text: "@林岚 对账接口的排期定了吗？" })
+    }
+    setScriptUi({
+      ruleEditor: stepIndex === 0 ? { rule: paymentRule, previewed: false } : stepIndex === 2 ? { rule: bigGroupRule, previewed: true } : undefined,
+      selectedConversations: stepIndex === 4 ? [] : stepIndex === 5 ? paymentGroupIds.slice(0, 2) : undefined,
+      batchDialog: stepIndex === 4 ? { filter: smallPaymentGroups } : stepIndex === 5 ? { preview: { kind: "start", scope: "others" } } : undefined,
+    })
+  },
+} satisfies RoadmapScript
+
 export const scenarioScripts: RoadmapScript[] = [
-  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript, quietGroupsScript,
+  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript, quietGroupsScript, newGroupsScript,
 ]

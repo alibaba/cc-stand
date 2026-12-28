@@ -379,6 +379,7 @@ export function AgentBubble({
   signature,
   agentName,
   headerAction,
+  approveBlock,
 }: {
   item: InboxItem
   processItem?: InboxItem
@@ -390,6 +391,8 @@ export function AgentBubble({
   agentName?: string
   /** 头部最前的附加操作，例如路线图里点击打开对应 CC */
   headerAction?: React.ReactNode
+  /** 草稿现在不能批准的原因，例如路线图里对话规则不让外发 */
+  approveBlock?: string
 }) {
   const approve = useApproveItem()
   const reply = useReplyItem()
@@ -862,7 +865,8 @@ export function AgentBubble({
               plan={item.action_plan}
               attempts={item.action_attempts ?? []}
               recallingActionID={recallingActionID}
-              onEditReply={isDraft ? async (action, content) => {
+              approveBlock={approveBlock}
+              onEditReply={isDraft && !approveBlock ? async (action, content) => {
                 if (!item.action_plan) return
                 try {
                   await editActionPlanReply.mutateAsync({

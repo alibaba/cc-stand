@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
+import type { Subscription } from "@/types/api"
 import type { StandCharacter } from "@/components/stand-avatar"
 import { isDemoMode } from "../../transport"
 import type { ActivityEntry } from "./activity"
@@ -8,7 +9,8 @@ import { definedOnly, templateRuleDefaults, type ConversationTrigger, type Defau
 import type { PluginEntry, PluginId, PluginState } from "./plugins"
 import type { KnowledgeCc, KnowledgeDoc } from "./knowledge"
 import type { ConversationRule } from "./conversation-rules"
-import type { RulePreview, StopResult } from "./conversation-rules-backend"
+import type { BatchOp, BatchPreview, BatchPreviewItem, BatchResult, RulePreview, StopResult } from "./conversation-rules-backend"
+import type { SkippedConversation } from "./backend"
 
 // 页面读写 Stand、CC、动态的唯一入口：/api/roadmap/*，演示模式下由 mock 后端（backend.ts）回答。
 
@@ -149,6 +151,25 @@ export function useRulePreview(rule: ConversationRule | undefined) {
     enabled: !!rule && roadmapApiEnabled(), retry: false, placeholderData: keepPreviousData,
   })
 }
+const noSkipped: SkippedConversation[] = []
+/** 没有自动建立的对话：规则挡下的，和名字、人数查不到判不了的 */
+export function useSkippedConversations() {
+  return useQuery({ queryKey: [...roadmapKey, "conversations-skipped"], queryFn: () => api.get<{ items: SkippedConversation[] }>("/api/roadmap/conversation-rules/skipped"), enabled: roadmapApiEnabled() }).data?.items ?? noSkipped
+}
+/** 把没有自动建立的对话建起来：和手动添加同一个接口，不受准入阻拦 */
+export const useAdoptConversation = () => useConversationMutation(({ conversation_id, kind, name, profile }: SkippedConversation) =>
+  api.post<Subscription>("/api/subscriptions", { name, source: { type: kind === "group" ? "group" : "user", target: name, conversation_id, profile } }))
+/** 批量修改的预览：每个对话从什么变成什么；不写入 */
+export function useBatchPreview(op: BatchOp, ids: string[]) {
+  return useQuery({
+    queryKey: [...roadmapKey, "batch-preview", op, ids],
+    queryFn: () => api.post<BatchPreview>("/api/roadmap/conversations/batch-preview", { op, select: { ids } }),
+    enabled: roadmapApiEnabled(), retry: false,
+  })
+}
+/** 只应用预览给出的那份清单，逐个返回结果 */
+export const useBatchApply = () => useConversationMutation(({ op, items }: { op: BatchOp; items: BatchPreviewItem[] }) =>
+  api.post<{ items: BatchResult[] }>("/api/roadmap/conversations/batch-apply", { op, items: items.map(({ id, revision }) => ({ id, revision })) }))
 /** 结束后台进程：不改配置，逐个返回结果 */
 export const useStopProcesses = () => useConversationMutation((ids: string[]) =>
   api.post<{ items: StopResult[] }>("/api/roadmap/conversations/batch-stop", { ids }))

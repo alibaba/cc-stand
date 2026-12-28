@@ -299,8 +299,12 @@ export function resetRounds() {
 
 const scriptRuleIds = ["mentions", "mentions-research", "weekly"]
 export const scriptQuietRuleId = "script-quiet-groups"
-const scriptConversationRuleIds = [scriptQuietRuleId]
+export const scriptPaymentRuleId = "script-payment-groups"
+export const scriptBigGroupRuleId = "script-big-groups"
+const scriptConversationRuleIds = [scriptQuietRuleId, scriptPaymentRuleId, scriptBigGroupRuleId]
 export const scriptStandId = "script-weekly"
+export const scriptDevStandId = "script-dev"
+const scriptStandIds = [scriptStandId, scriptDevStandId]
 export const scriptStandName = "群聊对接 Stand"
 const scriptBinding = { subscriptionId: reviewConversationId, standId: researchStandId }
 
@@ -310,7 +314,7 @@ export function resetScriptState() {
     conversationRules: conversationRules.filter(({ id }) => !scriptConversationRuleIds.includes(id)),
     conversationTriggers: Object.fromEntries(Object.entries(conversationTriggers)
       .map(([id, rules]) => [id, rules.filter(rule => !scriptRuleIds.includes(rule.id))])),
-    stands: stands.filter(({ id }) => id !== scriptStandId).map(stand => stand.id.startsWith("conversation-") && stand.name === scriptStandName
+    stands: stands.filter(({ id }) => !scriptStandIds.includes(id)).map(stand => stand.id.startsWith("conversation-") && stand.name === scriptStandName
       ? { ...stand, name: placeholderNames[seeded(stand.conversationId ?? "", placeholderNames.length)], placeholder: true, description: conversationStandDescription,
         knowledge: renameInstructions(stand.knowledge, scriptStandName, placeholderNames[seeded(stand.conversationId ?? "", placeholderNames.length)]) }
       : stand),
@@ -337,10 +341,10 @@ export function bindScriptConversation() {
 /** 剧本「新建一个 Stand」表单里填的内容；建出来的 Stand 就用这一份 */
 export const scriptStandDraft = { name: "周报 Stand", description: "汇总群里的周报，整理成一页。", character: "memory" as StandCharacter }
 
-/** 剧本建的专职 Stand */
-export function ensureScriptStand() {
-  if (db().stands.some(({ id }) => id === scriptStandId)) return
-  const base = { id: scriptStandId, ...scriptStandDraft, lastActiveAt: new Date().toISOString() }
+/** 剧本建的专职 Stand：周报 Stand，或者对话规则里交给的研发 Stand */
+export function ensureScriptStand(id = scriptStandId, draft = scriptStandDraft) {
+  if (db().stands.some(stand => stand.id === id)) return
+  const base = { id, ...draft, lastActiveAt: new Date().toISOString() }
   set(({ stands }) => ({ stands: [...stands, { ...base, knowledge: defaultStandKnowledge(base) }] }))
 }
 
@@ -406,6 +410,7 @@ export function saveTakeover(subscriptionId: string, config: DefaultDelegation) 
 function draftFor(standId: string, subscriptionId: string) {
   if (subscriptionId === newConversationId) return { reasoning: "新私聊，按默认规则先回应。", reply: "你好，消息已收到，林岚看过后回复你。", basis: "默认规则（私聊）" }
   if (standId === reviewStandId) return { reasoning: "参考当前对话中的走查结果，可以直接答复。", reply: "新版登录页已完成走查，今天 16:00 可以进入评审，我会在会前同步会议链接。", basis: "当前对话中的走查结果" }
+  if (standId === scriptDevStandId) return { reasoning: "对方在追问排期，先回应进展。", reply: "对账接口的排期我今天和研发核一下，下班前回复你。", basis: "本对话里的消息" }
   if (standId === researchStandId) return { reasoning: "找到了与评审相关的资料，整理后回复。", reply: "相关资料：登录页走查记录（两处间距问题已修复）、今天 16:00 的评审日程。", basis: "登录页走查记录与评审日历" }
   return { reasoning: "符合本对话的 Stand 的触发器；只参考这个对话里的内容。", reply: "收到，我确认一下评审安排后回复你。", basis: "仅当前对话的上下文" }
 }

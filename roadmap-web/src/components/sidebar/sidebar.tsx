@@ -81,6 +81,7 @@ export function Sidebar({
 } = {}) {
   const unifiedConversations = isDemoMode && isRoadmapMode()
   const listLabel = unifiedConversations ? "对话" : "订阅"
+  const typeLabel = unifiedConversations ? "对话类型" : "会话类型"
   const params = useParams({ strict: false }) as { subscriptionId?: string; standId?: string }
   const navigate = useNavigate()
   const subscriptions = useSubscriptions()
@@ -193,7 +194,7 @@ export function Sidebar({
       })
   }, [subscriptions.data, shouldShowSub, lastActiveMs, deferredQuery])
 
-  // 路线图：多选对话，批量结束后台进程；null 表示不在多选
+  // 路线图：多选对话，批量修改或结束后台进程；null 表示不在多选
   const [selection, setSelection] = React.useState<string[] | null>(null)
   // 剧本这一步要求打开多选
   const scriptUi = useRoadmapView((state) => state.scriptUi)
@@ -377,7 +378,7 @@ export function Sidebar({
                       e.currentTarget.click()
                     }
                   }}
-                  aria-label={disabled ? "启用订阅" : "暂停订阅"}
+                  aria-label={`${disabled ? "启用" : "暂停"}${listLabel}`}
                   className="flex h-5 w-5 items-center justify-center rounded transition-colors group-hover/row:bg-surface-muted group-hover/row:shadow-[inset_0_0_0_1px_var(--color-border)] hover:!bg-primary-soft"
                 >
                   {disabled
@@ -568,9 +569,9 @@ export function Sidebar({
               <div id={filterPanelId} role="group" aria-label="筛选条件"
                 className="absolute top-full right-0 z-30 mt-1 w-full min-w-0 space-y-3 rounded-lg bg-surface p-2 shadow-md ring-1 ring-border/40 sm:w-[244px]">
                 <div>
-                  <p className="mb-1 px-1 text-xs text-text-muted">会话类型</p>
+                  <p className="mb-1 px-1 text-xs text-text-muted">{typeLabel}</p>
                   <Segmented<ConversationTypeFilter>
-                    aria-label="会话类型"
+                    aria-label={typeLabel}
                     value={conversationType}
                     onChange={setConversationType}
                     options={[
@@ -634,8 +635,7 @@ export function Sidebar({
             {sortedSubs.map((sub) => renderSubscriptionRow(sub, MessageSquare))}
           </div>
         </div>
-        {selection && <ConversationBatchBar ids={selected} total={sortedSubs.length}
-          onSelectAll={() => setSelection(sortedSubs.map(({ id }) => id))} onClose={() => setSelection(null)} />}
+        {selection && <ConversationBatchBar ids={selected} listed={sortedSubs.map(({ id }) => id)} onSelect={setSelection} onClose={() => setSelection(null)} />}
       </div>
 
       {/* 北极星用精简的「添加对话」；正式产品仍是添加订阅 */}

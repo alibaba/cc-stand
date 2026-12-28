@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { errorToast } from "@/lib/error-toast"
 import { useStopProcesses } from "./api"
-import type { StopResult } from "./conversation-rules-backend"
+import { batchLabels, BatchPreviewDialog, ConditionPicker } from "./ConversationBatchDialogs"
+import type { BatchOp, StopResult } from "./conversation-rules-backend"
+import { useRoadmapView, type BatchDialogState } from "./stands"
 
 const resultLabels: Record<StopResult["status"], (count: number) => string> = {
   stopped: count => `已结束 ${count} 个后台进程`,
@@ -11,23 +14,36 @@ const resultLabels: Record<StopResult["status"], (count: number) => string> = {
 }
 const resultKinds = Object.keys(resultLabels) as StopResult["status"][]
 
+/** 要先看预览的四种修改；开始处理默认处理他人发的 */
+const ops: BatchOp[] = [{ kind: "hold" }, { kind: "start", scope: "others" }, { kind: "pause" }, { kind: "enable" }]
+
 /** 对话列表多选时底部的操作条；下面留出左下角全局工具的位置 */
-export function ConversationBatchBar({ ids, total, onSelectAll, onClose }: {
+export function ConversationBatchBar({ ids, listed, onSelect, onClose }: {
   ids: string[]
-  /** 列表里现在有几个对话 */
-  total: number
-  onSelectAll: () => void
+  /** 列表里现在看得见的对话 */
+  listed: string[]
+  onSelect: (ids: string[]) => void
   onClose: () => void
 }) {
   const stop = useStopProcesses()
+  const [dialog, setDialog] = useState<BatchDialogState | null>(null)
+  // 剧本这一步要求打开的对话框
+  const scriptUi = useRoadmapView((state) => state.scriptUi)
+  useEffect(() => {
+    if (scriptUi) setDialog(scriptUi.batchDialog ?? null)
+  }, [scriptUi])
   // 换了选中的对话，上一次的结果就不再显示
   const results = stop.variables?.join() === ids.join() ? stop.data?.items : undefined
   return (
     <section aria-label="批量操作" className="shrink-0 space-y-2 border-t border-border/60 px-3 pb-24 pt-2.5">
       <div className="flex items-center gap-1 text-xs text-text-secondary">
-        <span className="mr-auto">已选 {ids.length} 个对话</span>
-        <Button variant="ghost" size="sm" disabled={ids.length === total} onClick={onSelectAll}>全选</Button>
+        <span className="mr-auto whitespace-nowrap">已选 {ids.length} 个</span>
+        <Button variant="ghost" size="sm" onClick={() => setDialog({ filter: { kinds: ["group"] } })}>按条件选</Button>
+        <Button variant="ghost" size="sm" disabled={ids.length === listed.length} onClick={() => onSelect(listed)}>全选</Button>
         <Button variant="ghost" size="sm" onClick={onClose}>完成</Button>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {ops.map(op => <Button key={op.kind} variant="secondary" size="sm" disabled={!ids.length} onClick={() => setDialog({ preview: op })}>{batchLabels[op.kind]}</Button>)}
       </div>
       <Button variant="secondary" size="sm" className="w-full" disabled={!ids.length} loading={stop.isPending}
         onClick={() => stop.mutate(ids, { onError: error => errorToast(`结束后台进程失败：${error.message}`) })}>结束后台进程</Button>
@@ -37,6 +53,8 @@ export function ConversationBatchBar({ ids, total, onSelectAll, onClose }: {
             .filter(({ count }) => count).map(({ kind, count }) => resultLabels[kind](count)).join("；")}。上下文都留着。`
           : "只结束进程，上下文留着，下一条消息接着原来的来；正在处理的不打断。"}
       </p>
+      {dialog && "filter" in dialog && <ConditionPicker initial={dialog.filter} visible={listed} onPick={onSelect} onClose={() => setDialog(null)} />}
+      {dialog && "preview" in dialog && ids.length > 0 && <BatchPreviewDialog ids={ids} initial={dialog.preview} onClose={() => setDialog(null)} />}
     </section>
   )
 }

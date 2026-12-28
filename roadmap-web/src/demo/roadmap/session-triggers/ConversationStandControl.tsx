@@ -9,13 +9,15 @@ import { Switch } from "@/components/ui/switch"
 import type { Subscription } from "@/types/api"
 import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
-import { useConfig } from "@/api/queries"
+import { useConfig, useUpdateSubscription } from "@/api/queries"
+import { errorToast } from "@/lib/error-toast"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import { ActionsField, OutboundField, outboundLabel, TriggerFields } from "./DelegationFields"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
+import type { RuledConversation } from "./conversation-rules-backend"
 import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
 import { conversationTriggerLabel, defaultDelegationId, delegationActions, type ConversationTrigger, type DelegationAction } from "./stands"
 import { useConversationStand, usePauseConversation, useRemoveCcRule, useSaveCcRule, useSaveStandConfig, useStandRounds, useStands, useTemplateHandlers, useTemplateRules } from "./api"
@@ -146,6 +148,11 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const isDefault = draft?.id === defaultDelegationId
   const pauseConversation = usePauseConversation()
   const paused = subscription.enabled === false
+  // 照哪条对话规则建立的；建好之后各改各的
+  const createdBy = (subscription as RuledConversation).created_by_rule
+  const held = (defaults.senderScope ?? templateRule.senderScope) === "none"
+  const updateSubscription = useUpdateSubscription()
+  const delegated = subscription.execution_policy !== "disabled"
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const toggleSelected = (id: string) => setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
@@ -339,7 +346,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
           {/* 它按什么跑：跟着默认规则时写明是哪一份，点了去默认规则页；本对话改过的写「本对话自定」 */}
           {defaultHandler && defaults.enabled !== false && (
             <Link to="/conversation-defaults" className="-mt-1 block truncate px-1 text-xs text-text-muted hover:text-primary">
-              {followsTemplate ? `按${templateLabel}的默认规则` : "本对话自定"} · {ownTriggerLabel} · 外发{outboundLabel(effectivePolicy)} ›
+              {followsTemplate ? `按${templateLabel}的默认规则` : createdBy ? `按规则「${createdBy.name}」建立` : "本对话自定"} · {held ? "先不处理" : ownTriggerLabel} · 外发{outboundLabel(effectivePolicy)} ›
             </Link>
           )}
           {paused && (
@@ -347,6 +354,9 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               <span className="text-text-muted">这个对话已暂停</span>
               <button type="button" className="text-primary hover:underline" onClick={() => pauseConversation({ subscriptionId: subscription.id, paused: false })}>恢复</button>
             </div>
+          )}
+          {held && defaults.enabled !== false && (
+            <p className="rounded-lg bg-surface-muted/50 px-3 py-2 text-xs text-text-muted">先不处理：消息照常同步，Stand 不会被唤醒。要开始处理，点上面的 Stand 改「谁发的」，或者在对话列表里多选后一起改。</p>
           )}
           {/* 多选：批量启用或暂停 CC */}
           {rules.length > 1 && (
@@ -381,6 +391,14 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               )
             })}
           </ul>
+          {/* 管这个对话上所有的 CC；和处不处理、外不外发都是两回事 */}
+          <label className="flex items-start justify-between gap-3 text-sm">
+            <span>委托执行
+              <span className="block text-xs text-text-muted">{createdBy ? delegated ? `按规则「${createdBy.name}」建立，你已打开` : `按规则「${createdBy.name}」建立，默认关闭` : "Stand 可以把活交给执行用的 Agent 做；关掉后只能自己回答。"}</span>
+            </span>
+            <Switch aria-label="委托执行" checked={delegated} disabled={updateSubscription.isPending}
+              onCheckedChange={on => updateSubscription.mutate({ id: subscription.id, patch: { execution_policy: on ? "auto" : "disabled" } }, { onError: error => errorToast(`委托执行没有改成：${error.message}`) })} />
+          </label>
           {!paused && (
             <button type="button" className="text-xs text-text-muted hover:text-text-primary" onClick={() => pauseConversation({ subscriptionId: subscription.id, paused: true })}>
               暂停整个对话

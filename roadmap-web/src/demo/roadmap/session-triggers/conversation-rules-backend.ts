@@ -6,7 +6,7 @@ import {
   templateKindOf, type SkippedConversation,
 } from "./backend"
 import {
-  admit, clauseLabel, matchWhen, rulesError, whenError,
+  admit, clauseLabel, matchWhen, ruleKinds, rulesError, whenError,
   type ConversationRule, type MatchAttrs, type MissingAttr, type RuleEffects, type RuleTemplate, type RuleWhen,
 } from "./conversation-rules"
 import { conversationTriggerLabel, delegationActions, senderScopeLabels, templateRuleDefaults, type SenderScope, type TemplateKind } from "./stands"
@@ -54,12 +54,11 @@ const discovers = (kind: TemplateKind) => getDemoState().config.runtime.default_
 function previewRule(rule: ConversationRule): RulePreview {
   const { hit, unknown } = select(rule.when)
   const excepted = (id: string) => rule.except_conversation_ids?.includes(id) ?? false
-  const kinds = new Set(rule.when.any.flatMap(({ kinds }) => kinds ?? ["direct" as const, "group" as const]))
   return {
     hit: hit.map(({ subscription: { id, name }, clause }) => ({ id, name, why: clauseLabel(clause!), excepted: excepted(id) })),
     unknown: unknown.map(({ subscription: { id, name }, missing }) => ({ id, name, missing, excepted: excepted(id) })),
     existing: candidates().length,
-    inactive: rule.admission?.action !== "create" ? [] : [...kinds].map(kind => kind === "group" ? "group_mentions" as const : "direct" as const).filter(kind => !discovers(kind)),
+    inactive: rule.admission?.action !== "create" ? [] : ruleKinds(rule.when).map(kind => kind === "group" ? "group_mentions" as const : "direct" as const).filter(kind => !discovers(kind)),
   }
 }
 
@@ -236,6 +235,12 @@ function applyBatch(op: BatchOp, items: { id: string; revision: number }[]): Bat
     else saveTakeover(id, { ...db().defaultDelegations[id], senderScope: op.kind === "start" ? op.scope : "none" })
     return { id, status: "applied" }
   })
+}
+
+/** 剧本替你点「开始处理」：先预览，再应用预览给出的那份 */
+export function startConversations(ids: string[], scope: Exclude<SenderScope, "none">) {
+  const op: BatchOp = { kind: "start", scope }
+  return applyBatch(op, previewBatch({ ids }, op).items)
 }
 
 /** 结束后台进程：正在处理的不打断；上下文标识留着，下一条消息来时接着原来的上下文 */

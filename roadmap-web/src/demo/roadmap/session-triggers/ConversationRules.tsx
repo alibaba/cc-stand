@@ -1,19 +1,23 @@
 import { useEffect, useId, useRef, useState } from "react"
-import { Plus, X } from "lucide-react"
+import { ChevronDown, ChevronUp, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { useSubscriptions } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { errorToast } from "@/lib/error-toast"
+import { formatRelativeTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { useConversationRules, useRulePreview, useSaveConversationRules } from "./api"
-import { effectKinds, effectLabels, missingLabels, whenLabel, type ConversationRule, type EffectKind, type RuleClause } from "./conversation-rules"
-import type { RulePreview } from "./conversation-rules-backend"
+import {
+  admissionKind, admissionLabels, effectKinds, effectLabels, missingLabels, ruleKinds, whenLabel, type ConversationRule, type EffectKind, type RuleClause,
+} from "./conversation-rules"
+import type { RuledConversation, RulePreview } from "./conversation-rules-backend"
 import { ChoiceChips } from "./DelegationFields"
+import { RuleAdmissionFields } from "./RuleAdmissionFields"
 import { useRoadmapView } from "./stands"
 
-// 对话规则：一类对话统一怎么办。条件、约束和例外在这里改，保存前要先看预览；
+// 对话规则：一类对话统一怎么办。条件、新对话建不建立、约束和例外在这里改，保存前要先看预览；
 // 命中哪些对话由后端判定，这里只显示。规则里没有执行目标和代码目录。
 
 const effectHints: Record<EffectKind, string> = {
@@ -26,6 +30,25 @@ const newRule = (): ConversationRule => ({ id: crypto.randomUUID(), name: "", en
 /** 属性未知的对话，这条规则怎么算 */
 function unknownNote({ effects }: ConversationRule) {
   return [effects?.no_outbound && "先按不外发处理", effects?.one_shot && "先不按不常驻处理"].filter(Boolean).join("，")
+}
+
+/** 写了「建立」但默认规则关着：现在看不到这类新对话，规则不起作用 */
+function inactiveNote({ when }: ConversationRule, { inactive }: RulePreview) {
+  if (!inactive.length) return undefined
+  if (inactive.length === ruleKinds(when).length) return "默认规则关着，这条规则现在不会生效。"
+  const kind = inactive[0] === "direct" ? "新私聊" : "新群聊"
+  return `${kind}的默认规则关着，这条规则现在对${kind}不会生效。`
+}
+
+/** 滚到看得见的地方。只滚页面自己的滚动区：scrollIntoView 会连外框一起滚，窄屏上顶栏就没了 */
+function reveal(element: HTMLElement | null, center = false) {
+  const area = element?.closest<HTMLElement>(".overflow-y-auto")
+  if (!element || !area) return
+  const { top, bottom, height } = element.getBoundingClientRect()
+  const view = area.getBoundingClientRect()
+  if (center) area.scrollTop += top - view.top - Math.max(0, (view.height - height) / 2)
+  else if (top < view.top || height > view.height) area.scrollTop += top - view.top
+  else if (bottom > view.bottom) area.scrollTop += bottom - view.bottom
 }
 
 export function ConversationRules() {
@@ -45,7 +68,7 @@ export function ConversationRules() {
       <header className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <h2 id={titleId} className="text-sm font-semibold">对话规则</h2>
-          <p className="mt-0.5 text-xs text-text-muted">给一类对话统一加约束，私聊也能用。改了立即生效，停用后不留痕迹。</p>
+          <p className="mt-0.5 text-xs text-text-muted">一类对话统一怎么办，私聊也能用。约束改了立即生效，停用后不留痕迹；建不建立只管以后的新对话，从上往下看，第一条符合的说了算。</p>
         </div>
         {!editing && <Button variant="ghost" size="sm" className="shrink-0" onClick={() => open({ rule: newRule(), previewed: false })}>
           <Plus className="size-3.5" aria-hidden />新建规则
@@ -55,6 +78,7 @@ export function ConversationRules() {
         : <RuleCard key={rule.id} rule={rule} rules={rules} onEdit={() => open({ rule, previewed: false })} />)}
       {!rules.some(({ id }) => id === editing?.rule.id) && editor}
       {!rules.length && !editing && <p className="rounded-xl bg-surface-muted/40 px-4 py-3 text-sm text-text-muted">还没有规则。比如：200 人以上的群，只整理、不外发。</p>}
+      {rules.some(({ enabled, admission }) => enabled && admission) && <p className="px-4 text-xs text-text-muted">其余的新对话：按上面的默认规则。</p>}
     </section>
   )
 }
@@ -64,15 +88,35 @@ function RuleCard({ rule, rules, onEdit }: { rule: ConversationRule; rules: Conv
   const preview = useRulePreview(rule.enabled ? rule : undefined).data
   const reached = preview?.hit.filter(({ excepted }) => !excepted).length
   const unknown = preview?.unknown.filter(({ excepted }) => !excepted).length
+  const admission = admissionKind(rule)
+  const created = (useSubscriptions().data as RuledConversation[] | undefined)?.filter(({ created_by_rule }) => created_by_rule?.id === rule.id)
+    .sort((a, b) => b.created_by_rule!.at.localeCompare(a.created_by_rule!.at))[0]
+  const inactive = preview && inactiveNote(rule, preview)
+  const place = rules.indexOf(rule)
+  const move = (by: number) => {
+    const next = rules.filter(({ id }) => id !== rule.id)
+    next.splice(place + by, 0, rule)
+    save.mutate(next, { onError: error => errorToast(`先后没有保存：${error.message}`) })
+  }
   return (
     <article aria-label={rule.name} className="flex items-center gap-3 rounded-xl bg-surface-muted/40 pr-4 hover:bg-surface-muted/70">
       <button type="button" onClick={onEdit} aria-label={`编辑规则「${rule.name}」`} className={cn("min-w-0 flex-1 px-4 py-3 text-left", !rule.enabled && "opacity-60")}>
         <span className="block truncate text-sm font-semibold">{rule.name}</span>
-        <span className="block text-xs text-text-secondary">{[whenLabel(rule.when), ...effectKinds.filter(kind => rule.effects?.[kind]).map(kind => effectLabels[kind])].join(" · ")}</span>
+        <span className="block text-xs text-text-secondary">{[whenLabel(rule.when), rule.admission && `新对话${admissionLabels[admission]}`, ...effectKinds.filter(kind => rule.effects?.[kind]).map(kind => effectLabels[kind])].filter(Boolean).join(" · ")}</span>
         <span className="mt-0.5 block text-xs text-text-muted">
-          {!rule.enabled ? "已停用" : preview && `管住 ${reached} 个对话${unknown ? `；${unknown} 个判不了，${unknownNote(rule)}` : ""}`}
+          {!rule.enabled ? "已停用" : preview && [
+            rule.effects && `管住 ${reached} 个对话${unknown ? `；${unknown} 个判不了，${unknownNote(rule)}` : ""}`,
+            rule.admission && (created ? `最近按它建立：${created.name}，${formatRelativeTime(created.created_by_rule!.at)}` : "只管以后的新对话"),
+          ].filter(Boolean).join("；")}
         </span>
+        {rule.enabled && inactive && <span className="mt-0.5 block text-xs text-warning">{inactive}</span>}
       </button>
+      {rules.length > 1 && (
+        <span className="flex shrink-0">
+          <Button variant="ghost" size="icon" className="size-7" aria-label={`上移规则「${rule.name}」`} title="上移" disabled={!place || save.isPending} onClick={() => move(-1)}><ChevronUp className="size-3.5" aria-hidden /></Button>
+          <Button variant="ghost" size="icon" className="size-7" aria-label={`下移规则「${rule.name}」`} title="下移" disabled={place === rules.length - 1 || save.isPending} onClick={() => move(1)}><ChevronDown className="size-3.5" aria-hidden /></Button>
+        </span>
+      )}
       <Switch aria-label={`启用规则「${rule.name}」`} checked={rule.enabled} disabled={save.isPending}
         onCheckedChange={enabled => save.mutate(rules.map(item => item.id === rule.id ? { ...item, enabled } : item), { onError: error => errorToast(`规则没有保存：${error.message}`) })} />
     </article>
@@ -89,13 +133,13 @@ function RuleEditor({ initial, rules, onDone }: { initial: { rule: ConversationR
   // 去掉一组条件之后，剩下的几组重新渲染，输入框不留上一组的字
   const [removals, setRemovals] = useState(0)
   const preview = useRulePreview(previewed)
-  // 看过预览之后又改了条件、约束或例外，要重新看；只改名字不用
-  const fresh = !!previewed && previewed.when === draft.when && previewed.effects === draft.effects && previewed.except_conversation_ids === draft.except_conversation_ids
+  // 看过预览之后又改了条件、建不建立、约束或例外，要重新看；只改名字不用
+  const fresh = !!previewed && previewed.when === draft.when && previewed.admission === draft.admission
+    && previewed.effects === draft.effects && previewed.except_conversation_ids === draft.except_conversation_ids
   const clauses = draft.when.any
   const excepted = draft.except_conversation_ids ?? []
   const existing = rules.some(rule => rule.id === draft.id)
-  // 新版浏览器的 scrollIntoView 有返回值，不能当成清理函数交出去
-  useEffect(() => { section.current?.scrollIntoView?.({ block: "nearest" }) }, [])
+  useEffect(() => reveal(section.current), [])
 
   const setClauses = (any: RuleClause[]) => setDraft({ ...draft, when: { any } })
   function setEffect(kind: EffectKind, on: boolean) {
@@ -135,8 +179,9 @@ function RuleEditor({ initial, rules, onDone }: { initial: { rule: ConversationR
         ))}
         <button type="button" className="text-xs text-primary hover:underline" onClick={() => setClauses([...clauses, { kinds: ["group"] }])}>再加一组条件</button>
       </fieldset>
+      <RuleAdmissionFields name={id} rule={draft} onChange={admission => setDraft({ ...draft, admission })} onAddNoOutbound={() => setEffect("no_outbound", true)} />
       <fieldset className="space-y-2">
-        <legend className="mb-2 text-xs font-semibold text-text-secondary">怎么约束</legend>
+        <legend className="mb-2 text-xs font-semibold text-text-secondary">约束（已有的和以后的都管）</legend>
         {effectKinds.map(kind => (
           <label key={kind} className="flex cursor-pointer items-start gap-2 text-sm">
             <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={draft.effects?.[kind] ?? false} onChange={event => setEffect(kind, event.target.checked)} />
@@ -161,7 +206,7 @@ function RuleEditor({ initial, rules, onDone }: { initial: { rule: ConversationR
         </div>
       )}
       {fresh && preview.isError && <p role="alert" className="text-xs text-destructive">{preview.error.message}</p>}
-      {fresh && preview.data && <PreviewList rule={draft} preview={preview.data} onToggle={toggleException} />}
+      {fresh && preview.data && <PreviewList rule={draft} preview={preview.data} onToggle={toggleException} opened={initial.previewed} />}
       <div className="flex items-center justify-end gap-2">
         {existing && <Button size="sm" variant="ghost" className="mr-auto" onClick={() => write(rules.filter(rule => rule.id !== draft.id), "规则已删除")}>删除</Button>}
         {!fresh && <span className="text-xs text-text-muted">先看预览，再保存</span>}
@@ -179,8 +224,8 @@ function RuleEditor({ initial, rules, onDone }: { initial: { rule: ConversationR
 
 const kindOptions = [{ value: "all" as const, label: "不限" }, { value: "group" as const, label: "群聊" }, { value: "direct" as const, label: "私聊" }]
 
-/** 一组条件：都满足才算 */
-function ClauseFields({ name, clause, onChange }: { name: string; clause: RuleClause; onChange: (clause: RuleClause) => void }) {
+/** 一组条件：都满足才算；规则编辑器和「按条件选」共用 */
+export function ClauseFields({ name, clause, onChange }: { name: string; clause: RuleClause; onChange: (clause: RuleClause) => void }) {
   const [words, setWords] = useState(clause.title_contains?.join("，") ?? "")
   const kind = clause.kinds?.length === 1 ? clause.kinds[0] : "all"
   const count = (key: "member_count_gte" | "member_count_lte", label: string) => (
@@ -212,24 +257,48 @@ function ClauseFields({ name, clause, onChange }: { name: string; clause: RuleCl
   )
 }
 
-/** 预览：现在管到哪些已有对话；属性未知、判不了的单独列出 */
-function PreviewList({ rule, preview: { hit, unknown }, onToggle }: { rule: ConversationRule; preview: RulePreview; onToggle: (conversationId: string) => void }) {
+/** 预览：约束现在管到哪些已有对话，属性未知、判不了的单独列出；建不建立只管以后的新对话 */
+function PreviewList({ rule, preview, onToggle, opened }: {
+  rule: ConversationRule
+  preview: RulePreview
+  onToggle: (conversationId: string) => void
+  /** 编辑器一打开就带着预览：直接滚到这里 */
+  opened: boolean
+}) {
+  const { hit, unknown, existing } = preview
+  const section = useRef<HTMLElement>(null)
+  // 剧本打开时，上面的默认规则和规则列表还在读，等它们排好再滚
+  useEffect(() => {
+    if (!opened) return reveal(section.current)
+    const timer = setTimeout(() => reveal(section.current, true), 400)
+    return () => clearTimeout(timer)
+  }, [opened])
   const active = (items: { excepted: boolean }[]) => items.filter(({ excepted }) => !excepted).length
   const row = ({ id, name, excepted }: { id: string; name: string; excepted: boolean }, note: string) => (
     <li key={id} className="flex min-h-8 items-center gap-2 text-sm">
       <span className={cn("min-w-0 truncate", excepted && "text-text-muted line-through")}>{name}</span>
       <span className="shrink-0 text-xs text-text-muted">{excepted ? "例外，不受这条规则约束" : note}</span>
-      {rule.effects && <button type="button" className="ml-auto shrink-0 text-xs text-text-secondary hover:text-primary" onClick={() => onToggle(id)}
-        aria-label={`${excepted ? "取消例外" : "设为例外"}：${name}`}>{excepted ? "取消例外" : "设为例外"}</button>}
+      <button type="button" className="ml-auto shrink-0 text-xs text-text-secondary hover:text-primary" onClick={() => onToggle(id)}
+        aria-label={`${excepted ? "取消例外" : "设为例外"}：${name}`}>{excepted ? "取消例外" : "设为例外"}</button>
     </li>
   )
   return (
-    <section aria-label="预览" className="space-y-3 rounded-lg bg-surface p-3">
-      <div role="group" aria-label="命中的对话">
+    <section ref={section} aria-label="预览" className="space-y-3 rounded-lg bg-surface p-3">
+      {rule.admission && (
+        <div role="group" aria-label="以后的新对话" className="space-y-1 text-xs text-text-muted">
+          <h3 className="font-semibold text-text-secondary">以后符合条件的新对话：{admissionLabels[admissionKind(rule)]}</h3>
+          <p>已有的 {existing} 个对话不受影响，其中 {hit.length} 个符合条件{unknown.length > 0 && `，${unknown.length} 个判不了`}。</p>
+          {rule.when.any.some(({ title_contains: words, member_count_gte: min, member_count_lte: max }) => words || min || max) && (
+            <p>名字或人数查不到的新对话先不建立，记在「未自动建立的对话」里，下次看到再判。</p>
+          )}
+          {inactiveNote(rule, preview) && <p className="text-warning">{inactiveNote(rule, preview)}</p>}
+        </div>
+      )}
+      {rule.effects && <div role="group" aria-label="命中的对话">
         <h3 className="text-xs font-semibold text-text-secondary">现在会管住 {active(hit)} 个对话</h3>
         <ul>{hit.map(item => row(item, item.why))}</ul>
-      </div>
-      {unknown.length > 0 && (
+      </div>}
+      {rule.effects && unknown.length > 0 && (
         <div role="group" aria-label="判不了的对话">
           <h3 className="text-xs font-semibold text-text-secondary">{active(unknown) ? `判不了的 ${active(unknown)} 个，${unknownNote(rule)}` : "判不了的都是例外"}</h3>
           <ul>{unknown.map(item => row(item, item.missing.map(attr => missingLabels[attr]).join("、")))}</ul>

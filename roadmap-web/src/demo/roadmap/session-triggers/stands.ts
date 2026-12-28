@@ -2,7 +2,8 @@ import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import type { SendPolicy } from "@/types/api"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
-import type { ConversationRule } from "./conversation-rules"
+import type { ConversationRule, RuleClause } from "./conversation-rules"
+import type { BatchOp } from "./conversation-rules-backend"
 
 // Stand 与 CC 的数据模型：页面与 mock 后端共用。数据由 mock 后端（backend.ts）持有，页面经 /api/roadmap/* 读写（api.ts）。
 
@@ -161,6 +162,9 @@ export const useRoadmapNav = create<{ rail: boolean; wide: boolean; setRail: (ra
   setWide: (wide) => set({ wide }),
 }), { name: "cc-stand-roadmap-nav" }))
 
+/** 多选对话时打开的对话框：按条件选，或者一种修改的预览 */
+export type BatchDialogState = { filter: RuleClause } | { preview: BatchOp }
+
 /** 剧本这一步要求的界面状态：浮标开着、切到哪个 Stand，新建 Stand 对话框开着，规则编辑器开着，对话列表在多选 */
 export type ScriptUi = {
   launcherOpen?: boolean; launcherStandId?: string; newStandOpen?: boolean
@@ -170,6 +174,8 @@ export type ScriptUi = {
   ruleEditor?: { rule: ConversationRule; previewed: boolean }
   /** 对话列表在多选，选了这几个 */
   selectedConversations?: string[]
+  /** 多选时打开哪个对话框 */
+  batchDialog?: BatchDialogState
 }
 
 /** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）、剧本要求的界面状态。不属于后端数据。 */

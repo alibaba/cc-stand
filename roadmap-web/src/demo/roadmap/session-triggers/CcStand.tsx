@@ -51,7 +51,7 @@ export function DelegationSection({ step, number, children }: {
   children: ReactNode
 }) {
   return (
-    <fieldset className="space-y-2">
+    <fieldset className="min-w-0 space-y-2">
       <legend className="mb-2 flex min-h-7 items-center gap-2 text-xs font-semibold text-text-secondary">
         <span aria-hidden className="grid size-4 place-items-center rounded-full bg-primary-soft text-[10px] tabular-nums text-primary">
           {number ?? delegationSteps.indexOf(step) + 1}

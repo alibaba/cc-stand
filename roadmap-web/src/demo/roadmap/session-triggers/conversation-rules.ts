@@ -103,7 +103,27 @@ export function admit(rules: ConversationRule[], attrs: MatchAttrs): Admission {
   return { action: "default" }
 }
 
-const kindLabels: Record<ConversationKind, string> = { direct: "私聊", group: "群聊" }
+/** 新来的对话怎么办：default 是这条规则不管，照默认规则；hold 就是模板里「谁发的」写成先不处理 */
+export type AdmissionKind = "default" | "skip" | "hold" | "process"
+export const admissionLabels: Record<AdmissionKind, string> = { default: "按默认规则", skip: "不建立", hold: "建立但先不处理", process: "建立并处理" }
+
+export function admissionKind({ admission }: Pick<ConversationRule, "admission">): AdmissionKind {
+  if (!admission) return "default"
+  if (admission.action === "skip") return "skip"
+  return admission.template?.senderScope === "none" ? "hold" : "process"
+}
+
+/** 换一种做法；模板里别的内容照旧。template 里不带「先不处理」 */
+export function admissionOf(kind: AdmissionKind, template: RuleTemplate = {}): ConversationRule["admission"] {
+  if (kind === "default") return undefined
+  if (kind === "skip") return { action: "skip" }
+  return { action: "create", template: kind === "hold" ? { ...template, senderScope: "none" } : template }
+}
+
+/** 条件里可能出现哪几类对话；没写类型的那组两类都算 */
+export const ruleKinds = ({ any }: RuleWhen): ConversationKind[] => unique(any.flatMap(({ kinds }) => kinds ?? ["direct", "group"]))
+
+export const kindLabels: Record<ConversationKind, string> = { direct: "私聊", group: "群聊" }
 export const missingLabels: Record<MissingAttr, string> = { title: "名字未知", member_count: "人数未知" }
 
 /** 一组条件的摘要：规则列表和预览里说明为什么命中 */
@@ -172,6 +192,7 @@ function ruleError(rule: ConversationRule, known: { conversations: string[]; sta
   if (admission?.action === "skip" && "template" in admission) return "不建立的规则不带模板"
   if (admission && rule.when.any.some(clause => clause.conversation_ids)) return "指定的对话只能用来约束已有对话，管不到以后的新对话"
   if (template?.standId && !known.stands.includes(template.standId)) return "模板里的 Stand 不存在"
+  if (template?.condition === "keywords" && !template.keywords?.length) return "按关键词触发的，要写关键词"
   if (rule.effects && !rule.effects.no_outbound && !rule.effects.one_shot) return "约束至少要选一项"
   if (rule.except_conversation_ids?.length && !rule.effects) return "例外只对不外发、不常驻有意义"
   if (rule.except_conversation_ids?.some(id => !known.conversations.includes(id))) return "例外里有不存在的对话"

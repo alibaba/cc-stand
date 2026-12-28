@@ -6,7 +6,7 @@ import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subs
 import { ImagePreviews } from "@/components/composer/image-previews"
 import { isIMEComposing } from "@/lib/ime"
 import { roadmapFrame } from "@/demo/roadmap/session-triggers/layout"
-import { DraftBubble, replyDraftAction, type BubbleRef } from "@/demo/roadmap/session-triggers/DraftBubble"
+import { DraftBubble, FullBubble, replyDraftAction, type BubbleRef } from "@/demo/roadmap/session-triggers/DraftBubble"
 import { useRoadmapDebug } from "@/demo/roadmap/session-triggers/stands"
 import { isOpenItem } from "@/lib/labels"
 import { dingMessageMillis, toMillis } from "@/lib/time"
@@ -159,6 +159,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   replyContext?: { itemId: string; destination: string; author?: string }
 }) {
   const debug = useRoadmapDebug((state) => state.debug)
+  const Bubble = roadmap ? FullBubble : AgentBubble
   const messagesQuery = useSubscriptionMessages(subscription.id)
   const inboxQuery = useSubscriptionInbox(subscription.id)
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
@@ -731,7 +732,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                       refs={bubbleIdentity?.(entry.item)?.refs} outboundSignature={bubbleIdentity?.(entry.item)?.outboundSignature}
                       onWriteOwn={() => composerInputRef.current?.focus()} />
                   ) : (
-                    <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
+                    <Bubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
                       signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}
                       headerAction={bubbleIdentity?.(entry.item)?.action}
                       replyContext={replyContext?.itemId === entry.item.id ? replyContext : undefined} />
