@@ -118,6 +118,21 @@ export function clauseLabel({ kinds, profiles, title_contains: words, member_cou
   ].filter(Boolean).join("，")
 }
 
+/** 条件的摘要：几组条件满足其一就算 */
+export const whenLabel = ({ any }: RuleWhen) => any.map(clauseLabel).join("；或者")
+
+export type EffectKind = "no_outbound" | "one_shot"
+export const effectLabels: Record<EffectKind, string> = { no_outbound: "不外发", one_shot: "不常驻" }
+export const effectKinds = Object.keys(effectLabels) as EffectKind[]
+
+export const ruleNames = (rules: ConversationRule[]) => rules.map(({ name }) => `「${name}」`).join("")
+
+/** 不外发是哪几条规则要求的；没有这项约束时返回 undefined */
+export function noOutboundReason(rules: ConversationRule[], { no_outbound, rule_ids }: RuleEffects) {
+  if (!no_outbound) return undefined
+  return `对话规则${ruleNames(rules.filter(({ id, effects }) => effects?.no_outbound && rule_ids.includes(id)))}不让这个对话外发`
+}
+
 // 不认识的字段一律拒绝：条件少一项命中面就变宽；模板里写执行目标、代码目录也在这里被挡下
 const knownKeys = {
   rule: ["id", "name", "enabled", "when", "admission", "effects", "except_conversation_ids"],

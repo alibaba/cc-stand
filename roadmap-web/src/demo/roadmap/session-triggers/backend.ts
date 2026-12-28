@@ -7,7 +7,7 @@ import { getDemoState } from "../../store"
 import { dingMessageMillis, toMillis } from "@/lib/time"
 import type { ActivityEntry, ActivityStatus } from "./activity"
 import { reviewArtifacts, reviewPreparation } from "./background"
-import { ruleEffects, type ConversationRule, type MatchAttrs, type MissingAttr, type RuleEffects } from "./conversation-rules"
+import { noOutboundReason, ruleEffects, type ConversationRule, type MatchAttrs, type MissingAttr, type RuleEffects } from "./conversation-rules"
 import { defaultPluginStates, pluginCatalog, type PluginId, type PluginState } from "./plugins"
 import { seedKnowledgeDocs, withKnowledgeCc, withRepoDocs, type KnowledgeDoc } from "./knowledge"
 import {
@@ -285,6 +285,11 @@ export function setScriptRule(subscriptionId: string, rule: ConversationTrigger,
   saveRules(subscriptionId, present ? [rule, ...rules] : rules)
 }
 
+/** 剧本按步骤放上或撤下一条对话规则；用户自己建的规则不动 */
+export function setScriptConversationRule(rule: ConversationRule, present: boolean) {
+  set(({ conversationRules }) => ({ conversationRules: [...(present ? [rule] : []), ...conversationRules.filter(({ id }) => id !== rule.id)] }))
+}
+
 /** 演示数据重新生成时，旧的处理记录和对话上的状态随之作废 */
 export function resetRounds() {
   set({ standRounds: {}, ...emptyConversationState() })
@@ -293,13 +298,16 @@ export function resetRounds() {
 // ── 剧本用的操作：每个剧本只改自己的演示对象，切换剧本时先复原 ──
 
 const scriptRuleIds = ["mentions", "mentions-research", "weekly"]
+export const scriptQuietRuleId = "script-quiet-groups"
+const scriptConversationRuleIds = [scriptQuietRuleId]
 export const scriptStandId = "script-weekly"
 export const scriptStandName = "群聊对接 Stand"
 const scriptBinding = { subscriptionId: reviewConversationId, standId: researchStandId }
 
-/** 复原各个剧本留下的痕迹：剧本放上的 CC、剧本建的 Stand、剧本起的名字、剧本做的绑定 */
+/** 复原各个剧本留下的痕迹：剧本放上的 CC 和对话规则、剧本建的 Stand、剧本起的名字、剧本做的绑定 */
 export function resetScriptState() {
-  set(({ conversationTriggers, stands, defaultDelegations }) => ({
+  set(({ conversationTriggers, conversationRules, stands, defaultDelegations }) => ({
+    conversationRules: conversationRules.filter(({ id }) => !scriptConversationRuleIds.includes(id)),
     conversationTriggers: Object.fromEntries(Object.entries(conversationTriggers)
       .map(([id, rules]) => [id, rules.filter(rule => !scriptRuleIds.includes(rule.id))])),
     stands: stands.filter(({ id }) => id !== scriptStandId).map(stand => stand.id.startsWith("conversation-") && stand.name === scriptStandName
@@ -354,16 +362,14 @@ export function matchAttrsOf({ id, source }: Subscription): MatchAttrs {
 }
 
 /** 这个对话现在受哪些规则约束：每次现算，不写进 CC，规则一改就生效 */
-export function conversationEffects(subscription: Subscription, rules = db().conversationRules): RuleEffects {
-  return ruleEffects(isSelfConversation(subscription) ? [] : rules, matchAttrsOf(subscription), subscription.id)
+export function conversationEffects(subscription: Subscription): RuleEffects {
+  return ruleEffects(isSelfConversation(subscription) ? [] : db().conversationRules, matchAttrsOf(subscription), subscription.id)
 }
 
 /** 受「不外发」约束时说明是哪条规则；拦的是 Stand 和程序，本人自己写的不经过这里 */
 export function outboundBlock(subscriptionId: string): string | undefined {
   const subscription = getDemoState().subscriptions.find(({ id }) => id === subscriptionId)
-  const rules = db().conversationRules.filter(({ effects }) => effects?.no_outbound)
-  const ids = subscription ? conversationEffects(subscription, rules).rule_ids : []
-  return ids.length ? `对话规则${rules.filter(({ id }) => ids.includes(id)).map(({ name }) => `「${name}」`).join("")}不让这个对话外发` : undefined
+  return subscription && noOutboundReason(db().conversationRules, conversationEffects(subscription))
 }
 
 export const templateKindOf = ({ source }: Pick<Subscription, "source">): TemplateKind => source.type === "group" ? "group_mentions" : "direct"

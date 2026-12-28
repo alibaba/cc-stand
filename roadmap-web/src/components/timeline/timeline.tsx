@@ -177,6 +177,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const isAtBottomRef = React.useRef(true)
   const [inboxInput, setInboxInput] = React.useState<string>("")
   const inboxInputRef = React.useRef<HTMLInputElement>(null)
+  const composerInputRef = React.useRef<HTMLTextAreaElement>(null)
   const syncError = messagesQuery.data?.sync_error
   const messagesLoadError = messagesQuery.isError
     ? `历史消息加载失败：${messagesQuery.error.message}\n若是 DWS 登录态失效，请执行 dws auth login。`
@@ -727,7 +728,8 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                   ) : roadmap && !debug && replyDraftAction(entry.item) ? (
                     // 路线图：只有一条回复的轮次用精简气泡；调试模式下显示完整处理过程
                     <DraftBubble item={entry.item} signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}
-                      refs={bubbleIdentity?.(entry.item)?.refs} outboundSignature={bubbleIdentity?.(entry.item)?.outboundSignature} />
+                      refs={bubbleIdentity?.(entry.item)?.refs} outboundSignature={bubbleIdentity?.(entry.item)?.outboundSignature}
+                      onWriteOwn={() => composerInputRef.current?.focus()} />
                   ) : (
                     <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
                       signature={bubbleIdentity?.(entry.item)?.signature} agentName={bubbleIdentity?.(entry.item)?.name}
@@ -775,7 +777,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
         </div>
       </div>
 
-      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} roadmap={roadmap} />
+      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} roadmap={roadmap} inputRef={composerInputRef} />
     </div>
   )
 }

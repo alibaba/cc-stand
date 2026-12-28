@@ -1,15 +1,18 @@
 import type { RoadmapScript } from "../../types"
-import { createSubscription, demoMessage } from "../../data"
+import { createSubscription, demoAgo, demoMessage } from "../../data"
+import { getDemoState } from "../../store"
 import {
   approveAllDrafts, approveRound, bindScriptConversation, ensureScriptStand, nameConversationStand, newConversationId,
-  processMessage, scriptStandDraft, scriptStandId, setScriptRule, setStandChat,
+  processMessage, roadmapDb, scriptQuietRuleId, scriptStandDraft, scriptStandId, setScriptConversationRule, setScriptRule, setStandChat,
 } from "./backend"
 import { reviewArtifacts } from "./background"
+import type { ConversationRule } from "./conversation-rules"
+import { addConversation, receiveConversation, type NewConversation } from "./conversation-rules-backend"
 import { roundUri } from "./resources"
 import { groupId, groupReviewRoundIds, groupRoute, prepareBase, processGroupMessage, reviewRoute, setMentionRules } from "./scenario"
 import { globalStandId, reviewStandId, setScriptUi, type ConversationTrigger } from "./stands"
 
-// 场景 3～10 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
+// 场景 3～11 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
 
 /** 托付一件事之后的状态：那条 CC 在，周杨的消息已到，三个 Stand 各出了草稿 */
 function afterDelegation() {
@@ -249,6 +252,66 @@ const knowledgeScript = {
   },
 } satisfies RoadmapScript
 
+const quietRule: ConversationRule = {
+  id: scriptQuietRuleId, name: "大群只整理", enabled: true,
+  when: { any: [{ kinds: ["group"], member_count_gte: 200 }] }, effects: { no_outbound: true },
+}
+
+type ScriptGroup = Omit<NewConversation, "kind" | "message">
+const allHands: ScriptGroup = { conversation_id: "all-hands", title: "全员通知群", member_count: 312 }
+const operations: ScriptGroup = { conversation_id: "operations", title: "产品运营大群", member_count: 268 }
+/** 平台没给人数：规则判不了 */
+const suppliers: ScriptGroup = { conversation_id: "suppliers", title: "供应商沟通群" }
+const walkthrough: ScriptGroup = { conversation_id: "walkthrough", title: "设计走查小组", member_count: 5 }
+export const allHandsId = "sub-all-hands"
+export const operationsId = "sub-operations"
+const allHandsRoute = `/subscriptions/${allHandsId}`
+
+/** 群里有人 @ 你：处理的时间和消息到达的时间一致。返回这一轮处理 */
+function mentionIn(group: ScriptGroup, message: NewConversation["message"]) {
+  receiveConversation({ ...group, kind: "group", message })
+  const round = getDemoState().inbox.find(({ id }) => id === message.id)
+  if (round) round.created_at = round.updated_at = demoAgo(message.minutes ?? 0)
+  return round
+}
+
+const quietGroupsScript = {
+  id: "quiet-groups",
+  name: "管住不该替你说话的群",
+  subtitle: "场景 11 · 大群里 Stand 只整理，一句话都发不出去",
+  goal: "用一条规则管住所有大群，不用一个群一个群去改。",
+  trigger: "全员通知群里有人 @ 你，Stand 照默认规则起草了回复，点一下发送就到了三百人的群里。",
+  outcome: "大群里 Stand 照常整理，发不出去；你自己写的照发。",
+  track: "roadmap",
+  route: "/conversation-defaults",
+  steps: [
+    { title: "建一条规则", caption: "在对话规则里写：200 人以上的群，不外发。",
+      plot: "规则按条件管一类对话，以后人数涨到 200 的群也算。", operation: "点新建规则，填条件，勾不外发。", route: "/conversation-defaults" },
+    { title: "看会管住哪些群", caption: "预览列出命中的两个大群；供应商沟通群人数未知，单独列出，先按不外发处理。",
+      plot: "判不了的不猜，往安全的一边算；确实不想管的，设为例外。", operation: "点预览，核对名单，保存。", route: "/conversation-defaults" },
+    { title: "大群里只整理", caption: "许清又 @ 你，Stand 照常处理，只整理要点；规则生效之前的那份草稿也发不出去了。",
+      plot: "不外发不等于不处理。拦的是 Stand 和程序，你自己写的照发。", operation: "看那份草稿：发送不可用，可以忽略，或者自己写一条直发。", route: allHandsRoute },
+    { title: "结束后台进程", caption: "在对话列表里多选两个大群，结束它们的后台进程；正在处理的那个不打断。",
+      plot: "只省资源，不改任何设置，上下文都留着，下一条消息接着原来的来。", operation: "点多选对话，选中两个群，点结束后台进程。", route: allHandsRoute },
+  ],
+  apply(stepIndex: number) {
+    prepareBase()
+    // 产品共创群 18 人，这条规则管不到它
+    roadmapDb.setState(({ matchAttrs }) => ({ matchAttrs: { ...matchAttrs, [groupId]: { ...matchAttrs[groupId], member_count: 18 } } }))
+    for (const group of [walkthrough, suppliers, operations, allHands]) addConversation({ ...group, kind: "group" })
+    // 规则生效之前：全员通知群里已经有一份草稿，产品运营大群正在处理
+    mentionIn(allHands, { id: "all-hands-before", sender: "许清", text: "@林岚 新版登录页的评审结论，方便在群里同步一下吗？", minutes: 9 })
+    const running = mentionIn(operations, { id: "operations-running", sender: "陈曦", text: "@林岚 登录页改版的数据口径，按哪一版算？", minutes: 1 })
+    if (running) Object.assign(running, { status: "processing", action_plan: undefined, reply_draft: undefined })
+    setScriptConversationRule(quietRule, stepIndex >= 2)
+    if (stepIndex >= 2) mentionIn(allHands, { id: "all-hands-after", sender: "许清", text: "@林岚 评审纪要也发一份？", minutes: 2 })
+    setScriptUi({
+      ruleEditor: stepIndex <= 1 ? { rule: quietRule, previewed: stepIndex === 1 } : undefined,
+      selectedConversations: stepIndex === 3 ? [allHandsId, operationsId] : undefined,
+    })
+  },
+} satisfies RoadmapScript
+
 export const scenarioScripts: RoadmapScript[] = [
-  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript,
+  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript, quietGroupsScript,
 ]

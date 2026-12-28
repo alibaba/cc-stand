@@ -1,16 +1,18 @@
 import * as React from "react"
 import { Link, useNavigate, useParams } from "@tanstack/react-router"
-import { Activity, AlertTriangle, ChevronDown, LayoutDashboard, ListFilter, MessageSquare, Plus, Settings2, Users, Inbox as InboxIcon, Sparkles, Pause, Play, Search, X } from "lucide-react"
+import { Activity, AlertTriangle, ChevronDown, LayoutDashboard, ListChecks, ListFilter, MessageSquare, Plus, Settings2, Users, Inbox as InboxIcon, Sparkles, Pause, Play, Search, Square, SquareCheck, X } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { isDemoMode } from "@/demo/transport"
 import { isRoadmapMode } from "@/demo/roadmap/mode"
 import { roadmapSidebarRow } from "@/demo/roadmap/session-triggers/layout"
-import { isNamedStand } from "@/demo/roadmap/session-triggers/stands"
+import { isNamedStand, useRoadmapView } from "@/demo/roadmap/session-triggers/stands"
 import { useStands } from "@/demo/roadmap/session-triggers/api"
 import { GlobalBadge } from "@/demo/roadmap/session-triggers/CcStand"
 import { NewStandDialog } from "@/demo/roadmap/session-triggers/NewStandDialog"
 import { AddConversationDialog } from "@/demo/roadmap/session-triggers/AddConversationDialog"
+import { ConversationBatchBar } from "@/demo/roadmap/session-triggers/ConversationBatchBar"
+import { ConversationRuleMarks } from "@/demo/roadmap/session-triggers/ConversationRuleMarks"
 import { StandAvatar } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
 import {
@@ -191,6 +193,17 @@ export function Sidebar({
       })
   }, [subscriptions.data, shouldShowSub, lastActiveMs, deferredQuery])
 
+  // 路线图：多选对话，批量结束后台进程；null 表示不在多选
+  const [selection, setSelection] = React.useState<string[] | null>(null)
+  // 剧本这一步要求打开多选
+  const scriptUi = useRoadmapView((state) => state.scriptUi)
+  React.useEffect(() => {
+    if (scriptUi) setSelection(scriptUi.selectedConversations ?? null)
+  }, [scriptUi])
+  // 筛掉、看不见的不算选中
+  const selected = (selection ?? []).filter(id => sortedSubs.some(sub => sub.id === id))
+  const toggleSelected = (id: string) => setSelection(selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id])
+
   const stands = useStands()
   // 全局 Stand 排第一（带「全局」），下面是专职 Stand；本对话的 Stand 只在自己的对话里
   const standChats = unifiedConversations ? stands.filter(stand => stand.global || isNamedStand(stand))
@@ -243,8 +256,11 @@ export function Sidebar({
 
   const renderSubscriptionRow = (
     sub: Subscription,
-    Icon: LucideIcon,
+    leadingIcon: LucideIcon,
   ) => {
+    const selecting = selection !== null
+    const picked = selected.includes(sub.id)
+    const Icon = !selecting ? leadingIcon : picked ? SquareCheck : Square
     const active = params.subscriptionId === sub.id
     const disabled = sub.enabled === false
     const isSelf = !!sub.owner_name
@@ -260,7 +276,9 @@ export function Sidebar({
         data-subscription-id={sub.id}
         aria-current={unifiedConversations && active ? "page" : undefined}
         type="button"
-        onClick={() => handleSubClick(sub.id)}
+        role={selecting ? "checkbox" : undefined}
+        aria-checked={selecting ? picked : undefined}
+        onClick={() => selecting ? toggleSelected(sub.id) : handleSubClick(sub.id)}
         className={cn(
           "group/row",
           unifiedConversations ? roadmapSidebarRow : sidebarRowClass,
@@ -273,7 +291,7 @@ export function Sidebar({
         <Icon
           className={cn(
             "h-4 w-4 shrink-0",
-            active ? "text-primary" : "text-text-muted",
+            active || picked ? "text-primary" : "text-text-muted",
           )}
           aria-hidden
         />
@@ -312,6 +330,7 @@ export function Sidebar({
             <p className="flex items-center gap-1 truncate text-[11px] text-text-subtle">
               {!isSelf && latestMs > 0 && <span className="truncate">{formatRelativeTime(latestMs)}</span>}
               {sub.external_org && <ExternalOrgBadge className="px-1 py-0" />}
+              {unifiedConversations && <ConversationRuleMarks subscription={sub} />}
             </p>
           )}
         </div>
@@ -330,7 +349,7 @@ export function Sidebar({
             </Tooltip>
           )}
           <UnreadCount count={badgeCount} active={active} />
-          {!isSelf && (
+          {!isSelf && !selecting && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span
@@ -473,12 +492,19 @@ export function Sidebar({
         <div className={cn("shrink-0 items-center justify-between px-4 pb-1 pt-3", stackedOnMobile ? "hidden sm:flex" : "flex")}>
           <p className="text-xs font-medium text-text-subtle">{listLabel}</p>
           <div className="flex items-center">
-            {/* 新对话的默认规则：自动建立的对话交给谁、怎么处理 */}
+            {/* 新对话的默认规则：自动建立的对话交给谁、怎么处理；同一页还有对话规则 */}
             {unifiedConversations && (
-              <Link to="/conversation-defaults" aria-label="新对话的默认规则" title="新对话的默认规则"
+              <Link to="/conversation-defaults" aria-label="默认规则和对话规则" title="默认规则和对话规则"
                 className="rounded p-1 text-text-muted transition-colors hover:bg-surface-muted hover:text-text-primary">
                 <Settings2 className="h-3.5 w-3.5" />
               </Link>
+            )}
+            {unifiedConversations && (
+              <button type="button" aria-label="多选对话" title="多选对话" aria-pressed={selection !== null}
+                onClick={() => setSelection(selection ? null : [])}
+                className={cn("cursor-pointer rounded p-1 transition-colors hover:bg-surface-muted hover:text-text-primary", selection ? "text-primary" : "text-text-muted")}>
+                <ListChecks className="h-3.5 w-3.5" aria-hidden />
+              </button>
             )}
             {!guideOwnsAddAction && (
               <button
@@ -608,6 +634,8 @@ export function Sidebar({
             {sortedSubs.map((sub) => renderSubscriptionRow(sub, MessageSquare))}
           </div>
         </div>
+        {selection && <ConversationBatchBar ids={selected} total={sortedSubs.length}
+          onSelectAll={() => setSelection(sortedSubs.map(({ id }) => id))} onClose={() => setSelection(null)} />}
       </div>
 
       {/* 北极星用精简的「添加对话」；正式产品仍是添加订阅 */}

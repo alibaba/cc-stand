@@ -35,6 +35,7 @@ import { roadmapFrame, roadmapTitle } from "@/demo/roadmap/session-triggers/layo
 import { ConversationStandButton, ConversationStandPanel } from "@/demo/roadmap/session-triggers/ConversationStandControl"
 import { ConversationSidePanel, type ConversationSideTab } from "@/demo/roadmap/session-triggers/ConversationSidePanel"
 import { ConversationActivity } from "@/demo/roadmap/session-triggers/ConversationActivity"
+import { ConversationRuleNotice } from "@/demo/roadmap/session-triggers/ConversationRuleMarks"
 import type { ActivityKind } from "@/demo/roadmap/session-triggers/activity"
 import { isRoadmapMode } from "@/demo/roadmap/mode"
 import { useStandRounds, useStands } from "@/demo/roadmap/session-triggers/api"
@@ -162,6 +163,7 @@ export function InboxPage() {
                 setMissionPanel(null)
               }}
             />
+            {unifiedConversations && <ConversationRuleNotice subscription={subscription} />}
             {/* 路线图里事项从动态进入，不在对话页常驻关联事项条 */}
             {!unifiedConversations && <MissionContextBar
               roadmap={unifiedConversations}

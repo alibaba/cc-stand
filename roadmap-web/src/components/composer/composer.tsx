@@ -31,6 +31,7 @@ export function UnifiedComposer({
   queuedMessages = [],
   agentOnly = false,
   roadmap = false,
+  inputRef,
 }: {
   subscription: Subscription
   /** 当前订阅正在处理的轮次，用于排队提示和显式干预 */
@@ -39,6 +40,8 @@ export function UnifiedComposer({
   agentOnly?: boolean
   /** 路线图预览：界面称呼统一为 Stand */
   roadmap?: boolean
+  /** 从别处把光标放进输入框 */
+  inputRef?: React.Ref<HTMLTextAreaElement>
 }) {
   const agent = roadmap ? "Stand" : "Agent"
   const toAgent = roadmap ? "交给 Stand" : "给 Agent"
@@ -174,6 +177,7 @@ export function UnifiedComposer({
             {agentOnly ? "问助理" : `${toAgent} 或直发`}
           </label>
           <Textarea
+            ref={inputRef}
             id={inputId}
             rows={2}
             value={text}

@@ -3,10 +3,10 @@ import { SEND_POLICY_OPTIONS, sendPolicyLabel } from "@/lib/labels"
 import { Input } from "@/components/ui/input"
 import { delegationActions, senderScopeLabels, type ConversationTrigger, type DelegationAction, type SenderScope } from "./stands"
 
-// CC 编辑器里的共享字段：对话 CC、默认 CC 与默认规则用同一套控件。
+// CC 编辑器里的共享字段：对话 CC、默认 CC、默认规则与对话规则用同一套控件。
 
 /** 横排的单选块：一行几个，选中的高亮；单选框只给读屏和键盘 */
-function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
+export function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
   name: string
   label: string
   options: { value: T; label: string }[]

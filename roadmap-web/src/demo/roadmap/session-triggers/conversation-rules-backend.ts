@@ -69,7 +69,8 @@ function previewRule(rule: ConversationRule): RulePreview {
 export type NewConversation = Omit<MatchAttrs, "profile"> & {
   conversation_id: string
   profile?: string
-  message: { id: string; sender: string; text: string }
+  /** minutes：几分钟前到的，不填就是刚到 */
+  message: { id: string; sender: string; text: string; minutes?: number }
 }
 
 /** 模板变成接管 CC：每一项都写死，默认规则以后怎么改都不影响它 */
@@ -91,6 +92,22 @@ function keepAttrs(id: string, { title, member_count }: Pick<MatchAttrs, "title"
   roadmapDb.setState(({ matchAttrs }) => ({ matchAttrs: { ...matchAttrs, [id]: { title, member_count } } }))
 }
 
+/** 建好一个对话：放进列表，按默认规则处理，还没有后台进程 */
+export function addConversation({ conversation_id, kind, title, member_count, profile = "" }: Omit<NewConversation, "message">): Subscription {
+  const state = getDemoState()
+  const name = title ?? "没有标题的对话"
+  const created = createSubscription(`sub-${conversation_id}`, name)
+  created.source = { type: kind === "group" ? "group" : "user", target: name, conversation_id, profile }
+  state.subscriptions = [created, ...state.subscriptions]
+  state.config.subscriptions = state.subscriptions
+  state.messages[created.id] = { messages: [], pending: [], has_more: false }
+  keepAttrs(created.id, { title, member_count })
+  saveTakeover(created.id, {})
+  // 还没处理过消息，没有后台进程
+  roadmapDb.setState(({ processClosed }) => ({ processClosed: { ...processClosed, [created.id]: true } }))
+  return created
+}
+
 /** 一个新对话被发现：按规则判定建不建立；建立了的，引发建立的那条消息也守新 CC 的触发器。返回建好的对话 */
 export function receiveConversation({ conversation_id, kind, title, member_count, profile = "", message }: NewConversation): Subscription | undefined {
   const state = getDemoState()
@@ -110,16 +127,9 @@ export function receiveConversation({ conversation_id, kind, title, member_count
       roadmapDb.setState(({ skippedConversations }) => ({ skippedConversations: [entry, ...skippedConversations] }))
       return undefined
     }
-    const created = createSubscription(`sub-${conversation_id}`, name)
+    const created = addConversation({ conversation_id, kind, title, member_count, profile })
     subscription = created
-    created.source = { type: kind === "group" ? "group" : "user", target: name, conversation_id, profile }
-    state.subscriptions = [created, ...state.subscriptions]
-    state.config.subscriptions = state.subscriptions
-    state.messages[created.id] = { messages: [], pending: [], has_more: false }
     forgetSkipped(conversation_id)
-    saveTakeover(created.id, {})
-    // 还没处理过消息，没有后台进程
-    roadmapDb.setState(({ processClosed }) => ({ processClosed: { ...processClosed, [created.id]: true } }))
     if (verdict.action === "create") {
       const { rule } = verdict
       applyTemplate(created, (rule.admission?.action === "create" && rule.admission.template) || {})
@@ -129,7 +139,7 @@ export function receiveConversation({ conversation_id, kind, title, member_count
     }
   }
   keepAttrs(subscription.id, { title, member_count })
-  const arrived = { ...demoMessage(message.id, message.sender, message.text), conversation_id }
+  const arrived = { ...demoMessage(message.id, message.sender, message.text, message.minutes), conversation_id }
   state.messages[subscription.id].messages.push(arrived)
   processMessage(subscription.id, arrived)
   return subscription

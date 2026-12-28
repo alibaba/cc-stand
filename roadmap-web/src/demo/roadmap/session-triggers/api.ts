@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
 import type { StandCharacter } from "@/components/stand-avatar"
 import { isDemoMode } from "../../transport"
@@ -7,6 +7,8 @@ import { isRoadmapMode } from "../mode"
 import { definedOnly, templateRuleDefaults, type ConversationTrigger, type DefaultDelegation, type Stand, type StandRound, type StandSettings, type TemplateKind, type TemplateRule } from "./stands"
 import type { PluginEntry, PluginId, PluginState } from "./plugins"
 import type { KnowledgeCc, KnowledgeDoc } from "./knowledge"
+import type { ConversationRule } from "./conversation-rules"
+import type { RulePreview, StopResult } from "./conversation-rules-backend"
 
 // 页面读写 Stand、CC、动态的唯一入口：/api/roadmap/*，演示模式下由 mock 后端（backend.ts）回答。
 
@@ -117,18 +119,39 @@ export const useRemoveCcRule = () => useRoadmapMutation(({ subscriptionId, ruleI
   api.delete(`/api/roadmap/conversations/${enc(subscriptionId)}/cc/${enc(ruleId)}`))
 export const useSaveStandConfig = () => useRoadmapMutation(({ subscriptionId, config }: { subscriptionId: string; config: DefaultDelegation }) =>
   api.put(`/api/roadmap/conversations/${enc(subscriptionId)}/config`, config))
-/** 暂停 / 恢复整个对话：同时刷新对话列表 */
-export function usePauseConversation() {
+/** 会改到对话本身的写操作：同时刷新对话列表 */
+function useConversationMutation<T, R>(run: (input: T) => Promise<R>) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ subscriptionId, paused }: { subscriptionId: string; paused: boolean }) =>
-      api.put(`/api/roadmap/conversations/${enc(subscriptionId)}/paused`, { paused }),
+    mutationFn: run,
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: roadmapKey })
       void client.invalidateQueries({ queryKey: ["subscriptions"] })
     },
-  }).mutate
+  })
 }
+/** 暂停 / 恢复整个对话 */
+export const usePauseConversation = () => useConversationMutation(({ subscriptionId, paused }: { subscriptionId: string; paused: boolean }) =>
+  api.put(`/api/roadmap/conversations/${enc(subscriptionId)}/paused`, { paused })).mutate
+
+const noRules: ConversationRule[] = []
+/** 对话规则，有先后 */
+export function useConversationRules() {
+  return useQuery({ queryKey: [...roadmapKey, "conversation-rules"], queryFn: () => api.get<{ rules: ConversationRule[] }>("/api/roadmap/conversation-rules"), enabled: roadmapApiEnabled() }).data?.rules ?? noRules
+}
+/** 整份替换：有一条不对就整份不保存 */
+export const useSaveConversationRules = () => useConversationMutation((rules: ConversationRule[]) => api.put("/api/roadmap/conversation-rules", { rules }))
+/** 一条规则现在管到哪些已有对话；不保存。没有规则时不问 */
+export function useRulePreview(rule: ConversationRule | undefined) {
+  return useQuery({
+    queryKey: [...roadmapKey, "conversation-rule-preview", rule],
+    queryFn: () => api.post<RulePreview>("/api/roadmap/conversation-rules/preview", { rule }),
+    enabled: !!rule && roadmapApiEnabled(), retry: false, placeholderData: keepPreviousData,
+  })
+}
+/** 结束后台进程：不改配置，逐个返回结果 */
+export const useStopProcesses = () => useConversationMutation((ids: string[]) =>
+  api.post<{ items: StopResult[] }>("/api/roadmap/conversations/batch-stop", { ids }))
 
 export const useSaveTemplateHandler = () => useRoadmapMutation(({ kind, standId }: { kind: TemplateKind; standId: string | undefined }) =>
   api.put(`/api/roadmap/templates/${kind}`, { standId: standId ?? "" }))
