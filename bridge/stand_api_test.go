@@ -111,6 +111,20 @@ func (f *apiFakeWorkspace) View() (tree.View, error) {
 	return f, nil
 }
 
+func (f *apiFakeWorkspace) CreateFile(parentPath, name string) (tree.Entry, error) {
+	return tree.Entry{}, tree.ErrNotFound
+}
+
+func (f *apiFakeWorkspace) Remove(path string) (string, error) { return "", tree.ErrNotFound }
+
+func (f *apiFakeWorkspace) Unremove(trashID string) (tree.Entry, error) {
+	return tree.Entry{}, tree.ErrNotFound
+}
+
+func (f *apiFakeWorkspace) LocalPath(path string) (string, bool, error) {
+	return "", false, tree.ErrNotFound
+}
+
 func (f *apiFakeWorkspace) UpdateStand(standID string, patch tree.StandPatch) (tree.Stand, error) {
 	return tree.Stand{}, tree.ErrNotFound
 }
@@ -324,7 +338,7 @@ func TestTreeAPINodes(t *testing.T) {
 	if stand.ID != "stand-2" || workspace.lastAgents != "规则" {
 		t.Fatalf("unexpected stand: %#v, agents=%q", stand, workspace.lastAgents)
 	}
-	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"kind":"file"}`, nil), http.StatusBadRequest)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{"kind":"other"}`, nil), http.StatusBadRequest)
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/tree/nodes", `{`, nil), http.StatusBadRequest)
 	for _, test := range []struct {
 		err    error

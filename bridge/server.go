@@ -76,6 +76,7 @@ type Server struct {
 	a2aExec   *agentExecutor
 	webFS     fs.FS
 	workspace tree.Workspace
+	versions  *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
 
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
@@ -234,6 +235,9 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Warn("workspace tree unavailable", "error", wsErr)
 	} else {
 		s.workspace = ws
+		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
+			slog.Warn("knowledge versions unavailable", "error", err)
+		}
 	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
 		slog.Error("subscription ID migration failed closed", "error", err)
@@ -765,6 +769,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/subscriptions/", s.json(s.handleSubscriptionByID))
 	mux.HandleFunc("/api/tree", s.json(s.handleTree))
 	mux.HandleFunc("/api/tree/", s.json(s.handleTree))
+	mux.HandleFunc("/api/knowledge/", s.json(s.handleKnowledge))
 	mux.HandleFunc("/api/stands", s.json(s.handleStands))
 	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
 	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
