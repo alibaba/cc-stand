@@ -351,9 +351,10 @@ func TestScriptReportReply(t *testing.T) {
 					t.Fatal(err)
 				}
 			default:
-				if tc.action == "resume" {
+				switch tc.action {
+				case "resume":
 					scriptAction(t, f, saved, "resume")
-				} else if tc.action == "revoke" {
+				case "revoke":
 					f.engine.beforeOutboundActionClaim = func(_, _, _ string) {
 						body := fmt.Sprintf(`{"action":"resume","binding_version":%q,"boundary":{"allowed_actions":[]}}`, ccVersion(saved))
 						requireStandAPIStatus(t, scriptRequest(f.server, "POST", "/api/cc/"+saved.ID+"/script", body, false), 200)
