@@ -584,10 +584,12 @@ func (s *Server) migrateSubscriptionIDs() error {
 		*s.config = *next
 		// 订阅 ID 已经落盘，CC 的来源引用和对话 Stand 上记的对话 id 跟着改；失败只记日志，不回滚已完成的迁移。
 		for _, pair := range committed {
-			if n, err := s.engine.Store().RenameCCSource(CCSourceConversation, pair.oldID, pair.newID); err != nil {
-				slog.Error("migrate cc source after subscription ID migration failed", "old", pair.oldID, "new", pair.newID, "error", err)
-			} else if n > 0 {
-				slog.Info("migrated cc source", "old", pair.oldID, "new", pair.newID, "cc", n)
+			for _, kind := range []string{CCSourceConversation, CCSourceTimer, CCSourceScript} {
+				if n, err := s.engine.Store().RenameCCSource(kind, pair.oldID, pair.newID); err != nil {
+					slog.Error("migrate cc source after subscription ID migration failed", "kind", kind, "old", pair.oldID, "new", pair.newID, "error", err)
+				} else if n > 0 {
+					slog.Info("migrated cc source", "kind", kind, "old", pair.oldID, "new", pair.newID, "cc", n)
+				}
 			}
 			if s.workspace == nil {
 				continue
@@ -779,6 +781,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
 	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
+	mux.HandleFunc("/api/internal/timer/", s.json(s.handleTimerCommand))
 	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
 	mux.HandleFunc("/api/continuations/", s.json(s.handleContinuationActivity))
 	mux.HandleFunc("/api/internal/program-notify", s.json(s.handleProgramNotify))
@@ -2568,12 +2571,18 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		}); err != nil {
 			return nil, err
 		}
-		doomed, _ := s.engine.store.ListCC(CCFilter{SourceKind: CCSourceConversation, SourceRef: id})
-		if _, err := s.engine.store.DeleteCCBySource(CCSourceConversation, id); err != nil {
-			slog.Warn("delete subscription cc rules failed", "subscription_id", id, "error", err)
-		} else if len(doomed) > 0 {
+		var deleted []CCRule
+		for _, kind := range []string{CCSourceConversation, CCSourceTimer, CCSourceScript} {
+			doomed, _ := s.engine.store.ListCC(CCFilter{SourceKind: kind, SourceRef: id})
+			if _, err := s.engine.store.DeleteCCBySource(kind, id); err != nil {
+				slog.Warn("delete subscription cc rules failed", "subscription_id", id, "kind", kind, "error", err)
+				continue
+			}
+			deleted = append(deleted, doomed...)
+		}
+		if len(deleted) > 0 {
 			s.reloadCCs()
-			for _, rule := range doomed {
+			for _, rule := range deleted {
 				s.engine.discardCCSession(rule.ID)
 				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
 			}
@@ -3252,6 +3261,12 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.AddInstruction(ctx, id, body.Content)
 	case "approve":
+		// 异常提醒转为草稿后，批准与直接回复都只允许本人操作。
+		if item.scriptAlert() {
+			if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
+				return nil, err
+			}
+		}
 		var body struct {
 			PlanID string `json:"plan_id"`
 		}

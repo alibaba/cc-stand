@@ -378,7 +378,10 @@ describe("ConversationActivity", () => {
       if (path === "/api/stands") return { stands }
       if (path === "/api/cc") return { cc }
       if (path === "/api/subscriptions") return [conversation]
-      if (path === "/api/inbox") return [item, ownRound, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" }]
+      if (path === "/api/inbox") return [
+        item, ownRound, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" },
+        { ...item, id: "daily", cc_id: "cc_daily", status: "pending_reply", timer_due_at: at, reply_draft: "今日评审完成" },
+      ]
       if (path.startsWith("/api/missions?subscription_id=sub-a&")) return { records: [{ id: "m1", origin_subscription_id: "sub-a", participants: ["sub-a"], goal: "协调发布", created_at: "2026-12-16T07:00:00Z", updated_at: "2026-12-16T07:00:00Z" }] }
       throw new Error(`Unexpected GET ${path}`)
     })
@@ -398,6 +401,8 @@ describe("ConversationActivity", () => {
     // 对话侧栏里是单列的行，不是卡片
     expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
 
+    await user.click(screen.getByRole("button", { name: /今日评审完成.*完成/ }))
+    expect(useAppStore.getState().focusedInboxId).toBe("daily")
     await user.click(row)
     expect(useAppStore.getState().focusedInboxId).toBe("round-1")
     await user.click(await screen.findByRole("button", { name: /协调发布/ }))

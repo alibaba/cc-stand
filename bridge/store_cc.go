@@ -149,11 +149,21 @@ func getCCTx(q queryRower, id string) (CCRule, bool, error) {
 // PutCC 新增或替换一条 CC（已做过 normalizeCC）。替换时保留创建时间；
 // 换了 Stand 或工作子目录时，丢掉它的缓存会话（换 Stand 不继承状态）。
 func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
+	return s.putCC(rule, now, nil)
+}
+
+func (s *Store) putCC(rule CCRule, now time.Time, version *string) (CCRule, error) {
 	db, unlock, err := s.lockDB()
 	if err != nil {
 		return CCRule{}, err
 	}
 	defer unlock()
+	return db.putCCLocked(rule, now, version)
+}
+
+var errTimerChanged = errors.New("定时 CC 已修改或删除，请刷新后再操作")
+
+func (db *sqliteBackend) putCCLocked(rule CCRule, now time.Time, version *string) (CCRule, error) {
 	tx, err := db.beginTx()
 	if err != nil {
 		return CCRule{}, err
@@ -163,9 +173,25 @@ func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
 	if err != nil {
 		return CCRule{}, err
 	}
+	// 脚本只能以待确认草案写入。之后仅允许本人控制和检查结果事务变更运行状态。
+	if old.Source.Kind == CCSourceScript || rule.Source.Kind == CCSourceScript {
+		if exists || rule.State != CCStatePaused || rule.ScriptRun != nil {
+			return CCRule{}, ccInvalid("脚本 CC 只能创建待确认的草案")
+		}
+		if err := validateTimerCC(rule); err != nil {
+			return CCRule{}, err
+		}
+	}
 	rule.UpdatedAt = now.UnixMilli()
 	if exists {
 		rule.CreatedAt = old.CreatedAt
+		if old.Source.Kind == CCSourceTimer || rule.Source.Kind == CCSourceTimer {
+			// 和替换共用一次事务，避免并发 PUT 改挂来源。订阅 ID 迁移另走 RenameCCSource。
+			if old.Source != rule.Source {
+				return CCRule{}, ccInvalid("不能切换定时 CC 的触发类型或所属对话")
+			}
+			rule.CreatedBy = old.CreatedBy
+		}
 		if old.StandID != rule.StandID || old.Folder != rule.Folder || old.Source != rule.Source {
 			if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id=?", rule.ID); err != nil {
 				return CCRule{}, err
@@ -173,6 +199,16 @@ func (s *Store) PutCC(rule CCRule, now time.Time) (CCRule, error) {
 		}
 	} else {
 		rule.CreatedAt = rule.UpdatedAt
+	}
+	// 面板提交读取时的版本。空版本只允许新建，旧页面不能重新创建已删除的任务。
+	if version != nil {
+		current := ""
+		if exists {
+			current = ccVersion(old)
+		}
+		if current != *version {
+			return CCRule{}, errTimerChanged
+		}
 	}
 	if rule.Takeover {
 		var other string
@@ -216,6 +252,10 @@ func (s *Store) DeleteCC(id string) error {
 		return err
 	}
 	defer unlock()
+	return db.deleteCCLocked(id)
+}
+
+func (db *sqliteBackend) deleteCCLocked(id string) error {
 	tx, err := db.beginTx()
 	if err != nil {
 		return err
@@ -389,6 +429,9 @@ func decodeStoredCC(data []byte, rule *CCRule) error {
 			return errors.New("invalid stored semantic scope")
 		}
 		rule.When.TriggerScope = *stored.Scope
+	}
+	if rule.scheduled() {
+		return validateTimerCC(*rule)
 	}
 	return validateCCWhen(rule.When)
 }

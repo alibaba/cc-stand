@@ -205,8 +205,9 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/plugins") return response({ plugins: [] })
   if (method === "GET" && pathname === "/api/stands") return response({ stands: standViews(state) })
   if (method === "GET" && pathname === "/api/cc") {
-    const { source_ref, stand_id, takeover } = Object.fromEntries(url.searchParams)
-    return response({ cc: state.cc.filter((rule) => (!source_ref || rule.source.ref === source_ref)
+    const { source_kind, source_ref, stand_id, takeover } = Object.fromEntries(url.searchParams)
+    return response({ cc: state.cc.filter((rule) => (!source_kind || rule.source.kind === source_kind)
+      && (!source_ref || rule.source.ref === source_ref)
       && (!stand_id || rule.stand_id === stand_id) && (!takeover || !!rule.takeover === (takeover === "true"))) })
   }
   // 新对话的默认规则和 /api/config 里的 runtime.default_subscriptions 是同一份数据。

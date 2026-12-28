@@ -63,15 +63,31 @@ function triggerFields(when: CCWhen): TriggerFields {
 
 const sameList = (a: readonly string[] = [], b: readonly string[] = []) => a.length === b.length && a.every((item, index) => item === b[index])
 
+const scriptStatuses = {
+  pending: "待确认", watching: "监测中", paused: "已暂停", succeeded: "已成功", failed: "已失败",
+  auth_required: "待登录", blocked: "检查受阻",
+}
+
+export function scriptStatus(rule: CCRule) {
+  if (rule.script_failures) return "重试中"
+  return rule.script_status ? scriptStatuses[rule.script_status] : "状态未知"
+}
+
 export function ruleToTrigger(rule: CCRule, conversation?: ConversationSource): ConversationTrigger {
-  const when = isEmptyWhen(rule.when)
+  const script = rule.source.kind === "script"
+  const timer = script || rule.source.kind === "timer"
+  const when = !timer && isEmptyWhen(rule.when)
     ? { trigger_scope: conversation?.trigger_scope, trigger_keywords: conversation?.trigger_keywords ?? undefined, reaction_emoji: conversation?.reaction_emoji }
-    : rule.when!
+    : rule.when ?? {}
   return {
     id: rule.id,
     standIds: [rule.stand_id],
     enabled: rule.state !== "paused",
     ...triggerFields(when),
+    ...(timer ? {
+      schedule: rule.when?.schedule ?? {}, nextAt: rule.next_at,
+      disabledReason: script && rule.script_status !== "watching" ? scriptStatus(rule) : rule.disabled_reason,
+    } : {}),
     instruction: rule.prompt || undefined,
     allowedActions: actionGroupsOf(rule.boundary?.allowed_actions),
     ...(pluginActionsOf(rule.boundary?.allowed_actions) ? { pluginActions: pluginActionsOf(rule.boundary?.allowed_actions) } : {}),
@@ -93,6 +109,27 @@ export function folderFromName(name: string, fallback = "对话"): string {
   return cleaned || fallback
 }
 
+/** 共用动作和外发转换。只改发送策略时，保留原始动作的精确粒度。 */
+export function triggerBoundary(trigger: ConversationTrigger, shown?: ConversationTrigger): CCBoundary | null {
+  const original = shown?.raw?.boundary?.allowed_actions
+  const allGroups = Object.keys(actionGroups) as DelegationAction[]
+  const selected = trigger.allowedActions ?? allGroups
+  const keepGroups = original && sameList([...(shown?.allowedActions ?? [])].sort(), [...selected].sort())
+  const plugins = (trigger.pluginActions ?? []) as CCActionType[]
+  // 只改插件时沿用原始内置动作，避免把“仅创建待办”放宽成整组待办权限。
+  let allowedActions: CCActionType[] | null
+  if (keepGroups && sameList([...(shown?.pluginActions ?? [])].sort(), [...plugins].sort())) {
+    allowedActions = original
+  } else if (!keepGroups && trigger.allowedActions == null && trigger.pluginActions == null) {
+    allowedActions = null
+  } else {
+    const builtin = keepGroups ? original.filter(action => !action.startsWith("plugin:")) : selected.flatMap(group => actionGroups[group])
+    allowedActions = [...builtin, ...plugins]
+  }
+  return allowedActions == null && !trigger.sendPolicy ? null
+    : { allowed_actions: allowedActions, ...(trigger.sendPolicy ? { send_policy: trigger.sendPolicy } : {}) }
+}
+
 /** 保存时界面没改的部分（触发条件、允许的动作）照后端原样写回，免得把界面上显示不出的细节（结构化条件、单个动作）抹掉 */
 export function triggerToRule(trigger: ConversationTrigger, subscriptionId: string, conversation?: ConversationSource,
   /** 没有完整的原始记录时（默认规则），只给出存着的触发条件和边界 */
@@ -110,21 +147,6 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
     ...(raw?.when?.trigger_match != null ? { trigger_match: raw.when.trigger_match } : {}),
     ...(trigger.reaction ? { reaction_emoji: trigger.reaction } : {}),
   }
-  // 界面上五组都勾着且没有单独选插件动作时和「全部允许」是一回事
-  const groups = (actions: DelegationAction[] | undefined) => [...(actions ?? Object.keys(actionGroups))].sort()
-  const sortedPlugins = (actions: string[] | undefined) => [...(actions ?? [])].sort()
-  const sameActions = shown
-    && sameList(groups(shown.allowedActions), groups(trigger.allowedActions))
-    && sameList(sortedPlugins(shown.pluginActions), sortedPlugins(trigger.pluginActions))
-  const pluginList = (trigger.pluginActions ?? []) as CCActionType[]
-  const allowedActions = sameActions
-    ? raw!.boundary?.allowed_actions ?? null
-    : trigger.allowedActions == null && pluginList.length === 0
-      ? null
-      : [
-          ...(trigger.allowedActions ?? (Object.keys(actionGroups) as DelegationAction[])).flatMap(group => actionGroups[group]),
-          ...pluginList,
-        ]
   return {
     ...trigger.raw,
     id: trigger.id,
@@ -132,11 +154,10 @@ export function triggerToRule(trigger: ConversationTrigger, subscriptionId: stri
     folder: trigger.folder || trigger.raw?.folder || folderFromName(conversation?.name ?? ""),
     takeover: trigger.takeover || undefined,
     state: trigger.enabled ? "active" : "paused",
-    source: { kind: "conversation", ref: subscriptionId },
-    when,
+    source: { kind: trigger.schedule ? "timer" : "conversation", ref: subscriptionId },
+    when: trigger.schedule ? { schedule: trigger.schedule } : when,
     prompt: trigger.instruction?.trim() || undefined,
-    boundary: allowedActions == null && !trigger.sendPolicy ? null
-      : { allowed_actions: allowedActions, ...(trigger.sendPolicy ? { send_policy: trigger.sendPolicy } : {}) },
+    boundary: triggerBoundary(trigger, shown),
   }
 }
 

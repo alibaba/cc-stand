@@ -1,7 +1,8 @@
 import { consoleMessageBody } from "./queries"
+import { useConversationCC } from "./stands"
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const { apiPost, apiGet, apiPut, apiGetWithMeta, apiPutWithMeta, ApiError } = vi.hoisted(() => {
@@ -389,6 +390,16 @@ describe("useSyncSubscriptionMessages", () => {
     expect(apiPost).toHaveBeenCalledTimes(2)
     expect(invalidate).toHaveBeenCalledTimes(1)
   })
+})
+
+it("点名 Stand 时只查询本对话的消息 CC", async () => {
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const message = { id: "message", stand_id: "review", source: { kind: "conversation", ref: "sub" } }
+  apiGet.mockReset().mockResolvedValue({ cc: [message] })
+  const { result } = renderHook(() => useConversationCC("sub"), { wrapper })
+  await waitFor(() => expect(result.current.stacked).toEqual([message]))
+  expect(apiGet).toHaveBeenCalledExactlyOnceWith("/api/cc?source_kind=conversation&source_ref=sub")
 })
 
 it("普通交办保持原请求格式，点名信息随文本和图片发送", () => {

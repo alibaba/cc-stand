@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,7 @@ const (
 	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
+	eventKindTimer       = "timer" // 定时 CC 的计划点
 	eventKindCCResume    = "cc_resume"
 	eventKindMessage     = "message"     // 对话里的一条消息
 	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
@@ -72,6 +74,7 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		for _, kind := range []string{continuationDelegate, continuationResult, continuationWake} {
 			d.Handle(eventSourceStand, kind, e.handleStandContinuationEvent)
 		}
+		d.Handle(eventSourceCron, eventKindTimer, e.handleTimerEvent)
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
@@ -516,6 +519,56 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 		return nil, fmt.Errorf("proactive event %q was already submitted", sourceKey)
 	}
 	return eventItem(outcome), nil
+}
+
+// timerEventPayload 定位一次到期。脚本命中的外部说明与框架判定的结果分开保存。
+type timerEventPayload struct {
+	ScriptResult  string    `json:"script_result,omitempty"`
+	ScriptMessage string    `json:"script_message,omitempty"`
+	CCID          string    `json:"cc_id"`
+	DueAt         time.Time `json:"due_at"`
+}
+
+func (p timerEventPayload) expired(now time.Time) bool {
+	return now.Sub(p.DueAt) > eventReplayWindow
+}
+
+func (e *Engine) submitTimerEvent(ctx context.Context, rule CCRule, due time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// 到期先入箱，规则或对话已不可用时由处理方记录跳过原因。
+	ev, err := timerEvent(rule, due, "")
+	if err != nil {
+		return err
+	}
+	_, err = e.eventDispatcher().Submit(ctx, ev, eventinbox.PutOnce)
+	return err
+}
+
+func timerEvent(rule CCRule, due time.Time, message string) (eventinbox.Event, error) {
+	p := timerEventPayload{CCID: rule.ID, DueAt: due.UTC(), ScriptResult: scriptSummary(rule), ScriptMessage: message}
+	body, err := encodeEventPayload(p)
+	if err != nil {
+		return eventinbox.Event{}, err
+	}
+	key := rule.Source.Kind + "/" + url.PathEscape(rule.ID) + "/" + p.DueAt.Format(time.RFC3339Nano)
+	return eventinbox.Event{Source: eventSourceCron, Kind: eventKindTimer, SourceKey: key, Scope: rule.Source.Ref, Actor: "system", Payload: body}, nil
+}
+
+func (e *Engine) handleTimerEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	if item := e.roundForEvent(ev); item != nil {
+		return dispatch.Outcome{Ref: item.ID}, nil
+	}
+	var p timerEventPayload
+	if err := json.Unmarshal(ev.Payload, &p); err != nil || p.CCID == "" || p.DueAt.IsZero() {
+		return dispatch.Outcome{}, eventinbox.ErrInvalid
+	}
+	// 重放窗口按入箱时间算，休眠和 Once 补跑则必须按最初的计划时刻算。
+	if p.expired(time.Now()) {
+		return dispatch.Outcome{Ref: "skipped:expired"}, nil
+	}
+	return e.openTimerRound(ctx, ev.ID, ev.Scope, p)
 }
 
 func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {

@@ -43,6 +43,7 @@ it("answers the Stand, CC and knowledge requests from local state", async () => 
   expect((await get("/api/cc?source_kind=conversation&source_ref=sub-product&takeover=true")).cc).toMatchObject([
     { id: "cc-sub-product", stand_id: "stand-sub-product", takeover: true, created_by: "system", when: { trigger_scope: "all" } },
   ])
+  expect((await get("/api/cc?source_kind=timer&source_ref=sub-product")).cc).toEqual([])
   expect((await get("/api/cc?source_ref=sub-direct")).cc).toMatchObject([{ stand_id: "root", when: { trigger_scope: "all" }, boundary: { send_policy: "auto" } }])
   expect((await get("/api/inbox")).every((item: { stand_id?: string; cc_id?: string }) => item.stand_id === "stand-sub-product" && item.cc_id === "cc-sub-product")).toBe(true)
   expect(await get("/api/plugins")).toEqual({ plugins: [] })

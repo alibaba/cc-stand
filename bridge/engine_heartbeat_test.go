@@ -20,7 +20,7 @@ func TestSourcesShareTheEngineHeartbeat(t *testing.T) {
 
 	var runs atomic.Int32
 	canceled := make(chan struct{})
-	shared.Sync("timer", []heartbeat.Entry{
+	shared.Sync("test-timer", []heartbeat.Entry{
 		// 和插件的条目同名，owner 不同，互不影响。
 		{Key: "demo", Schedule: heartbeat.Every(time.Hour), Run: func(context.Context, time.Time) error { return nil }},
 		{Key: "tick", Schedule: heartbeat.Every(5 * time.Millisecond), RunAtStart: true, Run: func(context.Context, time.Time) error { runs.Add(1); return nil }},
@@ -39,7 +39,7 @@ func TestSourcesShareTheEngineHeartbeat(t *testing.T) {
 	cancel()
 	<-done
 	for _, st := range shared.Status() {
-		if st.Owner != "timer" {
+		if st.Owner != "test-timer" {
 			t.Fatalf("entry %s/%s is still registered after its source stopped", st.Owner, st.Key)
 		}
 	}

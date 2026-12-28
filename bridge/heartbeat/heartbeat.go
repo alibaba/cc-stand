@@ -204,6 +204,20 @@ func (s *Scheduler) Sync(owner string, entries []Entry) {
 	s.notify()
 }
 
+// CheckNow 是本人显式要求检查。允许提前结束退避，但不清零失败次数，
+// 也不在已派发的检查后追加一次。由原计时循环派发，复用取消、并发和改期逻辑。
+func (s *Scheduler) CheckNow(owner, key, rev string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it := s.items[entryID{owner, key}]
+	if it == nil || it.removed || it.entry.Rev != rev || it.busy {
+		return false
+	}
+	it.due = s.now()
+	s.notify()
+	return true
+}
+
 // Wake 让一个条目提前执行一次。正在执行时，结束后再执行一次；还在等名额时，等到的那次就算；降频期间忽略。
 // 它说的是「外部有变化」，之后改了计划也仍然有效。
 func (s *Scheduler) Wake(owner, key string) {
@@ -221,6 +235,28 @@ func (s *Scheduler) Wake(owner, key string) {
 	s.notify()
 }
 
+func (it *item) status(id entryID) Status {
+	st := Status{
+		Owner: id.owner, Key: id.key, StartedAt: it.startedAt, NextDue: it.due,
+		LastSuccess: it.lastSuccess, LastError: it.lastError, Failures: it.failures, BackingOff: it.backingOff(),
+	}
+	if !it.startedAt.IsZero() {
+		st.NextDue = time.Time{}
+	}
+	return st
+}
+
+// StatusFor 只读取指定条目，避免展示一条 CC 时遍历并排序全部调度项。
+func (s *Scheduler) StatusFor(owner, key string) Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := entryID{owner, key}
+	if it := s.items[id]; it != nil && !it.removed {
+		return it.status(id)
+	}
+	return Status{}
+}
+
 // Status 返回全部条目的状态，按 owner 和 key 排序。
 func (s *Scheduler) Status() []Status {
 	s.mu.Lock()
@@ -230,14 +266,7 @@ func (s *Scheduler) Status() []Status {
 		if it.removed {
 			continue
 		}
-		st := Status{
-			Owner: id.owner, Key: id.key, StartedAt: it.startedAt, NextDue: it.due,
-			LastSuccess: it.lastSuccess, LastError: it.lastError, Failures: it.failures, BackingOff: it.backingOff(),
-		}
-		if !it.startedAt.IsZero() {
-			st.NextDue = time.Time{}
-		}
-		out = append(out, st)
+		out = append(out, it.status(id))
 	}
 	slices.SortFunc(out, func(a, b Status) int {
 		return cmp.Or(cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.Key, b.Key))
@@ -326,7 +355,7 @@ func (s *Scheduler) begin(ctx context.Context, it *item) (Entry, func(), error) 
 	group := it.entry.Group
 	s.mu.Unlock()
 	for {
-		release, err := s.acquire(ctx, group)
+		release, err := s.Acquire(ctx, group)
 		s.mu.Lock()
 		if err == nil {
 			// 和 Sync 用同一把锁：要么这里看到取消，要么 Sync 看到已经开始。
@@ -348,7 +377,8 @@ func (s *Scheduler) begin(ctx context.Context, it *item) (Entry, func(), error) 
 	}
 }
 
-func (s *Scheduler) acquire(ctx context.Context, group string) (release func(), err error) {
+// Acquire 让手动检查和调度检查共用分组名额。成功后调用方负责释放。
+func (s *Scheduler) Acquire(ctx context.Context, group string) (release func(), err error) {
 	if group == "" {
 		return func() {}, nil
 	}
