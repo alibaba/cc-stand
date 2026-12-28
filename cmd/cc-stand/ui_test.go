@@ -224,6 +224,8 @@ func TestUIOwnerActionCLI(t *testing.T) {
 
 func TestUIShareCLIRequiresPreviewConfirmation(t *testing.T) {
 	resetMissionTestCapability(t)
+	token := strings.Repeat("a", 32)
+	t.Setenv(bridge.OwnerControlTokenEnv, token)
 	t.Setenv(bridge.ExecIDEnv, "")
 	t.Setenv(bridge.ProxySubscriptionEnv, "")
 	t.Setenv(bridge.ProxyTurnCapabilityEnv, "")
@@ -231,6 +233,9 @@ func TestUIShareCLIRequiresPreviewConfirmation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/ui/share" || r.URL.Query().Get("instance_id") != "S1" {
 			t.Error("未定位原卡片")
+		}
+		if r.Header.Get(bridge.OwnerControlTokenHeader) != token {
+			t.Errorf("%s 未携带本人凭据", r.Method)
 		}
 		calls = append(calls, r.Method)
 		if r.Method == http.MethodPost {
