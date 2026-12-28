@@ -1258,6 +1258,25 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `user_instruction` | `InboxItem` | 控制台追加了干预指令 |
 | `action_plan_reconciled` | `{id:string,executed:boolean}` | 用户核对未知投递并明确记录是否已执行 |
 
+### 事项的归属与台账
+
+- `GET /api/missions` 的 `records[]`、`GET /api/missions/{id}` 的 `record`，以及 `start`、`update`、`archive`、`reopen` 的返回，在原有字段之外都可能带：
+
+```json
+{
+  "origin_cc_id": "cc_release",
+  "origin_stand_id": "stand_a",
+  "requester": {"user_id": "u1", "name": "甲", "source_message_id": "m1", "sent_at": "2026-12-01T17:00:00+08:00", "text": "看下登录报错"},
+  "assignment": {"state": "unconfirmed", "stand_id": "stand_b", "confirmed_stand_id": "stand_a"}
+}
+```
+
+- 没有来源 CC 的旧事项没有 `origin_cc_id` 和 `assignment`。`assignment.state` 为 `active`、`unconfirmed`（已改派，等本人确认）或 `cc_missing`（来源 CC 已删除，没有 `stand_id`）。`requester` 可能没有。
+- `GET /api/missions/{id}` 另有 `ledger`，是最近 50 条经过，按 `seq` 升序；更早的还有时 `ledger_more` 为 true。每条有 `seq`、`kind`、`created_at`、`by`（`stand`、`owner`、`bridge`），按种类另有 `stand_id`、`by_round`、`part`、`text`、`baseline`、`state`、`reason`。`kind` 现有 `followup`、`state_changed`、`stand_confirmed`、`cleared`，遇到不认识的照常列出。单条正文超过 2000 字会截断。
+- `POST /api/missions/{id}/confirm-stand`：来源 CC 改派之后，本人确认由新的 Stand 接着跟。请求 `{"stand_id":"stand_b"}`，取自 `assignment.stand_id`。CC 这时又换了 Stand、已删除，或者事项没有来源 CC，返回 409 `mission_stand_changed`，重新读取后再让本人决定。重复确认同一个 Stand 不多记。只给本人，带 Agent 身份的请求返回 403，全局 Agent 也一样。
+- `POST /api/missions/{id}/archive` 可带 `reason`：`done` 或 `cancelled`。`POST /api/missions/{id}/reopen` 重新打开。两者重复调用都不多记。`update` 可带 `request_id`，同一个标识换了内容返回 409 `request_id_conflict`。
+- Agent 用 `/api/internal/mission/{start,list,show,update,archive,reopen}`。`start` 可带 `source_message_id`，不是本轮触发消息时返回 400 `message_not_in_round`；返回的 `same_source_missions[]` 是同一条消息在本对话里已经建过的事项。不是来源 CC 的轮次写，返回 403 `mission_cc_required`；改派之后还没确认，返回 403 `mission_stand_unconfirmed`。给 Agent 的事项不含 `requester.user_id` 和 `by_round`，另有 `read_only`、`summary_only`（只给了标题和发起人，全文用 show）和 `note`。别的对话里的参与者拿不到 `requester`、归属字段和 `ledger`。
+
 ### Stand 接力与自唤醒
 
 接力（Continuation）共用事件收件箱。`send`、`reply`、`wake` 的回执 `kind` 分别为 `delegate`、`result`、`wake`。`id` 使用 `cont_` 前缀，调用方应原样传回。收件箱轮次的 `continuation` 字段记录接力关系。Proxy 只接收 `stand_continuation` 中用于处理和回传的字段。
@@ -1279,6 +1298,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-28 | 事项新增来源 CC、发起人和 `assignment`，详情新增 `ledger`；新增 `POST /api/missions/{id}/confirm-stand`、`/reopen`，`archive` 可带 `reason`；写已有事项只归来源 CC，新增 `mission_cc_required`、`mission_stand_unconfirmed` |
 | 2026-12-28 | `POST /api/plugins/{id}/actions/{action}` 在轮次里以当前轮次的 CC 和 Stand 为准；发送策略为 `approval` 时拒绝对外写入 |
 | 2026-12-25 | 新增 `GET /api/plugins/watches`；插件的 `triggers[]` 新增 `command`、`timeout_sec`；日历新增 `after_event`、待办新增 `overdue` 触发器；插件触发的轮次归触发它的 CC（`cc_id`、`stand_id`、`cc_stacked`），消息 id 以 `plugin-event-` 开头 |
 | 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |

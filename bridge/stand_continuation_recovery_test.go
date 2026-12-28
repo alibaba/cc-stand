@@ -20,7 +20,7 @@ func TestStandContinuationDeliveryFailureDoesNotAddParticipantOrRepeat(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	mission := value.(MissionRecord)
+	mission := value.(MissionRecordView).MissionRecord
 	if _, err := e.store.db.db.Exec(`CREATE TRIGGER stop_delivery BEFORE INSERT ON inbox
 WHEN json_extract(NEW.data,'$.continuation') IS NOT NULL BEGIN SELECT RAISE(ABORT,'injected database outage'); END`); err != nil {
 		t.Fatal(err)

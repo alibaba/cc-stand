@@ -57,6 +57,7 @@ bridge/checkpoint
 bridge/dispatch
 bridge/eventinbox
 bridge/heartbeat
+bridge/mission
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
@@ -151,6 +152,7 @@ bridge/checkpoint
 bridge/dispatch
 bridge/eventinbox
 bridge/heartbeat
+bridge/mission
 bridge/tree
 cmd/cc-stand
 cmd/cc-stand/tui
@@ -750,14 +752,14 @@ check_event_pipeline_boundary() {
 	imports="$TMP_ROOT/event-pipeline-imports"
 	status=0
 	git grep --untracked -n -E '"github\.com/alibaba/cc-stand/(bridge"|bridge/tree"|dingconfig"|platform|agent/|cmd/)' -- \
-		'bridge/eventinbox/*.go' 'bridge/dispatch/*.go' 'bridge/checkpoint/*.go' 'bridge/heartbeat/*.go' >"$imports" || status=$?
+		'bridge/eventinbox/*.go' 'bridge/dispatch/*.go' 'bridge/checkpoint/*.go' 'bridge/heartbeat/*.go' 'bridge/mission/*.go' >"$imports" || status=$?
 	if [ "$status" -gt 1 ]; then
 		fail "cannot inspect event pipeline package imports"
 	elif [ -s "$imports" ]; then
-		fail "bridge/eventinbox, bridge/dispatch, bridge/checkpoint and bridge/heartbeat must not depend on bridge, config, platforms or agents"
+		fail "bridge/eventinbox, bridge/dispatch, bridge/checkpoint, bridge/heartbeat and bridge/mission must not depend on bridge, config, platforms or agents"
 		print_indented "$imports"
 	else
-		pass "event inbox, dispatcher, checkpoint and heartbeat stay independent of bridge, platforms and agents"
+		pass "event inbox, dispatcher, checkpoint, heartbeat and mission rules stay independent of bridge, platforms and agents"
 	fi
 
 	manual="$TMP_ROOT/event-pipeline-manual-auth"

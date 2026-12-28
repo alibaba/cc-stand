@@ -43,6 +43,7 @@ const (
 	OpExecutionSessionSend   Operation = "execution_session.command"       // 向执行会话下指令
 	OpContinuationManage     Operation = "continuation.manage"             // 本人查看接力记录或取消等待
 	OpMissionRecordsManage   Operation = "mission.records.manage"          // 管理事项记录
+	OpMissionStandConfirm    Operation = "mission.stand.confirm"           // 来源 CC 改派之后，确认由新的 Stand 接着跟
 	OpPluginInstall          Operation = "plugin.install"                  // 安装插件并授权
 	OpPluginWrite            Operation = "plugin.write"                    // 改插件的启停、权限与白名单
 	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
@@ -86,6 +87,7 @@ var policies = map[Operation]Policy{
 	OpExecutionSessionSend:   OwnerOnly,
 	OpContinuationManage:     OwnerOnly,
 	OpMissionRecordsManage:   OwnerOnly,
+	OpMissionStandConfirm:    OwnerOnly,
 	OpPluginInstall:          OwnerOnly,
 	OpPluginWrite:            OwnerOnly,
 	OpPluginDelete:           OwnerOnly,

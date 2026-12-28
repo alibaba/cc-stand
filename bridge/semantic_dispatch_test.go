@@ -412,7 +412,7 @@ func TestRouteSchemaMigrationFence(t *testing.T) {
 			if _, err = s.routes("1"); err != nil {
 				t.Fatal(err)
 			}
-			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != "14" {
+			if v, _, err := s.db.metaGet(metaSchemaVersion); err != nil || v != sqliteSchemaVersion {
 				t.Fatalf("schema version %q, %v", v, err)
 			}
 			if _, err = s.db.db.Exec("SELECT request_hash, not_before_ms FROM events LIMIT 0"); err != nil {

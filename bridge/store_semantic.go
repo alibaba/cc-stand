@@ -52,7 +52,7 @@ func (b *sqliteBackend) migrateSQLiteV13ToV14() error {
 	if err = createRoutesTx(tx); err != nil {
 		return err
 	}
-	res, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteSchemaVersion, metaSchemaVersion, sqliteV13SchemaVersion)
+	res, err := tx.Exec("UPDATE meta SET value=? WHERE key=? AND value=?", sqliteV14SchemaVersion, metaSchemaVersion, sqliteV13SchemaVersion)
 	if err != nil {
 		return err
 	}

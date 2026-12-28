@@ -945,8 +945,13 @@ cc-stand mission show <mission_id> --offset 0 --limit 25
 printf '%s' '请确认接口兼容情况' | cc-stand subs message --to <subscription_id> --mission <mission_id> --stdin
 printf '%s' '阶段进展：测试仍在进行' | cc-stand subs message --to <subscription_id> --mission <mission_id> --in-reply-to <message_id> --stdin
 printf '%s' '{"progress":"等待兼容测试，容量尚未确认"}' | cc-stand mission update <mission_id> --stdin
-cc-stand mission archive <mission_id>
+cc-stand mission archive <mission_id> --reason done
+cc-stand mission reopen <mission_id>
 ```
+
+一件事由建立它的那条 CC 维护。同一对话里别的 CC 看得到，改不了；把事情用接力委托出去时，接手的那一轮直接带着完整背景，结果回来后由原来的 CC 记进去。`mission start` 合并了多条触发消息时，用 `source_message_id` 写明依据的是哪一条，cc-stand 据此记下发起人。目标、背景和进展每次被覆盖，新旧内容都留在 `mission show` 的 `ledger` 里。
+
+把这条 CC 改交给另一个 Stand 之后，它名下没结束的事会先停下：新的 Stand 只能读，等你确认由它接着跟。换回原来的 Stand 不用确认。
 
 `mission start` 只创建一条记录并返回 ID。向多人沟通时分别发送消息，共用该 ID；消息持久化时
 原子登记接收订阅为参与者。参与者也可联系新订阅。`--mission` 可省略；回复同一消息时必须保持

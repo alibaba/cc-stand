@@ -15,11 +15,12 @@ import (
 )
 
 const missionUsage = `usage: cc-stand mission <command>
-  start --stdin                         创建事项记录（JSON: goal, context, request_id）
+  start --stdin                         创建事项记录（JSON: goal, context, source_message_id, request_id）
   list [--scope originated|received]     查询我发起或参与的事项
-  show <id> [--offset N] [--limit N]      查看记录及关联内部往来
-  update <id> --stdin                    更新 goal/context/progress（发起方）
-  archive <id>                          归档记录，不撤回或中断消息
+  show <id> [--offset N] [--limit N]      查看记录、经过及关联内部往来
+  update <id> --stdin                    更新 goal/context/progress（来源 CC）
+  archive <id> [--reason done|cancelled] 归档记录，不撤回或中断消息（来源 CC）
+  reopen <id>                           重新打开已归档的记录（来源 CC）
   --subscription <id>                   本人控制时指定订阅；Agent 身份由当前 Turn 确认`
 
 const subsMessageUsage = "usage: cc-stand subs message --to <id> [--mission <id>] [--in-reply-to <id>] --stdin"
@@ -40,7 +41,7 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	op := args[0]
 	switch op {
-	case "start", "list", "show", "update", "archive":
+	case "start", "list", "show", "update", "archive", "reopen":
 	default:
 		return fmt.Errorf("unknown mission command %q\n%s", op, missionUsage)
 	}
@@ -53,6 +54,10 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	archived := fs.Bool("include-archived", false, "include archived records")
 	offset := fs.Int("offset", 0, "pagination offset")
 	limit := fs.Int("limit", 25, "pagination limit")
+	reason := ""
+	if op == "archive" {
+		fs.StringVar(&reason, "reason", "", "done or cancelled")
+	}
 	rest := args[1:]
 	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		rest = append(append([]string(nil), rest[1:]...), rest[0])
@@ -74,7 +79,7 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	} else if *useStdin {
 		return errors.New("--stdin is only supported by start/update")
 	}
-	needsID := op == "show" || op == "update" || op == "archive"
+	needsID := op == "show" || op == "update" || op == "archive" || op == "reopen"
 	if needsID {
 		if len(fs.Args()) != 1 {
 			return errors.New(missionUsage)
@@ -82,6 +87,9 @@ func runMissionCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 		req.ID = fs.Args()[0]
 	} else if len(fs.Args()) != 0 {
 		return errors.New(missionUsage)
+	}
+	if op == "archive" {
+		req.Reason = reason
 	}
 	req.ProxySubscriptionID, req.Scope, req.IncludeArchived, req.Offset, req.Limit = *subID, *scope, *archived, *offset, *limit
 	if hasImplicitProxyContext() && *subID != "" {
@@ -185,7 +193,8 @@ func sanitizeMissionCommandError(err error) error {
 	}
 	for _, stable := range []string{
 		"stale_turn", "forbidden", "idempotency_conflict",
-		"mission_access_denied", "mission_origin_required", "request_id_conflict", "mission_not_found",
+		"mission_access_denied", "mission_origin_required", "mission_cc_required", "mission_stand_unconfirmed",
+		"message_not_in_round", "invalid archive reason", "request_id_conflict", "mission_not_found",
 		"cross_subscription_messages_disabled", "reply_message_scope_mismatch", "participant_endpoint_changed",
 	} {
 		if strings.Contains(lower, stable) {

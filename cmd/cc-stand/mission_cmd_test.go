@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"github.com/alibaba/cc-stand/bridge"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,9 @@ func TestMissionRecordCLIAndSubscriptionMessageUseCurrentTurn(t *testing.T) {
 		if body["proxy_subscription_id"] != "sub-source" {
 			t.Error("body source mismatch")
 		}
+		if r.URL.Path == "/api/internal/mission/archive" && (body["id"] != "record" || body["reason"] != "done") {
+			t.Errorf("wrong archive: %#v", body)
+		}
 		if r.URL.Path == "/api/internal/subscription-message" && (body["to"] != "target" || body["mission_id"] != "record" || body["content"] != "内部正文") {
 			t.Errorf("wrong message: %#v", body)
 		}
@@ -75,7 +79,7 @@ func TestMissionRecordCLIAndSubscriptionMessageUseCurrentTurn(t *testing.T) {
 	}))
 	defer srv.Close()
 	config := writeExecuteTestConfig(t, srv.URL)
-	for _, args := range [][]string{{"start", "--stdin"}, {"list", "--scope", "received"}, {"show", "record"}, {"update", "record", "--stdin"}, {"archive", "record"}} {
+	for _, args := range [][]string{{"start", "--stdin"}, {"list", "--scope", "received"}, {"show", "record"}, {"update", "record", "--stdin"}, {"archive", "record", "--reason", "done"}, {"reopen", "record"}} {
 		args = append(args, "--config", config)
 		var output bytes.Buffer
 		if err := runMissionCommand(args, strings.NewReader(`{"goal":"目标","progress":"进展"}`), &output); err != nil {
@@ -85,11 +89,19 @@ func TestMissionRecordCLIAndSubscriptionMessageUseCurrentTurn(t *testing.T) {
 	if err := runSubsMessage([]string{"--config", config, "--to", "target", "--mission", "record", "--stdin"}, strings.NewReader("内部正文"), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 6 {
+	if len(paths) != 7 {
 		t.Fatal(paths)
 	}
 	if err := runMissionCommand([]string{"report"}, strings.NewReader("{}"), io.Discard); err == nil {
 		t.Fatal("legacy report accepted")
+	}
+	if err := runMissionCommand([]string{"reopen", "record", "--reason", "done"}, strings.NewReader("{}"), io.Discard); err == nil {
+		t.Fatal("reopen accepted a reason")
+	}
+	for _, code := range []string{"mission_cc_required", "mission_stand_unconfirmed"} {
+		if err := sanitizeMissionCommandError(errors.New("403: " + code)); err.Error() != code {
+			t.Fatalf("%s reached the Agent as %v", code, err)
+		}
 	}
 	if err := runSubsMessage([]string{"--to", "target", "--subscription", "spoof", "--stdin"}, strings.NewReader("正文"), io.Discard); err == nil {
 		t.Fatal("Agent spoofed subscription")

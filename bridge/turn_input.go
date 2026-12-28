@@ -17,8 +17,8 @@ const proxyTurnInputProtocol = "cc-stand/turn-input-v3"
 
 // MissionTurnContext contains shared records; it carries no executable steps.
 type MissionTurnContext struct {
-	Records   []MissionRecord `json:"records,omitempty"`
-	Truncated bool            `json:"truncated,omitempty"`
+	Records   []MissionRecordView `json:"records,omitempty"`
+	Truncated bool                `json:"truncated,omitempty"`
 }
 
 func (m MissionTurnContext) Empty() bool  { return len(m.Records) == 0 && !m.Truncated }
@@ -575,6 +575,11 @@ func sanitizeProxyTurnInput(input *proxyTurnInput) {
 		r.Goal = clean(r.Goal)
 		r.Context = clean(r.Context)
 		r.Progress = clean(r.Progress)
+		if r.Requester != nil {
+			requester := *r.Requester
+			requester.Name, requester.Text = clean(requester.Name), clean(requester.Text)
+			r.Requester = &requester
+		}
 	}
 	if input.InternalMessage != nil {
 		input.InternalMessage.Content = clean(input.InternalMessage.Content)

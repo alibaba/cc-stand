@@ -15,7 +15,7 @@ func TestMissionBrowserReadsWhileAnotherSubscriptionRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := result.(MissionRecord)
+	record := result.(MissionRecordView).MissionRecord
 	server, err := NewServer("", engine.cfg, engine)
 	if err != nil {
 		t.Fatal(err)

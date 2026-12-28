@@ -1,0 +1,239 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/alibaba/cc-stand/bridge/mission"
+	platformapi "github.com/alibaba/cc-stand/platform"
+)
+
+const (
+	missionSourceMaxRunes  = 2000 // 抄进事项的来源消息
+	missionTitleMaxRunes   = 200  // 摘要里的标题
+	missionLedgerShown     = 50   // mission show 带的最近几条经过
+	missionLedgerTextRunes = 2000 // 其中每条正文的长度
+)
+
+// MissionRequester 是任务的发起人和来源消息。建事项时抄下：消息历史会被本人清理，事项可能活得更久。
+type MissionRequester struct {
+	UserID          string                     `json:"user_id,omitempty"`
+	Name            string                     `json:"name,omitempty"`
+	SourceMessageID string                     `json:"source_message_id,omitempty"`
+	SentAt          string                     `json:"sent_at,omitempty"`
+	AgentSent       platformapi.AgentSentState `json:"agent_sent,omitempty"`
+	Text            string                     `json:"text,omitempty"`
+	// Source 是以后 @ 和引用这条消息要用的定位字段，和行动方案冻结的 MessageTargets 是同一组；不对外。
+	Source *platformapi.Message `json:"source,omitempty"`
+}
+
+func newMissionRequester(m platformapi.Message) *MissionRequester {
+	sentAt := m.CreateTime
+	if m.CreateTimeUnixMilli > 0 {
+		sentAt = time.UnixMilli(m.CreateTimeUnixMilli).Format(time.RFC3339)
+	}
+	return &MissionRequester{
+		UserID: strings.TrimSpace(m.SenderUserID), Name: m.Sender, SourceMessageID: m.ID, SentAt: sentAt,
+		AgentSent: m.AgentSent, Text: truncatePromptRunes(m.Content, missionSourceMaxRunes),
+		Source: &platformapi.Message{
+			ID: m.ID, Platform: m.Platform, Profile: m.Profile, OpenMessageID: m.OpenMessageID,
+			ConversationID: m.ConversationID, Sender: m.Sender, SenderUserID: m.SenderUserID,
+			SenderOpenID: m.SenderOpenID, IsSelf: m.IsSelf,
+		},
+	}
+}
+
+// fillMissionOrigin 从建事项的那一轮取归属和发起人，Agent 不能自己填。指明的来源消息必须是本轮的触发消息；
+// 没有指明时，只有一条触发消息才取它，合并了多条的留空，不替 Agent 猜。
+func fillMissionOrigin(r *MissionRecord, item *InboxItem, sourceMessageID string) error {
+	var triggers []platformapi.Message
+	if item != nil {
+		r.OriginCCID, r.OriginStandID = item.CCID, item.StandID
+		for _, m := range item.AllMessages() {
+			if m.ID != "" && slices.Contains(item.TriggeredMessageIDs, m.ID) {
+				triggers = append(triggers, m)
+			}
+		}
+	}
+	if sourceMessageID == "" {
+		if len(triggers) == 1 {
+			r.Requester = newMissionRequester(triggers[0])
+		}
+		return nil
+	}
+	for _, m := range triggers {
+		if m.ID == sourceMessageID {
+			r.Requester = newMissionRequester(m)
+			return nil
+		}
+	}
+	return errors.New("message_not_in_round")
+}
+
+// MissionRecordView 是事项给读者看的样子：记录本身，加上按归属和读者现算的几项，都不落库。
+type MissionRecordView struct {
+	MissionRecord
+	// Assignment 是来源 CC 此刻的归属；没有来源 CC 的旧事项没有这一项。
+	Assignment *MissionAssignment `json:"assignment,omitempty"`
+	// SummaryOnly 表示只给了标题、状态和发起人，全文用 mission show 查。
+	SummaryOnly bool   `json:"summary_only,omitempty"`
+	ReadOnly    bool   `json:"read_only,omitempty"`
+	Note        string `json:"note,omitempty"`
+	// SameSource 只在 start 的返回里有：同一条消息在本对话里已经建过的其他事项。
+	SameSource []MissionRef `json:"same_source_missions,omitempty"`
+}
+
+type MissionAssignment struct {
+	State            mission.State `json:"state"`
+	StandID          string        `json:"stand_id,omitempty"` // 来源 CC 现在交给的 Stand，确认时原样带回
+	ConfirmedStandID string        `json:"confirmed_stand_id,omitempty"`
+}
+
+type MissionRef struct {
+	ID   string `json:"id"`
+	Goal string `json:"goal"`
+}
+
+type MissionRecordViewPage struct {
+	Records    []MissionRecordView `json:"records"`
+	NextOffset *int                `json:"next_offset,omitempty"`
+}
+
+const (
+	missionNoteDelegated   = "这件事委托给你办，背景都在这里。这条记录由来源 CC 维护，你改不了；结果用接力回传，由它记进来。"
+	missionNoteOtherCC     = "这件事由本对话里的另一条 CC 负责，你只能读。需要全文时用 mission show。"
+	missionNoteUnconfirmed = "已改派，等本人确认由你接着跟。确认之前只能读，不要替它答复或承诺；需要全文时用 mission show。"
+)
+
+// missionReader 指明是谁在看：本人，或者某个对话里的一轮。
+type missionReader struct {
+	owner bool
+	subID string
+	item  *InboxItem
+}
+
+// delegated 表示这一轮是被接力委托来办这件事的。
+func (reader missionReader) delegated(r MissionRecord) bool {
+	return reader.item != nil && reader.item.Continuation != nil && reader.item.Continuation.MissionID == r.ID
+}
+
+// outside 表示读者只是别的对话里的参与者。它看得到明确写进记录的内容和内部往来；来源对话里的原话和
+// 台账不给，加了归属也不多共享。
+func (reader missionReader) outside(r MissionRecord) bool {
+	return !reader.owner && reader.subID != r.OriginSubscriptionID && !reader.delegated(r)
+}
+
+// view 按读者决定给多少。同一对话里别的 CC 和还没确认的 Stand 只给摘要，full 时给全；被接力委托来办
+// 这件事的那一轮总是给全。没有来源 CC 的旧事项照原来的给。
+func (reader missionReader) view(r MissionRecord, owner mission.Owner, full bool) MissionRecordView {
+	v := MissionRecordView{MissionRecord: publicMissionRecord(r)}
+	if state := owner.State(); state != mission.StateNone {
+		v.Assignment = &MissionAssignment{State: state, StandID: owner.Current, ConfirmedStandID: owner.ConfirmedStand()}
+	}
+	if reader.owner {
+		return v
+	}
+	if reader.outside(r) {
+		v.OriginCCID, v.OriginStandID, v.Requester, v.Assignment = "", "", nil, nil
+		return v
+	}
+	if v.Requester != nil {
+		v.Requester.UserID = ""
+	}
+	if owner.CCID == "" {
+		return v
+	}
+	var cc, stand string
+	if reader.item != nil {
+		cc, stand = reader.item.CCID, reader.item.StandID
+	}
+	delegated, err := reader.delegated(r), owner.CheckWrite(cc, stand)
+	switch {
+	case err == nil:
+		return v
+	case errors.Is(err, mission.ErrStandUnconfirmed):
+		v.Note = missionNoteUnconfirmed
+	case delegated:
+		v.Note = missionNoteDelegated
+	default:
+		v.Note = missionNoteOtherCC
+	}
+	v.ReadOnly = true
+	if !full && !delegated {
+		v.SummaryOnly = true
+		v.Goal = truncatePromptRunes(v.Goal, missionTitleMaxRunes)
+		v.Context, v.Progress, v.SourceMessageIDs, v.Participants = "", "", nil, nil
+	}
+	return v
+}
+
+func (e *Engine) missionView(ctx context.Context, reader missionReader, r MissionRecord, full bool) (MissionRecordView, error) {
+	owner, err := e.store.missionOwner(ctx, &r)
+	if err != nil {
+		return MissionRecordView{}, err
+	}
+	return reader.view(r, owner, full), nil
+}
+
+// missionLedgerView 取最近的经过给读者看。轮次 ID 只给本人，和事项记录里的来源轮次一样不给 Agent。
+func (e *Engine) missionLedgerView(ctx context.Context, reader missionReader, r MissionRecord) ([]mission.Entry, bool, error) {
+	if reader.outside(r) {
+		return []mission.Entry{}, false, nil
+	}
+	entries, more, err := e.store.missionLedgerTail(ctx, r.ID, missionLedgerShown)
+	for i := range entries {
+		entries[i].Text = truncatePromptRunes(entries[i].Text, missionLedgerTextRunes)
+		if !reader.owner {
+			entries[i].ByRound = ""
+		}
+	}
+	return entries, more, err
+}
+
+// missionsFromMessage 列出同一条来源消息在这个对话里建过的其他事项。
+func (s *Store) missionsFromMessage(ctx context.Context, r *MissionRecord) ([]MissionRef, error) {
+	if r.Requester == nil || r.Requester.SourceMessageID == "" {
+		return nil, nil
+	}
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	rows, err := db.db.QueryContext(ctx, `SELECT data FROM mission_records WHERE json_extract(data,'$.origin_subscription_id')=?
+ AND json_extract(data,'$.requester.source_message_id')=? AND id<>? ORDER BY json_extract(data,'$.created_at'),id`,
+		r.OriginSubscriptionID, r.Requester.SourceMessageID, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var refs []MissionRef
+	for rows.Next() {
+		var data []byte
+		var other MissionRecord
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &other); err != nil {
+			return nil, err
+		}
+		refs = append(refs, MissionRef{ID: other.ID, Goal: truncatePromptRunes(other.Goal, missionTitleMaxRunes)})
+	}
+	return refs, rows.Err()
+}
+
+// ConfirmMissionStand 记下本人确认由 standID 接着跟这件事。来源 CC 这时又换了人就拒绝，请本人重看。
+// 只给本人：由接口在检查点按 mission.stand.confirm 判定。
+func (e *Engine) ConfirmMissionStand(ctx context.Context, missionID, standID string) (MissionRecordView, error) {
+	record, err := e.store.mutateMission(ctx, missionWriter{owner: true}, missionID, func(c *missionChange) error {
+		return c.confirmStand(strings.TrimSpace(standID))
+	})
+	if err != nil {
+		return MissionRecordView{}, err
+	}
+	return e.missionView(ctx, missionReader{owner: true}, *record, true)
+}

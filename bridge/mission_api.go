@@ -51,9 +51,14 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 			req.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
 			req.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
 		} else if r.Method == http.MethodPost {
-			if err := decodeMissionInternalJSON(w, r, &req); err != nil {
+			var body struct {
+				MissionRecordRequest
+				StandID string `json:"stand_id"` // confirm-stand：本人看到的那个 Stand
+			}
+			if err := decodeMissionInternalJSON(w, r, &body); err != nil {
 				return nil, httpError{status: 400, msg: err.Error()}
 			}
+			req = body.MissionRecordRequest
 			if path == "start" {
 				op = "start"
 			} else {
@@ -64,7 +69,10 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 				req.ID = parts[0]
 				op = parts[1]
 			}
-			if op != "start" && op != "update" && op != "archive" {
+			if op == "confirm-stand" {
+				return s.confirmMissionStand(r, req.ID, body.StandID)
+			}
+			if !missionOperationWrites(op) {
 				return nil, methodNotAllowed()
 			}
 		} else {
@@ -75,10 +83,27 @@ func (s *Server) handleMissionRecords(w http.ResponseWriter, r *http.Request) (a
 	if err != nil {
 		return nil, missionAPIError(err)
 	}
-	if op == "start" || op == "update" || op == "archive" {
+	if missionOperationWrites(op) {
 		s.Broadcast("mission_updated", result)
 	}
 	return result, nil
+}
+
+func missionOperationWrites(op string) bool {
+	return op == "start" || op == "update" || op == "archive" || op == "reopen"
+}
+
+// confirmMissionStand 只走控制台这一侧的接口，在检查点单独登记：全局 Agent 能改派 CC，不能替本人确认。
+func (s *Server) confirmMissionStand(r *http.Request, id, standID string) (any, error) {
+	if err := s.checkManagement(r, checkpoint.OpMissionStandConfirm); err != nil {
+		return nil, err
+	}
+	view, err := s.engine.ConfirmMissionStand(r.Context(), id, standID)
+	if err != nil {
+		return nil, missionAPIError(err)
+	}
+	s.Broadcast("mission_updated", view)
+	return view, nil
 }
 
 func (s *Server) handleSubscriptionMessage(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -114,14 +139,14 @@ func missionAPIError(err error) error {
 	// familiar word such as "denied".
 	status := http.StatusBadRequest
 	switch err.Error() {
-	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "cross_subscription_messages_disabled", "turn_context_forbidden":
+	case "continuation_internal_only", "continuation_forbidden", "mission_access_denied", "mission_origin_required", "mission_cc_required", "mission_stand_unconfirmed", "cross_subscription_messages_disabled", "turn_context_forbidden":
 		status = http.StatusForbidden
-	case "stale_turn", "request_id_conflict", "participant_endpoint_changed", "turn_context_unavailable":
+	case "stale_turn", "request_id_conflict", "mission_stand_changed", "participant_endpoint_changed", "turn_context_unavailable":
 		status = http.StatusConflict
 	case "reply_message_not_found":
 		status = http.StatusNotFound
 	case "source_subscription_unavailable", "subscription_unavailable", "invalid_target_subscription",
-		"goal is required", "mission content is too large", "invalid mission scope", "unknown mission operation",
+		"message_not_in_round", "invalid archive reason", "goal is required", "mission content is too large", "invalid mission scope", "unknown mission operation",
 		"message content must contain 1 to 64000 bytes", "reply_message_scope_mismatch":
 		// Invalid user input remains actionable without exposing internal errors.
 	default:
