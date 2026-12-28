@@ -31,7 +31,48 @@ beforeEach(() => {
   URL.createObjectURL = vi.fn(() => "blob:synthetic-image")
   URL.revokeObjectURL = vi.fn()
 })
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+const invitation = "https://forms.example.org:8443/cc-stand/a2ui/#" + "A".repeat(32)
+
+it.each(["Stand", "钉钉"])("%s 输入框仅在点击后原地打开邀请，保留草稿和发送快捷键", async channel => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({}, { status: 410 }))
+  vi.stubGlobal("fetch", fetch)
+  const before = location.href
+  render(channel === "Stand" ? <UnifiedComposer stand={{ id: "room", name: "测试" }} activeItem={null} /> : view())
+  const field = screen.getByRole("textbox")
+  const text = channel === "Stand" ? invitation : "周末排期\n请用能访问分享地址的电脑打开，分享人需保持在线。\n" + invitation.replace("AAA", "BBB")
+  fireEvent.change(field, { target: { value: text } })
+  expect(screen.getByText("来自 forms.example.org:8443")).toBeVisible()
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "打开邀请" }))
+  expect(screen.getByRole("dialog", { name: "收到的邀请" })).toBeVisible()
+  expect(await screen.findByText(/邀请已失效/)).toBeVisible()
+  expect(fetch).toHaveBeenCalledWith("https://forms.example.org:8443/cc-stand/a2ui/surface", expect.anything())
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+  expect(location.href).toBe(before)
+  expect(field).toHaveValue(text)
+  expect(turn.mutate).not.toHaveBeenCalled()
+  expect(direct.mutate).not.toHaveBeenCalled()
+  fireEvent.keyDown(field, { key: "Enter" })
+  expect(turn.mutate).toHaveBeenCalledWith(text, expect.anything())
+})
+
+it("不为残缺、嵌入其他网址或多条邀请显示入口，仍可直发原文", () => {
+  vi.useFakeTimers()
+  render(view())
+  for (const value of ["普通消息", invitation.slice(0, -1), invitation + "a", "https://example.org/?url=" + invitation,
+    invitation + "\n" + invitation, invitation + "，" + invitation.replace("forms", "other")]) {
+    fireEvent.change(input(), { target: { value } })
+    expect(screen.queryByText("打开邀请")).toBeNull()
+  }
+  const value = "请查收：" + invitation + "。"
+  fireEvent.change(input(), { target: { value } })
+  expect(screen.getByText("打开邀请")).toBeVisible()
+  fireEvent.keyDown(input(), { key: "Enter", ctrlKey: true })
+  act(() => { vi.advanceTimersByTime(1500) })
+  expect(direct.mutate).toHaveBeenCalledWith(value, expect.anything())
+})
 
 it("pastes, previews, removes and submits an image without text only to Agent", () => {
   render(view())

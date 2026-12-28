@@ -9,3 +9,14 @@ export function parseInvite(value: string): URL | undefined {
     return
   }
 }
+
+// 消息和输入框共用邀请边界，保留邀请前后的说明文字。
+export function splitInvites(text: string) {
+  return text.split(/(?<![\w/:?&=#.-])(https?:\/\/[\w.:[\]-]+\/cc-stand\/a2ui\/#[-\w]{32})(?=$|[\s，。！？、；：）】》」”’)>])/gi)
+}
+
+export function singleInvite(text: string) {
+  if (!text.includes("/cc-stand/a2ui/#")) return
+  const parts = splitInvites(text)
+  if (parts.length === 3) return parseInvite(parts[1])
+}

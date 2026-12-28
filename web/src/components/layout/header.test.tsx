@@ -26,7 +26,7 @@ function backend(plugins: PluginEntry[] = []) {
 
 function mount(url = "/", Nav = Header) {
   const rootRoute = createRootRoute({ component: () => <TooltipProvider><Nav /></TooltipProvider> })
-  const paths = ["/a2ui/join", "/", "/knowledge", "/workspace", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId", "/runtime", "/conversation-defaults"]
+  const paths = ["/", "/knowledge", "/workspace", "/plugins", "/plugins/calendar", "/stands", "/stands/$standId", "/subscriptions/$subscriptionId", "/runtime", "/conversation-defaults"]
   const router = createRouter({
     routeTree: rootRoute.addChildren(paths.map(path => createRoute({ getParentRoute: () => rootRoute, path }))),
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -68,7 +68,6 @@ describe("Header", () => {
   })
 
   it.each([
-    ["/a2ui/join", "加入共享界面"],
     ["/knowledge", "知识库"],
     ["/plugins", "添加插件"],
     ["/subscriptions/sub-1", "对话"],
@@ -175,7 +174,6 @@ describe("NavRail", () => {
     ["/", "对话"],
     ["/conversation-defaults", "对话"],
     ["/subscriptions/sub-1", "对话"],
-    ["/a2ui/join", "加入共享界面"],
     ["/knowledge", "知识库"],
     ["/stands/own-1", "cc-stand"],
   ])("marks the section of %s as current", async (url, name) => {
@@ -183,7 +181,7 @@ describe("NavRail", () => {
     mount(url, NavRail)
 
     const nav = await findNav()
-    expect(nav.getAllByRole("link").map(link => link.getAttribute("aria-label"))).toEqual(["cc-stand", "对话", "知识库", "添加插件", "加入共享界面"])
+    expect(nav.getAllByRole("link").map(link => link.getAttribute("aria-label"))).toEqual(["cc-stand", "对话", "知识库", "添加插件"])
     const current = nav.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")
     expect(current.map(link => link.getAttribute("aria-label"))).toEqual([name])
   })

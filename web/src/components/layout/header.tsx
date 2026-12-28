@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, CalendarDays, Inbox, LibraryBig, Link2, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Puzzle, Sun } from "lucide-react"
+import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Puzzle, Sun } from "lucide-react"
 import { useNavLayout, useStandView, useTabMemory } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
@@ -37,7 +37,7 @@ function useTabTargets(items: NavItem[]) {
   }
 }
 
-/** 导航分两组：核心和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
+/** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
 function useNavGroups() {
   const plugins: NavItem[] = usePlugins()
     .filter(({ installed, enabled, page, status }) => installed && enabled && page && (!status || status === "active"))
@@ -107,15 +107,6 @@ export function Header() {
         </nav>
 
         <div className="ml-auto flex shrink-0 items-center">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link to="/a2ui/join" aria-label="加入共享界面" aria-current={pathname === "/a2ui/join" ? "page" : undefined}
-                className="grid size-8 place-items-center rounded-md text-text-secondary hover:bg-surface-muted hover:text-text-primary aria-[current=page]:bg-primary-soft aria-[current=page]:text-primary max-[379px]:size-7">
-                <Link2 className="size-4" aria-hidden />
-              </Link>
-            </TooltipTrigger>
-            <TooltipContent>加入共享界面</TooltipContent>
-          </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
               <a href="/help/demo" target="_blank" rel="noopener" aria-label="使用帮助"
@@ -193,13 +184,9 @@ export function NavRail() {
         <Plus className="size-5 shrink-0" aria-hidden />
         {wide && "添加插件"}
       </Link>
-      <Link to="/a2ui/join" className={cn(item(pathname === "/a2ui/join"), "mt-auto")} aria-current={pathname === "/a2ui/join" ? "page" : undefined}
-        aria-label="加入共享界面" title="加入共享界面">
-        <Link2 className="size-4 shrink-0" aria-hidden />
-        {wide && "加入共享界面"}
-      </Link>
+      {/* 底部两个按钮宽窄两种下都和设置对齐（距左 12px），切换时不跳 */}
       <button type="button" onClick={() => setTheme(nextTheme.value)} aria-label={`主题：${currentTheme.label}，点按切换到${nextTheme.label}`}
-        title={`${currentTheme.label}（点按切换到${nextTheme.label}）`} className={bottomButton}>
+        title={`${currentTheme.label}（点按切换到${nextTheme.label}）`} className={cn(bottomButton, "mt-auto")}>
         <currentTheme.icon className="size-4" aria-hidden />
       </button>
       {canExpand && <button type="button" onClick={() => setWide(!wide)} aria-label={wide ? "收窄导航" : "展开导航"} title={wide ? "收窄" : "展开"}

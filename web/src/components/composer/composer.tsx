@@ -18,6 +18,7 @@ import { StandPicker, type Recipient } from "./stand-picker"
 import { ImagePreviews } from "./image-previews"
 import { useSendStandChat } from "@/stand/chat"
 import { usePaneEditor } from "@/workspace/editing"
+import { InvitePrompt } from "@/a2ui/InvitePrompt"
 
 const DIRECT_UNDO_MS = 1500
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
@@ -271,6 +272,7 @@ export function UnifiedComposer({
             }
             className={cn("block rounded-2xl border-0 bg-transparent focus-visible:outline-none", compact ? "min-h-12 px-2 py-1.5" : "min-h-[76px] px-4 pb-2 pt-3")}
           />
+          <InvitePrompt text={text} />
           {images.length > 0 && <div className="px-4 pb-2">
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
             {!agentOnly && !recipient && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}

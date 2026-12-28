@@ -15,7 +15,7 @@ import {
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { copyToClipboard } from "@/lib/clipboard"
-import { parseInvite } from "@/a2ui/invite"
+import { parseInvite, splitInvites } from "@/a2ui/invite"
 import { RemoteSurface } from "@/a2ui/RemoteSurface"
 import { useReprocessItem } from "@/api/queries"
 import { useAppendRequirement } from "@/stand/requirement"
@@ -73,7 +73,7 @@ export function TheirBubble({
 
 // 仅接收消息可自动加入。自己的消息、代发回显和引用都不能占用对方的席位。
 function InvitationText({ text, received = false }: { text: string; received?: boolean }) {
-  const parts = text.split(/(https?:\/\/[\w.:[\]-]+\/cc-stand\/a2ui\/#[-\w]{32})(?=$|[\s，。！？、；：）】》」”’)>])/gi)
+  const parts = splitInvites(text)
   return <div>{parts.map((part, index) => {
     if (index % 2 === 0) return part
     const url = parseInvite(part)
