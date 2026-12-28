@@ -4,8 +4,9 @@ import { cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
-import type { StandInfo } from "@/api/stands"
+import { standKeys, type StandInfo } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { noCcText } from "@/stand/stands"
 import { useAppStore } from "@/stores/app-store"
 import type { Subscription } from "@/types/api"
 import { Sidebar } from "./sidebar"
@@ -49,7 +50,7 @@ function mount(url = "/") {
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
-  return { router, user: userEvent.setup() }
+  return { router, client, user: userEvent.setup() }
 }
 
 const standLinks = () => screen.getAllByRole("link").filter(link => link.getAttribute("href")?.startsWith("/stand-chats/"))
@@ -73,8 +74,8 @@ describe("Sidebar", () => {
     expect(links.map(link => link.getAttribute("href"))).toEqual(["/stand-chats/root", "/stand-chats/review", "/stand-chats/ops"])
     expect(screen.queryByText("一个无名的 Stand")).not.toBeInTheDocument()
     expect(global).toHaveTextContent("全局 Stand全局")
-    // 第二行：有职责写职责，没有就写 CC 数
-    expect(links[0]).toHaveTextContent("还没有 CC")
+    // 第二行：有职责写职责，没有就写 CC 数；一条都没有时和概览里是同一句话，放不下的看悬停提示
+    expect(within(links[0]).getByText("还没有 CC 给它，它暂时不会处理消息。到对话的 CC 面板里添加。")).toHaveAttribute("title", noCcText)
     expect(links[1]).toHaveTextContent("看评审、给结论")
     expect(links[2]).toHaveTextContent("3 条 CC")
 
@@ -84,6 +85,29 @@ describe("Sidebar", () => {
     // 快捷入口只有动态；运行会话、用量都不在侧栏里
     expect(within(screen.getByRole("navigation", { name: "快捷入口" })).getAllByRole("link").map(link => link.textContent)).toEqual(["动态"])
     expect(screen.queryByText(/运行会话|用量/)).not.toBeInTheDocument()
+  })
+
+  it("does not say a Stand has no CC before the list is back or after a refresh failed", async () => {
+    const get = backend()
+    const answer = get.getMockImplementation()!
+    const requests: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = []
+    get.mockImplementation((path) => path !== "/api/stands" ? answer(path)
+      : new Promise((resolve, reject) => requests.push({ resolve, reject })))
+    const { client } = mount()
+
+    await screen.findByRole("button", { name: /产品评审群/ })
+    expect(screen.queryByText(noCcText)).not.toBeInTheDocument()
+    requests[0].resolve({ stands })
+    expect(await screen.findByText(noCcText)).toBeInTheDocument()
+
+    const asked = requests.length
+    void client.invalidateQueries({ queryKey: standKeys.stands })
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(asked))
+    requests.at(-1)!.reject(new Error("数据库忙"))
+    // 列表还在，只是这一句不能再说；读到过的 CC 数照旧
+    expect(await screen.findByText("CC 加载失败")).toBeInTheDocument()
+    expect(screen.queryByText(noCcText)).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /值班助手/ })).toHaveTextContent("3 条 CC")
   })
 
   it("lists a conversation's own Stand once it has a name", async () => {

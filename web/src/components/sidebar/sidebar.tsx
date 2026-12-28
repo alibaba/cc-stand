@@ -4,8 +4,9 @@ import { Activity, AlertTriangle, ChevronDown, ListFilter, MessageSquare, Plus, 
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { sidebarRow } from "@/stand/layout"
+import { useStands as useStandInfos } from "@/api/stands"
 import { useStands } from "@/stand/api"
-import { isNamedStand, useSidebarLayout } from "@/stand/stands"
+import { isNamedStand, noCcText, useSidebarLayout, type Stand } from "@/stand/stands"
 import { ResizeHandle, SidebarWidthHandle } from "./resize-handle"
 import { GlobalBadge } from "@/stand/CcStand"
 import { NewStandDialog } from "@/stand/NewStandDialog"
@@ -181,6 +182,9 @@ export function Sidebar({
 
   // 全局 Stand 排第一（带「全局」），下面是专职 Stand；还没起名的本对话的 Stand 只在自己的对话里
   const stands = useStands().filter(stand => stand.global || isNamedStand(stand))
+  // 第二行：职责，没写就是 CC 数。刷新失败时留着上次的列表，但不再说哪个 Stand 没有 CC
+  const { isError: standsFailed } = useStandInfos()
+  const standNote = (stand: Stand) => stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : standsFailed ? "CC 加载失败" : noCcText)
   const [standsCollapsed, setStandsCollapsedState] = React.useState(() => localStorage.getItem("cc-stand-sidebar-stands-collapsed") === "1")
   const setStandsCollapsed = (collapsed: boolean) => {
     localStorage.setItem("cc-stand-sidebar-stands-collapsed", collapsed ? "1" : "0")
@@ -446,9 +450,7 @@ export function Sidebar({
                 <StandAvatar name={stand.name} character={stand.character} className="size-9" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{stand.name}</span>{stand.global && <GlobalBadge />}</span>
-                  <span className="block truncate text-[11px] text-text-subtle">
-                    {stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : "还没有 CC")}
-                  </span>
+                  <span title={standNote(stand)} className="block truncate text-[11px] text-text-subtle">{standNote(stand)}</span>
                 </span>
               </Link>
             ))}
