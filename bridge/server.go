@@ -81,6 +81,9 @@ type Server struct {
 	workspace  tree.Workspace
 	versions   *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
 
+	uiShareMu     sync.Mutex
+	uiShareDrafts map[string]string // instance_id → 未授权的候选凭据，仅在本进程有效
+
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
 

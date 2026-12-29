@@ -40,6 +40,11 @@ func TestUIShareDisabledAndIsolated(t *testing.T) {
 	if !strings.Contains(off.Body.String(), `"enabled":false`) {
 		t.Fatal("未设置分享监听时应关闭")
 	}
+	draft := standAPIRequest(owner, "GET", path+"&draft=1", "", ownerOrigin)
+	requireStandAPIStatus(t, draft, 200)
+	if draft.Body.String() != off.Body.String() {
+		t.Fatal("分享未开启时不应生成候选邀请")
+	}
 	requireStandAPIStatus(t, standAPIRequest(owner, "POST", path, uiTestShareRequest, ownerOrigin), 409)
 	testUIShareStart(t, f.server, "https://forms.example.org")
 	guest := f.server.uiShare.Handler
@@ -57,12 +62,13 @@ func TestUIShareDisabledAndIsolated(t *testing.T) {
 }
 
 type uiShareView struct {
-	Enabled bool      `json:"enabled"`
-	URL     string    `json:"url"`
-	GuestID string    `json:"guest_id"`
-	Version int       `json:"version"`
-	Paths   []string  `json:"public_paths"`
-	Preview UISurface `json:"preview"`
+	Enabled  bool      `json:"enabled"`
+	URL      string    `json:"url"`
+	DraftURL string    `json:"draft_url"`
+	GuestID  string    `json:"guest_id"`
+	Version  int       `json:"version"`
+	Paths    []string  `json:"public_paths"`
+	Preview  UISurface `json:"preview"`
 }
 
 func uiShareConfirm(t *testing.T, s *Server, path string) uiShareView {
@@ -79,6 +85,55 @@ func uiShareConfirm(t *testing.T, s *Server, path string) uiShareView {
 func (v uiShareView) guest(person string) map[string]string {
 	_, token, _ := strings.Cut(v.URL, "#")
 	return map[string]string{"Authorization": "Bearer " + token, "X-CC-Participant": person, "Origin": "http://127.0.0.1:12345"}
+}
+
+func TestUIShareDraftOnlyBecomesActiveAfterConfirmation(t *testing.T) {
+	f := newStandChatFixture(t, false)
+	_, path := uiSharedForm(t, f)
+	testUIShareStart(t, f.server, "https://forms.example.org/")
+	owner, guest := f.server.Handler(), f.server.uiShare.Handler
+	preview := func(query string) uiShareView {
+		t.Helper()
+		rec := standAPIRequest(owner, "GET", path+query, "", ownerOrigin)
+		requireStandAPIStatus(t, rec, 200)
+		return decodeStandAPIResponse[uiShareView](t, rec)
+	}
+	draft := preview("&draft=1")
+	prefix := "https://forms.example.org" + uiSharePath + "#"
+	if !draft.Enabled || !strings.HasPrefix(draft.DraftURL, prefix) || len(draft.DraftURL) != len(prefix)+32 || draft.URL != "" || draft.GuestID != "" {
+		t.Fatal("预览应仅返回完整的候选链接")
+	}
+	if preview("").DraftURL != "" || preview("&draft=1").DraftURL != draft.DraftURL {
+		t.Fatal("常规读取暴露了候选链接或重复预览改变了链接")
+	}
+	headers := (uiShareView{URL: draft.DraftURL}).guest(strings.Repeat("a", 32))
+	requireStandAPIStatus(t, standAPIRequest(guest, "GET", uiSharePath+"surface", "", headers), 410)
+	requireStandAPIStatus(t, standAPIRequest(guest, "POST", uiSharePath+"action", uiGuestSubmit, headers), 410)
+	requireStandAPIStatus(t, standAPIRequest(owner, "POST", path, `{"version":1,"public_paths":[]}`, ownerOrigin), 409)
+	forged := strings.Replace(uiTestShareRequest, "{", `{"token":"custom",`, 1)
+	requireStandAPIStatus(t, standAPIRequest(owner, "POST", path, forged, ownerOrigin), 400)
+	var count int
+	if err := f.store.db.db.QueryRow("SELECT count(*) FROM console_ui_invitations").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("确认前写入了邀请 %d %v", count, err)
+	}
+	issued := uiShareConfirm(t, f.server, path)
+	if issued.URL != draft.DraftURL || issued.DraftURL != "" {
+		t.Fatal("签发的邀请与预览不一致")
+	}
+	if active := preview("&draft=1"); active.URL != issued.URL || active.GuestID != issued.GuestID || active.DraftURL != "" {
+		t.Fatal("已签发时没有复用原邀请")
+	}
+	requireStandAPIStatus(t, standAPIRequest(guest, "GET", uiSharePath+"surface", "", headers), 200)
+	requireStandAPIStatus(t, standAPIRequest(owner, "DELETE", path, "", ownerOrigin), 200)
+	requireStandAPIStatus(t, standAPIRequest(guest, "GET", uiSharePath+"surface", "", headers), 410)
+	next := preview("&draft=1")
+	if next.DraftURL == "" || next.DraftURL == draft.DraftURL {
+		t.Fatal("重新预览沿用了已撤销的邀请")
+	}
+	requireStandAPIStatus(t, standAPIRequest(owner, "DELETE", path, "", ownerOrigin), 200)
+	if preview("&draft=1").DraftURL == next.DraftURL {
+		t.Fatal("撤销没有清理未确认的链接")
+	}
 }
 
 const uiGuestSubmit = `{"operation_id":"same","version":1,"message":{"version":"1.0","action":{"name":"confirm","sourceComponentId":"ok","surfaceId":"schedule","context":{"private":"secret"}}},"data_model":{"days":["fri"],"info":{"name":"first-answer"}}}`

@@ -15,6 +15,7 @@ type Share = {
   preview?: { summary: string }
   guest_id?: string
   url?: string
+  draft_url?: string
 }
 
 export function invitationText(note: string, url: string) {
@@ -41,7 +42,7 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   const path = "/api/ui/share?instance_id=" + encodeURIComponent(instanceID)
   const queryKey = ["ui-share", instanceID]
   const { data, error, isLoading, isFetching, refetch } = useQuery({
-    queryKey, queryFn: () => api.get<Share>(path), gcTime: 0, retry: false, refetchOnWindowFocus: false,
+    queryKey, queryFn: () => api.get<Share>(path + "&draft=1"), gcTime: 0, retry: false, refetchOnWindowFocus: false,
   })
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState("")
@@ -56,8 +57,9 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
     try {
       if (revoke) {
         await api.delete(path)
-        client.setQueryData(queryKey, { ...data, url: undefined, guest_id: undefined })
+        client.setQueryData(queryKey, { ...data, url: undefined, draft_url: undefined, guest_id: undefined })
         setRevoked(true)
+        await refetch()
         return
       }
       setRevoked(false)
@@ -68,6 +70,10 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
         client.setQueryData(queryKey, share)
       }
       if (!share.url) throw new Error("未能获取邀请链接，请重试。")
+      if (!data.url && data.draft_url && share.url !== data.draft_url) {
+        setProblem("链接已更新，请重新复制。")
+        return
+      }
       const copied = await copyToClipboard(invitationText(note, share.url))
       if (copied.ok) close()
       else setProblem("未能自动复制，请重试。")
@@ -87,13 +93,18 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
     <Button className="self-end" variant="secondary" onClick={() => void refetch()}>重试</Button>
   </>
   const { preview, url, enabled, guest_id } = data
+  const hasPrefill = data.public_paths?.length > 0
+  const hint = url
+    ? hasPrefill ? "打开链接可参与并看到预填内容，请保持在线。" : "能打开链接的人都可参与，请保持在线。"
+    : hasPrefill ? "点「复制邀请」后共享预填内容，请保持在线。" : "复制邀请后链接生效，请保持在线。"
   return <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
-    {enabled ? <Textarea rows={2} aria-label="邀请语" placeholder="写一句邀请语，留空只复制链接"
-      className="block" disabled={busy} value={note} onChange={event => setEdited(event.target.value)} />
-      : preview && <p className="font-medium">{preview.summary}</p>}
-    {enabled ? <DialogDescription className="text-xs leading-5">
-      {data.public_paths.length ? "打开链接可参与并看到预填内容，请保持在线。" : "能打开链接的人都可参与，请保持在线。"}
-    </DialogDescription> :
+    {enabled ? <div className="rounded-lg border border-border px-3 py-2.5 focus-within:border-primary">
+      <Textarea rows={2} aria-label="邀请语" placeholder="写一句邀请语，留空只复制链接"
+        className="block max-h-32 min-h-5 resize-none rounded-none border-0 p-0 leading-5 [field-sizing:content] focus:outline-none"
+        disabled={busy} value={note} onChange={event => setEdited(event.target.value)} />
+      <p className="mt-1 text-xs leading-5 break-all text-primary">{url || data.draft_url}</p>
+    </div> : preview && <p className="font-medium">{preview.summary}</p>}
+    {enabled ? <DialogDescription className="text-xs leading-5">{hint}</DialogDescription> :
       <details className="text-xs leading-5 text-text-secondary">
         <summary className="cursor-pointer">
           <DialogDescription asChild><span className="text-xs">分享服务未开启。</span></DialogDescription>

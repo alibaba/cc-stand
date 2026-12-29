@@ -102,7 +102,7 @@ it("转发只带原邀请和说明，从本机空白模板创建新表需另选�
   vi.spyOn(api, "get").mockImplementation(async path => {
     if (path === "/api/stands") return { stands: [{ id: "root", name: "root", path: "" }] }
     if (path === "/api/subscriptions") return [{ id: "book", name: "读书会" }]
-    if (path === "/api/ui/share?instance_id=local") return { enabled: false }
+    if (path === "/api/ui/share?instance_id=local&draft=1") return { enabled: false }
     throw new Error(path)
   })
   const post = vi.spyOn(api, "post").mockResolvedValue({ instance_id: "local" })

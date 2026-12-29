@@ -51,8 +51,16 @@ func (s *Store) revokeUIInvitation(id string) error {
 	return err
 }
 
+func newUIShareToken() (string, error) {
+	var nonce [24]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(nonce[:]), nil
+}
+
 // 仅在预览版本仍是当前版本时创建。范围相同沿用原链接，改变后更换邀请和参与者空间。
-func (s *Store) uiInvitation(u *UISurface, paths []string, create bool) (*uiInvitation, error) {
+func (s *Store) uiInvitation(u *UISurface, paths []string, create bool, draftToken string) (*uiInvitation, error) {
 	db, unlock, err := s.lockDB()
 	if err != nil {
 		return nil, err
@@ -73,11 +81,13 @@ func (s *Store) uiInvitation(u *UISurface, paths []string, create bool) (*uiInvi
 	if err != nil || !create || old != nil && slices.Equal(old.paths, paths) {
 		return old, err
 	}
-	var nonce [24]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return nil, err
+	if draftToken == "" {
+		draftToken, err = newUIShareToken()
+		if err != nil {
+			return nil, err
+		}
 	}
-	invite := &uiInvitation{instanceID: u.InstanceID, guestID: rand.Text(), token: base64.RawURLEncoding.EncodeToString(nonce[:]), paths: paths}
+	invite := &uiInvitation{instanceID: u.InstanceID, guestID: rand.Text(), token: draftToken, paths: paths}
 	raw, err := json.Marshal(paths)
 	if err != nil {
 		return nil, err

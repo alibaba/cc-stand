@@ -41,6 +41,7 @@ func (s *Server) StartUIShare(addr, publicURL string) error {
 		return err
 	}
 	s.uiShareURL = base
+	s.uiShareDrafts = make(map[string]string)
 	s.uiShare = &http.Server{Addr: ln.Addr().String(), Handler: s.uiGuestHandler(page), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := s.uiShare.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -81,9 +82,12 @@ func (s *Server) handleUIShare(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	enabled := s.uiShare != nil
 	if r.Method == http.MethodDelete {
+		s.uiShareMu.Lock()
+		defer s.uiShareMu.Unlock()
 		if err := s.engine.store.revokeUIInvitation(id); err != nil {
 			return nil, err
 		}
+		delete(s.uiShareDrafts, id)
 		return map[string]bool{"enabled": enabled}, nil
 	}
 	create := r.Method == http.MethodPost
@@ -111,16 +115,30 @@ func (s *Server) handleUIShare(w http.ResponseWriter, r *http.Request) (any, err
 			return nil, httpError{status: 409, msg: "题面或公开字段已变化，请重新确认"}
 		}
 	}
-	invite, err := s.engine.store.uiInvitation(u, paths, create)
+	// 预览、签发和撤销串行处理候选凭据。访客只查询已持久化的邀请。
+	s.uiShareMu.Lock()
+	defer s.uiShareMu.Unlock()
+	invite, err := s.engine.store.uiInvitation(u, paths, create, s.uiShareDrafts[id])
 	if err != nil {
 		return nil, err
 	}
 	res := map[string]any{"enabled": enabled, "version": u.Version, "public_paths": paths, "preview": preview}
 	if invite != nil {
+		delete(s.uiShareDrafts, id)
 		res["guest_id"] = invite.guestID
 		if enabled {
 			res["url"] = s.uiShareURL + uiSharePath + "#" + invite.token
 		}
+	} else if enabled && r.URL.Query().Get("draft") == "1" {
+		token := s.uiShareDrafts[id]
+		if token == "" {
+			token, err = newUIShareToken()
+			if err != nil {
+				return nil, err
+			}
+			s.uiShareDrafts[id] = token
+		}
+		res["draft_url"] = s.uiShareURL + uiSharePath + "#" + token
 	}
 	return res, nil
 }

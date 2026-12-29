@@ -820,7 +820,9 @@ Response:
 
 ### 单卡邀请
 
-本人通过控制台的 `/api/ui/share?instance_id=<id>` 管理。GET 返回 `enabled`、`version`、`preview` 和 `public_paths`，已邀请时带 `guest_id`，服务开启时附 `url`。POST 提交 `{version, public_paths}`，须与预览一致，重复确认复用原邀请。DELETE 撤销该邀请，停用分享后也可撤销。
+本人通过控制台的 `/api/ui/share?instance_id=<id>` 管理。GET 返回 `enabled`、`version`、`preview` 和 `public_paths`，已邀请时带 `guest_id`，服务开启时附 `url`。GET 加 `&draft=1` 时，若服务已开启且尚未分享，返回 `draft_url` 供展示。该地址只在当前进程内预留，确认前访客访问返回 410。
+
+POST 提交 `{version, public_paths}`，须与预览一致。确认后预留地址生效，以返回的 `url` 为准。重复确认复用原邀请。DELETE 撤销该邀请并清除预留地址，停用分享后也可撤销。
 
 独立监听器只注册以下路径。受邀客户端从 URL 片段读取邀请凭据，按 `Authorization: Bearer <token>` 传递。表单参与者按来源和 `guest_id` 在本机生成 32 位小写十六进制标识，通过 `X-CC-Participant` 传递。请求不带 Cookie，不跟随重定向。两个数据接口提供 OPTIONS 预检。
 
