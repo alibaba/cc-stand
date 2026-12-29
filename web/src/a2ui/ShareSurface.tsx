@@ -1,48 +1,45 @@
-import { lazy, Suspense, useState } from "react"
+import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, Link2Off, Share2 } from "lucide-react"
+import { Copy, Share2 } from "lucide-react"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { copyToClipboard } from "@/lib/clipboard"
-import type { SurfaceSnapshot } from "./form"
-
-const Preview = lazy(() => import("./A2UISurface").then(mod => ({ default: mod.A2UISurface })))
 
 type Share = {
   enabled: boolean
   version: number
   public_paths: string[]
-  preview?: SurfaceSnapshot
+  preview?: { summary: string }
   guest_id?: string
   url?: string
 }
 
 export function invitationText(summary: string, url: string) {
-  return [summary.trim(), "请用能访问分享地址的电脑打开，分享人需保持在线。", url].filter(Boolean).join("\n")
+  return [summary.trim().replace(/[\r\n]+/g, " "), url].filter(Boolean).join("\n")
 }
 
 export function ShareSurface({ instanceID, initiallyOpen = false }: { instanceID: string; initiallyOpen?: boolean }) {
-  return <Dialog defaultOpen={initiallyOpen}>
+  const [open, setOpen] = useState(initiallyOpen)
+  return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild>
       <Button size="sm" variant="ghost" className="-mt-1 -mr-1 shrink-0 text-text-secondary">
         <Share2 size={14} aria-hidden />分享
       </Button>
     </DialogTrigger>
-    <DialogContent className="z-[80] w-[calc(100vw-2rem)] overflow-y-auto">
-      <DialogTitle>分享这张卡片</DialogTitle>
-      <DialogDescription className="mt-1 mb-4">持有链接且能连接分享地址的人都能查看和操作。请只分享非敏感内容。</DialogDescription>
-      <SharePanel instanceID={instanceID} />
+    <DialogContent className="z-[80] w-[calc(100vw-2rem)] max-w-[380px] gap-3 overflow-y-auto">
+      <DialogTitle className="pr-8 text-base">分享卡片</DialogTitle>
+      <SharePanel instanceID={instanceID} close={() => setOpen(false)} />
     </DialogContent>
   </Dialog>
 }
 
-function SharePanel({ instanceID }: { instanceID: string }) {
+function SharePanel({ instanceID, close }: { instanceID: string; close: () => void }) {
   const client = useQueryClient()
   const path = "/api/ui/share?instance_id=" + encodeURIComponent(instanceID)
   const queryKey = ["ui-share", instanceID]
-  const { data, error, isLoading, refetch } = useQuery({
+  const { data, error, isLoading, isFetching, refetch } = useQuery({
     queryKey, queryFn: () => api.get<Share>(path), gcTime: 0, retry: false, refetchOnWindowFocus: false,
   })
   const [busy, setBusy] = useState(false)
@@ -50,81 +47,64 @@ function SharePanel({ instanceID }: { instanceID: string }) {
   const [revoked, setRevoked] = useState(false)
 
   async function update(revoke: boolean) {
-    if (!data) return
+    if (!data || busy) return
     setProblem("")
     setBusy(true)
     try {
       if (revoke) {
         await api.delete(path)
+        client.setQueryData(queryKey, { ...data, url: undefined, guest_id: undefined })
         setRevoked(true)
-        await refetch()
-      } else {
-        const { version, public_paths } = data
-        client.setQueryData(queryKey, await api.post<Share>(path, { version, public_paths: public_paths ?? [] }))
-        setRevoked(false)
+        return
       }
+      setRevoked(false)
+      let share = data
+      if (!share.url) {
+        const { version, public_paths } = data
+        share = await api.post<Share>(path, { version, public_paths })
+        client.setQueryData(queryKey, share)
+      }
+      if (!share.url) throw new Error("未能获取邀请链接，请重试。")
+      const copied = await copyToClipboard(invitationText(data.preview?.summary ?? "", share.url))
+      if (copied.ok) close()
+      else setProblem("未能自动复制，请重试。")
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : "分享设置未保存，请重试")
+      setProblem(err instanceof Error ? err.message : "操作失败，请重试。")
       await refetch()
     } finally {
       setBusy(false)
     }
   }
 
-  if (isLoading) return <p role="status" className="text-sm text-text-muted">正在读取分享设置…</p>
+  if (isLoading) return <DialogDescription role="status">正在读取卡片…</DialogDescription>
   if (error || !data) return <>
-    <CopyableError copyText={error?.message || "无法读取分享设置"} className="text-sm text-destructive" />
-    <Button className="mt-2 self-end" variant="secondary" onClick={() => void refetch()}>重试</Button>
+    <DialogDescription asChild><div>
+      <CopyableError copyText={error?.message || "无法读取卡片"} className="text-sm text-destructive" />
+    </div></DialogDescription>
+    <Button className="self-end" variant="secondary" onClick={() => void refetch()}>重试</Button>
   </>
-  const { preview, public_paths, url, enabled } = data
-  const active = !!(url || data.guest_id)
-  return <div className="space-y-4 text-sm [overflow-wrap:anywhere]">
-    {!enabled && <div className="space-y-2 rounded-lg bg-surface-muted p-3 text-text-secondary">
-      <p>分享服务未开启。卡片已保留在本机，启用后可从原卡继续分享。</p>
-      <details>
-        <summary className="cursor-pointer text-primary">怎样开启分享？</summary>
-        <p className="my-2">在服务启动参数中指定独立监听地址和可访问的网关。将示例域名换成自己的地址。</p>
-        <code className="block whitespace-pre-wrap text-xs">--share-addr 127.0.0.1:8431 --share-url https://forms.example.org</code>
-      </details>
-      <Button size="sm" variant="secondary" onClick={() => void refetch()}>重新检查</Button>
-    </div>}
-    {enabled && preview && <>
-      <section aria-label="来客预览" className="space-y-2 rounded-xl border border-border p-3">
-        <h3 className="text-xs text-text-muted">对方会看到</h3>
-        <p className="font-medium">{preview.summary}</p>
-        <fieldset disabled className="min-w-0">
-          <Suspense fallback="正在加载预览…">
-            <Preview messages={preview.messages} onMessage={async () => {}} />
-          </Suspense>
-        </fieldset>
-        <details className="text-xs text-text-muted">
-          <summary className="cursor-pointer">查看全部公开组件和初始值</summary>
-          <pre className="mt-2 max-h-52 overflow-auto rounded-lg bg-surface-muted p-2 whitespace-pre-wrap">{JSON.stringify(preview.messages[0]?.createSurface, null, 2)}</pre>
-        </details>
-      </section>
-      <div className="space-y-1 text-xs text-text-secondary">
-        <p>题面、选项、初始值和按钮将公开。每个人只能查看自己的答卷。</p>
-        {public_paths?.length > 0 && <div className="flex flex-wrap items-center gap-1">
-          公开字段{public_paths.map(path => <code key={path} className="rounded bg-surface-muted px-1.5 py-1">{path}</code>)}
-        </div>}
-      </div>
-    </>}
-    {url && enabled && <div className="space-y-2">
-      <label className="block text-xs text-text-muted">邀请正文
-        <textarea className="mt-2 block min-h-24 w-full resize-y rounded-lg bg-surface-muted p-2 text-sm text-text-primary"
-          value={invitationText(preview?.summary ?? "", url)} readOnly onFocus={e => e.currentTarget.select()} />
-      </label>
-      <p className="text-xs text-text-muted">撤销后，所有转发的链接一起失效，已收答卷仍保留。</p>
-    </div>}
-    {revoked && <p role="status">邀请已撤销。</p>}
+  const { preview, url, enabled, guest_id } = data
+  return <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
+    {preview && <p className="font-medium">{preview.summary}</p>}
+    {enabled ? <DialogDescription className="text-xs leading-5">
+      {data.public_paths.length ? "能打开链接的人可参与并看到预填值，请保持在线。" : "能打开链接的人都可参与，请保持在线。"}
+    </DialogDescription> :
+      <details className="text-xs leading-5 text-text-secondary">
+        <summary className="cursor-pointer">
+          <DialogDescription asChild><span className="text-xs">分享服务未开启。</span></DialogDescription>
+          <span className="text-primary">如何开启？</span>
+        </summary>
+        <p className="mt-2">启动服务时指定分享地址，将示例域名换成你的网关地址。</p>
+        <code className="block whitespace-pre-wrap">--share-addr 127.0.0.1:8431 --share-url https://forms.example.org</code>
+      </details>}
+    {revoked && <p role="status" className="text-xs text-text-muted">邀请已撤销</p>}
     {problem && <CopyableError className="text-xs text-destructive" copyText={problem} />}
-    <div className="flex flex-wrap justify-end gap-2">
-      {active && <Button variant="ghost" disabled={busy} onClick={() => void update(true)}><Link2Off size={14} />撤销邀请</Button>}
-      {enabled && (url
-        ? <Button disabled={busy} onClick={() => void copyToClipboard(invitationText(preview?.summary ?? "", url))}>
-          <Copy size={14} />复制邀请
-        </Button>
-        : <Button disabled={busy || !preview} onClick={() => void update(false)}>确认分享</Button>)}
+    <div className="flex items-center justify-end gap-2 pt-1">
+      {(url || guest_id) && <Button variant="ghost" className="mr-auto -ml-2 px-2 text-text-muted" disabled={busy}
+        onClick={() => void update(true)}>撤销邀请</Button>}
+      {enabled
+        ? <Button disabled={busy || !preview} onClick={() => void update(false)}><Copy size={14} />复制邀请</Button>
+        : <Button variant="secondary" disabled={busy || isFetching} onClick={() => void refetch()}>重新检查</Button>}
     </div>
   </div>
 }

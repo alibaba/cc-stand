@@ -121,7 +121,7 @@ it("转发只带原邀请和说明，从本机空白模板创建新表需另选�
   fireEvent.change(editor.getByLabelText("接收答卷的对话"), { target: { value: "subscription_id:book" } })
   fireEvent.change(editor.getByLabelText("排期主题"), { target: { value: "新活动" } })
   fireEvent.change(editor.getByLabelText("时间选项"), { target: { value: "周三\n周四" } })
-  fireEvent.click(editor.getByRole("button", { name: "创建并预览" }))
+  fireEvent.click(editor.getByRole("button", { name: "创建并分享" }))
   expect(await screen.findByText(/分享服务未开启/)).toBeVisible()
   expect(post).toHaveBeenCalledTimes(1)
   expect(post).toHaveBeenCalledWith("/api/ui/emit", expect.objectContaining({ subscription_id: "book", summary: "新活动" }))

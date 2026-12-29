@@ -38,7 +38,7 @@ export function ReceiptActions({ invite }: { invite: URL }) {
       </DialogTrigger>
       <DialogContent className="w-[calc(100vw-2rem)] gap-3 overflow-y-auto">
         <DialogTitle>发起新的排期</DialogTitle>
-        <DialogDescription>从空表开始。你选择的对话负责接收答卷。确认预览后才能分享。</DialogDescription>
+        <DialogDescription>从空表开始，答卷发到你选择的对话。</DialogDescription>
         <Schedule onCreated={setCreated} />
       </DialogContent>
     </Dialog>}
@@ -99,6 +99,6 @@ function Schedule({ onCreated }: { onCreated: (id: string) => void }) {
       <Textarea placeholder="每行一个，至少两个选项" value={choices} onChange={e => setChoices(e.target.value)} required rows={4} />
     </label>
     {problem && <CopyableError copyText={problem} className="text-xs text-destructive" />}
-    <Button type="submit" loading={busy} disabled={!target || !summary.trim() || options.length < 2}>创建并预览</Button>
+    <Button type="submit" loading={busy} disabled={!target || !summary.trim() || options.length < 2}>创建并分享</Button>
   </form>
 }
