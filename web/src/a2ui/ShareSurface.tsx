@@ -5,6 +5,7 @@ import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Textarea } from "@/components/ui/input"
 import { copyToClipboard } from "@/lib/clipboard"
 
 type Share = {
@@ -16,8 +17,8 @@ type Share = {
   url?: string
 }
 
-export function invitationText(summary: string, url: string) {
-  return [summary.trim().replace(/[\r\n]+/g, " "), url].filter(Boolean).join("\n")
+export function invitationText(note: string, url: string) {
+  return [note.trim(), url].filter(Boolean).join("\n")
 }
 
 export function ShareSurface({ instanceID, initiallyOpen = false }: { instanceID: string; initiallyOpen?: boolean }) {
@@ -45,6 +46,8 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState("")
   const [revoked, setRevoked] = useState(false)
+  const [edited, setEdited] = useState<string>()
+  const note = edited ?? data?.preview?.summary ?? ""
 
   async function update(revoke: boolean) {
     if (!data || busy) return
@@ -65,7 +68,7 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
         client.setQueryData(queryKey, share)
       }
       if (!share.url) throw new Error("未能获取邀请链接，请重试。")
-      const copied = await copyToClipboard(invitationText(data.preview?.summary ?? "", share.url))
+      const copied = await copyToClipboard(invitationText(note, share.url))
       if (copied.ok) close()
       else setProblem("未能自动复制，请重试。")
     } catch (err) {
@@ -85,7 +88,9 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   </>
   const { preview, url, enabled, guest_id } = data
   return <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
-    {preview && <p className="font-medium">{preview.summary}</p>}
+    {enabled ? <Textarea rows={2} aria-label="邀请语" placeholder="写一句邀请语，留空只复制链接"
+      className="block" disabled={busy} value={note} onChange={event => setEdited(event.target.value)} />
+      : preview && <p className="font-medium">{preview.summary}</p>}
     {enabled ? <DialogDescription className="text-xs leading-5">
       {data.public_paths.length ? "打开链接可参与并看到预填内容，请保持在线。" : "能打开链接的人都可参与，请保持在线。"}
     </DialogDescription> :
