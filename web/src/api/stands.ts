@@ -14,12 +14,31 @@ export interface TreeEntry {
   path: string
   /** 只有 Stand 有 */
   id?: string
+  /** 只有文件有 */
+  modified_at?: string
 }
 
 export interface TreeFile {
   path: string
   content: string
   etag: string
+  /** 按规则不记版本的文件（工作指南、记忆等）才有 */
+  unversioned?: boolean
+}
+
+/** 改动文档后有没有记下版本；不归版本管的文件（工作指南、记忆等）没有这些字段 */
+export interface VersionReceipt {
+  version_recorded?: boolean
+  commit_sha?: string
+  commit_error?: string
+}
+
+export interface KnowledgeVersion {
+  commit_sha: string
+  committed_at: string
+  /** cc-stand 表示改动前补记的内容，不知道是谁改的 */
+  author: "owner" | "stand" | "cc-stand"
+  summary: string
 }
 
 export interface StandInfo {
@@ -175,6 +194,7 @@ export const standKeys = {
   tree: ["stand-workspace", "tree"] as const,
   treeDir: (path: string) => ["stand-workspace", "tree", "dir", path] as const,
   treeFile: (path: string) => ["stand-workspace", "tree", "file", path] as const,
+  treeHistory: (path: string) => ["stand-workspace", "tree", "history", path] as const,
   treeRecent: (limit: number) => ["stand-workspace", "tree", "recent", limit] as const,
   cc: ["stand-workspace", "cc"] as const,
   ccList: (filter: CCFilter) => ["stand-workspace", "cc", "list", filter] as const,
@@ -271,7 +291,7 @@ export function useSaveTreeFile() {
   return useMutation({
     mutationFn: ({ path, content, ifMatch }: { path: string; content: string; ifMatch?: string }) =>
       api
-        .putWithMeta<{ path: string; etag: string }>(
+        .putWithMeta<{ path: string; etag: string } & VersionReceipt>(
           `/api/tree/file${query({ path })}`,
           { content },
           ifMatch ? { "If-Match": ifMatch } : undefined,
@@ -281,11 +301,97 @@ export function useSaveTreeFile() {
   })
 }
 
+/** 一份文档以前的版本，新的在前 */
+export function useKnowledgeHistory(path: string) {
+  return useQuery({
+    queryKey: standKeys.treeHistory(path),
+    queryFn: () => api.get<{ versioned: boolean; versions: KnowledgeVersion[] }>(`/api/knowledge/history${query({ path })}`),
+    retry: false,
+  })
+}
+
+/** 某个版本的正文和它相对上一版的改动 */
+export function useKnowledgeVersion(path: string, commit: string | undefined) {
+  return useQuery({
+    queryKey: [...standKeys.treeHistory(path), commit],
+    queryFn: () => api.get<KnowledgeVersion & { content: string; diff: string }>(`/api/knowledge/history${query({ path, commit_sha: commit })}`),
+    enabled: !!commit,
+    retry: false,
+  })
+}
+
+/** 恢复到某个版本，恢复本身也记成新的一版；ifMatch 不符时后端返回 409 */
+export function useRevertKnowledge() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: ({ path, commit, ifMatch }: { path: string; commit: string; ifMatch: string }) =>
+      api.post<{ path: string; etag: string } & VersionReceipt>("/api/knowledge/revert", { path, commit_sha: commit }, { "If-Match": ifMatch }),
+    onSettled: invalidate,
+  })
+}
+
+function purgeTreeFileCache(client: ReturnType<typeof useQueryClient>, prefix: string, inactiveOnly = false) {
+  client.removeQueries({
+    queryKey: [...standKeys.tree, "file"],
+    ...(inactiveOnly ? { type: "inactive" as const } : {}),
+    predicate: ({ queryKey }) => {
+      const p = String(queryKey[3] ?? "")
+      return !prefix || p === prefix || p.startsWith(`${prefix}/`)
+    },
+  })
+}
+
+/** 删除文档或文件夹：移到回收目录，用返回的 trash_id 撤销 */
+export function useRemoveKnowledge() {
+  const client = useQueryClient()
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (path: string) => api.post<{ trash_id: string } & VersionReceipt>("/api/knowledge/remove", { path }),
+    onSuccess: (_res, path) => {
+      purgeTreeFileCache(client, path, true)
+      invalidate()
+    },
+  })
+}
+
+export function useUnremoveKnowledge() {
+  const client = useQueryClient()
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (trashId: string) => api.post<TreeEntry & VersionReceipt>("/api/knowledge/unremove", { trash_id: trashId }),
+    onSuccess: (res) => {
+      purgeTreeFileCache(client, res.path)
+      invalidate()
+    },
+  })
+}
+
+/** 导入一批 Markdown 文档到 target 目录下；已经有的不覆盖 */
+export function useImportKnowledge() {
+  const client = useQueryClient()
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { target: string; files: { path: string; content: string }[] }) =>
+      api.post<{ imported: string[]; skipped: { path: string; reason: "exists" | "runtime" | "invalid" }[] } & VersionReceipt>("/api/knowledge/import", input),
+    onSettled: (_res, _err, input) => {
+      purgeTreeFileCache(client, input.target)
+      invalidate()
+    },
+  })
+}
+
+/** 在运行 cc-stand 的电脑上打开；reveal 时只在文件管理器里显示 */
+export function useOpenKnowledge() {
+  return useMutation({
+    mutationFn: (input: { path: string; reveal: boolean }) => api.post<{ status: string }>("/api/knowledge/open", input),
+  })
+}
+
 export function useCreateTreeNode() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: (input: { parent: string; name: string; kind: "folder" | "stand"; agents?: string }) =>
-      api.post<TreeEntry & { parent_id?: string }>("/api/tree/nodes", input),
+    mutationFn: (input: { parent: string; name: string; kind: "folder" | "stand" | "file"; agents?: string }) =>
+      api.post<TreeEntry & VersionReceipt & { parent_id?: string }>("/api/tree/nodes", input),
     onSuccess: invalidate,
   })
 }
@@ -293,7 +399,7 @@ export function useCreateTreeNode() {
 export function useMoveTreeNode() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: (input: { path: string; new_parent: string }) => api.post<TreeEntry>("/api/tree/move", input),
+    mutationFn: (input: { path: string; new_parent: string }) => api.post<TreeEntry & VersionReceipt>("/api/tree/move", input),
     onSuccess: invalidate,
   })
 }
@@ -301,7 +407,7 @@ export function useMoveTreeNode() {
 export function useRenameTreeNode() {
   const invalidate = useInvalidateAll()
   return useMutation({
-    mutationFn: (input: { path: string; new_name: string }) => api.post<TreeEntry>("/api/tree/rename", input),
+    mutationFn: (input: { path: string; new_name: string }) => api.post<TreeEntry & VersionReceipt>("/api/tree/rename", input),
     onSuccess: invalidate,
   })
 }

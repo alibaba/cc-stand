@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -14,19 +15,30 @@ import (
 	"github.com/alibaba/cc-stand/bridge/tree"
 )
 
-// revealLocal 在系统的文件管理器里打开目录，或者打开所在目录并选中这一项（访达、资源管理器、xdg-open）。测试里替换掉。
+func startDetached(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// revealLocal 在系统的文件管理器里打开目录、打开所在目录并选中这一项，或用默认应用打开文件。测试里替换掉。
 var revealLocal = func(target string, selectItem bool) error {
 	switch runtime.GOOS {
 	case "darwin":
 		if selectItem {
-			return exec.Command("open", "-R", target).Start()
+			return startDetached(exec.Command("open", "-R", target))
 		}
-		return exec.Command("open", target).Start()
+		return startDetached(exec.Command("open", target))
 	case "windows":
 		if selectItem {
-			return exec.Command("explorer", "/select,"+target).Start()
+			return startDetached(exec.Command("explorer", "/select,"+target))
 		}
-		return exec.Command("explorer", target).Start()
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			return startDetached(exec.Command("rundll32", "url.dll,FileProtocolHandler", target))
+		}
+		return startDetached(exec.Command("explorer", target))
 	default:
 		if _, err := exec.LookPath("xdg-open"); err != nil {
 			return err
@@ -34,7 +46,7 @@ var revealLocal = func(target string, selectItem bool) error {
 		if selectItem {
 			target = filepath.Dir(target)
 		}
-		return exec.Command("xdg-open", target).Start()
+		return startDetached(exec.Command("xdg-open", target))
 	}
 }
 
@@ -53,6 +65,9 @@ func (s *Server) handleDataDirOpen(_ http.ResponseWriter, r *http.Request) (any,
 	dir := strings.TrimSpace(s.configSnapshot().Runtime.DataDir)
 	if dir == "" {
 		return nil, httpError{status: http.StatusConflict, msg: "没有配置数据目录"}
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, httpError{status: http.StatusNotFound, msg: "找不到数据目录"}
 	}
 	if err := revealLocal(dir, false); err != nil {
 		return nil, httpError{status: http.StatusInternalServerError, msg: fmt.Sprintf("打不开数据目录：%v", err)}
@@ -100,6 +115,9 @@ func (s *Server) handleTreeReveal(r *http.Request) (any, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+		return nil, httpError{status: http.StatusNotFound, msg: "找不到这一项"}
 	}
 	if err := revealLocal(abs, path != ""); err != nil {
 		return nil, httpError{status: http.StatusInternalServerError, msg: fmt.Sprintf("打不开：%v", err)}

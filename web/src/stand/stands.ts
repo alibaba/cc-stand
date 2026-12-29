@@ -194,6 +194,7 @@ export const useOpenDocs = create<{
   setHeight: (height: number | null) => void
   add: (path: string) => void
   close: (path: string) => void
+  removePrefix: (gone: string) => void
   closeAll: () => void
   rebase: (from: string, to: string) => void
   setCollapsed: (collapsed: boolean) => void
@@ -204,8 +205,9 @@ export const useOpenDocs = create<{
   setHeight: (height) => set({ height }),
   add: (path) => { if (!get().paths.includes(path)) set({ paths: [...get().paths, path] }) },
   close: (path) => set({ paths: get().paths.filter(item => item !== path) }),
+  removePrefix: (gone) => set({ paths: get().paths.filter(item => item !== gone && !item.startsWith(`${gone}/`)) }),
   closeAll: () => set({ paths: [] }),
-  rebase: (from, to) => set({ paths: get().paths.map(item => item === from ? to : item.startsWith(`${from}/`) ? to + item.slice(from.length) : item) }),
+  rebase: (from, to) => set({ paths: [...new Set(get().paths.map(item => item === from ? to : item.startsWith(`${from}/`) ? to + item.slice(from.length) : item))] }),
   setCollapsed: (collapsed) => set({ collapsed }),
 }), { name: "cc-stand-open-docs", storage: createJSONStorage(() => sessionStorage) }))
 

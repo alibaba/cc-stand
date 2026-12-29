@@ -83,9 +83,10 @@ export const api = {
   getWithMeta<T>(path: string): Promise<ApiResponseMeta<T>> {
     return requestWithMeta<T>(path)
   },
-  post<T>(path: string, body?: unknown): Promise<T> {
+  post<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
     return request<T>(path, {
       method: "POST",
+      ...(headers ? { headers } : {}),
       body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
     })
   },
