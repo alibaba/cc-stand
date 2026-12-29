@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"path"
@@ -172,6 +173,11 @@ func (s *Server) handleKnowledgeRemove(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	if record != nil && record.Err == nil && record.Commit != "" && record.Before != "" {
+		if anchorErr := workspace.SetTrashAnchor(trashID, record.Before); anchorErr != nil {
+			slog.Warn("knowledge: save trash anchor", "trash_id", trashID, "error", anchorErr)
+		}
+	}
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path}})
 	return struct {
 		TrashID string `json:"trash_id"`
@@ -188,9 +194,11 @@ func (s *Server) handleKnowledgeUnremove(r *http.Request) (any, error) {
 		return nil, err
 	}
 	var entry tree.Entry
-	record, err := s.versions.TrackUnremove(s.changeActor(r), func() (_ string, err error) {
-		entry, err = workspace.Unremove(body.TrashID)
-		return entry.Path, err
+	record, err := s.versions.TrackUnremove(s.changeActor(r), func() (string, string, error) {
+		var anchor string
+		var err error
+		entry, anchor, err = workspace.Unremove(body.TrashID)
+		return entry.Path, anchor, err
 	})
 	if err != nil {
 		return nil, treeAPIError(err)
@@ -241,7 +249,9 @@ func (s *Server) handleKnowledgeImport(w http.ResponseWriter, r *http.Request) (
 			reason = "invalid"
 		}
 		if reason == "" {
-			switch _, err := workspace.WriteFile(target, []byte(file.Content), ""); {
+			switch _, err := workspace.WriteNewFile(target, []byte(file.Content)); {
+			case errors.Is(err, tree.ErrExists):
+				reason = "exists"
 			case errors.Is(err, tree.ErrInvalidPath):
 				reason = "invalid"
 			case err != nil:

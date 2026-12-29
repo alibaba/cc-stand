@@ -579,8 +579,11 @@ func TestRemoveAndUnremove(t *testing.T) {
 			id, err = f.ws.Remove(path)
 			return path, err
 		})
-		if err != nil || record.Err != nil || record.Commit == "" {
+		if err != nil || record.Err != nil || record.Commit == "" || record.Before == "" {
 			t.Fatalf("remove %s = %#v, %v", path, record, err)
+		}
+		if err := f.ws.SetTrashAnchor(id, record.Before); err != nil {
+			t.Fatalf("SetTrashAnchor(%s): %v", id, err)
 		}
 		return id
 	}
@@ -591,9 +594,9 @@ func TestRemoveAndUnremove(t *testing.T) {
 	if got := f.history("资料/甲.md"); len(got) != 0 {
 		t.Errorf("removed document still has history: %#v", got)
 	}
-	record, err := f.versions.TrackUnremove(ActorOwner, func() (string, error) {
-		entry, err := f.ws.Unremove(id)
-		return entry.Path, err
+	record, err := f.versions.TrackUnremove(ActorOwner, func() (string, string, error) {
+		entry, anchor, err := f.ws.Unremove(id)
+		return entry.Path, anchor, err
 	})
 	if err != nil || record.Err != nil {
 		t.Fatalf("unremove = %#v, %v", record, err)
@@ -603,7 +606,7 @@ func TestRemoveAndUnremove(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(f.dataDir, "workspace", "资料", "图.png")); err != nil || string(data) != "附件" {
 		t.Errorf("attachment = %q, %v", data, err)
 	}
-	if _, err := f.ws.Unremove(id); !errors.Is(err, ErrNotFound) {
+	if _, _, err := f.ws.Unremove(id); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second unremove error = %v", err)
 	}
 
@@ -611,13 +614,135 @@ func TestRemoveAndUnremove(t *testing.T) {
 	id = remove("资料/甲.md")
 	f.save("资料/甲.md", "另一份")
 	f.wantContents("资料/甲.md", "另一份")
-	if _, err := f.ws.Unremove(id); !errors.Is(err, ErrExists) {
+	if _, _, err := f.ws.Unremove(id); !errors.Is(err, ErrExists) {
 		t.Errorf("unremove over an existing file error = %v", err)
 	}
 	for _, bad := range []string{"", "..", "../workspace", "20261225-000000-zzzzzzzz"} {
-		if _, err := f.ws.Unremove(bad); !errors.Is(err, ErrInvalidPath) {
+		if _, _, err := f.ws.Unremove(bad); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Unremove(%q) error = %v", bad, err)
 		}
+	}
+}
+
+func TestUnremoveFollowsOwnAnchorAcrossSamePathDelete(t *testing.T) {
+	f := newVersionsFixture(t)
+	removeWithAnchor := func(path string) string {
+		t.Helper()
+		var id string
+		record, err := f.versions.Track(path, "删除", ActorOwner, func() (_ string, err error) {
+			id, err = f.ws.Remove(path)
+			return path, err
+		})
+		if err != nil || record == nil || record.Err != nil || record.Before == "" {
+			t.Fatalf("remove %s = %#v, %v", path, record, err)
+		}
+		if err := f.ws.SetTrashAnchor(id, record.Before); err != nil {
+			t.Fatalf("SetTrashAnchor: %v", err)
+		}
+		return id
+	}
+
+	// 删除 A -> 同路径新建并删除 B -> 撤销 A，必须精确接回 A 的历史，不能接到 B。
+	f.save("文档.md", "A1")
+	f.save("文档.md", "A2")
+	idA := removeWithAnchor("文档.md")
+
+	f.save("文档.md", "B1")
+	f.save("文档.md", "B2")
+	b2Commit := f.history("文档.md")[0].Commit
+	_ = removeWithAnchor("文档.md")
+
+	record, err := f.versions.TrackUnremove(ActorOwner, func() (string, string, error) {
+		entry, anchor, err := f.ws.Unremove(idA)
+		return entry.Path, anchor, err
+	})
+	if err != nil || record == nil || record.Err != nil {
+		t.Fatalf("unremove A = %#v, %v", record, err)
+	}
+	f.wantContents("文档.md", "A2", "A2", "A1")
+	if _, _, _, err := f.versions.Show("文档.md", b2Commit); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Show(B2) on restored A = %v, want ErrNotFound", err)
+	}
+	if _, err := f.versions.Restore("文档.md", b2Commit, ActorOwner, func([]byte) error { return nil }); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Restore(B2) on restored A = %v, want ErrNotFound", err)
+	}
+
+	// 删除时未记下版本锚点（例如版本库出错）：撤销后只从当前内容重新起算，绝不接到同路径 B 的历史。
+	f.save("无锚点.md", "旧A")
+	idNoAnchor, err := f.ws.Remove("无锚点.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.save("无锚点.md", "新B1")
+	f.save("无锚点.md", "新B2")
+	bCommit := f.history("无锚点.md")[0].Commit
+	_ = removeWithAnchor("无锚点.md")
+	if _, err := f.versions.TrackUnremove(ActorOwner, func() (string, string, error) {
+		entry, anchor, err := f.ws.Unremove(idNoAnchor)
+		return entry.Path, anchor, err
+	}); err != nil {
+		t.Fatalf("unremove without anchor: %v", err)
+	}
+	f.wantContents("无锚点.md", "旧A")
+	if _, _, _, err := f.versions.Show("无锚点.md", bCommit); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unremove without anchor leaked B commit: %v", err)
+	}
+}
+
+func TestWriteNewFileIsAtomicAndNeverOverwrites(t *testing.T) {
+	ws, dataDir := newTestWorkspace(t)
+	if _, err := ws.WriteNewFile("资料/新建.md", []byte("初稿")); err != nil {
+		t.Fatalf("WriteNewFile new: %v", err)
+	}
+	if _, err := ws.WriteNewFile("资料/新建.md", []byte("覆盖")); !errors.Is(err, ErrExists) {
+		t.Fatalf("WriteNewFile existing = %v, want ErrExists", err)
+	}
+	data, _, err := ws.ReadFile("资料/新建.md")
+	if err != nil || string(data) != "初稿" {
+		t.Fatalf("content = %q, %v", data, err)
+	}
+	if _, err := ws.WriteNewFile("USER.md", []byte("x")); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("WriteNewFile USER.md = %v, want ErrInvalidPath", err)
+	}
+	// 目标位置已有断链符号链接时返回 ErrExists，不覆盖也不报 500。
+	if runtime.GOOS != "windows" {
+		linkAbs := filepath.Join(dataDir, "workspace", "资料", "断链.md")
+		if err := os.Symlink(filepath.Join(dataDir, "workspace", "资料", "不存在.md"), linkAbs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.WriteNewFile("资料/断链.md", []byte("x")); !errors.Is(err, ErrExists) {
+			t.Errorf("WriteNewFile over broken symlink = %v, want ErrExists", err)
+		}
+	}
+
+	// 并发创建同名文件：只能成功一次，其余全部返回 ErrExists，获胜内容完整不被覆盖。
+	const workers = 12
+	errs := make(chan error, workers)
+	for i := range workers {
+		content := []byte("worker-" + string(rune('A'+i)))
+		go func() {
+			_, err := ws.WriteNewFile("资料/并发.md", content)
+			errs <- err
+		}()
+	}
+	var okCount, existsCount int
+	for range workers {
+		err := <-errs
+		switch {
+		case err == nil:
+			okCount++
+		case errors.Is(err, ErrExists):
+			existsCount++
+		default:
+			t.Errorf("unexpected concurrent WriteNewFile error: %v", err)
+		}
+	}
+	if okCount != 1 || existsCount != workers-1 {
+		t.Fatalf("concurrent WriteNewFile ok=%d exists=%d, want 1 and %d", okCount, existsCount, workers-1)
+	}
+	got, err := os.ReadFile(filepath.Join(dataDir, "workspace", "资料", "并发.md"))
+	if err != nil || !strings.HasPrefix(string(got), "worker-") {
+		t.Fatalf("concurrent winner content = %q, %v", got, err)
 	}
 }
 

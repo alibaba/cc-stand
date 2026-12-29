@@ -51,6 +51,7 @@ const (
 // Record 说明一次改动有没有记下版本。
 type Record struct {
 	Commit string // 内容没变化时为空
+	Before string // 本次提交前 HEAD（已含改动前 snapshot），供删除后保存精确历史锚点
 	Err    error  // 不为空表示改动已生效，但没记下版本
 }
 
@@ -92,10 +93,10 @@ func (v *Versions) Track(path, summary string, actor Actor, change func() (strin
 	return v.track(path, summary, actor, change)
 }
 
-// TrackUnremove 执行一次撤销删除并记一版，放回来的文档接上删除之前的版本。放回哪里以 change 返回的为准；
-// 那里原来没有东西（有的话 change 会失败），所以不用像 Track 那样先记改动前的内容。
-func (v *Versions) TrackUnremove(actor Actor, change func() (string, error)) (*Record, error) {
-	path, err := change()
+// TrackUnremove 执行一次撤销删除并记一版。只有当 change 返回了删除时保存的有效版本锚点时，
+// 才把放回来的文档精确接回那个锚点的历史；否则不接续旧历史，避免误接到同路径的其他文档上。
+func (v *Versions) TrackUnremove(actor Actor, change func() (path, anchor string, err error)) (*Record, error) {
+	path, anchor, err := change()
 	if err != nil || v == nil {
 		return nil, err
 	}
@@ -106,12 +107,21 @@ func (v *Versions) TrackUnremove(actor Actor, change func() (string, error)) (*R
 	}
 	s := &gitSession{v: v}
 	defer s.close()
-	return s.record(s.commit(actor, "撤销删除"+movedNote(rel, rel), docs)), nil
+	message := "撤销删除"
+	if anchor != "" && commitSHAPattern.MatchString(anchor) && s.commitExists(anchor) {
+		message += restoredNote(anchor, rel)
+	}
+	return s.record(s.commit(actor, message, docs)), nil
 }
 
 // movedNote 写进提交信息，查历史时沿着它往回找。
 func movedNote(from, to string) string {
 	return "\n\nMoved-From: " + url.PathEscape(from) + "\nMoved-To: " + url.PathEscape(to)
+}
+
+// restoredNote 写进撤销删除的提交信息，查历史时直接跳回被删文档删除前的锚点提交。
+func restoredNote(anchor, rel string) string {
+	return "\n\nRestored-From: " + anchor + "\nRestored-Path: " + url.PathEscape(rel)
 }
 
 // Add 把一批刚建好的文档记成一版。
@@ -158,8 +168,13 @@ func (v *Versions) track(path, summary string, actor Actor, change func() (strin
 	if dst != src {
 		summary += movedNote(src, dst)
 	}
+	beforeHead := s.head()
 	commit := s.commit(actor, summary, paths)
-	return s.record(commit), nil
+	rec := s.record(commit)
+	if rec.Err == nil && commit != "" {
+		rec.Before = beforeHead
+	}
+	return rec, nil
 }
 
 // Restore 把一份文档恢复成某个版本的内容，并记成新的一版。write 负责写盘和校验 ETag。
@@ -407,53 +422,94 @@ func (s *gitSession) tracked(rel string) []string {
 	return strings.FieldsFunc(string(s.git(nil, "ls-files", "-z", "--", rel)), func(r rune) bool { return r == 0 })
 }
 
-// history 沿着改名、移动的记录往回列版本。不用 git log --follow：它按内容相似猜，
+// head 返回当前 HEAD 的完整提交号；仓库出错时返回空。
+func (s *gitSession) head() string {
+	if !s.open() {
+		return ""
+	}
+	out, err := s.run(nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commitExists 检查一个提交号是否存在于当前版本库。
+func (s *gitSession) commitExists(sha string) bool {
+	if !s.open() {
+		return false
+	}
+	_, err := s.run(nil, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
+// history 沿着改名、移动与精确撤销删除的记录往回列版本。不用 git log --follow：它按内容相似猜，
 // 照同一个模板建的两份文档会被认成同一份。
 func (s *gitSession) history(rel string, limit int) []Version {
 	var out []Version
-	rev, relinked := "HEAD", false
+	rev := "HEAD"
+	seen := map[string]bool{}
 	for len(out) < limit {
 		raw := s.git(nil, "log", "-z", "--no-renames", "--name-status", "--max-count="+strconv.Itoa(limit-len(out)),
-			"--format=%x1e%H%x1f%aI%x1f%an%x1f%s%x1f%(trailers:key=Moved-From,valueonly,separator=)%x1f%(trailers:key=Moved-To,valueonly,separator=)",
+			"--format=%x1e%H%x1f%aI%x1f%an%x1f%s%x1f%(trailers:key=Moved-From,valueonly,separator=)%x1f%(trailers:key=Moved-To,valueonly,separator=)%x1f%(trailers:key=Restored-From,valueonly,separator=)%x1f%(trailers:key=Restored-Path,valueonly,separator=)",
 			rev, "--", rel)
 		if s.err != nil {
 			return nil
 		}
-		older := ""
+		jumped := false
 		for _, block := range strings.Split(string(raw), "\x1e")[1:] {
 			head, status, _ := strings.Cut(block, "\x00")
 			fields := strings.Split(head, "\x1f")
-			if len(fields) != 6 {
+			if len(fields) != 8 {
 				s.fail(fmt.Errorf("unexpected git log output"))
 				return nil
 			}
 			status = strings.TrimLeft(status, "\n")
 			if strings.HasPrefix(status, "D") {
-				if relinked {
-					relinked = false
-					continue // 删除后又撤销，还是同一份
-				}
 				return out // 再往前是曾经占用这个路径的另一份文档
 			}
+			if seen[fields[0]] {
+				return out
+			}
+			seen[fields[0]] = true
 			version := Version{Commit: fields[0], Author: Actor(fields[2]), Summary: fields[3], path: rel}
 			version.Time, _ = time.Parse(time.RFC3339, fields[1])
-			older = movedFrom(rel, fields[4], fields[5])
-			version.moved = older != ""
-			out = append(out, version)
-			if older != "" {
-				relinked = older == rel
-				rev, rel = version.Commit+"^", older
+			if anchor := restoredFrom(rel, fields[6], fields[7]); anchor != "" {
+				version.moved = true
+				out = append(out, version)
+				rev = anchor
+				jumped = true
 				break
 			}
+			if older := movedFrom(rel, fields[4], fields[5]); older != "" && older != rel {
+				version.moved = true
+				out = append(out, version)
+				rev, rel = version.Commit+"^", older
+				jumped = true
+				break
+			}
+			out = append(out, version)
 			if strings.HasPrefix(status, "A") {
 				return out
 			}
 		}
-		if older == "" {
+		if !jumped {
 			return out
 		}
 	}
 	return out
+}
+
+// restoredFrom 按一次撤销删除记录的锚点和路径，返回 rel 删除前的锚点提交；不匹配时返回空。
+func restoredFrom(rel, anchor, path string) string {
+	path, err := url.PathUnescape(path)
+	if err != nil || path == "" || !commitSHAPattern.MatchString(anchor) {
+		return ""
+	}
+	if rel == path || strings.HasPrefix(rel, path+"/") {
+		return anchor
+	}
+	return ""
 }
 
 // movedFrom 按一次移动的新旧位置，算出 rel 原来的路径；和这次移动无关时返回空。

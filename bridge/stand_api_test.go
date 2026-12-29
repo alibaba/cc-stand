@@ -111,14 +111,20 @@ func (f *apiFakeWorkspace) View() (tree.View, error) {
 	return f, nil
 }
 
+func (f *apiFakeWorkspace) WriteNewFile(path string, data []byte) (string, error) {
+	return "", tree.ErrNotFound
+}
+
 func (f *apiFakeWorkspace) CreateFile(parentPath, name string) (tree.Entry, error) {
 	return tree.Entry{}, tree.ErrNotFound
 }
 
 func (f *apiFakeWorkspace) Remove(path string) (string, error) { return "", tree.ErrNotFound }
 
-func (f *apiFakeWorkspace) Unremove(trashID string) (tree.Entry, error) {
-	return tree.Entry{}, tree.ErrNotFound
+func (f *apiFakeWorkspace) SetTrashAnchor(trashID, commit string) error { return nil }
+
+func (f *apiFakeWorkspace) Unremove(trashID string) (tree.Entry, string, error) {
+	return tree.Entry{}, "", tree.ErrNotFound
 }
 
 func (f *apiFakeWorkspace) LocalPath(path string) (string, bool, error) {

@@ -153,6 +153,7 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	stacked := map[string][]string{}
 	semantic := map[string][]string{}
 	if ws != nil && e.store != nil {
+		e.recoverPendingCCRelocation(ws)
 		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
 		if err != nil {
 			// 读不到就让已知的 CC 全部停下，不能当成「没有 CC」放回旧体系。
@@ -351,15 +352,24 @@ func (e *Engine) relocateCCFoldersLocked(ws tree.Workspace, from, to string, mov
 		return nil, httpError{status: http.StatusUnprocessableEntity, msg: msg}
 	}
 	inside := func(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
-	var before, after []CCRule
+	stands, err := ws.Stands()
+	if err != nil {
+		return nil, err
+	}
+	standByID := make(map[string]tree.Stand, len(stands))
+	for _, st := range stands {
+		standByID[st.ID] = st
+	}
+	var moves []CCFolderMove
+	expectedIDs := make(map[string]bool)
 	for _, kind := range []string{"", CCSourceChat} {
 		rules, err := e.store.ListCC(CCFilter{SourceKind: kind})
 		if err != nil {
 			return nil, err
 		}
 		for _, rule := range rules {
-			stand, err := ws.Stand(rule.StandID)
-			if err != nil || inside(stand.Path, from) {
+			stand, ok := standByID[rule.StandID]
+			if !ok || inside(stand.Path, from) {
 				continue
 			}
 			if folder := path.Join(stand.Path, rule.Folder); inside(folder, from) {
@@ -376,29 +386,90 @@ func (e *Engine) relocateCCFoldersLocked(ws tree.Workspace, from, to string, mov
 				if stand.Path != "" && !inside(next, stand.Path) {
 					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能移到它外面")
 				}
-				before = append(before, rule)
-				rule.Folder = strings.TrimPrefix(strings.TrimPrefix(next, stand.Path), "/")
-				if _, err := ws.Abs(rule.StandID, rule.Folder); err != nil {
+				nextFolder := strings.TrimPrefix(strings.TrimPrefix(next, stand.Path), "/")
+				if _, err := ws.Abs(rule.StandID, nextFolder); err != nil {
 					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能放到这里")
 				}
-				after = append(after, rule)
+				moves = append(moves, CCFolderMove{
+					ID:         rule.ID,
+					StandID:    rule.StandID,
+					FromFolder: rule.Folder,
+					ToFolder:   nextFolder,
+					Version:    ccVersion(rule),
+				})
+				expectedIDs[rule.ID] = true
 			}
 		}
 	}
-	if err := move(); err != nil {
+	if len(moves) == 0 {
+		return nil, move()
+	}
+	if err := e.store.SavePendingCCRelocation(PendingCCRelocation{From: from, To: to, Moves: moves}); err != nil {
 		return nil, err
 	}
-	for i, rule := range after {
-		if _, err := e.store.PutCC(rule, time.Now()); err != nil {
-			for _, old := range before[:i] {
-				_, putErr := e.store.PutCC(old, time.Now())
-				err = errors.Join(err, putErr)
+	if err := move(); err != nil {
+		_ = e.store.ClearPendingCCRelocation()
+		return nil, err
+	}
+	verifyNoNew := func(all []CCRule) error {
+		for _, rule := range all {
+			if expectedIDs[rule.ID] {
+				continue
 			}
-			return nil, errors.Join(err, undo())
+			stand, ok := standByID[rule.StandID]
+			if !ok || inside(stand.Path, from) {
+				continue
+			}
+			if folder := path.Join(stand.Path, rule.Folder); inside(folder, from) {
+				return fmt.Errorf("%w: new cc %s targets %s", ErrCCFolderConflict, rule.ID, from)
+			}
 		}
-		moved = append(moved, rule.ID)
+		return nil
+	}
+	moved, err = e.store.RelocateCCFolders(moves, time.Now(), verifyNoNew)
+	if err != nil {
+		undoErr := undo()
+		if undoErr == nil {
+			_ = e.store.ClearPendingCCRelocation()
+		}
+		return nil, errors.Join(err, undoErr)
 	}
 	return moved, nil
+}
+
+// recoverPendingCCRelocation 在重读 CC 并初始化目录前检查上次是否残留未提交的目录迁移：
+// 若磁盘已经移到 to 且 from 已不在，则在事务内幂等补齐所有受影响 CC 的 Folder，避免 initCCFolder 按旧名重建空目录。
+func (e *Engine) recoverPendingCCRelocation(ws tree.Workspace) {
+	if e.store == nil || ws == nil {
+		return
+	}
+	pending, err := e.store.PendingCCRelocation()
+	if err != nil {
+		slog.Warn("cc: read pending folder relocation", "error", err)
+		return
+	}
+	if pending == nil {
+		return
+	}
+	_, _, fromErr := ws.LocalPath(pending.From)
+	_, _, toErr := ws.LocalPath(pending.To)
+	if errors.Is(fromErr, tree.ErrNotFound) && toErr == nil {
+		recovery := make([]CCFolderMove, len(pending.Moves))
+		for i, m := range pending.Moves {
+			m.Version = ""
+			recovery[i] = m
+		}
+		updated, recErr := e.store.RelocateCCFolders(recovery, time.Now(), nil)
+		if recErr != nil {
+			slog.Warn("cc: recover pending folder relocation", "from", pending.From, "to", pending.To, "error", recErr)
+			return
+		}
+		slog.Info("cc: recovered pending folder relocation", "from", pending.From, "to", pending.To, "updated", len(updated))
+		return
+	}
+	if clearErr := e.store.ClearPendingCCRelocation(); clearErr != nil {
+		slog.Warn("cc: clear stale pending folder relocation", "error", clearErr)
+	}
 }
 
 // deriveCCSub 在对话配置上叠加一条 CC 的覆盖，结果带着 CCID。

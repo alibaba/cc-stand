@@ -114,6 +114,8 @@ type Workspace interface {
 	ReadFile(path string) (data []byte, etag string, err error)
 	// WriteFile 写一个 .md 文件；ifMatch 为空表示不检查（新建或覆盖），否则不符返回 ErrConflict。
 	WriteFile(path string, data []byte, ifMatch string) (etag string, err error)
+	// WriteNewFile 原子新建并写入一份 .md 文件；目标已存在（含并发或外部刚创建的）返回 ErrExists，绝不覆盖。
+	WriteNewFile(path string, data []byte) (etag string, err error)
 	// CreateFolder 在 parentPath 下建普通目录。
 	CreateFolder(parentPath, name string) (Entry, error)
 	// CreateFile 在 parentPath 下建一份空的 .md 文件；同名的已经有了返回 ErrExists。
@@ -121,8 +123,10 @@ type Workspace interface {
 	// Remove 把一份文档或一个文件夹移到 <data_dir>/trash/，返回撤销用的 id。
 	// Stand、运行时文件（记忆、工作指南、技能、CC 工作子目录）和含有它们的文件夹不能删。
 	Remove(path string) (trashID string, err error)
-	// Unremove 把 Remove 移走的东西放回原处；原处又有了同名的返回 ErrExists。
-	Unremove(trashID string) (Entry, error)
+	// SetTrashAnchor 记录该 trashID 删除前对应的 Git 版本锚点，供撤销删除时精确接回历史。
+	SetTrashAnchor(trashID, commit string) error
+	// Unremove 把 Remove 移走的东西放回原处，并返回删除时保存的版本锚点（没有则为空）；原处又有了同名的返回 ErrExists。
+	Unremove(trashID string) (entry Entry, anchor string, err error)
 	// LocalPath 返回一份文档或一个目录在磁盘上的绝对路径，给本机的程序打开用。
 	LocalPath(path string) (abs string, dir bool, err error)
 	// CreateStand 在 parentPath 下建 Stand：目录、.stand/stand.yaml（新 id）、AGENTS.md 初稿（agents 为空时用默认初稿）。

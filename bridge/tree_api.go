@@ -311,7 +311,7 @@ func treeAPIError(err error) error {
 		status = http.StatusBadRequest
 	case errors.Is(err, tree.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, tree.ErrExists), errors.Is(err, tree.ErrConflict):
+	case errors.Is(err, tree.ErrExists), errors.Is(err, tree.ErrConflict), errors.Is(err, ErrCCFolderConflict):
 		status = http.StatusConflict
 	case errors.Is(err, tree.ErrVersions):
 		status = http.StatusServiceUnavailable

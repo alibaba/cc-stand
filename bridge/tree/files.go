@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -21,9 +22,13 @@ const (
 	trashDirName    = "trash"
 	trashItemName   = "item"
 	trashOriginName = "origin"
+	trashAnchorName = "anchor"
 )
 
-var trashIDPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
+var (
+	trashIDPattern   = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
+	commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+)
 
 // runtimePath 判断一个路径是不是不归版本管：运行时文件，以及 CC 工作子目录里的一切（它随时在写）。
 func runtimePath(root, rel string, dir bool) bool {
@@ -105,10 +110,91 @@ func (w *workspace) CreateFile(parentPath, name string) (Entry, error) {
 	if err := requireAbsent(abs); err != nil {
 		return Entry{}, err
 	}
-	if err := dingconfig.WriteFileAtomic(abs, nil, 0o644); err != nil {
+	if err := writeNewFileAtomic(abs, nil, 0o644); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return Entry{}, fmt.Errorf("%w: %s", ErrExists, rel)
+		}
 		return Entry{}, fmt.Errorf("tree: create %s: %w", rel, err)
 	}
 	return w.entryAt(rel)
+}
+
+func (w *workspace) WriteNewFile(path string, data []byte) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureRoot(); err != nil {
+		return "", err
+	}
+	rel, err := cleanRel(path)
+	if err != nil {
+		return "", err
+	}
+	if rel == "" || filepath.Ext(rel) != ".md" || strings.EqualFold(rel, "USER.md") {
+		return "", fmt.Errorf("%w: %s", ErrInvalidPath, path)
+	}
+	if err := rejectReservedTarget(rel); err != nil {
+		return "", err
+	}
+	parentRel := filepath.Dir(rel)
+	if parentRel == "." {
+		parentRel = ""
+	}
+	parentAbs, err := w.resolveForCreate(parentRel)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parentAbs, 0o755); err != nil {
+		return "", fmt.Errorf("tree: create parent for %s: %w", rel, err)
+	}
+	abs := filepath.Join(parentAbs, filepath.Base(rel))
+	if err := writeNewFileAtomic(abs, data, 0o644); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("%w: %s", ErrExists, rel)
+		}
+		return "", fmt.Errorf("tree: write new %s: %w", rel, err)
+	}
+	return contentETag(data), nil
+}
+
+// writeNewFileAtomic 原子新建并写入文件；目标已存在（含并发或外部刚创建、含断链）时返回 os.ErrExist，绝不覆盖。
+func writeNewFileAtomic(abs string, data []byte, perm os.FileMode) error {
+	if runtime.GOOS != "windows" {
+		dir := filepath.Dir(abs)
+		tmp, err := os.CreateTemp(dir, ".cc-stand-new-*")
+		if err == nil {
+			tmpPath := tmp.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
+			if _, err = tmp.Write(data); err == nil {
+				err = tmp.Chmod(perm)
+			}
+			if closeErr := tmp.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				return err
+			}
+			// POSIX link(2) 原子发布完整内容，且目标已存在时原子返回 EEXIST，不会覆盖已有文件或跟随目标符号链接。
+			err = os.Link(tmpPath, abs)
+			if err == nil || errors.Is(err, os.ErrExist) {
+				return err
+			}
+			// 不支持硬链接的文件系统回退到内核级 O_CREATE|O_EXCL 独占创建。
+		}
+	}
+	f, err := os.OpenFile(abs, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(abs)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(abs)
+		return err
+	}
+	return nil
 }
 
 func (w *workspace) Remove(path string) (string, error) {
@@ -179,39 +265,65 @@ func (w *workspace) rejectRuntimeFiles(rel, abs string, dir bool) error {
 	})
 }
 
-func (w *workspace) Unremove(trashID string) (Entry, error) {
+func (w *workspace) SetTrashAnchor(trashID, commit string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !trashIDPattern.MatchString(trashID) {
+		return fmt.Errorf("%w: trash id %q", ErrInvalidPath, trashID)
+	}
+	if !commitSHAPattern.MatchString(commit) {
+		return fmt.Errorf("%w: anchor commit %q", ErrInvalidPath, commit)
+	}
+	trash := w.trashDir(trashID)
+	if _, err := os.Stat(filepath.Join(trash, trashOriginName)); err != nil {
+		return pathError(err, trashID)
+	}
+	if err := dingconfig.WriteFileAtomic(filepath.Join(trash, trashAnchorName), []byte(commit), 0o600); err != nil {
+		return fmt.Errorf("tree: save trash anchor %s: %w", trashID, err)
+	}
+	return nil
+}
+
+func (w *workspace) Unremove(trashID string) (Entry, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.ensureRoot(); err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	if !trashIDPattern.MatchString(trashID) {
-		return Entry{}, fmt.Errorf("%w: trash id %q", ErrInvalidPath, trashID)
+		return Entry{}, "", fmt.Errorf("%w: trash id %q", ErrInvalidPath, trashID)
 	}
 	trash := w.trashDir(trashID)
 	origin, err := os.ReadFile(filepath.Join(trash, trashOriginName))
 	if err != nil {
-		return Entry{}, pathError(err, trashID)
+		return Entry{}, "", pathError(err, trashID)
+	}
+	anchor := ""
+	if raw, err := os.ReadFile(filepath.Join(trash, trashAnchorName)); err == nil {
+		if trimmed := strings.TrimSpace(string(raw)); commitSHAPattern.MatchString(trimmed) {
+			anchor = trimmed
+		}
 	}
 	rel, err := cleanRel(string(origin))
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	abs, err := w.resolveForCreate(rel)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	if err := requireAbsent(abs); err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		return Entry{}, fmt.Errorf("tree: restore %s: %w", rel, err)
+		return Entry{}, "", fmt.Errorf("tree: restore %s: %w", rel, err)
 	}
 	if err := os.Rename(filepath.Join(trash, trashItemName), abs); err != nil {
-		return Entry{}, pathError(err, trashID)
+		return Entry{}, "", pathError(err, trashID)
 	}
-	_ = os.RemoveAll(trash) // 只剩 origin 这一个记录
-	return w.entryAt(rel)
+	_ = os.RemoveAll(trash) // 只剩 origin 和 anchor 记录
+	entry, err := w.entryAt(rel)
+	return entry, anchor, err
 }
 
 func (w *workspace) trashDir(id string) string {
@@ -251,7 +363,8 @@ func RuntimeDir(path string) bool {
 	return err == nil && rel != "" && runtimeFile(filepath.ToSlash(rel), true)
 }
 
-// ImportSkip 说明为什么一份要导入的文档不能放到 path；能放时返回空串。exists 表示那里已经有东西。
+// ImportSkip 说明为什么一份要导入的文档不能放到 path（路径非法或属于运行时文件）；能放时返回空串。
+// 目标是否已存在不由这里预检，而是由 Workspace.WriteNewFile 原子判重返回 ErrExists。
 func ImportSkip(dataDir, path string) string {
 	rel, err := cleanRel(path)
 	switch {
@@ -259,9 +372,6 @@ func ImportSkip(dataDir, path string) string {
 		return "invalid"
 	case runtimeFile(filepath.ToSlash(rel), false):
 		return "runtime"
-	}
-	if _, err := os.Lstat(filepath.Join(dataDir, workspaceDirName, rel)); err == nil {
-		return "exists"
 	}
 	return ""
 }

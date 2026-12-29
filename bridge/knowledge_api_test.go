@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -434,5 +435,177 @@ func TestTreeAPIRenameAndMoveKeepCCFolders(t *testing.T) {
 	call("rename", `{"path":"售后/退款","new_name":"退货"}`, http.StatusConflict)
 	if folderOf("cc-deep") != "退款" || !exists("售后/退款/MEMORY.md") {
 		t.Errorf("a refused change went through: folder=%q", folderOf("cc-deep"))
+	}
+}
+
+func TestKnowledgeUnremoveOldTrashDoesNotLeakNewerDocHistory(t *testing.T) {
+	_, handler := newKnowledgeFixture(t)
+	putTreeFile(t, handler, "文档.md", "A1")
+	putTreeFile(t, handler, "文档.md", "A2")
+	removedA := postKnowledge(t, handler, "remove", `{"path":"文档.md"}`, http.StatusOK)
+
+	putTreeFile(t, handler, "文档.md", "B1")
+	putTreeFile(t, handler, "文档.md", "B2")
+	b2Commit := knowledgeHistory(t, handler, "文档.md").Versions[0].Commit
+	_ = postKnowledge(t, handler, "remove", `{"path":"文档.md"}`, http.StatusOK)
+
+	restored := postKnowledge(t, handler, "unremove", `{"trash_id":"`+removedA["trash_id"].(string)+`"}`, http.StatusOK)
+	if restored["path"] != "文档.md" || restored["version_recorded"] != true {
+		t.Fatalf("restored = %#v", restored)
+	}
+	fileRec := standAPIRequest(handler, http.MethodGet, "/api/tree/file?path="+url.QueryEscape("文档.md"), "", nil)
+	if got := decodeStandAPIResponse[map[string]any](t, fileRec)["content"]; got != "A2" {
+		t.Fatalf("restored content = %q, want A2", got)
+	}
+	versions := knowledgeHistory(t, handler, "文档.md").Versions
+	if len(versions) != 3 {
+		t.Fatalf("history len = %d, want 3: %#v", len(versions), versions)
+	}
+	for _, v := range versions {
+		if v.Commit == b2Commit {
+			t.Fatalf("B2 commit leaked into A history: %#v", versions)
+		}
+	}
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, "/api/knowledge/history?path="+url.QueryEscape("文档.md")+"&commit_sha="+b2Commit, "", nil), http.StatusNotFound)
+	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, "/api/knowledge/revert", `{"path":"文档.md","commit_sha":"`+b2Commit+`"}`, map[string]string{"If-Match": fileRec.Header().Get("ETag")}), http.StatusNotFound)
+}
+
+type racingImportWorkspace struct {
+	tree.Workspace
+	onWriteNew func(path string)
+}
+
+func (w *racingImportWorkspace) WriteNewFile(path string, data []byte) (string, error) {
+	if w.onWriteNew != nil {
+		w.onWriteNew(path)
+	}
+	return w.Workspace.WriteNewFile(path, data)
+}
+
+func TestKnowledgeImportSkipsConcurrentlyCreatedFileWithoutOverwriting(t *testing.T) {
+	server, handler := newKnowledgeFixture(t)
+	root := filepath.Join(server.configSnapshot().Runtime.DataDir, "workspace")
+	// 在 ImportSkip 检查之后、WriteNewFile 执行之前，模拟外部编辑器抢先创建同名文件。
+	orig := server.workspace
+	server.workspace = &racingImportWorkspace{
+		Workspace: orig,
+		onWriteNew: func(rel string) {
+			if rel == "资料/抢先.md" {
+				abs := filepath.Join(root, filepath.FromSlash(rel))
+				_ = os.MkdirAll(filepath.Dir(abs), 0o755)
+				_ = os.WriteFile(abs, []byte("外部刚创建"), 0o644)
+			}
+		},
+	}
+	result := postKnowledge(t, handler, "import", `{"target":"资料","files":[{"path":"抢先.md","content":"导入内容"},{"path":"正常.md","content":"新内容"},{"path":"正常.md","content":"同批重复"}]}`, http.StatusOK)
+	if imported := result["imported"].([]any); len(imported) != 1 || imported[0] != "资料/正常.md" {
+		t.Fatalf("imported = %#v, want [资料/正常.md]", result)
+	}
+	reasons := map[string]string{}
+	for _, item := range result["skipped"].([]any) {
+		skip := item.(map[string]any)
+		reasons[skip["path"].(string)] = skip["reason"].(string)
+	}
+	if reasons["资料/抢先.md"] != "exists" || reasons["资料/正常.md"] != "exists" {
+		t.Fatalf("skipped = %#v", result["skipped"])
+	}
+	got, err := os.ReadFile(filepath.Join(root, "资料", "抢先.md"))
+	if err != nil || string(got) != "外部刚创建" {
+		t.Fatalf("concurrently created file was overwritten: %q, %v", got, err)
+	}
+}
+
+func TestRelocateCCFoldersPreservesConcurrentPauseAndRecoversCrash(t *testing.T) {
+	server, _ := newKnowledgeFixture(t)
+	ws := server.workspace
+	store := server.engine.store
+	root := filepath.Join(server.configSnapshot().Runtime.DataDir, "workspace")
+
+	rule1 := CCRule{ID: "cc-1", StandID: tree.RootID, Folder: "项目/甲", State: CCStateActive, Source: CCSource{Kind: CCSourceConversation, Ref: "sub-1"}}
+	rule2 := CCRule{ID: "cc-2", StandID: tree.RootID, Folder: "项目/乙", State: CCStateActive, Source: CCSource{Kind: CCSourceConversation, Ref: "sub-2"}}
+	if _, err := store.PutCC(rule1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutCC(rule2, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	server.reloadCCs()
+
+	// 1. 磁盘移动与数据库提交之间，用户暂停了 cc-1：移动成功后，Folder 跟过去且 paused 状态不能被旧快照盖回 active。
+	moved, err := server.engine.relocateCCFolders(ws, "项目", "新项目", func() error {
+		if _, err := ws.Rename("项目", "新项目"); err != nil {
+			return err
+		}
+		cur, ok, err := store.GetCC("cc-1")
+		if err != nil || !ok {
+			t.Fatalf("GetCC cc-1: %v %v", ok, err)
+		}
+		cur.State = CCStatePaused
+		_, err = store.PutCC(cur, time.Now())
+		return err
+	}, func() error {
+		_, err := ws.Rename("新项目", "项目")
+		return err
+	})
+	if err != nil || len(moved) != 2 {
+		t.Fatalf("relocateCCFolders = %v, %v", moved, err)
+	}
+	got1, ok, err := store.GetCC("cc-1")
+	if err != nil || !ok || got1.Folder != "新项目/甲" || got1.State != CCStatePaused {
+		t.Fatalf("cc-1 after relocate = %#v, %v (want folder=新项目/甲, state=paused)", got1, err)
+	}
+	got2, ok, err := store.GetCC("cc-2")
+	if err != nil || !ok || got2.Folder != "新项目/乙" || got2.State != CCStateActive {
+		t.Fatalf("cc-2 after relocate = %#v, %v", got2, err)
+	}
+
+	// 2. 并发目录冲突：移动期间 cc-2 被改挂到其他目录，事务整体回滚、磁盘恢复、且不覆盖 cc-2 的并发修改。
+	_, err = server.engine.relocateCCFolders(ws, "新项目", "归档项目", func() error {
+		if _, err := ws.Rename("新项目", "归档项目"); err != nil {
+			return err
+		}
+		cur, _, _ := store.GetCC("cc-2")
+		cur.Folder = "别处/乙"
+		_, err := store.PutCC(cur, time.Now())
+		return err
+	}, func() error {
+		_, err := ws.Rename("归档项目", "新项目")
+		return err
+	})
+	if !errors.Is(err, ErrCCFolderConflict) {
+		t.Fatalf("expected ErrCCFolderConflict, got %v", err)
+	}
+	got1, _, _ = store.GetCC("cc-1")
+	got2, _, _ = store.GetCC("cc-2")
+	if got1.Folder != "新项目/甲" || got1.State != CCStatePaused {
+		t.Fatalf("cc-1 was not rolled back cleanly: %#v", got1)
+	}
+	if got2.Folder != "别处/乙" {
+		t.Fatalf("cc-2 concurrent change was overwritten: %#v", got2)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "新项目", "甲", "MEMORY.md")); statErr != nil {
+		t.Fatalf("disk was not rolled back: %v", statErr)
+	}
+
+	// 3. 进程在磁盘移动之后、数据库提交之前退出：重启后 reloadCCs 自动恢复到新目录，不重建旧目录。
+	if err := store.SavePendingCCRelocation(PendingCCRelocation{
+		From: "新项目", To: "已恢复项目",
+		Moves: []CCFolderMove{{ID: "cc-1", StandID: tree.RootID, FromFolder: "新项目/甲", ToFolder: "已恢复项目/甲"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Rename("新项目", "已恢复项目"); err != nil {
+		t.Fatal(err)
+	}
+	server.reloadCCs()
+	got1, _, _ = store.GetCC("cc-1")
+	if got1.Folder != "已恢复项目/甲" || got1.State != CCStatePaused {
+		t.Fatalf("cc-1 after crash recovery = %#v", got1)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "新项目")); !os.IsNotExist(statErr) {
+		t.Fatalf("old folder was recreated after crash recovery: %v", statErr)
+	}
+	if pending, err := store.PendingCCRelocation(); err != nil || pending != nil {
+		t.Fatalf("pending relocation not cleared: %#v, %v", pending, err)
 	}
 }
