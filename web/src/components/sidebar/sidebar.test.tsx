@@ -36,6 +36,15 @@ function backend(data: { stands?: StandInfo[]; subscriptions?: Subscription[] } 
     // 添加对话里的搜索
     if (path === `/api/search/person?q=${encodeURIComponent("周蕾")}&platform=dingtalkdws`) return [{ name: "周蕾", userId: "u-1", openDingTalkId: "od-1", department: "产品部" }]
     if (path === `/api/search/group?q=${encodeURIComponent("发布")}&platform=dingtalkdws`) return [{ title: "发布群", openConversationId: "cid-9", memberCount: 12 }]
+    if (path === "/api/search/person?q=test&platform=dingtalkdws") return [
+      { name: "同名", department: "研发", userId: "u-2", openDingTalkId: "od-2", profile: "org" },
+      { name: "同名", department: "测试", userId: "u-3", openDingTalkId: "", profile: "org" },
+      { name: "同名", department: "产品", userId: "", openDingTalkId: "od-4", profile: "org" },
+    ]
+    if (path === "/api/search/group?q=test&platform=dingtalkdws") return [
+      { title: "同名群", memberCount: 12, openConversationId: "cid-1", profile: "org" },
+      { title: "同名群", memberCount: 23, openConversationId: "cid-2", profile: "org" },
+    ]
     throw new Error(`Unexpected GET ${path}`)
   })
 }
@@ -165,6 +174,31 @@ describe("Sidebar", () => {
     await user.click(link)
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/conversation-defaults"))
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "添加对话" })).not.toBeInTheDocument())
+  })
+
+  it.each([
+    ["人", "研发", { type: "user", target: "u-2", target_open_id: "od-2" }],
+    ["人", "测试", { type: "user", target: "u-3", target_open_id: "" }],
+    ["人", "产品", { type: "user", target: "", target_open_id: "od-4" }],
+    ["群", "23 人", { type: "group", target: "cid-2", conversation_id: "cid-2" }],
+  ] as const)("找%s选中「%s」后，改名不改变目标 ID 和组织", async (kind, detail, source) => {
+    backend()
+    const post = vi.spyOn(api, "post").mockResolvedValue({ id: "sub-2", name: "本地备注" })
+    const { user } = mount()
+    await user.click(await screen.findByRole("button", { name: "添加对话" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "添加对话" }))
+    await user.click(dialog.getByRole("radio", { name: kind }))
+    await user.type(dialog.getByRole("textbox", { name: `找${kind}` }), "test{Enter}")
+    await user.click(await dialog.findByText(detail))
+    const name = dialog.getByRole("textbox", { name: "名称" })
+    await user.clear(name)
+    await user.type(name, "本地备注")
+    await user.click(dialog.getByRole("checkbox", { name: "先读一遍最近的消息" }))
+    await user.click(dialog.getByRole("button", { name: "添加" }))
+
+    expect(post).toHaveBeenCalledWith("/api/subscriptions", {
+      name: "本地备注", platform: "dingtalkdws", source: { ...source, profile: "org" },
+    })
   })
 
   it("offers 新建 Stand next to the Stand heading", async () => {
