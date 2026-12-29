@@ -87,7 +87,7 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   return <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
     {preview && <p className="font-medium">{preview.summary}</p>}
     {enabled ? <DialogDescription className="text-xs leading-5">
-      {data.public_paths.length ? "能打开链接的人可参与并看到预填值，请保持在线。" : "能打开链接的人都可参与，请保持在线。"}
+      {data.public_paths.length ? "打开链接可参与并看到预填内容，请保持在线。" : "能打开链接的人都可参与，请保持在线。"}
     </DialogDescription> :
       <details className="text-xs leading-5 text-text-secondary">
         <summary className="cursor-pointer">
