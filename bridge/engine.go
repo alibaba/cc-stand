@@ -6699,9 +6699,16 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	now := time.Now()
 	updated := false
 	var terminalStatus InboxStatus
+	var unsettled bool
 
 	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.Status == StatusIgnored {
+			return
+		}
+		// 手动清理不能吞掉待核对的结果。正在执行的轮次仍允许显式
+		// IgnoreContext 中止后续动作，已发起的动作由原投递路径收尾。
+		if (i.Status == StatusDraft || i.Status == StatusFailed) && roundHasUnsettledAttempts(i) {
+			unsettled = true
 			return
 		}
 		if isTerminalStatus(i.Status) {
@@ -6718,6 +6725,9 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if unsettled {
+		return fmt.Errorf("inbox item %q has an unsettled delivery; verify the result before ignoring", itemID)
 	}
 	if terminalStatus == StatusPendingReply {
 		return fmt.Errorf("inbox item %q is an agent message and cannot be marked ignored", itemID)
@@ -8328,13 +8338,13 @@ func (e *Engine) DismissAllContext(ctx context.Context, subscriptionID string) i
 		if subscriptionID != "" && (item.SubscriptionID != subscriptionID || item.ChatSession != "") {
 			continue // 按对话清理时不带上记在它名下的 Stand 对话轮次
 		}
-		if !isBulkDismissibleStatus(item.Status) {
+		if !isBulkDismissibleItem(item) {
 			continue
 		}
 
 		itemDismissed := false
 		_, err := e.store.MutateItem(item.ID, func(i *InboxItem) {
-			if !isBulkDismissibleStatus(i.Status) {
+			if !isBulkDismissibleItem(i) {
 				return
 			}
 			i.Status = StatusIgnored
@@ -10239,10 +10249,10 @@ func isUserFinalStatus(status InboxStatus) bool {
 	return status == StatusSent || status == StatusIgnored
 }
 
-func isBulkDismissibleStatus(status InboxStatus) bool {
-	// 批量忽略只扫等待用户清理的开放状态。
-	// pending_reply 是“对你说”，queued/processing 仍在运行，都不能扫进无需回复。
-	return status == StatusDraft || status == StatusFailed
+func isBulkDismissibleItem(item *InboxItem) bool {
+	// 失败不代表没送达。写入时必须再检查投递状态，保留待核对和正在投递的轮次。
+	return item.ChatSession == "" && (item.Status == StatusDraft || item.Status == StatusFailed) &&
+		!roundHasUnsettledAttempts(item)
 }
 
 // looksLikeNoReply 判断 proxy 的纯文本输出是否表示「本轮无需回复」。

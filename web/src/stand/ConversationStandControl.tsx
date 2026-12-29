@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react"
-import { ArrowLeft, ChevronRight, LoaderCircle, Plus, X } from "lucide-react"
+import { ArrowLeft, ChevronRight, LoaderCircle, Plus, Settings2, X } from "lucide-react"
 import { toast } from "sonner"
 import { Link } from "@tanstack/react-router"
-import { StandAvatar, standStickerClass } from "@/components/stand-avatar"
+import { StandAvatar } from "@/components/stand-avatar"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
@@ -73,23 +73,26 @@ export function ConversationStandButton({ subscription, tab, onOpen }: {
   const ownStand = stands.find(stand => stand.id === ownId)
   const activeStands = [...(ownStand ? [ownStand] : []), ...stands.filter(stand => stand.id !== ownId && active.some(rule => rule.standIds.includes(stand.id)))]
   const toggle = (next: ConversationSideTab) => onOpen(tab === next ? null : next)
-  // 一个贴纸里两段：左段「CC」打开 CC；右段是接活的 Stand 头像与未读数，打开动态
+  const action = "inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-text-secondary hover:bg-surface-muted aria-expanded:bg-primary-soft aria-expanded:text-primary"
   return (
-    <div role="group" aria-label="CC" className={cn(standStickerClass, "inline-flex h-9 shrink-0 items-stretch overflow-hidden rounded-full text-sm font-semibold")}>
+    <div role="group" aria-label="CC" className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5">
       <button type="button" aria-label={`CC，${active.length} 条 CC 生效`} aria-expanded={tab === "delegation"}
         title={tab === "delegation" ? "收起 CC" : "打开 CC"} onClick={() => toggle("delegation")}
-        className={cn("flex items-center pl-3.5 pr-2.5", tab === "delegation" && "bg-primary-soft")}>
-        {active.some(isRouting) ? <RoutingIndicator /> : "CC"}
+        className={action}>
+        {active.some(isRouting) && <RoutingIndicator />}CC <span className="tabular-nums text-text-muted">{active.length}</span>
       </button>
       <button type="button" aria-label={pending ? `动态，${pending} 件待你处理` : "动态"} aria-expanded={tab === "missions"}
         title={tab === "missions" ? "收起动态" : "打开动态"} onClick={() => toggle("missions")}
-        className={cn("flex min-w-9 items-center justify-center gap-1.5 border-l border-[#1f3b3a]/20 pl-2 pr-3", tab === "missions" && "bg-primary-soft")}>
+        className={action}>
         {activeStands.length > 0 && (
-          <span aria-hidden className="flex -space-x-1">
-            {activeStands.map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-6" />)}
+          <span aria-hidden className="hidden -space-x-1 @min-[610px]:flex">
+            {activeStands.slice(0, 3).map(stand => <StandAvatar key={stand.id} name={stand.name} character={stand.character} placeholder={stand.placeholder} className="size-5" />)}
           </span>
         )}
-        {pending > 0 && <span className="min-w-4 rounded-full bg-primary px-1 text-center text-[11px] leading-4 tabular-nums text-white">{pending}</span>}
+        动态{pending > 0 && <span className="min-w-5 rounded-md bg-amber-100 px-1 text-center text-[11px] leading-5 tabular-nums text-amber-900 dark:bg-amber-400/15 dark:text-amber-200">{pending}</span>}
+      </button>
+      <button type="button" aria-label="订阅配置" aria-expanded={tab === "settings"} title="订阅配置" onClick={() => toggle("settings")} className={action}>
+        <Settings2 className="size-3.5" aria-hidden />订阅配置
       </button>
     </div>
   )

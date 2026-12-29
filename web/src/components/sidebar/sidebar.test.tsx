@@ -29,7 +29,7 @@ function backend(data: { stands?: StandInfo[]; subscriptions?: Subscription[] } 
   return vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/stands") return { stands: data.stands ?? stands }
     if (path === "/api/subscriptions") return data.subscriptions ?? subscriptions
-    if (path === "/api/inbox") return []
+    if (path === "/api/inbox?view=activity") return []
     if (path === "/api/dws/status") return { subscription_issues: [] }
     if (path === "/api/dws/active-profiles") return []
     if (path === "/api/status") return { platform_instances: [{ name: "dingtalkdws", type: "dingtalkdws", display_name: "钉钉" }] }
