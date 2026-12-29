@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, Share2 } from "lucide-react"
 import { api } from "@/api/client"
@@ -46,7 +46,8 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   })
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState("")
-  const [revoked, setRevoked] = useState(false)
+  const address = useRef<HTMLParagraphElement>(null)
+  const [revoked, setRevoked] = useState<{ addressHeight?: number }>()
   const [edited, setEdited] = useState<string>()
   const note = edited ?? data?.preview?.summary ?? ""
 
@@ -57,12 +58,12 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
     try {
       if (revoke) {
         await api.delete(path)
+        setRevoked({ addressHeight: address.current?.offsetHeight })
         client.setQueryData(queryKey, { ...data, url: undefined, draft_url: undefined, guest_id: undefined })
-        setRevoked(true)
         await refetch()
         return
       }
-      setRevoked(false)
+      setRevoked(undefined)
       let share = data
       if (!share.url) {
         const { version, public_paths } = data
@@ -94,15 +95,17 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
   </>
   const { preview, url, enabled, guest_id } = data
   const hasPrefill = data.public_paths?.length > 0
+  const link = revoked && busy ? data.draft_url : url || data.draft_url
   const hint = url
-    ? hasPrefill ? "打开链接可参与并看到预填内容，请保持在线。" : "能打开链接的人都可参与，请保持在线。"
-    : hasPrefill ? "点「复制邀请」后共享预填内容，请保持在线。" : "复制邀请后链接生效，请保持在线。"
+    ? hasPrefill ? "参与者可见预填内容，请保持在线。" : "有链接就能参与，请保持在线。"
+    : hasPrefill ? "复制后共享预填内容，请保持在线。" : "复制邀请后链接生效，请保持在线。"
   return <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
     {enabled ? <div className="rounded-lg border border-border px-3 py-2.5 focus-within:border-primary">
       <Textarea rows={2} aria-label="邀请语" placeholder="写一句邀请语，留空只复制链接"
         className="block max-h-32 min-h-5 resize-none rounded-none border-0 p-0 leading-5 [field-sizing:content] focus:outline-none"
         disabled={busy} value={note} onChange={event => setEdited(event.target.value)} />
-      <p className="mt-1 text-xs leading-5 break-all text-primary">{url || data.draft_url}</p>
+      <p ref={address} className="mt-1 break-all font-mono text-xs leading-5 text-primary"
+        style={{ minHeight: link ? undefined : revoked?.addressHeight }}>{link}</p>
     </div> : preview && <p className="font-medium">{preview.summary}</p>}
     {enabled ? <DialogDescription className="text-xs leading-5">{hint}</DialogDescription> :
       <details className="text-xs leading-5 text-text-secondary">
@@ -113,13 +116,13 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
         <p className="mt-2">启动服务时指定分享地址，将示例域名换成你的网关地址。</p>
         <code className="block whitespace-pre-wrap">--share-addr 127.0.0.1:8431 --share-url https://forms.example.org</code>
       </details>}
-    {revoked && <p role="status" className="text-xs text-text-muted">邀请已撤销</p>}
     {problem && <CopyableError className="text-xs text-destructive" copyText={problem} />}
     <div className="flex items-center justify-end gap-2 pt-1">
-      {(url || guest_id) && <Button variant="ghost" className="mr-auto -ml-2 px-2 text-text-muted" disabled={busy}
-        onClick={() => void update(true)}>撤销邀请</Button>}
+      {revoked ? <span role="status" className="mr-auto text-xs text-text-muted">邀请已撤销</span> :
+        (url || guest_id) && <Button variant="ghost" className="mr-auto -ml-2 px-2 text-text-muted" disabled={busy}
+          onClick={() => void update(true)}>撤销邀请</Button>}
       {enabled
-        ? <Button disabled={busy || !preview} onClick={() => void update(false)}><Copy size={14} />复制邀请</Button>
+        ? <Button disabled={busy || !preview || !link} onClick={() => void update(false)}><Copy size={14} />复制邀请</Button>
         : <Button variant="secondary" disabled={busy || isFetching} onClick={() => void refetch()}>重新检查</Button>}
     </div>
   </div>
