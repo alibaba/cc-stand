@@ -698,6 +698,8 @@ cc-stand subs edit <id> --clear-trigger-match
 设计取舍与失败方向见 `docs/trigger-matcher-design.md`。
 
 `source.type` 只能是 `user` 或 `group`，并且必须提供 `target` 或 `target_open_id`。
+在「添加对话」里搜索并选择人或群后，「名称」只用于显示。群聊的 `target` 保存群会话 ID，
+单聊的 `target` 和 `target_open_id` 分别保存用户 ID 和 OpenID。只有 OpenID 时，`target` 留空。
 新订阅先保持 `approval`；群聊应缩小触发范围，并为不同业务使用独立 session 和知识上下文。
 多组织场景中，secondary 群的 `source.profile` 会保存稳定 corpId。旧版本创建且缺少该字段的
 secondary 群，在采集结果能唯一证明所属组织时会自动补全；订阅 ID、规则、历史消息、Inbox、
