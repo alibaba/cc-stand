@@ -148,8 +148,9 @@ function needsAnnotation(item: InboxItem): boolean {
   }
 }
 
-export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity }: {
+export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity, compact }: {
   subscription: Subscription
+  compact?: boolean
   focusedInboxId?: string | null
   onOpenMission: (id: string) => void
   agentOnly?: boolean
@@ -631,7 +632,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     <div ref={rootRef} className="@container/timeline flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className={`flex py-4 ${pageFrame}`}>
+        <div className={compact ? "mx-auto flex w-full max-w-4xl px-3 py-2" : `flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
           <div className="min-w-0 flex-1 @min-[520px]/timeline:pr-2">
             {messagesQuery.isLoading && (
@@ -761,8 +762,8 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       </div>
 
       {bubbleIdentity && !agentOnly && <ConversationProgress subscriptionId={subscription.id} />}
-      {bubbleIdentity && !agentOnly && <ReviewNavigator items={reviewItems} onRepeat={locateRound} />}
-      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} />
+      {bubbleIdentity && !agentOnly && <ReviewNavigator items={reviewItems} onLocate={locateRound} local={compact} />}
+      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} compact={compact} />
     </div>
   )
 }
