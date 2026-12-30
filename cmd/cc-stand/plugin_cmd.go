@@ -137,7 +137,7 @@ func runPluginList(args []string) {
 			fmt.Fprintf(os.Stderr, "open store (若 server 正在运行，请通过 CC_STAND_ADDR=127.0.0.1:8430 查询): %v\n", err)
 			os.Exit(1)
 		}
-		defer store.Close()
+		defer func() { _ = store.Close() }()
 
 		pm := bridge.NewPluginManager(dataDir, store)
 		var errList error

@@ -334,7 +334,7 @@ func (s *Store) DeleteCCBySource(kind, ref string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id IN (SELECT id FROM cc WHERE source_kind=? AND source_ref=?)", kind, ref); err != nil {
 		return 0, err
 	}
@@ -357,7 +357,7 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.Query("SELECT data FROM cc WHERE source_kind=? AND source_ref=?", kind, oldRef)
 	if err != nil {
 		return 0, err
@@ -376,7 +376,7 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 		}
 		rules = append(rules, rule)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}

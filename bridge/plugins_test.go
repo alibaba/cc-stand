@@ -16,7 +16,7 @@ func TestPluginManagerSQLiteLifecycleReapprovalAndDataIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dir, store)
 	if err := pm.EnsurePluginsGuide(); err != nil {
@@ -138,7 +138,7 @@ func TestPluginCheckAndSkillsInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pluginDir := filepath.Join(dir, "plugins", "crm-helper")
 	if err := os.MkdirAll(filepath.Join(pluginDir, "skills"), 0o755); err != nil {
@@ -222,7 +222,7 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	pm := NewPluginManager(dir, store)
 	if _, err := pm.Install("calendar", []string{"calendar.read", "calendar.write"}, ""); err != nil {

@@ -597,7 +597,8 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
 		PluginTrigger: payload.PluginTrigger, DocumentTrigger: payload.DocumentTrigger,
 	}
-	sub, ok := dingconfig.SubscriptionConfig{}, false
+	var sub dingconfig.SubscriptionConfig
+	var ok bool
 	if payload.PluginTrigger != nil {
 		target, rule, dropped, err := e.pluginTriggerTarget(*payload.PluginTrigger)
 		if err != nil {
