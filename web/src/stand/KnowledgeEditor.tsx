@@ -49,7 +49,7 @@ export const KnowledgeEditor = React.forwardRef<KnowledgeEditorHandle, {
     EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => { save.current(); return true } },
-      { key: "Escape", run: () => { if (!cancel.current) return false; cancel.current(); return true } },
+      { key: "Escape", run: (view) => { if (view.composing || !cancel.current) return false; cancel.current(); return true } },
     ]),
   ], [ariaLabel])
   return (

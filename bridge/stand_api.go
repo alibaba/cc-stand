@@ -219,11 +219,22 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	paths := []string{}
 	if body.Name != nil {
 		// 改名会挪目录：原来的位置也要通知到
-		if before, err := workspace.Stand(id); err == nil {
+		if before, err := workspace.Stand(id); err == nil && (before.Placeholder || strings.TrimSpace(*body.Name) != before.Name) {
 			paths = append(paths, before.Path)
 		}
 	}
-	stand, err := workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character, Name: body.Name})
+	var stand tree.Stand
+	update := func() (_ string, err error) {
+		stand, err = workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character, Name: body.Name})
+		return stand.Path, err
+	}
+	var record *tree.Record
+	if len(paths) > 0 {
+		// 目录挪了，里面的知识文档要接上原来的版本；只改 Agent 和形象不碰版本库。
+		record, err = s.versions.Track(paths[0], "改名或移动", s.changeActor(r), update)
+	} else {
+		_, err = update()
+	}
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
@@ -233,5 +244,8 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	// CC 引用的是 Stand 的 id，改名、挪位置之后重读一遍，工作目录跟着变，旧会话自然失配。
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": paths})
-	return stand, nil
+	return struct {
+		tree.Stand
+		versionReceipt
+	}{stand, versionReceiptOf(record)}, nil
 }

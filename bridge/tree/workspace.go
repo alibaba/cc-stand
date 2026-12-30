@@ -109,7 +109,8 @@ func (w *workspace) List(path string) ([]Entry, error) {
 			}
 			entries = append(entries, entry)
 		case entryInfo.Mode().IsRegular() && filepath.Ext(name) == ".md":
-			entries = append(entries, Entry{Kind: KindFile, Name: name, Path: entryRel})
+			modified := entryInfo.ModTime().UTC()
+			entries = append(entries, Entry{Kind: KindFile, Name: name, Path: entryRel, ModifiedAt: &modified})
 		}
 	}
 	if rel == "" {

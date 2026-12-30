@@ -7,6 +7,7 @@ import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subs
 import { ImagePreviews } from "@/components/composer/image-previews"
 import { useCCList } from "@/api/stands"
 import { ConversationProgress } from "@/stand/ConversationProgress"
+import { ReviewNavigator } from "@/stand/ReviewNavigator"
 import { pageFrame } from "@/stand/layout"
 import { DraftBubble, replyDraftAction, type BubbleRef } from "@/stand/DraftBubble"
 import { RoundBubble } from "@/stand/RoundBubble"
@@ -304,7 +305,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     return () => { active = false; observer.disconnect() }
   }, [loadMore, hasMore, loadingMore])
 
-  const { entries, activeItem, queuedMessages } = React.useMemo(() => {
+  const { entries, activeItem, queuedMessages, reviewItems } = React.useMemo(() => {
     const history = allMessages
     const pending = messagesQuery.data?.pending ?? []
     const inboxItems = (inboxQuery.data ?? []).filter(
@@ -561,7 +562,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
     result.sort((a, b) => a.at - b.at)
 
     queue.sort((a, b) => a.at - b.at)
-    return { entries: result, activeItem: active, queuedMessages: queue }
+    return { entries: result, activeItem: active, queuedMessages: queue, reviewItems: items }
   }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, rules, bubbleIdentity])
 
   const prevNewestRef = React.useRef<number>(0)
@@ -594,16 +595,17 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   // 近距离 smooth，远距离 instant 避免长时间动画
   // 用 ref 记录上次已滚动到的 id，避免 entries 变化时重复滚动
   const lastScrolledFocusRef = React.useRef<string | null>(null)
-  React.useEffect(() => {
-    if (!focusedInboxId) {
-      lastScrolledFocusRef.current = null
-      return
-    }
-    if (lastScrolledFocusRef.current === focusedInboxId) return
+  const locateRound = React.useCallback((id: string) => {
     if (!scrollRef.current) return
-    const el = rootRef.current?.querySelector(`[data-inbox-id="${focusedInboxId}"]`) as HTMLElement | null
+    // 同一个轮次可能同时有原消息、引导和处理气泡，优先定位可操作的气泡。
+    const matches = Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-inbox-id]") ?? [])
+      .filter(node => node.dataset.inboxId === id)
+    const el = matches.find(node => node.dataset.round === "agent") ?? matches[0]
     if (!el) return
-    lastScrolledFocusRef.current = focusedInboxId
+    lastScrolledFocusRef.current = id
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      el.animate?.([{ backgroundColor: "var(--color-primary-soft)" }, { backgroundColor: "transparent" }], { duration: 1500 })
+    }
     if (!scrollRef.current.contains(el)) {
       el.scrollIntoView({ behavior: "smooth", block: "nearest" })
       return
@@ -620,15 +622,19 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       behavior: isNear ? "smooth" : "instant",
       block: useEnd ? "end" : "center",
     })
-  }, [focusedInboxId, entries, queuedMessages])
+  }, [])
+  React.useEffect(() => {
+    if (!focusedInboxId) lastScrolledFocusRef.current = null
+    else if (lastScrolledFocusRef.current !== focusedInboxId) locateRound(focusedInboxId)
+  }, [focusedInboxId, entries, queuedMessages, locateRound])
 
   return (
-    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div ref={rootRef} className="@container/timeline flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div className={compact ? "mx-auto flex w-full max-w-4xl px-3 py-2" : `flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
-          <div className="min-w-0 flex-1 pr-2">
+          <div className="min-w-0 flex-1 @min-[520px]/timeline:pr-2">
             {messagesQuery.isLoading && (
               <div className="space-y-3">
                 {[0, 1, 2].map((i) => (
@@ -689,10 +695,10 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
               {entries.map((entry) => {
                 const inboxId = entry.kind === "agent" ? entry.item.id
                   : entry.kind === "instruction" || entry.kind === "internal" ? entry.item.id
-                  : entry.kind === "their" && entry.annotationItem ? entry.annotationItem.id
+                  : (entry.kind === "their" || entry.kind === "mine") && entry.annotationItem ? entry.annotationItem.id
                   : undefined
                 return (
-                <li key={entry.key} data-inbox-id={inboxId}>
+                <li key={entry.key} data-inbox-id={inboxId} data-round={entry.kind}>
                   {entry.kind === "sending" ? (
                     <div className="space-y-3">
                       <AgentInputBar sender="你" kind="交给 Stand" at={entry.at} content={entry.content}>
@@ -735,7 +741,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
             </ol>
           </div>
           {/* Zero height keeps navigation from adding an empty viewport to short conversations. */}
-          <div className={`sticky top-1/2 flex h-0 ${compact ? "w-0 -translate-x-3" : "w-12 translate-x-[10px]"} shrink-0 self-start flex-col items-center justify-center opacity-30 transition-opacity duration-200 hover:opacity-100`}>
+          <div className="sticky top-1/2 flex h-0 w-0 shrink-0 -translate-x-3 flex-col items-center justify-center self-start opacity-30 transition-opacity duration-200 hover:opacity-100 @min-[520px]/timeline:w-12 @min-[520px]/timeline:translate-x-[10px]">
             {showScrollBottom && (
               <button
                 type="button"
@@ -756,6 +762,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       </div>
 
       {bubbleIdentity && !agentOnly && <ConversationProgress subscriptionId={subscription.id} />}
+      {bubbleIdentity && !agentOnly && <ReviewNavigator items={reviewItems} onLocate={locateRound} local={compact} />}
       <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} compact={compact} />
     </div>
   )

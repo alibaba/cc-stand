@@ -47,8 +47,11 @@ function mockBackend({ inbox = [], missions = {}, cc = rules }: { inbox?: InboxI
     if (path === "/api/stands") return { stands }
     if (path === "/api/cc") return { cc }
     if (path === "/api/subscriptions") return subscriptions
-    if (path === "/api/inbox") return inbox
-    if (path.startsWith("/api/missions?")) return { records: missions[new URLSearchParams(path.split("?")[1]).get("subscription_id") ?? ""] ?? [] }
+    if (path === "/api/inbox?view=activity") return inbox
+    if (path.startsWith("/api/missions?")) {
+      const sub = new URLSearchParams(path.split("?")[1]).get("subscription_id")
+      return { records: sub ? missions[sub] ?? [] : Object.values(missions).flat() }
+    }
     throw new Error(`Unexpected GET ${path}`)
   })
 }
@@ -97,6 +100,7 @@ describe("useAllActivity", () => {
     const byId = Object.fromEntries(result.current.map(entry => [entry.id, entry]))
 
     expect(byId["reply-by-stand"]).toEqual({
+      item: expect.objectContaining({ id: "by-stand", status: "draft" }),
       id: "reply-by-stand", kind: "reply", status: "pending", title: "周五前给结论", at: "2026-12-16T10:00:00Z",
       subscriptionId: "sub-a", planId: "plan-1", standIds: ["review"], trigger: "有人 @ 我时", target: { inboxId: "by-stand" },
     })
@@ -134,10 +138,9 @@ describe("useAllActivity", () => {
       { id: "mission-shared", kind: "mission", status: "active", title: "事项 shared", detail: "已对齐排期", at: "2026-12-16T11:00:00Z", subscriptionId: "sub-a", standIds: [], target: { missionId: "shared" } },
       { id: "mission-archived", kind: "mission", status: "done", title: "事项 archived", detail: undefined, at: "2026-12-16T06:00:00Z", subscriptionId: "sub-b", standIds: [], target: { missionId: "archived" } },
     ])
-    // 全局列表按对话各查一次
+    // 不按订阅数量放大请求。
     expect(get.mock.calls.map(([path]) => path).filter(path => path.startsWith("/api/missions?")).sort()).toEqual([
-      "/api/missions?subscription_id=sub-a&scope=&include_archived=false&offset=0&limit=20",
-      "/api/missions?subscription_id=sub-b&scope=&include_archived=false&offset=0&limit=20",
+      "/api/missions?include_archived=false&offset=0&limit=100",
     ])
   })
 
@@ -197,8 +200,8 @@ describe("usePendingActivityCount", () => {
       missions: { "sub-a": [mission("running")] },
     })
     const { result } = renderHook(() => usePendingActivityCount("sub-a"), { wrapper })
-    // 只有等你批准的草稿算；「对你说」（pending_reply）是 Stand 给你的回话
-    await waitFor(() => expect(result.current).toBe(1))
+    // 待审核与失败都需要处理。「对你说」和处理中的轮次不算。
+    await waitFor(() => expect(result.current).toBe(2))
   })
 })
 
@@ -231,7 +234,7 @@ describe("useStandRounds", () => {
     vi.spyOn(api, "get").mockImplementation(async (path) => {
       if (path === "/api/cc") return { cc: [following] }
       if (path === "/api/subscriptions") return [{ ...subscriptions[1], trigger_scope: "all", trigger_keywords: ["报销"] }]
-      if (path === "/api/inbox") return [round("followed", { subscription_id: "sub-b", stand_id: "review", cc_id: "cc_follow" })]
+      if (path === "/api/inbox?view=activity") return [round("followed", { subscription_id: "sub-b", stand_id: "review", cc_id: "cc_follow" })]
       throw new Error(`Unexpected GET ${path}`)
     })
     const { result } = renderHook(() => useStandRounds(), { wrapper })

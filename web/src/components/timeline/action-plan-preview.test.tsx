@@ -130,6 +130,25 @@ describe("ActionPlanPreview", () => {
     expect(screen.queryByRole("button", { name: "重试失败步骤" })).not.toBeInTheDocument()
   })
 
+  it("requires a second confirmation and drops it if the plan changes", () => {
+    const retry = vi.fn()
+    const view = (id: string) => <ActionPlanPreview plan={{ ...plan, plan_id: id }}
+      attempts={[{ ...pendingAttempts[0], status: "unknown" }]} onConfirmNotExecuted={retry} />
+    const ui = render(view("old"))
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "确认未执行后重试" }))
+    open()
+    expect(screen.getByRole("dialog")).toHaveTextContent("重复发送")
+    expect(retry).not.toHaveBeenCalled()
+    ui.rerender(view("new"))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(retry).not.toHaveBeenCalled()
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "确认未执行并重试" }))
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
   it("shows failed todo substeps and only the explicit retry control", () => {
     render(
       <ActionPlanPreview

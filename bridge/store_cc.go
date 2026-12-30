@@ -55,6 +55,27 @@ var ErrCCTakeoverExists = errors.New("source already has a takeover cc")
 // ErrCCNotFound：没有这条 CC。
 var ErrCCNotFound = errors.New("cc not found")
 
+// ErrCCFolderConflict：目录迁移期间关联的 CC 被并发删除、改挂目录或新增冲突项。
+var ErrCCFolderConflict = errors.New("目录关联的对话规则同时被修改，已取消移动，请重试")
+
+const metaPendingCCRelocation = "cc_relocate_pending"
+
+// CCFolderMove 描述目录迁移时单条 CC 需要同步更新的工作子目录。
+type CCFolderMove struct {
+	ID         string `json:"id"`
+	StandID    string `json:"stand_id"`
+	FromFolder string `json:"from_folder"`
+	ToFolder   string `json:"to_folder"`
+	Version    string `json:"version,omitempty"` // 正常迁移带迁移前版本；崩溃恢复时留空表示幂等重放
+}
+
+// PendingCCRelocation 记录目录改名/移动前写下的迁移意图，用于进程在磁盘移动与数据库提交之间退出后的启动恢复。
+type PendingCCRelocation struct {
+	From  string         `json:"from"`
+	To    string         `json:"to"`
+	Moves []CCFolderMove `json:"moves"`
+}
+
 func (s *Store) lockDB() (*sqliteBackend, func(), error) {
 	s.mu.Lock()
 	if s.db == nil {
@@ -342,6 +363,143 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 		}
 	}
 	return len(rules), tx.Commit()
+}
+
+// SavePendingCCRelocation 在移动磁盘目录前持久化迁移意图，防止进程在移动与提交之间退出导致目录和数据库脱节。
+func (s *Store) SavePendingCCRelocation(pending PendingCCRelocation) error {
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", metaPendingCCRelocation, string(data))
+	return err
+}
+
+// PendingCCRelocation 读取尚未提交的目录迁移意图；没有时返回 nil, nil。
+func (s *Store) PendingCCRelocation() (*PendingCCRelocation, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var raw string
+	err = db.db.QueryRow("SELECT value FROM meta WHERE key=?", metaPendingCCRelocation).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out PendingCCRelocation
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("bridge: decode pending cc relocation: %w", err)
+	}
+	return &out, nil
+}
+
+// ClearPendingCCRelocation 清理未提交的目录迁移意图。
+func (s *Store) ClearPendingCCRelocation() error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec("DELETE FROM meta WHERE key=?", metaPendingCCRelocation)
+	return err
+}
+
+// RelocateCCFolders 在同一个 SQLite 事务内更新所有受目录迁移影响的 CC：
+// 每条重新读取最新记录并只修改 Folder 与 UpdatedAt（保留期间并发暂停、规则修改等非目录字段），
+// 同时清掉对应的会话缓存并在同一事务内清除待恢复意图；任一条发生目录/删除冲突或 verifyNoNew 拒绝时整批回滚。
+func (s *Store) RelocateCCFolders(moves []CCFolderMove, now time.Time, verifyNoNew func(all []CCRule) error) ([]string, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if verifyNoNew != nil {
+		rows, err := tx.Query("SELECT data FROM cc")
+		if err != nil {
+			return nil, err
+		}
+		var all []CCRule
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			var rule CCRule
+			if err := decodeStoredCC([]byte(raw), &rule); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("bridge: decode cc: %w", err)
+			}
+			all = append(all, rule)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if err := verifyNoNew(all); err != nil {
+			return nil, err
+		}
+	}
+
+	updated := make([]string, 0, len(moves))
+	ts := now.UnixMilli()
+	for _, m := range moves {
+		recovery := m.Version == ""
+		cur, exists, err := getCCTx(tx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			if recovery {
+				continue
+			}
+			return nil, fmt.Errorf("%w: %s removed", ErrCCFolderConflict, m.ID)
+		}
+		if recovery && cur.StandID == m.StandID && cur.Folder == m.ToFolder {
+			continue
+		}
+		if cur.StandID != m.StandID || cur.Folder != m.FromFolder || cur.Source.Kind == CCSourceChat {
+			if recovery {
+				continue
+			}
+			return nil, fmt.Errorf("%w: %s folder or stand changed", ErrCCFolderConflict, m.ID)
+		}
+		cur.Folder = m.ToFolder
+		cur.UpdatedAt = ts
+		data, err := encodeStoredCC(cur)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("UPDATE cc SET folder=?, data=?, updated_at=? WHERE id=?", cur.Folder, string(data), cur.UpdatedAt, cur.ID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id=?", cur.ID); err != nil {
+			return nil, err
+		}
+		updated = append(updated, cur.ID)
+	}
+	if _, err := tx.Exec("DELETE FROM meta WHERE key=?", metaPendingCCRelocation); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // TakeoverCC 返回接管这个对话的 CC；没有则 found=false，对话走旧体系。
