@@ -365,6 +365,69 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 	return len(rules), tx.Commit()
 }
 
+// RenameDocCCPaths 在知识库文档或目录改名、移动后，把对应文档变化 CC 的 source.ref 同步改过去。
+func (s *Store) RenameDocCCPaths(fromPath, toPath string) (int, error) {
+	fromPath = strings.Trim(strings.TrimSpace(fromPath), "/")
+	toPath = strings.Trim(strings.TrimSpace(toPath), "/")
+	if fromPath == "" || toPath == "" || fromPath == toPath {
+		return 0, nil
+	}
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT data FROM cc WHERE source_kind=?", CCSourceDoc)
+	if err != nil {
+		return 0, err
+	}
+	var updated []CCRule
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		var rule CCRule
+		if err := decodeStoredCC([]byte(data), &rule); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("bridge: decode doc cc: %w", err)
+		}
+		ref := strings.Trim(strings.TrimSpace(rule.Source.Ref), "/")
+		var next string
+		switch {
+		case ref == fromPath:
+			next = toPath
+		case strings.HasPrefix(ref, fromPath+"/"):
+			next = toPath + strings.TrimPrefix(ref, fromPath)
+		default:
+			continue
+		}
+		rule.Source.Ref = next
+		rule.UpdatedAt = time.Now().UnixMilli()
+		updated = append(updated, rule)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, rule := range updated {
+		data, err := encodeStoredCC(rule)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec("UPDATE cc SET source_ref=?, updated_at=?, data=? WHERE id=?", rule.Source.Ref, rule.UpdatedAt, string(data), rule.ID); err != nil {
+			return 0, err
+		}
+	}
+	return len(updated), tx.Commit()
+}
+
 // SavePendingCCRelocation 在移动磁盘目录前持久化迁移意图，防止进程在移动与提交之间退出导致目录和数据库脱节。
 func (s *Store) SavePendingCCRelocation(pending PendingCCRelocation) error {
 	data, err := json.Marshal(pending)

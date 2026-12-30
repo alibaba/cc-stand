@@ -26,6 +26,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/heartbeat"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -270,6 +271,8 @@ type Engine struct {
 	ccPolicy ccDispatchPolicy
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
+	// versions 持有知识库本地 Git 版本库（可选；未装配时为 nil）。
+	versions atomic.Pointer[tree.Versions]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
 	events eventPipeline
 	// heartbeat 是各来源共用的调度内核，只在 daemon 运行期间有值（见 engine_heartbeat.go）。
@@ -6328,6 +6331,7 @@ type ProactiveOptions struct {
 	ScheduleDescription string
 	TriggeredAt         time.Time
 	PluginTrigger       *PluginTriggerSource
+	DocumentTrigger     *DocumentTriggerSource
 }
 
 // openConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
@@ -6380,7 +6384,15 @@ func isPluginEventMessage(message platformapi.Message) bool {
 	return strings.HasPrefix(message.ID, pluginEventMessagePrefix)
 }
 
-// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的，或插件触发的。
+// documentEventMessagePrefix 是文档变化触发带来的正文的消息 id 前缀。
+// 变更内容可能来自外部编辑或他人同步：给 Agent 时角色是 document_event，不当作本人指令。
+const documentEventMessagePrefix = "document-event-"
+
+func isDocumentEventMessage(message platformapi.Message) bool {
+	return strings.HasPrefix(message.ID, documentEventMessagePrefix)
+}
+
+// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的、插件触发的、或文档变化触发的。
 func isProactiveItem(item *InboxItem) bool {
 	if item.isTimer() || item != nil && item.SubscriptionMessage != nil {
 		return true
@@ -6389,7 +6401,7 @@ func isProactiveItem(item *InboxItem) bool {
 		return true
 	}
 	for _, message := range item.AllMessages() {
-		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) {
+		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) || isDocumentEventMessage(message) {
 			return true
 		}
 	}
@@ -6415,6 +6427,10 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	if opts.PluginTrigger != nil {
 		msgID = fmt.Sprintf("%s%d", pluginEventMessagePrefix, now.UnixNano())
 		sender = "插件触发"
+	}
+	if opts.DocumentTrigger != nil {
+		msgID = fmt.Sprintf("%s%d", documentEventMessagePrefix, now.UnixNano())
+		sender = "文档变化"
 	}
 	msg := platformapi.Message{
 		ID:            msgID,
@@ -6464,6 +6480,22 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 				"entity_id":       pt.EntityID,
 				"entity_title":    pt.EntityTitle,
 				"occurrence_time": pt.OccurrenceTime,
+			},
+		})
+	}
+	if dt := opts.DocumentTrigger; dt != nil {
+		item.Events = append(item.Events, EventRecord{
+			At:      now,
+			Role:    "system",
+			Type:    agentruntime.EventText,
+			Content: "document trigger opened proactive round",
+			Metadata: map[string]any{
+				"source":     "document",
+				"cc_id":      dt.CCID,
+				"path":       dt.Path,
+				"commit_sha": dt.CommitSHA,
+				"author":     dt.Author,
+				"summary":    dt.Summary,
 			},
 		})
 	}

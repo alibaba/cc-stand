@@ -1591,6 +1591,8 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 			cp.Messages[index].QuotedMessage = &quote
 		}
 	}
+	cp.KnowledgeReads = append([]KnowledgeRead(nil), item.KnowledgeReads...)
+	cp.KnowledgeProposals = append([]string(nil), item.KnowledgeProposals...)
 	cp.TriggerReactions = append([]TriggerReaction(nil), item.TriggerReactions...)
 	for index := range cp.TriggerReactions {
 		if item.TriggerReactions[index].RemovedAt != nil {

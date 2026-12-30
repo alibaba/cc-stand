@@ -149,6 +149,9 @@ func (s *Server) handleCCByID(_ http.ResponseWriter, r *http.Request) (any, erro
 		if old.Source.Kind == CCSourceChat {
 			return nil, errStandChatCCReadOnly
 		}
+		if old.Source.Kind == CCSourceDoc {
+			return nil, ccAPIError(ccInvalid("文档 CC 请在知识库或 Stand 资料里管理"))
+		}
 		if err := s.engine.store.DeleteCC(id); err != nil {
 			return nil, ccAPIError(err)
 		}
@@ -173,6 +176,8 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	}
 	if current, _, _ := s.engine.store.GetCC(id); current.Source.Kind == CCSourceChat {
 		return nil, errStandChatCCReadOnly
+	} else if current.Source.Kind == CCSourceDoc {
+		return nil, ccAPIError(ccInvalid("文档 CC 请在知识库或 Stand 资料里管理"))
 	}
 	var req struct {
 		CCRule
@@ -183,6 +188,9 @@ func (s *Server) putCC(r *http.Request, id string) (any, error) {
 	}
 	rule := req.CCRule
 	rule.ID = id
+	if rule.Source.Kind == CCSourceDoc {
+		return nil, ccAPIError(ccInvalid("文档 CC 请在知识库或 Stand 资料里管理"))
+	}
 	if rule.Source.Kind == CCSourceScript || rule.ScriptRun != nil {
 		return nil, ccAPIError(ccInvalid("脚本 CC 请交由 Stand 生成，在面板确认后启用"))
 	}

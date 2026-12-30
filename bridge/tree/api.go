@@ -144,6 +144,16 @@ type Workspace interface {
 	Stand(id string) (Stand, error)
 	// UpdateStand 改 Stand 的配置（写 .stand/stand.yaml）和名字：用的 Agent、形象、名字；id 不变。
 	UpdateStand(standID string, patch StandPatch) (Stand, error)
+	// Knowledge 列出本人指定给一个 Stand 查的文档和文件夹，相对 workspace/；它自己目录底下的不在里面。
+	// 应用内改名、移动时跟着改；在外面移走的仍列着，查的时候算找不到。
+	Knowledge(standID string) ([]string, error)
+	// SetKnowledge 整个换掉这份名单。新加的必须存在，不能是运行时文件。
+	SetKnowledge(standID string, paths []string) ([]string, error)
+	// SharedKnowledge 列出所有对话可用的文档和文件夹：每个 Stand 都能查，包括以后新建的和没起名的。
+	// 应用内删除时一并取消，撤销删除时恢复。
+	SharedKnowledge() ([]string, error)
+	// SetSharedKnowledge 整个换掉这份名单，规则和 SetKnowledge 一样。
+	SetSharedKnowledge(paths []string) ([]string, error)
 	// EnsureConversationStand 找这个对话自己的 Stand（conversation_id 相同），没有就在 conversations/ 下
 	// 建一个还没起名的；name 是对话的显示名，用来取目录名和写 AGENTS.md 初稿。created 表示这次新建。
 	EnsureConversationStand(conversationID, name string) (stand Stand, created bool, err error)
