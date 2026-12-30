@@ -11,8 +11,9 @@ import { baseName } from "./paths"
 import type { Stand } from "./stands"
 
 const row = "flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-text-secondary hover:bg-surface-muted"
+const MAX_LOOSE_DOCS = 5
 
-/** Stand 能查的资料：自己目录底下的，加上你指定的文档和文件夹 */
+/** Stand 能查的资料：自己目录底下的（子目录折叠汇总），加上你指定的文档和文件夹 */
 export function StandDocuments({ stand }: { stand: Stand }) {
   const knowledge = useStandKnowledge(stand.id)
   const docCC = useKnowledgeDocCC({ stand_id: stand.id })
@@ -26,6 +27,31 @@ export function StandDocuments({ stand }: { stand: Stand }) {
   const watchingDocs = new Set((docCC.data?.cc ?? []).filter((rule) => rule.state === "active").map((rule) => rule.source.ref))
   const assigned = (doc: string) => [...refs, ...shared].some((ref) => doc === ref.path || doc.startsWith(`${ref.path}/`))
   const own = docs.filter((doc) => !assigned(doc))
+
+  // 按 Stand 目录下的一级子文件夹折叠汇总；根目录散落单篇最多显示 5 份（另有活跃触发的文档始终保留入口）
+  const prefix = stand.path ? `${stand.path}/` : ""
+  const folderMap = new Map<string, { path: string; name: string; count: number; watchedDocs: string[] }>()
+  const ownFiles: string[] = []
+  for (const doc of own) {
+    const rel = prefix && doc.startsWith(prefix) ? doc.slice(prefix.length) : doc
+    const slash = rel.indexOf("/")
+    if (slash < 0) {
+      ownFiles.push(doc)
+      continue
+    }
+    const dirName = rel.slice(0, slash)
+    const dirPath = prefix ? `${prefix}${dirName}` : dirName
+    let group = folderMap.get(dirPath)
+    if (!group) {
+      group = { path: dirPath, name: dirName, count: 0, watchedDocs: [] }
+      folderMap.set(dirPath, group)
+    }
+    group.count += 1
+    if (watchingDocs.has(doc)) group.watchedDocs.push(doc)
+  }
+  const ownFolders = Array.from(folderMap.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+  const visibleLooseFiles = ownFiles.filter((doc, index) => index < MAX_LOOSE_DOCS || watchingDocs.has(doc))
+  const hiddenLooseCount = ownFiles.length - visibleLooseFiles.length
 
   const set = (paths: string[], done?: () => void) => save.mutate(paths, {
     onSuccess: done,
@@ -109,7 +135,35 @@ export function StandDocuments({ stand }: { stand: Stand }) {
             <span className="shrink-0 text-xs text-text-muted">{ref.missing ? "找不到了" : "所有对话可用"}</span>
           </li>
         ))}
-        {own.slice(0, 20).map((doc) => (
+        {ownFolders.map((folder) => (
+          <li key={`folder:${folder.path}`} className="space-y-0.5">
+            <div className={row}>
+              <Folder className="size-4 shrink-0 text-text-muted" aria-hidden />
+              <Link to="/knowledge" search={{ path: folder.path }} title={folder.path} className="min-w-0 flex-1 truncate hover:text-primary">{folder.name}</Link>
+              <span className="shrink-0 text-xs tabular-nums text-text-muted">{folder.count} 份</span>
+            </div>
+            {folder.watchedDocs.length > 0 && (
+              <ul className="space-y-0.5 pl-6">
+                {folder.watchedDocs.map((doc) => (
+                  <li key={doc} className={row}>
+                    <FileText className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+                    <Link to="/knowledge" search={{ path: doc }} title={doc} className="min-w-0 flex-1 truncate text-xs hover:text-primary">{baseName(doc).replace(/\.md$/i, "")}</Link>
+                    <button
+                      type="button"
+                      onClick={() => setDocCCPath(doc)}
+                      title="管理文档变化触发"
+                      aria-label={`管理${baseName(doc)}的文档变化触发`}
+                      className="shrink-0 cursor-pointer rounded px-1 py-0.5 text-xs text-primary hover:bg-primary-soft hover:underline"
+                    >
+                      变化时触发
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+        {visibleLooseFiles.map((doc) => (
           <li key={doc} className={row}>
             <FileText className="size-4 shrink-0 text-text-muted" aria-hidden />
             <Link to="/knowledge" search={{ path: doc }} title={doc} className="min-w-0 flex-1 truncate hover:text-primary">{baseName(doc).replace(/\.md$/i, "")}</Link>
@@ -127,7 +181,12 @@ export function StandDocuments({ stand }: { stand: Stand }) {
           </li>
         ))}
       </ul>
-      {own.length > 20 && <p className="px-2 text-xs text-text-muted">自己目录里还有 {own.length - 20} 份</p>}
+      {hiddenLooseCount > 0 && (
+        <p className="px-2 text-xs text-text-muted">
+          还有 {hiddenLooseCount} 份文档，
+          <Link to="/knowledge" search={{ path: stand.path || "/" }} className="text-primary hover:underline">在知识库查看全部</Link>
+        </p>
+      )}
       {docCCPath && <KnowledgeDocCCDialog path={docCCPath} onClose={() => setDocCCPath(null)} />}
     </section>
   )

@@ -268,6 +268,40 @@ describe("documents of a Stand", () => {
     await user.click(screen.getByRole("button", { name: "确定" }))
     expect(put).not.toHaveBeenCalled()
   })
+
+  it("collapses subfolder docs into folder count rows and caps loose root files at 5", async () => {
+    const rootStand = { id: "s1", name: "全局 Stand", path: "" } as Stand
+    const rootInfo: StandKnowledgeInfo = {
+      docs: [
+        "技术文档/01.md",
+        "技术文档/02.md",
+        "技术文档/嵌套/03.md",
+        "零散1.md",
+        "零散2.md",
+        "零散3.md",
+        "零散4.md",
+        "零散5.md",
+        "零散6.md",
+        "零散7.md",
+      ],
+      refs: [],
+      shared: [],
+      auto_send: false,
+    }
+    backend({}, rootInfo)
+    mount(<StandDocuments stand={rootStand} />)
+    const list = within(await screen.findByRole("region", { name: "资料" }))
+    const folderLink = await list.findByRole("link", { name: "技术文档" })
+    expect(folderLink).toHaveAttribute("href", `/knowledge?path=${encodeURIComponent("技术文档")}`)
+    expect(list.getByText("3 份")).toBeInTheDocument()
+    expect(list.queryByRole("link", { name: "01" })).not.toBeInTheDocument()
+    expect(list.queryByRole("link", { name: "03" })).not.toBeInTheDocument()
+
+    expect(list.getByRole("link", { name: "零散5" })).toBeInTheDocument()
+    expect(list.queryByRole("link", { name: "零散6" })).not.toBeInTheDocument()
+    expect(list.getByText(/还有 2 份文档/)).toBeInTheDocument()
+    expect(list.getByRole("link", { name: "在知识库查看全部" })).toHaveAttribute("href", "/knowledge?path=%2F")
+  })
 })
 
 describe("documents every conversation can use", () => {
