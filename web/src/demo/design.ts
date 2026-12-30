@@ -1,5 +1,5 @@
-import { createDemoState, createReplyPlan, demoEvent, demoLater } from "./data"
-import { routineReplyScript } from "./scripts"
+import { createDemoState, demoEvent, demoLater } from "./data"
+import { createPickupPlan, routineReplyScript } from "./scripts"
 import type { DemoScript, DemoState } from "./types"
 
 export interface DemoDesignCase {
@@ -18,6 +18,13 @@ export interface DemoDesignCase {
 const currentRound = (state: DemoState) => state.inbox.find((entry) => entry.id === "round-routine-reply")!
 const currentSubscription = (state: DemoState) => state.subscriptions.find((entry) => entry.id === "sub-zhou")!
 
+function addNoticeFile(state: DemoState) {
+  const [notice] = state.messages["sub-zhou"].messages
+  const path = "conversations/周杨/撤展通知.md"
+  state.files[path] = { content: notice.content, modified_at: notice.create_time! }
+  return { path, content: notice.content }
+}
+
 export const demoDesignCases: DemoDesignCase[] = [
   { id: "workspace-empty", title: "全局动态", group: "消息状态", description: "没有待处理回复时的动态页，左侧是 Stand 和对话列表。", step: 0 },
   { id: "message-queued", title: "消息排队", group: "消息状态", description: "消息已接收，等待 Stand 受理。", step: 2, patch(state) { currentRound(state).status = "queued" } },
@@ -33,24 +40,29 @@ export const demoDesignCases: DemoDesignCase[] = [
   } },
   { id: "ignored-no-reply", title: "无需回复", group: "消息状态", description: "无需回复状态与可展开的决策理由。", step: 3, patch(state) {
     const round = currentRound(state)
+    round.message.content = "收到，明天带上取件码。"
     round.status = "ignored"
     round.decision = { action: "ignore", reasoning: "这条消息只是确认收到，无需继续打扰对方。" }
+    round.events = []
   } },
-  { id: "pending-reply", title: "Stand 对你说", group: "消息状态", description: "Stand 需要你补充信息时，在对话里对你说的一轮。", step: 3, patch(state) {
+  { id: "pending-reply", title: "Stand 对你说", group: "消息状态", description: "通知缺少代领规则，Stand 在原对话里私下询问。", step: 3, patch(state) {
     const round = currentRound(state)
+    round.message.content = "明天能请朋友帮忙代领照片吗？"
     round.status = "pending_reply"
-    round.events = [demoEvent("text", "需要你确认评审时间后才能继续。", { done: false })]
+    round.reply_draft = "《撤展通知》只写了凭取件码领取，可以请朋友代领吗？"
+    round.decision = { action: "ask_user", reasoning: "通知没有说明能否代领。", reply_draft: round.reply_draft }
+    round.events = [demoEvent("text", round.reply_draft)]
   } },
   { id: "action-plan-multiple", title: "多动作整组审批", group: "Agent / Action Plan", description: "回复、表情和待办组成的完整行动方案。", step: 4, patch(state) {
     const round = currentRound(state)
-    createReplyPlan(round, "可以，今天 16:00 评审。我也创建了会前材料复核待办。", [
+    createPickupPlan(round, [
       { action_id: "design-react", ref: "react", type: "react", emoji: "👍", anchor_message_id: round.message.id },
-      { action_id: "design-todo", ref: "todo", type: "todo_create", title: "复核评审材料", background: "确认流程、视觉和依赖检查结论", due_at: demoLater(120), priority: 3, assignee: { kind: "self", message_id: round.message.id }, reminder: { kind: "before_due", offset_minutes: 30 } },
+      { action_id: "design-todo", ref: "todo", type: "todo_create", title: "保存撤展取件码", background: "明天在东门领取参展作品时出示。", due_at: demoLater(120), priority: 3, assignee: { kind: "self", message_id: round.message.id }, reminder: { kind: "before_due", offset_minutes: 30 } },
     ])
   } },
   { id: "action-plan-partial", title: "行动方案部分失败", group: "Agent / Action Plan", description: "同组动作中成功与失败并存的投递状态。", step: 4, patch(state) {
     const round = currentRound(state)
-    createReplyPlan(round, "可以，今天 16:00 评审。", [{ action_id: "design-react", ref: "react", type: "react", emoji: "👍" }])
+    createPickupPlan(round, [{ action_id: "design-react", ref: "react", type: "react", emoji: "👍" }])
     round.status = "failed"
     round.error = "演示：回复已发送，但表情确认失败。"
     if (round.action_attempts?.[0]) round.action_attempts[0].status = "sent"
@@ -58,13 +70,15 @@ export const demoDesignCases: DemoDesignCase[] = [
   } },
   { id: "runtime-events", title: "展开处理过程", group: "Agent / Action Plan", description: "外观里的「处理过程」选展开后，对话里每一轮都直接摊开 Stand 的思考、运行的命令和工具调用。", step: 4, action: "tool-events", expandProcess: true, patch(state) {
     const round = currentRound(state)
+    const notice = addNoticeFile(state)
     round.events = [
-      demoEvent("tool_call", "读取评审安排", { tool_name: "read_file", tool_call_id: "design-read", tool_input: "docs/release-plan.md", tool_result: "今天 16:00 评审", tool_status: "completed", role: "proxy" }),
+      demoEvent("tool_call", "读取撤展通知", { tool_name: "read_file", tool_call_id: "design-read", tool_input: notice.path, tool_result: notice.content, tool_status: "completed", role: "proxy" }),
       ...(round.events ?? []),
     ]
   } },
   { id: "runtime-command", title: "运行命令工具", group: "Agent / Action Plan", description: "处理中的轮次里，运行命令工具的输入与进行态。", step: 3, action: "tool-events", patch(state) {
-    currentRound(state).events = [demoEvent("tool_call", "运行只读依赖检查", { tool_name: "run_command", tool_input: "npm outdated", request_id: "design-command", role: "proxy", done: false })]
+    const notice = addNoticeFile(state)
+    currentRound(state).events = [demoEvent("tool_call", "核对取件凭证", { tool_name: "run_command", tool_input: `grep 取件码 ${notice.path}`, request_id: "design-command", role: "proxy", done: false })]
   } },
   { id: "loading-skeleton", title: "历史消息加载", group: "异常与反馈", description: "真实时间线的初始加载骨架。", step: 2 },
   { id: "history-error", title: "历史消息错误", group: "异常与反馈", description: "消息接口失败时的错误提示与恢复入口。", step: 2 },
