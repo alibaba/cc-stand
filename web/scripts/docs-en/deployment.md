@@ -31,4 +31,6 @@ The app starts or reuses a compatible local server. It tries port 8420 first, th
 
 ## Update your installation {#更新与回滚}
 
+Before you upgrade from 3.x, stop the service and back up the entire data directory. Version 4.0 migrates the database to schema 14. The previous version cannot read that database. To roll back, restore the matching backup, binary and web assets together. If the upgraded service has processed messages, preserve the new database and reconcile delivery records first. Restoring stale records can cause duplicate sends.
+
 Check Settings for the update action for your installation. For a launchd installation built from source, update the checkout and run `make restart`. For the desktop app, install the new desktop package. See [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) for platform downloads.

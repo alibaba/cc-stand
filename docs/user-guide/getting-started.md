@@ -10,7 +10,9 @@
 
 ## 最快启动
 
-已在使用 cc-stand 4.0 时，直接打开控制台即可。npm 和 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 提供发布版。若界面中没有「CC」入口，可按[源码构建说明](./getting-started.md#用-go-工具链从源码构建)运行 4.0 开发分支。
+已在使用 cc-stand 4.0 时，直接打开控制台即可。**从 3.x 升级时，先停服并备份完整数据目录。** 旧版无法直接打开升级后的状态库，详见[升级与回滚指南](./deployment.md#更新与回滚)。
+
+首次使用可以通过 npm 启动，也可以从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载预编译程序或[自行构建](./getting-started.md#用-go-工具链从源码构建)。
 
 ```bash
 npx cc-stand
@@ -93,10 +95,10 @@ cc-stand
 
 ### 用 Go 工具链从源码构建
 
-在 macOS 或 Linux 上准备 Git、GNU Make、[Go 1.25 或更高版本](https://go.dev/dl/) 和 Node.js 24（含 npm）。下列命令构建 4.0 开发分支和 Web 控制台，跳过内嵌 DWS，随后可在「服务与连接」里安装。
+在 macOS 或 Linux 上准备 Git、GNU Make、[Go 1.25 或更高版本](https://go.dev/dl/) 和 Node.js 24（含 npm）。下列命令构建 4.0.0 正式版和 Web 控制台，跳过内嵌 DWS，随后可在「服务与连接」里安装。
 
 ```bash
-git clone --branch dev/4.0 --single-branch https://github.com/alibaba/cc-stand.git
+git clone --branch v4.0.0 --single-branch https://github.com/alibaba/cc-stand.git
 cd cc-stand
 make build CC_STAND_SKIP_BUNDLED_DWS=1
 ./cc-stand server --addr 127.0.0.1:8420 --open

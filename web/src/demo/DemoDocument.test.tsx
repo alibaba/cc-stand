@@ -5,7 +5,7 @@ import { DemoDocument } from "./DemoDocument"
 import { demoScripts, routineReplyScript } from "./scripts"
 
 const sourceBuild = [
-  "git clone --branch dev/4.0 --single-branch https://github.com/alibaba/cc-stand.git",
+  "git clone --branch v4.0.0 --single-branch https://github.com/alibaba/cc-stand.git",
   "cd cc-stand",
   "make build CC_STAND_SKIP_BUNDLED_DWS=1",
   "./cc-stand server --addr 127.0.0.1:8420 --open",

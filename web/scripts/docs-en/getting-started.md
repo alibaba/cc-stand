@@ -10,7 +10,9 @@ Draft a reply in a DingTalk chat with cc-stand 4.0. Set the limits on what Stand
 
 ## Start cc-stand {#最快启动}
 
-If cc-stand 4.0 is already running, open the console. npm and [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) provide published builds. If the installed build lacks CC, [build the 4.0 development branch from source](./getting-started.md#用-go-工具链从源码构建).
+If cc-stand 4.0 is already running, open the console. **When upgrading from 3.x, stop the service and back up the entire data directory first.** Older versions cannot open the upgraded database. See the [upgrade and rollback guide](./deployment.md#更新与回滚).
+
+For a new installation, start with npm, download a binary from [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest), or [build from source](./getting-started.md#用-go-工具链从源码构建).
 
 ```bash
 npx cc-stand
@@ -93,10 +95,10 @@ Alternatively, download the archive for the operating system and processor from 
 
 ### Build from source with Go {#用-go-工具链从源码构建}
 
-On macOS or Linux, install Git, GNU Make, [Go 1.25 or later](https://go.dev/dl/) and Node.js 24 with npm. The commands below build the 4.0 development branch and web console without bundling DWS. Install DWS later under Services and connections.
+On macOS or Linux, install Git, GNU Make, [Go 1.25 or later](https://go.dev/dl/) and Node.js 24 with npm. The commands below build the 4.0.0 release and web console without bundling DWS. Install DWS later under Services and connections.
 
 ```bash
-git clone --branch dev/4.0 --single-branch https://github.com/alibaba/cc-stand.git
+git clone --branch v4.0.0 --single-branch https://github.com/alibaba/cc-stand.git
 cd cc-stand
 make build CC_STAND_SKIP_BUNDLED_DWS=1
 ./cc-stand server --addr 127.0.0.1:8420 --open
