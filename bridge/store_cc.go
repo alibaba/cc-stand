@@ -381,7 +381,7 @@ func (s *Store) RenameDocCCPaths(fromPath, toPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.Query("SELECT data FROM cc WHERE source_kind=?", CCSourceDoc)
 	if err != nil {
 		return 0, err
@@ -412,7 +412,7 @@ func (s *Store) RenameDocCCPaths(fromPath, toPath string) (int, error) {
 		rule.UpdatedAt = time.Now().UnixMilli()
 		updated = append(updated, rule)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}

@@ -2,6 +2,7 @@ import { isValidElement, useEffect, useMemo, useState, type ReactNode } from "re
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Check, Copy } from "lucide-react"
+import { ImageLightbox } from "@/components/ui/image-lightbox"
 import { copyToClipboard } from "@/lib/clipboard"
 import { cn } from "@/lib/utils"
 import {
@@ -569,19 +570,33 @@ function FencedCodeBlock({ language, code }: { language: string; code: string })
 
 function ReadImage({ src, alt }: { src?: string; alt?: string }) {
   const [broken, setBroken] = useState(false)
+  const [open, setOpen] = useState(false)
   if (!src || broken) {
     return <span className="inline-block rounded bg-surface-muted px-2 py-0.5 text-xs text-text-muted">图片暂无法显示{alt ? `：${alt}` : ""}</span>
   }
   return (
-    <img
-      src={src}
-      alt={alt || ""}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setBroken(true)}
-      className="my-3 max-h-[480px] max-w-full rounded-lg border border-border/80 object-contain"
-    />
+    <>
+      <button
+        type="button"
+        aria-label={`查看图片：${alt || "图片"}`}
+        onClick={() => setOpen(true)}
+        className="my-3 inline-block max-w-full cursor-zoom-in overflow-hidden rounded-lg border border-border/80 bg-background align-middle focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <img
+          src={src}
+          alt={alt || ""}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            setBroken(true)
+            setOpen(false)
+          }}
+          className="m-0 block max-h-[480px] max-w-full object-contain"
+        />
+      </button>
+      {open && <ImageLightbox src={src} alt={alt || "图片"} onClose={() => setOpen(false)} />}
+    </>
   )
 }
 
@@ -639,7 +654,7 @@ const baseComponents: Components = {
       {children}
     </a>
   ),
-  img: ({ src, alt }) => <ReadImage src={src} alt={alt} />,
+  img: ({ src, alt }) => <ReadImage key={src} src={src} alt={alt} />,
   table: ({ children }) => (
     <div
       tabIndex={0}

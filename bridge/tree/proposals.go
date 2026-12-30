@@ -122,7 +122,7 @@ func (v *Versions) Propose(in ProposalInput) (Proposal, error) {
 	}
 	// 用单独的索引拼出这一版，不动正式的索引和工作树。
 	index := filepath.Join(v.gitDir, "proposal-"+p.ID+".index")
-	defer os.Remove(index)
+	defer func() { _ = os.Remove(index) }()
 	blob := strings.TrimSpace(string(s.git([]byte(in.Content), "hash-object", "-w", "--stdin")))
 	s.index = index
 	s.git(nil, "read-tree", parent)

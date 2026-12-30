@@ -277,4 +277,18 @@ describe("KnowledgeMarkdown", () => {
       { timeout: 5000 },
     )
   })
+
+  it("opens ImageLightbox when clicking an image and closes on button or Escape", () => {
+    render(<KnowledgeMarkdown content="![架构示意图](https://example.com/arch.png)" />)
+    fireEvent.click(screen.getByRole("button", { name: "查看图片：架构示意图" }))
+    expect(screen.getByRole("dialog", { name: "图片查看器" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭图片" }))
+    expect(screen.queryByRole("dialog", { name: "图片查看器" })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "查看图片：架构示意图" }))
+    expect(screen.getByRole("dialog", { name: "图片查看器" })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog", { name: "图片查看器" })).not.toBeInTheDocument()
+  })
 })
