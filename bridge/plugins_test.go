@@ -20,7 +20,7 @@ func TestWorkspacePluginLifecycle(t *testing.T) {
 		if err != nil || !found || !entry.Official || entry.Status != status ||
 			entry.PageKind != "builtin" || entry.Page != "/workspace" ||
 			entry.Enabled != (status == "active") || entry.Installed != (status != "available") ||
-			len(entry.Permissions)+len(entry.Actions)+len(entry.Triggers) != 0 {
+			len(entry.Permissions)+len(entry.Actions)+len(entry.Triggers)+len(entry.Skills) != 0 {
 			t.Fatalf("工作区插件状态应为 %s，得到 %+v，错误 %v", status, entry, err)
 		}
 	}
@@ -208,8 +208,12 @@ triggers:
 		t.Fatalf("Install crm-helper: %v", err)
 	}
 	allowed := []string{"stand_sales"}
-	if _, err := pm.Update("crm-helper", PluginPatch{StandIDs: &allowed}); err != nil {
+	entry, err := pm.Update("crm-helper", PluginPatch{StandIDs: &allowed})
+	if err != nil {
 		t.Fatalf("Update stand_ids: %v", err)
+	}
+	if len(entry.Skills) != 1 || entry.Skills[0] != "skills/SKILL.md" {
+		t.Fatalf("expected relative skill path in plugin entry, got %v", entry.Skills)
 	}
 	if got := pm.ActiveSkillsForStand("stand_sales"); len(got) != 1 {
 		t.Fatalf("expected 1 skill for stand_sales, got %d", len(got))

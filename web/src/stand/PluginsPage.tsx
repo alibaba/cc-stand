@@ -50,6 +50,10 @@ const pluginIcons: Record<string, LucideIcon> = {
   workspace: PanelsTopLeft,
 }
 
+function hasStandCapabilities(plugin: PluginEntry) {
+  return Boolean(plugin.triggers?.length || plugin.actions?.length || plugin.skills?.length)
+}
+
 // 对齐北极星原型（roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx）与 #35 设计文档：
 // 顶上是「让 Stand 帮你装」，下面分「已安装」和「插件库（官方 + 社区，支持按 Star / 最近更新排序）」。
 export function PluginsPage() {
@@ -62,6 +66,7 @@ export function PluginsPage() {
   const { rules: pluginCCRules } = usePluginCcRules()
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
   const [uninstalling, setUninstalling] = useState<PluginEntry | null>(null)
+  const uninstallingBuiltinPageOnly = uninstalling?.builtin && uninstalling.page && !hasStandCapabilities(uninstalling)
   const [purgeData, setPurgeData] = useState(false)
   const [triggerPlugin, setTriggerPlugin] = useState<PluginEntry | null>(null)
 
@@ -337,11 +342,11 @@ export function PluginsPage() {
           <DialogContent>
             <DialogTitle>卸载「{uninstalling.name}」</DialogTitle>
             <DialogDescription>
-              {uninstalling.id === "workspace"
-                ? "卸载后，工作区会从导航中移除。当前浏览器会保留布局，重新安装后可以继续使用。"
+              {uninstallingBuiltinPageOnly
+                ? "卸载后，页面会从导航中移除。当前浏览器会保留布局，重新安装后可以继续使用。"
                 : <>卸载后会移除 <code>plugins/{uninstalling.id}/</code> 与授权记录，并从导航中移除入口。引用它的 CC 会保留并暂停。外部平台数据不会被删除。</>}
             </DialogDescription>
-            {uninstalling.id !== "workspace" && <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+            {!uninstallingBuiltinPageOnly && <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
               <input
                 type="checkbox"
                 className="size-3.5 accent-primary"
@@ -588,7 +593,7 @@ function PluginCard({
       </dl>
 
       {/* 全局安装，再按 Stand 授权 */}
-      {plugin.installed && stands.length > 0 && plugin.id !== "workspace" && (
+      {plugin.installed && stands.length > 0 && hasStandCapabilities(plugin) && (
         <fieldset className="mt-3 pl-12">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <legend className="text-xs text-text-muted">哪些 Stand 能用</legend>

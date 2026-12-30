@@ -700,7 +700,9 @@ Response:
 
 ### GET `/api/plugins`
 
-返回已安装插件、官方内置插件（`todos`、`calendar`）与社区 Gallery 插件列表；支持 `?sort=stars|updated` 控制社区列表排序（默认按 `stars` 降序）。
+返回已安装插件、官方内置插件（`todos`、`calendar`、`workspace`）与社区 Gallery 插件列表。社区列表支持 `?sort=stars|updated`，默认按 `stars` 降序。
+
+已安装插件声明了触发器、动作或技能时，控制台显示 Stand 授权选项。响应中的 `triggers`、`actions`、`skills` 分别对应这些能力。`skills` 仅包含清单声明的插件内相对路径，未声明时省略。
 
 Response:
 

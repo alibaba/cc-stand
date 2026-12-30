@@ -149,6 +149,7 @@ type PluginEntry struct {
 	Error              string             `json:"error,omitempty"`
 	Permissions        []PluginPermission `json:"permissions,omitempty"`
 	GrantedPermissions []string           `json:"granted_permissions,omitempty"`
+	Skills             []string           `json:"skills,omitempty"`
 	Triggers           []PluginTrigger    `json:"triggers,omitempty"`
 	Actions            []PluginAction     `json:"actions,omitempty"`
 	Artifacts          []PluginArtifact   `json:"artifacts,omitempty"`
@@ -1242,6 +1243,7 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		Enabled:            state.Installed && state.Enabled,
 		Permissions:        manifest.Permissions,
 		GrantedPermissions: append([]string(nil), state.GrantedPermissions...),
+		Skills:             manifest.Skills,
 		Triggers:           manifest.Triggers,
 		Actions:            manifest.Actions,
 		Artifacts:          manifest.Artifacts,
