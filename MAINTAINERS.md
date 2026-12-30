@@ -8,6 +8,7 @@ This file lists the active maintainers of `cc-stand` and our community response 
 |---|---|---|
 | 有怀 (Youhuai) | [@XinhhD](https://github.com/XinhhD) | Architecture, Bridge state machine, Release & CI/CD |
 | 墨陌 (MoBAi) | [@dark2momo](https://github.com/dark2momo) | Product design, Web console, Roadmap & Community |
+| 秦粤 (Qin Yue) | [@pusongyang](https://github.com/pusongyang) | Conversation management experience (#39) |
 
 ## Response SLA
 

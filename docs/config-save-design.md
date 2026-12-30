@@ -26,6 +26,14 @@
 存储层保持 YAML 单一权威：`dingconfig.Save` 原子写实测毫秒级，不是瓶颈；
 引入 SQLite 会造成双权威与迁移负担，明确否决。
 
+## 语义匹配 API Key
+
+仅 API 配置的 `api_key` 随本机 YAML 原子保存（文件权限 0600），参与 ETag 计算。
+`RouterAPIKey` 在 JSON 中隐藏实际值，覆盖配置读取、保存、冲突快照和 SSE。
+提交时由 `prepareRouterProfiles` 在校验前处理留空的 Key。已有同名配置只在 Base URL
+未变时可保留原值。重命名时要求原配置同时移除，且地址和模型能唯一确定旧配置。
+首次配置或更换地址需明确提供 Key。切回 Agent 需去除 API 字段。保存时不请求模型服务。
+
 ## 锁模型
 
 | 锁 | 保护对象 | 说明 |
@@ -96,7 +104,7 @@ worker 等路径依赖 `pollMu → mailbox/turnMu` 锁序；轮询周期与配�
 1. `If-Match` 存在性检查（缺失 428）；
 2. **body 形状校验** `requireFullConfigBody`：缺任一顶层键 → `400`，
    在任何 decode、`ApplyDefaults`、校验、落盘之前返回（见上节）；
-3. decode + `ApplyDefaults`；
+3. decode、`ApplyDefaults` 和语义匹配配置密钥保留校验。
 4. 纯结构校验 `Validate`；
 5. **确定性 routing 校验**：已有订阅 ID 的路由身份（platform/profile/
    source type/target/conversation_id）不可变，换绑直接 409、零外部调用；

@@ -1070,6 +1070,7 @@ func TestUpdateSubscriptionFromActiveProxyTurnKeepsTurnAndAppliesPolicy(t *testi
 	})
 	engine := NewEngine(cfg, store)
 	server := mustNewServer(t, filepath.Join(dir, "config.yaml"), cfg, engine)
+	detachStandTree(t, server)
 	server.ownerControlToken = strings.Repeat("o", 32)
 
 	type updateResult struct {
@@ -1262,6 +1263,7 @@ func TestUpdateActiveProxyWorkDirSwitchesAfterTurnBoundary(t *testing.T) {
 	})
 	engine = NewEngine(cfg, store)
 	server := mustNewServer(t, filepath.Join(dir, "config.yaml"), cfg, engine)
+	detachStandTree(t, server)
 	server.ownerControlToken = strings.Repeat("o", 32)
 
 	oldSub := cfg.Subscriptions[0]
@@ -1413,6 +1415,7 @@ func TestUpdateSubscriptionKeepsActiveExecutionAndSwitchesNextTurn(t *testing.T)
 	defer store.Close()
 	engine := NewEngine(cfg, store)
 	server := mustNewServer(t, filepath.Join(dir, "config.yaml"), cfg, engine)
+	detachStandTree(t, server)
 	t.Cleanup(engine.ResetRuntimes)
 
 	type executionResult struct {
@@ -1540,6 +1543,7 @@ func TestUpdateSubscriptionDoesNotInterruptUnrelatedActiveExecution(t *testing.T
 	defer store.Close()
 	engine := NewEngine(cfg, store)
 	server := mustNewServer(t, filepath.Join(dir, "config.yaml"), cfg, engine)
+	detachStandTree(t, server)
 	t.Cleanup(engine.ResetRuntimes)
 	execItem := newRoundItem(cfg.Subscriptions[1], []platformapi.Message{testMessage("m-execution", "长任务")}, nil)
 	if err := store.UpsertItem(execItem); err != nil {
@@ -2180,13 +2184,14 @@ func TestInternalExecuteUsesProxySubscriptionWhenMultipleRoundsActive(t *testing
 	secondWorker.activeProxy = secondItem.ID
 	secondWorker.activeRevision = secondItem.CurrentRevision()
 	secondWorker.mu.Unlock()
+	// server 启动时给对话补接管 CC；在途轮次的归属要在那之后摆
+	server := mustNewServer(t, "", engine.cfg, engine)
 	installTestProxyTurnCapability(t, engine, firstSub.ID, firstItemID)
 	turn, err := engine.ResolveProxyTurnContext(firstSub.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	server := mustNewServer(t, "", engine.cfg, engine)
 	for _, tc := range []struct {
 		name string
 		path string

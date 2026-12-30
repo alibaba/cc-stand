@@ -1,13 +1,17 @@
+import { ApiError } from "@/api/client"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 import * as React from "react"
-import { AlertTriangle, ArrowDown, ChevronUp, ChevronDown, Loader2, MessageSquare } from "lucide-react"
-import { fetchOlderMessages, useBlockedInbox, usePendingAgentTurns, useSubscriptionInbox, useSubscriptionMessages } from "@/api/queries"
+import { AlertTriangle, ArrowDown, Loader2, MessageSquare } from "lucide-react"
+import { fetchOlderMessages, usePendingAgentTurns, useSubscriptionInbox, useSubscriptionMessages } from "@/api/queries"
 import type { DingAttachment, DingMessage, DWSAvailabilityIssue, InboxItem, Subscription } from "@/types/api"
 import { ImagePreviews } from "@/components/composer/image-previews"
-import { isIMEComposing } from "@/lib/ime"
-import { isOpenItem, isVisibleStatusFilter, matchesFilter } from "@/lib/labels"
+import { useCCList } from "@/api/stands"
+import { ConversationProgress } from "@/stand/ConversationProgress"
+import { ReviewNavigator } from "@/stand/ReviewNavigator"
+import { pageFrame } from "@/stand/layout"
+import { DraftBubble, replyDraftAction, type BubbleRef } from "@/stand/DraftBubble"
+import { RoundBubble } from "@/stand/RoundBubble"
 import { dingMessageMillis, toMillis } from "@/lib/time"
-import { useAppStore } from "@/stores/app-store"
 import { EmptyState } from "@/components/ui/empty-state"
 import { CopyableError } from "@/components/ui/copyable-error"
 import {
@@ -144,30 +148,45 @@ function needsAnnotation(item: InboxItem): boolean {
   }
 }
 
-export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subscription: Subscription; focusedInboxId?: string | null; onOpenMission: (id: string) => void }) {
+export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnly, replyContext, renderAfterIncoming, bubbleIdentity, compact }: {
+  subscription: Subscription
+  compact?: boolean
+  focusedInboxId?: string | null
+  onOpenMission: (id: string) => void
+  agentOnly?: boolean
+  /** 按轮次替换 Agent 气泡的身份：头部署名与替身名称 */
+  bubbleIdentity?: (item: InboxItem) => { signature: React.ReactNode; name?: string; action?: React.ReactNode; refs?: BubbleRef[]; outboundSignature?: string } | undefined
+  renderAfterIncoming?: (message: DingMessage) => React.ReactNode
+  replyContext?: { itemId: string; destination: string; author?: string }
+}) {
   const messagesQuery = useSubscriptionMessages(subscription.id)
+  const refreshMessages = messagesQuery.refetch
   const inboxQuery = useSubscriptionInbox(subscription.id)
-  const blockedQuery = useBlockedInbox()
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
-  const statusFilterRaw = useAppStore((s) => s.statusFilter)
-  const statusFilter = isVisibleStatusFilter(statusFilterRaw) ? statusFilterRaw : "all"
-  const setStatusFilter = useAppStore((s) => s.setStatusFilter)
-  const setFocusedInboxId = useAppStore((s) => s.setFocusedInboxId)
+  const { rules } = useCCList({ source_ref: subscription.id }, {
+    enabled: !!bubbleIdentity && !agentOnly,
+    watchTasks: inboxQuery.data?.some(item => item.status === "queued" && !!(item.console_origin || item.owner_command)),
+  })
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const rootRef = React.useRef<HTMLDivElement>(null)
   const sentinelRef = React.useRef<HTMLDivElement>(null)
   const [olderMessages, setOlderMessages] = React.useState<DingMessage[]>([])
   const historyGeneration = React.useRef(0)
   const [loadingMore, setLoadingMore] = React.useState(false)
-  const [hasMore, setHasMore] = React.useState(true)
-  const [nextBefore, setNextBefore] = React.useState<string | undefined>()
+  // The first render that exposes the rows must also expose their exact cursor.
+  // Only older responses own a separate position. An empty tail is valid until
+  // the next refresh, while a loaded tail keeps its own snapshot across SSEs.
+  const [tail, setTail] = React.useState<{ before?: string; more: boolean; headAt: number }>()
+  const headAt = messagesQuery.dataUpdatedAt
+  const head = messagesQuery.data
+  const page = tail && (olderMessages.length > 0 || tail.headAt === headAt) ? tail : undefined
+  const hasMore = !!head && (page?.more ?? head.has_more ?? true)
+  const nextBefore = page ? page.before : head?.next_cursor || head?.next_before
   const [olderSyncError, setOlderSyncError] = React.useState<DWSAvailabilityIssue | null>(null)
   const [olderLoadError, setOlderLoadError] = React.useState<string | null>(null)
   const [showScrollBottom, setShowScrollBottom] = React.useState(false)
   const [pendingNew, setPendingNew] = React.useState(0)
   const isAtBottomRef = React.useRef(true)
-  const [inboxInput, setInboxInput] = React.useState<string>("")
-  const inboxInputRef = React.useRef<HTMLInputElement>(null)
   const syncError = messagesQuery.data?.sync_error
   const messagesLoadError = messagesQuery.isError
     ? `历史消息加载失败：${messagesQuery.error.message}\n若是 DWS 登录态失效，请执行 dws auth login。`
@@ -177,30 +196,6 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
     : olderLoadError
       ? `更早消息加载失败：${olderLoadError}`
       : null
-
-  React.useEffect(() => {
-    if (statusFilterRaw !== statusFilter) setStatusFilter(statusFilter)
-  }, [setStatusFilter, statusFilter, statusFilterRaw])
-
-  // 当前订阅下匹配筛选的 inbox items（按时间倒序）
-  const matchingInboxItems = React.useMemo(() => {
-    const blockedIDs = new Set((blockedQuery.data ?? []).map((e) => e.id))
-    const items = (inboxQuery.data ?? []).filter(
-      (i) =>
-        i.subscription_id === subscription.id &&
-        (statusFilter === "all"
-          ? isOpenItem(i)
-          : statusFilter === "blocked"
-            ? blockedIDs.has(i.id)
-            : matchesFilter(i.status, statusFilter)),
-    )
-    return items.sort((a, b) => toMillis(b.updated_at) - toMillis(a.updated_at))
-  }, [inboxQuery.data, blockedQuery.data, subscription.id, statusFilter])
-
-  const hasInboxNav = matchingInboxItems.length > 0
-  const currentInboxIdx = focusedInboxId
-    ? matchingInboxItems.findIndex((i) => i.id === focusedInboxId)
-    : -1
 
   // 检测滚动位置，决定是否显示"滚到底部"按钮；同时维护"贴底"状态，
   // 轮询刷新只在贴底时跟随，避免打断用户上滚浏览历史。
@@ -222,55 +217,15 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
   }, [])
 
-  // 跳到指定索引的 inbox item
-  const jumpToInboxIdx = React.useCallback((idx: number) => {
-    if (matchingInboxItems.length === 0) return
-    const safeIdx = Math.max(0, Math.min(idx, matchingInboxItems.length - 1))
-    setFocusedInboxId(matchingInboxItems[safeIdx].id)
-    setInboxInput("")
-  }, [matchingInboxItems, setFocusedInboxId])
-
-  // ↑ 导航：跳更早（索引 +1，分子 +1，循环）
-  const handleUpNav = React.useCallback(() => {
-    if (matchingInboxItems.length === 0) return
-    const nextIdx = currentInboxIdx < 0 ? 0 : (currentInboxIdx + 1) % matchingInboxItems.length
-    setFocusedInboxId(matchingInboxItems[nextIdx].id)
-  }, [matchingInboxItems, currentInboxIdx, setFocusedInboxId])
-
-  // ↓ 导航：跳更晚（索引 -1，分子 -1，循环）
-  const handleDownNav = React.useCallback(() => {
-    if (matchingInboxItems.length === 0) return
-    const nextIdx = currentInboxIdx <= 0 ? matchingInboxItems.length - 1 : currentInboxIdx - 1
-    setFocusedInboxId(matchingInboxItems[nextIdx].id)
-  }, [matchingInboxItems, currentInboxIdx, setFocusedInboxId])
-
-  // 输入数字跳转：回车或失焦时跳转
-  const handleInboxInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (isIMEComposing(e)) return
-    if (e.key === "Enter") {
-      const num = parseInt(inboxInput, 10)
-      if (!isNaN(num) && num >= 1 && num <= matchingInboxItems.length) {
-        jumpToInboxIdx(num - 1)
-      }
-    }
-  }
-
   // 清理后的查询重置也要清掉本地分页正文，并丢弃清理前仍在途的分页响应。
   React.useEffect(() => {
     setOlderMessages([])
     setLoadingMore(false)
-    setHasMore(true)
-    setNextBefore(undefined)
+    setTail(undefined)
     setOlderSyncError(null)
     setOlderLoadError(null)
     return () => { historyGeneration.current += 1 }
   }, [subscription.id, messagesQuery.cleanupVersion])
-
-  React.useEffect(() => {
-    if (!messagesQuery.data || olderMessages.length > 0) return
-    setHasMore(messagesQuery.data.has_more ?? true)
-    setNextBefore(messagesQuery.data.next_before || undefined)
-  }, [messagesQuery.data, olderMessages.length])
 
   const allMessages = React.useMemo(() => {
     const current = messagesQuery.data?.messages ?? []
@@ -306,8 +261,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
       const data = await fetchOlderMessages(subscription.id, beforeTime)
       if (generation !== historyGeneration.current) return
       setOlderSyncError(data.sync_error ?? null)
-      setHasMore(data.has_more ?? true)
-      setNextBefore(data.next_before || undefined)
+      setTail({ more: data.has_more ?? true, before: data.next_cursor || data.next_before, headAt })
       if (data.messages?.length) {
         setOlderMessages((prev) => [...data.messages, ...prev])
         requestAnimationFrame(() => {
@@ -315,27 +269,43 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
         })
       }
     } catch (err) {
-      if (generation === historyGeneration.current) {
+      if (generation !== historyGeneration.current) return
+      if (err instanceof ApiError && err.status === 409 && beforeTime.startsWith("page:")) {
+        // A timestamp fallback could skip messages from the same millisecond.
+        // Start a fresh snapshot and drop the invalidated pages together.
+        setOlderMessages([])
+        setTail(undefined)
+        setOlderSyncError(null)
+        const fresh = await refreshMessages()
+        if (generation !== historyGeneration.current) return
+        if (fresh.isSuccess && fresh.data.next_cursor !== beforeTime) {
+          setOlderLoadError("历史页已过期，已刷新时间线。上滑可继续查看。")
+        } else {
+          setTail({ more: false, headAt: fresh.dataUpdatedAt })
+          setOlderLoadError("历史页已过期，请刷新对话。")
+        }
+      } else {
         setOlderLoadError(err instanceof Error ? err.message : "更早消息加载失败")
       }
     } finally {
       if (generation === historyGeneration.current) setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, allMessages, nextBefore, subscription.id])
+  }, [loadingMore, hasMore, allMessages, nextBefore, headAt, subscription.id, refreshMessages])
 
   // 滚动到顶部时自动加载更多
   React.useEffect(() => {
     const sentinel = sentinelRef.current
-    if (!sentinel) return
+    if (!sentinel || !hasMore || loadingMore) return
+    let active = true
     const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) void loadMore() },
+      ([entry]) => { if (active && entry.isIntersecting) void loadMore() },
       { root: scrollRef.current, rootMargin: "200px 0px 0px 0px" },
     )
     observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [loadMore])
+    return () => { active = false; observer.disconnect() }
+  }, [loadMore, hasMore, loadingMore])
 
-  const { entries, activeItem, queuedMessages } = React.useMemo(() => {
+  const { entries, activeItem, queuedMessages, reviewItems } = React.useMemo(() => {
     const history = allMessages
     const pending = messagesQuery.data?.pending ?? []
     const inboxItems = (inboxQuery.data ?? []).filter(
@@ -346,17 +316,30 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
     for (const item of pending) itemById.set(item.id, item)
     for (const item of inboxItems) itemById.set(item.id, item)
     const items = [...itemById.values()]
-    const active = items
-      .filter((i) => !i.direct && !i.user_interrupted && i.status === "processing")
-      .sort((a, b) => toMillis(b.created_at) - toMillis(a.created_at))[0] ?? null
-    const queue: QueuedAgentMessage[] = items
-      .filter((i) => !i.direct && !i.parent_id && !i.steered_to && active && (i.console_origin || i.owner_command) &&
-        i.status === "queued" && !hasAgentOutput(i) && (i.owner_command || i.instructions?.length))
-      .map((item) => ({
-        key: item.id, item, at: toMillis(item.created_at),
+    // 每条 CC 独立排队。定向指令只能引导提交时绑定的任务，不能随最新气泡切换。
+    const running = items.filter(i => !i.direct && !i.user_interrupted && i.status === "processing")
+    const tasks = new Map(rules.map(rule => [rule.id, rule.active_task?.id]))
+    const defaultTask = rules.find(rule => rule.takeover)?.active_task?.id
+    const active = running.find(i => i.id === defaultTask) ?? running.find(i => !i.cc_stacked || i.chat_session) ?? null
+    const queue: QueuedAgentMessage[] = []
+    for (const item of items) {
+      if (item.direct || item.parent_id || item.steered_to || !(item.console_origin || item.owner_command) ||
+        item.status !== "queued" || hasAgentOutput(item) || !(item.owner_command || item.instructions?.length)) continue
+      const directed = !item.chat_session && !!(item.cc_id || item.cc_stacked || item.console_target_task_id)
+      const taskId = item.console_target_task_id
+      const current = directed
+        ? running.find(i => i.cc_id === item.cc_id && i.stand_id === item.stand_id && (!taskId || i.id === taskId))
+        : active
+      if (!current) continue
+      const steerable = current.cc_id && !current.chat_session ? tasks.get(current.cc_id) === current.id : !directed
+      const targetId = steerable && (!directed || taskId === current.id) ? current.id : undefined
+      queue.push({
+        key: item.id, item, at: toMillis(item.created_at), targetId,
+        standName: bubbleIdentity?.(current)?.name,
         content: item.owner_command?.content || item.instructions!.map((instruction) => instruction.content).join("\n"),
         attachments: item.instructions?.flatMap((instruction) => instruction.attachments ?? []),
-      }))
+      })
+    }
     const queuedIds = new Set(queue.map((message) => message.item!.id))
 
     // 轮次内的消息由轮次渲染（带附注能力），历史里跳过
@@ -398,6 +381,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
     }
 
     const result: Entry[] = []
+    const renderedRoundMsgs = new Set<string>()
 
     for (const m of history) {
       const key = m.open_message_id || m.id
@@ -480,6 +464,12 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
           const at = msgAt(m) || lastAt
           lastAt = Math.max(lastAt, at)
           if (isSentEcho(m)) return
+          // 对话页：同一条消息触发多个 Stand 时各有一轮，消息只展示一次
+          const msgKey = m.open_message_id || m.id
+          if (msgKey) {
+            if (renderedRoundMsgs.has(msgKey)) return
+            renderedRoundMsgs.add(msgKey)
+          }
           const annotationItem =
             m === lastVisible && needsAnnotation(item)
               ? item
@@ -555,12 +545,13 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
       // 不按内容合并正式轮次；提交前已存在的同文消息也不能吞掉新占位。
       if (pending.existingIds && items.some((item) =>
         item.console_origin && !pending.existingIds!.includes(item.id) &&
+        (!pending.target || item.cc_id === pending.target.cc_id) &&
         item.instructions?.[0]?.content === pending.content &&
         (item.instructions[0].attachments?.length ?? 0) === (pending.images?.length ?? 0) &&
         (pending.images ?? []).every((image, index) => item.instructions![0].attachments![index].file_name === image.name),
       )) continue
       const message = { at: pending.submittedAt, key: `sending-${pending.submittedAt}`, content: pending.content, images: pending.images }
-      if (active || queue.length > 0) queue.push(message)
+      if (pending.target ? pending.target.task_id : active) queue.push(message)
       else result.push({ kind: "sending", ...message })
     }
 
@@ -571,8 +562,8 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
     result.sort((a, b) => a.at - b.at)
 
     queue.sort((a, b) => a.at - b.at)
-    return { entries: result, activeItem: active, queuedMessages: queue }
-  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns])
+    return { entries: result, activeItem: active, queuedMessages: queue, reviewItems: items }
+  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, rules, bubbleIdentity])
 
   const prevNewestRef = React.useRef<number>(0)
   const isInitialRef = React.useRef(true)
@@ -604,16 +595,17 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
   // 近距离 smooth，远距离 instant 避免长时间动画
   // 用 ref 记录上次已滚动到的 id，避免 entries 变化时重复滚动
   const lastScrolledFocusRef = React.useRef<string | null>(null)
-  React.useEffect(() => {
-    if (!focusedInboxId) {
-      lastScrolledFocusRef.current = null
-      return
-    }
-    if (lastScrolledFocusRef.current === focusedInboxId) return
+  const locateRound = React.useCallback((id: string) => {
     if (!scrollRef.current) return
-    const el = rootRef.current?.querySelector(`[data-inbox-id="${focusedInboxId}"]`) as HTMLElement | null
+    // 同一个轮次可能同时有原消息、引导和处理气泡，优先定位可操作的气泡。
+    const matches = Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-inbox-id]") ?? [])
+      .filter(node => node.dataset.inboxId === id)
+    const el = matches.find(node => node.dataset.round === "agent") ?? matches[0]
     if (!el) return
-    lastScrolledFocusRef.current = focusedInboxId
+    lastScrolledFocusRef.current = id
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      el.animate?.([{ backgroundColor: "var(--color-primary-soft)" }, { backgroundColor: "transparent" }], { duration: 1500 })
+    }
     if (!scrollRef.current.contains(el)) {
       el.scrollIntoView({ behavior: "smooth", block: "nearest" })
       return
@@ -630,15 +622,19 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
       behavior: isNear ? "smooth" : "instant",
       block: useEnd ? "end" : "center",
     })
-  }, [focusedInboxId, entries, queuedMessages])
+  }, [])
+  React.useEffect(() => {
+    if (!focusedInboxId) lastScrolledFocusRef.current = null
+    else if (lastScrolledFocusRef.current !== focusedInboxId) locateRound(focusedInboxId)
+  }, [focusedInboxId, entries, queuedMessages, locateRound])
 
   return (
-    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div ref={rootRef} className="@container/timeline flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-[880px] px-6 py-4">
+        <div className={compact ? "mx-auto flex w-full max-w-4xl px-3 py-2" : `flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
-          <div className="min-w-0 flex-1 pr-2">
+          <div className="min-w-0 flex-1 @min-[520px]/timeline:pr-2">
             {messagesQuery.isLoading && (
               <div className="space-y-3">
                 {[0, 1, 2].map((i) => (
@@ -686,7 +682,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
               </CopyableError>
             )}
             {!messagesQuery.isLoading && !messagesQuery.isError && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
-              <EmptyState icon={MessageSquare} title="暂无消息" description="新的钉钉消息会出现在这里；也可以在下方让 Agent 主动发起。" />
+              <EmptyState icon={MessageSquare} title="还没有消息" description="发条消息，开始对话。" />
             )}
             <ol className="min-w-0 space-y-3" aria-label="对话时间线">
               <div ref={sentinelRef} className="h-1" />
@@ -696,25 +692,25 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
                   加载更早的消息…
                 </li>
               )}
-              {!hasMore && allMessages.length > 0 && (
-                <li className="py-2 text-center text-xs text-text-subtle">已加载全部历史消息</li>
-              )}
               {entries.map((entry) => {
                 const inboxId = entry.kind === "agent" ? entry.item.id
                   : entry.kind === "instruction" || entry.kind === "internal" ? entry.item.id
-                  : entry.kind === "their" && entry.annotationItem ? entry.annotationItem.id
+                  : (entry.kind === "their" || entry.kind === "mine") && entry.annotationItem ? entry.annotationItem.id
                   : undefined
                 return (
-                <li key={entry.key} data-inbox-id={inboxId}>
+                <li key={entry.key} data-inbox-id={inboxId} data-round={entry.kind}>
                   {entry.kind === "sending" ? (
                     <div className="space-y-3">
-                      <AgentInputBar sender="你" kind="给 Agent" at={entry.at} content={entry.content}>
+                      <AgentInputBar sender="你" kind="交给 Stand" at={entry.at} content={entry.content}>
                         {entry.images && <ImagePreviews images={entry.images} />}
                       </AgentInputBar>
                       <PendingAgentBubble at={entry.at} />
                     </div>
                   ) : entry.kind === "their" ? (
-                    <TheirBubble message={entry.message} annotation={entry.annotationItem ? <StatusAnnotation item={entry.annotationItem} /> : undefined} />
+                    <>
+                      <TheirBubble message={entry.message} annotation={entry.annotationItem ? <StatusAnnotation item={entry.annotationItem} /> : undefined} />
+                      {renderAfterIncoming?.(entry.message)}
+                    </>
                   ) : entry.kind === "mine" ? (
                     <MyBubble content={entry.content} at={entry.time} sender={entry.sender} viaAgent={entry.viaAgent} attachments={entry.message?.attachments} quotedMessage={entry.message?.quoted_message} annotation={entry.annotationItem ? entry.annotationItem.direct ? (
                       <div className="mt-2 max-w-full space-y-2 text-xs text-warning" role="status">
@@ -726,8 +722,18 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
                     <InternalMessageCard item={entry.item} onOpenMission={onOpenMission} annotation={!shouldShowAgentBubble(entry.item) ? <StatusAnnotation item={entry.item} /> : undefined} />
                   ) : entry.kind === "instruction" ? (
                     <InstructionBar content={entry.content} sender={entry.sender} at={entry.at} subscriptionId={entry.item.subscription_id} attachments={entry.attachments} />
+                  ) : bubbleIdentity && replyDraftAction(entry.item) ? (
+                    // 对话页：只有一条回复的轮次用回复气泡，其余轮次用 Stand 处理气泡；完整处理过程都收在里面
+                    <DraftBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
+                      signature={bubbleIdentity(entry.item)?.signature} agentName={bubbleIdentity(entry.item)?.name}
+                      refs={bubbleIdentity(entry.item)?.refs} outboundSignature={bubbleIdentity(entry.item)?.outboundSignature} />
+                  ) : bubbleIdentity ? (
+                    <RoundBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
+                      signature={bubbleIdentity(entry.item)?.signature} agentName={bubbleIdentity(entry.item)?.name}
+                      refs={bubbleIdentity(entry.item)?.refs} />
                   ) : (
-                    <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission} />
+                    <AgentBubble item={entry.item} processItem={entry.processItem} onOpenMission={onOpenMission}
+                      replyContext={replyContext?.itemId === entry.item.id ? replyContext : undefined} />
                   )}
                 </li>
                 )
@@ -735,21 +741,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
             </ol>
           </div>
           {/* Zero height keeps navigation from adding an empty viewport to short conversations. */}
-          <div className="sticky top-1/2 flex h-0 w-12 shrink-0 self-start flex-col items-center justify-center translate-x-[10px] opacity-30 transition-opacity duration-200 hover:opacity-100">
-            {hasInboxNav && (
-              <div className="flex flex-col items-center gap-0.5 rounded-lg bg-surface/95 p-1 shadow-md backdrop-blur-sm">
-                <button type="button" onClick={handleUpNav} className="flex h-8 w-full items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary active:scale-95" title="更早（↑）">
-                  <ChevronUp className="h-5 w-5" aria-hidden />
-                </button>
-                <div className="flex items-center justify-center gap-0.5 px-1 text-xs tabular-nums">
-                  <input ref={inboxInputRef} type="text" inputMode="numeric" value={inboxInput} onChange={(e) => setInboxInput(e.target.value)} onKeyDown={handleInboxInputKeyDown} onFocus={(e) => e.target.select()} onBlur={() => { const num = parseInt(inboxInput, 10); if (!isNaN(num) && num >= 1 && num <= matchingInboxItems.length) { jumpToInboxIdx(num - 1) } else { setInboxInput("") } }} placeholder={String(currentInboxIdx + 1)} className="h-5 w-7 rounded border border-border/50 bg-background px-0.5 text-center text-xs text-text-primary outline-none focus:border-primary" />
-                  <span className="text-text-muted">/{matchingInboxItems.length}</span>
-                </div>
-                <button type="button" onClick={handleDownNav} className="flex h-8 w-full items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary active:scale-95" title="更晚（↓）">
-                  <ChevronDown className="h-5 w-5" aria-hidden />
-                </button>
-              </div>
-            )}
+          <div className="sticky top-1/2 flex h-0 w-0 shrink-0 -translate-x-3 flex-col items-center justify-center self-start opacity-30 transition-opacity duration-200 hover:opacity-100 @min-[520px]/timeline:w-12 @min-[520px]/timeline:translate-x-[10px]">
             {showScrollBottom && (
               <button
                 type="button"
@@ -769,7 +761,9 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission }: { subs
         </div>
       </div>
 
-      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} />
+      {bubbleIdentity && !agentOnly && <ConversationProgress subscriptionId={subscription.id} />}
+      {bubbleIdentity && !agentOnly && <ReviewNavigator items={reviewItems} onLocate={locateRound} local={compact} />}
+      <UnifiedComposer subscription={subscription} activeItem={activeItem} queuedMessages={queuedMessages} agentOnly={agentOnly} compact={compact} />
     </div>
   )
 }

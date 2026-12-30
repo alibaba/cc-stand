@@ -200,8 +200,7 @@ func TestSubscriptionCleanupIngestEntryPoints(t *testing.T) {
 				case "default":
 					var candidates []defaultSubscriptionCandidate
 					for _, msg := range messages {
-						candidates = append(candidates, defaultSubscriptionCandidate{sub: sub, msg: msg,
-							rule: dingconfig.DefaultSubscriptionRule{FirstMatch: dingconfig.FirstMatchCreateAndProcess}})
+						candidates = append(candidates, defaultSubscriptionCandidate{sub: sub, msg: msg})
 					}
 					if err := e.ingestDefaultSubscriptionLastMessages(t.Context(), candidates); err != nil {
 						t.Fatal(err)

@@ -194,9 +194,9 @@ list-direct；群：profile-pinned `Poll`，Poll 成功即可读）：
   这比单 ID 迁移更保守，不收紧 `MigrateSubscriptionID` 的 messages-only 兼容。
 - **状态合并**（无清理保护时）：inbox/missions 重键到
   keeper；seen 游标、verified mentions 取并集；poll/scan 游标取更新者；
-  session 元数据冲突时 keeper 优先（不把两个活跃会话拼接）；消息文件按
-  消息 ID 去重合并、sync cursor 取较大值，防止合并后重放旧消息；工作目录
-  只在 keeper 没有时接管，双方都有时保留双方不删用户数据。
+  session 元数据冲突时 keeper 优先，保留已有活跃会话。归档按[平台对话](message-archive-design.md)
+  共享原文，合并同步进度和受理证据，撤销旧路由证明。双方存在独立序号或初始化断点冲突时
+  拒绝合并。工作目录只在 keeper 没有时接管，双方都有时保留双方数据。
 - **落盘顺序**：先 `MergeSubscriptionState`（store 原子落盘），再
   `commitConfigIncrement` 窄增量删 loser、把空 profile 的 keeper 显式化
   （仍只走空→非空）。配置未删时重复对仍在，崩溃后重跑幂等重做。

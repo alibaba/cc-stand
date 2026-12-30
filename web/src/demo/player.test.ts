@@ -1,3 +1,4 @@
+import { scenarios } from "./scenarios"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { demoDesignCases, designPlaylistScript } from "./design"
 import { DemoPlayer } from "./player"
@@ -11,7 +12,7 @@ describe("demo script source", () => {
     expect(routineReplyScript.steps).toHaveLength(routineReplyText.steps.length)
     expect(routineReplyText.steps.map((step) => step.route)).toEqual([
       "/",
-      "/subscriptions/sub-zhou",
+      "/subscriptions/sub-zhou?side=cc&rule=cc-sub-zhou",
       "/subscriptions/sub-zhou",
       "/subscriptions/sub-zhou",
       "/subscriptions/sub-zhou",
@@ -32,12 +33,16 @@ describe("routine reply script", () => {
 
     const configured = applyDemoScript(routineReplyScript, 1)
     expect(configured.inbox).toHaveLength(0)
-    expect(configured.subscriptions.find(entry => entry.id === "sub-zhou")?.send_policy).toBe("approval")
-    expect(routineReplyScript.steps[1].focus).toBe("sendPolicy")
+    // 怎么处理写在对话的接管 CC 上：交给它自己的 Stand，外发请求批准。
+    expect(configured.cc.find(rule => rule.id === "cc-sub-zhou")).toMatchObject({
+      takeover: true, stand_id: "stand-sub-zhou", source: { ref: "sub-zhou" }, boundary: { send_policy: "approval" },
+    })
+    expect(configured.stands.find(stand => stand.id === "stand-sub-zhou")).toMatchObject({ conversation_id: "sub-zhou", placeholder: true })
+    expect(routineReplyScript.steps[1].focus).toBe("outbound")
 
     const incoming = applyDemoScript(routineReplyScript, 2)
     expect(incoming.subscriptions.some((entry) => entry.id === "sub-zhou")).toBe(true)
-    expect(incoming.inbox[0].status).toBe("queued")
+    expect(incoming.inbox[0]).toMatchObject({ status: "queued", stand_id: "stand-sub-zhou", cc_id: "cc-sub-zhou" })
     expect(incoming.inbox[0].events).toEqual([])
 
     const processing = applyDemoScript(routineReplyScript, 3)
@@ -55,19 +60,40 @@ describe("routine reply script", () => {
 })
 
 describe("guided scenarios", () => {
-  it.each(demoScripts.slice(1))("rebuilds every $id scene when seeking backwards", (script) => {
+  it.each(scenarios)("rebuilds every $id scene when seeking backwards", (script) => {
     expect(script.steps.length).toBeGreaterThan(1)
     for (let i = script.steps.length - 1; i >= 0; i--) {
       const state = applyDemoScript(script, i)
       const step = script.steps[i]
       const current = state.inbox.at(-1)!
-      expect(step.route).toBe("/subscriptions/" + current.subscription_id)
+      const [path, search] = step.route.split("?")
+      if (script.id === "registration" && i === 0) {
+        expect(state.inbox).toHaveLength(0)
+        expect(state.messages["sub-registration"].messages).toHaveLength(3)
+        continue
+      }
+      expect(path).toBe("/subscriptions/" + current.subscription_id)
+      // 每个对话恰有一条接管 CC，轮次记着它；路由里要打开的 CC 就是它。
+      const takeover = state.cc.filter(rule => rule.takeover && rule.source.ref === current.subscription_id)
+      expect(takeover).toHaveLength(1)
+      expect(current).toMatchObject({ stand_id: takeover[0].stand_id, cc_id: takeover[0].id })
+      expect(new URLSearchParams(search).get("rule") ?? takeover[0].id).toBe(takeover[0].id)
       expect(step.focus).toBeTruthy()
       expect(step.caption).toBeTruthy()
       expect(current.decision?.reasoning).not.toBe(step.caption)
       expect(state.messages[current.subscription_id].messages).toContain(current.message)
       expect(state.inbox.some(item => item.subscription_id === "sub-zhou")).toBe(false)
     }
+  })
+
+  it("报名通知只在交办后生成私有草稿，最终只发本人修改后的回复", () => {
+    const script = demoScripts.find(entry => entry.id === "registration")!
+    const draft = applyDemoScript(script, 1).inbox[0]
+    expect(draft).toMatchObject({ status: "draft", send_policy: "approval", reply_draft: "周五下午五点前交报名表和作品简介。" })
+    expect(draft.instructions?.[0].content).toBe(script.steps[0].compose)
+    const final = applyDemoScript(script, script.steps.length - 1)
+    expect(final.inbox[0]).toMatchObject({ status: "sent", reply_draft: "周五下午五点前交报名表和作品简介。简介我来写。" })
+    expect(final.messages["sub-registration"].messages.map(m => m.content)).not.toContain(script.steps[0].compose)
   })
 
   it("keeps private instructions out of the shared conversation", () => {
@@ -102,10 +128,15 @@ describe("guided scenarios", () => {
     expect(creation.action_plan?.actions[1].depends_on).toEqual(["todo"])
     const receipt = creation.action_attempts![0].resource_id
     expect(receipt).toBeTruthy()
+    expect(state.todoDemo?.tasks).toMatchObject([{ id: receipt, done: true }])
     expect(state.inbox.at(-1)?.action_plan?.actions[0]).toMatchObject({ type: "todo_done", target: { task_id: receipt }, done: true })
     expect(state.inbox.at(-1)?.status).toBe("sent")
     expect(state.inbox[0].action_attempts?.map(action => action.status)).toEqual(["sent", "sent"])
-    expect(state.subscriptions.find(s => s.id === "sub-manager")?.agent_role).toBe("global")
+    // 一人群绑定了全局 Stand：只有自己发的消息触发，外发替我决定。
+    expect(state.cc.find(rule => rule.takeover && rule.source.ref === "sub-manager")).toMatchObject({
+      stand_id: "root", when: { trigger_scope: "me" }, boundary: { send_policy: "auto" },
+    })
+    expect(state.inbox.at(-1)?.stand_id).toBe("root")
   })
 })
 

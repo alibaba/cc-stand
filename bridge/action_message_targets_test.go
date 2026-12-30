@@ -192,7 +192,7 @@ func TestHistoricalMessageTargetsSurviveApprovalRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Remove history entirely: approval must use the saved reference alone.
-	if err := os.Remove(reopened.msgPath(sub.ID)); err != nil {
+	if _, err := reopened.db.db.Exec("DELETE FROM messages"); err != nil {
 		t.Fatal(err)
 	}
 	if err := restarted.Approve(context.Background(), itemID); err != nil {
@@ -222,7 +222,7 @@ func TestHistoricalMessageReactionThenReply(t *testing.T) {
 			// Keep only the second message in history. The reaction reference is
 			// already committed; a new quoted reply resolves its own target.
 			engine.store.mu.Lock()
-			err := engine.store.saveMsgFile(sub.ID, &messageFile{Messages: historicalActionMessages(sub.Source.Target)[1:]})
+			_, err := engine.store.db.db.Exec("DELETE FROM messages WHERE message_id=?", historicalActionMessages(sub.Source.Target)[0].ID)
 			engine.store.mu.Unlock()
 			if err != nil {
 				t.Fatal(err)

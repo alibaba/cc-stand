@@ -51,7 +51,7 @@ func (e *Engine) BlockedInboxItems(now time.Time) []BlockedInboxEntry {
 		if isMemoryRunItemID(item.ID) {
 			continue
 		}
-		if _, ok := e.subscription(item.SubscriptionID); !ok {
+		if _, ok := e.subscriptionForItem(item); !ok {
 			continue
 		}
 		state, ok := blockedDeliveryState(item)
@@ -87,7 +87,7 @@ func blockedDeliveryState(item *InboxItem) (string, bool) {
 		if attempt.DeliveryUncertain || attempt.Status == ActionDeliveryUnknown {
 			return blockedDeliveryUncertain, true
 		}
-		if attempt.Status == ActionDeliverySending {
+		if attempt.Status == ActionDeliverySending || attempt.RecallStatus == ActionDeliveryRecalling {
 			hasSending = true
 		}
 	}
@@ -157,14 +157,14 @@ func (e *Engine) DismissInboxItems(ctx context.Context, ids []string) []BatchAct
 			continue
 		}
 
-		if !isBulkDismissibleStatus(item.Status) {
-			reject(id, fmt.Sprintf("inbox item %q status %q is not dismissible; only draft and failed items can be dismissed", id, item.Status))
+		if !isBulkDismissibleItem(item) {
+			reject(id, fmt.Sprintf("inbox item %q status %q is not dismissible; check conversation and delivery state", id, item.Status))
 			continue
 		}
 		itemDismissed := false
 
 		_, err := e.store.MutateItem(id, func(i *InboxItem) {
-			if !isBulkDismissibleStatus(i.Status) {
+			if !isBulkDismissibleItem(i) {
 				return
 			}
 			i.Status = StatusIgnored

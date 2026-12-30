@@ -1,45 +1,58 @@
+import { concepts } from "./concepts"
 import { scenarios } from "./scenarios"
 import routineText from "./routine-reply.script.json"
-import { createRound, createSubscription, demoEvent, demoItem, demoNow, createReplyPlan, markDemoSent } from "./data"
+import {
+  addDemoConversation, createReplyPlan, createRound, createSubscription, demoEvent, demoItem,
+  demoMessage, demoNow, demoSelf, markDemoSent, removeDemoConversation,
+} from "./data"
+import type { ActionPlanAction, InboxItem } from "@/types/api"
 import type { DemoScript, DemoScriptText, DemoState } from "./types"
+
+const pickupNotice = "《撤展通知》明天 16:00 起，凭取件码到东门领取参展作品。"
+const pickupReply = "明天 16:00 起，凭取件码到东门领。"
+
+export function createPickupPlan(round: InboxItem, extraActions: ActionPlanAction[] = []) {
+  createReplyPlan(round, pickupReply, extraActions)
+  round.action_plan!.actions.find(action => action.type === "reply")!.review_basis = pickupNotice
+}
 
 const routineMutations: Record<string, (state: DemoState) => void> = {
   prepareRoutineInbox(state) {
-    state.inbox = []
+    removeDemoConversation(state, "sub-product")
 
     const subscription = createSubscription("sub-zhou", "周杨")
     subscription.source = { type: "user", target: "周杨", target_open_id: "demo-open-zhou", conversation_id: "cid-zhou", profile: "" }
-    subscription.default_subscription_kind = "direct"
-    subscription.session_work_dir = "~/GitProjects/product-demo"
-    state.subscriptions.push(subscription)
-    state.messages[subscription.id] = { messages: [], pending: [], has_more: false }
-    state.memory[subscription.id] = {}
-    state.dreams[subscription.id] = []
+    // 自动建立的私聊：接管 CC 照「新私聊」的默认规则，交给这个对话自己的 Stand。
+    addDemoConversation(state, subscription)
+    const notice = demoMessage("pickup-notice", demoSelf.name, pickupNotice, 8)
+    notice.conversation_id = subscription.source.conversation_id
+    state.messages[subscription.id].messages.push(notice)
   },
   requireApproval(state) {
-    const subscription = state.subscriptions.find((entry) => entry.id === "sub-zhou")!
-    subscription.send_policy = "approval"
+    // 外发方式写在接管 CC 的边界里。
+    const rule = state.cc.find((entry) => entry.id === "cc-sub-zhou")!
+    rule.boundary = { ...rule.boundary, send_policy: "approval" }
   },
   receiveMessage(state) {
     const subscription = state.subscriptions.find((entry) => entry.id === "sub-zhou")!
-    const round = createRound(subscription, "round-routine-reply", "周杨", "林岚，新版登录页今天能进入评审吗？麻烦确认一下。", 0)
-    round.message.conversation_id = "cid-zhou"
+    const round = createRound(state, subscription, "round-routine-reply", "周杨", "明天想早点去取照片，最早几点能领？在哪儿领，要带什么？", 0)
+    round.message.conversation_id = subscription.source.conversation_id
     state.inbox.push(round)
-    state.messages[subscription.id] = { messages: [round.message], pending: [round], has_more: false }
+    state.messages[subscription.id].messages.push(round.message)
   },
   processMessage(state) {
     const round = demoItem(state, "round-routine-reply")
     round.status = "processing"
-    round.decision = { action: "reply", reasoning: "周杨询问评审时间，需要核对安排后回复。", reply_draft: "" }
-    round.events = [demoEvent("text", "正在核对今天的评审安排…", { role: "proxy", done: false })]
+    round.decision = { action: "reply", reasoning: "根据单聊中转发的《撤展通知》核对取件安排。", reply_draft: "" }
+    round.events = [demoEvent("text", "正在核对《撤展通知》里的取件时间和地点…", { role: "proxy", done: false })]
   },
   organizeRoutineDraft(state) {
     const round = demoItem(state, "round-routine-reply")
     round.status = "draft"
-    round.decision = { action: "reply", reasoning: "评审时间已有明确安排，可以直接回复。", reply_draft: "可以，今天 16:00 评审，我会提前发会议链接。" }
-    round.execution_result = "已根据评审安排组织一条简洁回复。"
-    round.events = [demoEvent("text", "评审时间已有明确安排，可以直接回复。", { role: "proxy" }), demoEvent("result", round.execution_result)]
-    createReplyPlan(round, "可以，今天 16:00 评审，我会提前发会议链接。")
+    round.decision = { action: "reply", reasoning: "取件安排以这段对话里的《撤展通知》为准。", reply_draft: pickupReply }
+    round.execution_result = "取件时间、地点和凭证已核对。"
+    round.events = [demoEvent("text", pickupNotice, { role: "proxy" }), demoEvent("result", round.execution_result)]
+    createPickupPlan(round)
     round.updated_at = demoNow()
   },
   approveRoutineReply(state) {
@@ -72,4 +85,4 @@ function hydrateScript(text: DemoScriptText, mutations: Record<string, (state: D
 
 export const routineReplyText = routineText as DemoScriptText
 export const routineReplyScript = hydrateScript(routineReplyText, routineMutations)
-export const demoScripts = [routineReplyScript, ...scenarios]
+export const demoScripts = [routineReplyScript, ...scenarios, ...concepts.map(({ script }) => script)]

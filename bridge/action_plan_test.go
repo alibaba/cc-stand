@@ -15,13 +15,18 @@ func TestMissionMetadataLeakGateUsesTokenBoundaries(t *testing.T) {
 	for _, content := range []string{
 		"Please confirm the submission deadline and permission scope.",
 		"The commission calculation is ready for review.",
+		"Please check the continuation of the release notes.",
 	} {
 		if missionActionLeaksInternalMetadata(Action{ActionRequest: ActionRequest{Content: content}}) {
 			t.Fatalf("ordinary content was classified as Mission metadata: %q", content)
 		}
 	}
 	for _, content := range []string{
-		"assignment_ref is asg_0123456789abcdef01234567",
+		"回传 cont_0123456789abcdef0123456789abcdef",
+		"内部消息 sm_0123456789abcdef0123456789abcdef",
+		"cc-stand continuation send",
+		"stand_continuation",
+		"关联事项 mission_0123456789abcdef0123456789abcdef",
 		"请查看 <mission_context>internal</mission_context>",
 		"cc-stand mission show",
 	} {

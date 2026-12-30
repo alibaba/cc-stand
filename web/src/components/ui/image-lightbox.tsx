@@ -16,13 +16,18 @@ export function ImageLightbox({ src, alt = "图片", onClose }: { src: string; a
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose()
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        e.stopImmediatePropagation()
+        onClose()
+      }
       if (e.key === "+" || e.key === "=") setScale((s) => clampScale(s * 1.2))
       if (e.key === "-") setScale((s) => clampScale(s / 1.2))
       if (e.key === "0") resetTransform()
     }
-    document.addEventListener("keydown", onKey)
-    return () => document.removeEventListener("keydown", onKey)
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
   }, [onClose])
 
   const onWheel = (e: React.WheelEvent) => {
@@ -60,7 +65,7 @@ export function ImageLightbox({ src, alt = "图片", onClose }: { src: string; a
   return ReactDOM.createPortal(
     <div
       role="dialog" aria-modal="true" aria-label="图片查看器"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70"
+      className="fixed inset-0 z-[100] pointer-events-auto flex items-center justify-center bg-black/70"
       onClick={handleBackdropClick}
     >
       <button type="button" onClick={onClose} aria-label="关闭图片" className="fixed right-4 top-4 rounded-full bg-black/60 px-4 py-2 text-sm text-white">关闭</button>

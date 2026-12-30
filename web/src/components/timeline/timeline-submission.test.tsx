@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import { queryKeys } from "@/api/queries"
+import { standKeys } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { errorToast } from "@/lib/error-toast"
 import type { InboxItem, Subscription } from "@/types/api"
@@ -42,9 +43,9 @@ function view(sub = subscription) {
 }
 
 async function send() {
-  const input = screen.getByRole("textbox", { name: "给 Agent 或直发" })
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
   fireEvent.change(input, { target: { value: content } })
-  fireEvent.click(screen.getByRole("button", { name: "给 Agent" }))
+  fireEvent.click(screen.getByRole("button", { name: "交给 Stand" }))
   await screen.findByRole("status", { name: "Agent 状态：准备中" })
   return input
 }
@@ -82,22 +83,22 @@ it("uploads image-only input and hands preview over to the durable private instr
   const post = vi.spyOn(api, "post").mockReturnValue(request.promise)
   render(view())
   const file = new File(["synthetic-image"], "截图.png", { type: "image/png" })
-  fireEvent.paste(screen.getByRole("textbox", { name: "给 Agent 或直发" }), {
+  fireEvent.paste(screen.getByRole("textbox", { name: "交给 Stand 或直发" }), {
     clipboardData: { items: [{ kind: "file", getAsFile: () => file }] },
   })
-  fireEvent.click(screen.getByRole("button", { name: "给 Agent" }))
+  fireEvent.click(screen.getByRole("button", { name: "交给 Stand" }))
   await screen.findByRole("status", { name: "Agent 状态：准备中" })
   const form = post.mock.calls[0][1] as FormData
   expect(form).toBeInstanceOf(FormData)
   expect(form.get("content")).toBe("")
   expect(form.getAll("images")).toEqual([file])
-  expect(within(screen.getByRole("article", { name: "给 Agent 的消息" })).getByRole("img", { name: "截图.png" })).toBeVisible()
+  expect(within(screen.getByRole("article", { name: "交给 Stand 的消息" })).getByRole("img", { name: "截图.png" })).toBeVisible()
   const item = acceptedItem()
   item.instructions = [{ content: "", owner_authored: true, attachments: [{ kind: "image", type: "image/png", resource_id: "", local_path: "/synthetic/attachments/image.png", file_name: "截图.png" }] }]
   snapshots.synthetic = [item]
   await act(async () => request.resolve(item))
   await waitFor(() => expect(screen.queryByRole("status", { name: "Agent 状态：准备中" })).not.toBeInTheDocument())
-  const article = screen.getByRole("article", { name: "给 Agent 的消息" })
+  const article = screen.getByRole("article", { name: "交给 Stand 的消息" })
   expect(within(article).getByRole("img", { name: "截图.png" })).toHaveAttribute("src", expect.stringContaining("/api/attachments?path="))
   expect(screen.queryByRole("button", { name: "存为规则" })).not.toBeInTheDocument()
 })
@@ -108,7 +109,7 @@ it("shows the input and Agent immediately, then accepts the round before the nex
   render(view())
   const input = await send()
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
-  expect(screen.getByRole("article", { name: "给 Agent 的消息" })).toHaveTextContent(content)
+  expect(screen.getByRole("article", { name: "交给 Stand 的消息" })).toHaveTextContent(content)
   expect(screen.queryByRole("button", { name: "中断" })).not.toBeInTheDocument()
 
   // An older query is already in flight when the POST is accepted.
@@ -128,7 +129,7 @@ it("shows the input and Agent immediately, then accepts the round before the nex
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
   const flow = screen.getByRole("list", { name: "对话时间线" })
   const articles = within(flow).getAllByRole("article")
-  expect(articles[0]).toHaveAccessibleName("给 Agent 的消息")
+  expect(articles[0]).toHaveAccessibleName("交给 Stand 的消息")
   expect(articles[1]).toHaveAccessibleName("Agent 处理气泡")
 
   await act(async () => refresh.resolve([{ ...item, events: [{ at: item.created_at, role: "proxy", type: "text", content: "正在核对进度", done: false }] }]))
@@ -148,7 +149,7 @@ it("removes the sending bubble on failure and preserves the input for retry", as
   const item = acceptedItem()
   snapshots.synthetic = [item]
   post.mockResolvedValue(item)
-  fireEvent.click(screen.getByRole("button", { name: "给 Agent" }))
+  fireEvent.click(screen.getByRole("button", { name: "交给 Stand" }))
   await waitFor(() => expect(input).toHaveValue(""))
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
 })
@@ -174,7 +175,7 @@ it("keeps a pending send in its subscription and does not clear input in another
   await send()
   mounted.rerender(view({ ...subscription, id: "other" }))
   expect(screen.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
-  const otherInput = screen.getByRole("textbox", { name: "给 Agent 或直发" })
+  const otherInput = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
   fireEvent.change(otherInput, { target: { value: "另一个订阅的草稿" } })
   const item = acceptedItem()
   snapshots.synthetic = [item]
@@ -197,7 +198,7 @@ it("does not duplicate a round delivered by a snapshot before the POST returns, 
   await act(async () => { client.setQueryData([...queryKeys.inbox, subscription.id], [finished]) })
   await screen.findByRole("article", { name: "Agent 对你说" })
   expect(screen.queryByRole("status", { name: "Agent 状态：准备中" })).not.toBeInTheDocument()
-  expect(screen.getAllByRole("article", { name: "给 Agent 的消息" })).toHaveLength(1)
+  expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" })).toHaveLength(1)
   await act(async () => request.resolve(accepted))
   expect(screen.getAllByRole("article", { name: "Agent 对你说" })).toHaveLength(1)
   expect(screen.getByRole("article", { name: "Agent 对你说" })).toHaveTextContent("进度已核对")
@@ -209,7 +210,7 @@ it("does not mistake an older identical instruction for the new send", async () 
   vi.spyOn(api, "post").mockReturnValue(deferred<InboxItem>().promise)
   render(view())
   await send()
-  expect(screen.getAllByRole("article", { name: "给 Agent 的消息" })).toHaveLength(2)
+  expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" })).toHaveLength(2)
   expect(screen.getByRole("status", { name: "Agent 状态：准备中" })).toBeVisible()
 })
 
@@ -221,6 +222,27 @@ it("keeps a console failure visible even when no Agent events were emitted", asy
   expect(screen.getByRole("status", { name: "Agent 状态：失败" })).toBeVisible()
 })
 
+it("自动引导快照先于提交回执时只展示一次输入，不出现调整方向按钮", async () => {
+  const active = { ...acceptedItem(), id: "active", instructions: [] }
+  snapshots.synthetic = [active]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  const submit = deferred<InboxItem>()
+  vi.spyOn(api, "post").mockReturnValue(submit.promise)
+  render(view())
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
+  fireEvent.change(input, { target: { value: content } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  await screen.findByText("正在加入队列…")
+  const source = { ...acceptedItem(), status: "superseded" as const, steered_to: active.id }
+  snapshots.synthetic = [{ ...active, revision: 2, instructions: source.instructions }, source]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  await screen.findByRole("article", { name: "交给 Stand 的消息" })
+  expect(screen.queryByRole("region", { name: "待处理消息" })).toBeNull()
+  await act(async () => submit.resolve(source))
+  expect(screen.queryByRole("button", { name: "调整方向" })).toBeNull()
+  expect(screen.getAllByText(content)).toHaveLength(1)
+})
+
 it("queues a busy console submission without a second running bubble, then explicitly guides exactly once", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [{ at: new Date().toISOString(), content: "正在处理的合成任务", owner_authored: true }] }
   snapshots.synthetic = [active]
@@ -229,7 +251,7 @@ it("queues a busy console submission without a second running bubble, then expli
   const guide = deferred<{ status: string }>()
   const post = vi.spyOn(api, "post").mockImplementation((path) => path.endsWith("/steer") ? guide.promise : submit.promise)
   render(view())
-  const input = screen.getByRole("textbox", { name: "给 Agent 或直发" })
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
   fireEvent.change(input, { target: { value: content } })
   fireEvent.keyDown(input, { key: "Enter" })
   await screen.findByText("正在加入队列…")
@@ -244,7 +266,7 @@ it("queues a busy console submission without a second running bubble, then expli
   expect(message).toHaveTextContent(content)
   expect(screen.getByRole("list", { name: "对话时间线" })).not.toContainElement(message)
   expect(message.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(screen.getAllByRole("article", { name: "给 Agent 的消息" })).toHaveLength(1)
+  expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" })).toHaveLength(1)
   expect(message.querySelector(".animate-spin")).toBeNull()
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
   fireEvent.click(button)
@@ -259,7 +281,38 @@ it("queues a busy console submission without a second running bubble, then expli
   await act(async () => guide.resolve({ status: "ok" }))
   await waitFor(() => expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument())
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
-  expect(screen.getAllByRole("article", { name: "给 Agent 的消息" }).filter((node) => node.textContent?.includes(content))).toHaveLength(1)
+  expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" }).filter((node) => node.textContent?.includes(content))).toHaveLength(1)
+})
+
+it.each([false, true])("引导点名 CC 的活跃任务，忽略之后启动的其他 Stand，叠加 CC %s", async stacked => {
+  const rule = { id: "cc-dev", stand_id: "dev", active_task: { id: "run-1", summary: "核对文档" }, takeover: !stacked }
+  const filter = { source_ref: subscription.id }
+  client.setQueryData(standKeys.ccList(filter), { cc: [rule] })
+  client.setQueryData(standKeys.stands, { stands: [] })
+  const running = { ...acceptedItem(), id: "run-1", cc_id: "cc-dev", stand_id: "dev", cc_stacked: stacked, console_origin: false }
+  const newer = { ...running, id: "run-2", cc_id: "cc-b", stand_id: "other", cc_stacked: !stacked, created_at: "2040-01-02T12:00:00Z" }
+  const queued = { ...acceptedItem(), id: "queued", status: "queued" as const, cc_id: rule.id, stand_id: "dev", cc_stacked: stacked, console_target_task_id: "run-1" }
+  snapshots.synthetic = [newer, running, queued]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
+  render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} bubbleIdentity={item => ({ signature: null, name: item.stand_id })} />
+  </TooltipProvider></QueryClientProvider>)
+  const queue = screen.getByRole("region", { name: "待处理消息" })
+  expect(queue).toHaveTextContent("@dev")
+  fireEvent.click(within(queue).getByRole("button", { name: "调整方向" }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/queued/steer", { target_id: "run-1" }))
+  act(() => client.setQueryData(standKeys.ccList(filter), { cc: [{ ...rule, active_task: { id: "replacement" } }] }))
+  await waitFor(() => expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument())
+})
+
+it("空闲的对话 Stand 不显示其他 CC 的调整按钮", () => {
+  const running = { ...acceptedItem(), id: "dev", cc_id: "cc-dev", stand_id: "dev", cc_stacked: true }
+  const queued = { ...acceptedItem(), status: "queued" as const }
+  client.setQueryData([...queryKeys.inbox, subscription.id], [running, queued])
+  render(view())
+  expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument()
+  expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument()
 })
 
 it("keeps the queued input when guiding loses a race with a changed target", async () => {
@@ -310,7 +363,7 @@ it("keeps identical queued messages distinct and only intervenes with the select
   await waitFor(() => expect(within(queue).getAllByRole("listitem")).toHaveLength(1))
   expect(post).toHaveBeenCalledWith("/api/inbox/second/steer", { target_id: "active" })
   expect(within(queue).getByRole("listitem")).toHaveAttribute("data-inbox-id", "first")
-  expect(screen.getByRole("article", { name: "给 Agent 的消息" })).toHaveTextContent(content)
+  expect(screen.getByRole("article", { name: "交给 Stand 的消息" })).toHaveTextContent(content)
 })
 
 it("hands a pending queue message over to an early snapshot without duplication and isolates subscriptions", async () => {
@@ -320,7 +373,7 @@ it("hands a pending queue message over to an early snapshot without duplication 
   const submit = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(submit.promise)
   const mounted = render(view())
-  const input = screen.getByRole("textbox", { name: "给 Agent 或直发" })
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
   fireEvent.change(input, { target: { value: content } })
   fireEvent.keyDown(input, { key: "Enter" })
   await screen.findByText("正在加入队列…")
@@ -345,7 +398,7 @@ it("removes a failed pending queue message and preserves text for retry", async 
   const submit = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(submit.promise)
   render(view())
-  const input = screen.getByRole("textbox", { name: "给 Agent 或直发" })
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
   fireEvent.change(input, { target: { value: content } })
   fireEvent.keyDown(input, { key: "Enter" })
   await screen.findByText("正在加入队列…")

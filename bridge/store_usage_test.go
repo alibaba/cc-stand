@@ -165,6 +165,7 @@ func TestUsageMigrationAndAPIValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err = s.db.db.Exec("DROP TABLE token_usage; UPDATE meta SET value='6' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestUsageMigrationAndAPIValidation(t *testing.T) {
 	}
 	defer s.Close()
 	v, _, err := s.db.metaGet(metaSchemaVersion)
-	if err != nil || v != "7" {
+	if err != nil || v != sqliteSchemaVersion {
 		t.Fatal("migration failed", v, err)
 	}
 	srv := &Server{engine: &Engine{store: s}}
@@ -220,6 +221,7 @@ func TestUsageFinalSnapshotRecoversDroppedProgressAndExecutionIsolation(t *testi
 
 func TestUsageMigrationRollback(t *testing.T) {
 	s := usageStore(t)
+	removeV12ArchiveForLegacyFixture(t, s)
 	_, err := s.db.db.Exec(`DROP TABLE token_usage; UPDATE meta SET value='6' WHERE key='schema_version';
 CREATE TRIGGER reject_usage_upgrade BEFORE UPDATE ON meta WHEN OLD.key='schema_version'
 BEGIN SELECT RAISE(ABORT, 'synthetic migration failure'); END;`)

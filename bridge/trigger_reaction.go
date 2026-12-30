@@ -158,7 +158,7 @@ func (e *Engine) cleanupIgnoredTriggerReactions(ctx context.Context, itemID stri
 	if item == nil || item.Status != StatusIgnored {
 		return
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		slog.Warn("ignored trigger reaction cleanup skipped: subscription unavailable",
 			"subscription", item.SubscriptionID, "item", item.ID)

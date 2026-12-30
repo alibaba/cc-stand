@@ -4,6 +4,7 @@ import { createEventInvalidator } from "./event-invalidation"
 import { errorToast } from "@/lib/error-toast"
 import { notifyMemoryInitResult } from "@/lib/memory-init-toast"
 import { queryKeys, type MemoryInitResult } from "@/api/queries"
+import { standKeys } from "@/api/stands"
 import { useAppStore } from "@/stores/app-store"
 import { showNotification } from "@/lib/notifications"
 import type {
@@ -66,11 +67,41 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   source.addEventListener("subscriptions_changed", () => {
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
+  })
+
+  // 知识库树和 CC 变化：Stand 列表带 CC 数，也一起刷新
+  source.addEventListener("tree_changed", () => {
+    invalidate({ queryKey: standKeys.tree })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
+    invalidate({ queryKey: standKeys.stands })
+  })
+  source.addEventListener("knowledge_proposals_changed", () => {
+    invalidate({ queryKey: standKeys.proposals })
+  })
+  source.addEventListener("cc_trigger_pending", (event) => {
+    try {
+      const { subscription_id } = JSON.parse((event as MessageEvent).data)
+      if (subscription_id) invalidate({ queryKey: standKeys.ccList({ source_ref: subscription_id }) })
+    } catch {
+      // 下次快照刷新时恢复。
+    }
+  })
+  source.addEventListener("cc_routing", () => {
+    invalidate({ queryKey: standKeys.cc }, true)
+  })
+  source.addEventListener("cc_changed", () => {
+    invalidate({ queryKey: standKeys.cc })
+    invalidate({ queryKey: standKeys.stands })
+  })
+  source.addEventListener("plugins_changed", () => {
+    invalidate({ queryKey: standKeys.plugins })
   })
 
   source.addEventListener("config_changed", () => {
     invalidate({ queryKey: queryKeys.config })
     invalidate({ queryKey: queryKeys.subscriptions })
+    invalidate({ queryKey: standKeys.ccList({}) }, true)
   })
 
   // DWS 设备码扫码登录进度：成功后刷新登录态（其它客户端/标签页也能感知）
@@ -138,13 +169,21 @@ export function startEventStream(queryClient: QueryClient): () => void {
       if (name === "agent_event") {
         invalidate({ queryKey: queryKeys.executionSessions }, throttled)
       }
+      if (item.continuation && name !== "agent_event") invalidate({ queryKey: ["continuations"] })
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
       if (item.subscription_id) {
+        if (name === "inbox_created" || name === "inbox_updated") {
+          // 定时任务开始时刷新含下次执行时间的列表，普通消息只刷新本对话的进度。
+          const filter = item.timer_due_at && name === "inbox_created" ? {} : { source_ref: item.subscription_id }
+          invalidate({ queryKey: standKeys.ccList(filter) }, true)
+        }
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
         if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)
       }
     })
   }
+
+  source.addEventListener("continuation_changed", () => invalidate({ queryKey: ["continuations"] }))
 
   source.addEventListener("execution_completed", () => {
     invalidate({ queryKey: queryKeys.inbox })

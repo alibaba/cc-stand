@@ -16,8 +16,7 @@
 <p align="center">
   <a href="https://alibaba.github.io/cc-stand/">Website</a> ·
   <a href="https://alibaba.github.io/cc-stand/#demo">Interactive demo</a> ·
-  <a href="https://alibaba.github.io/cc-stand/docs/getting-started/">Docs</a> ·
-  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">Help center</a> ·
+  <a href="https://alibaba.github.io/cc-stand/docs/?lang=en">Docs</a> ·
   <strong>English</strong> · <a href="./README.md">中文</a>
 </p>
 

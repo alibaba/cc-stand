@@ -12,7 +12,7 @@ const DialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
     showClose?: boolean
   }
->(({ className, children, showClose = true, ...props }, ref) => (
+>(({ className, children, showClose = true, onEscapeKeyDown, ...props }, ref) => (
   <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60" />
     <DialogPrimitive.Content
@@ -22,6 +22,12 @@ const DialogContent = React.forwardRef<
         className,
       )}
       {...props}
+      onEscapeKeyDown={(event) => {
+        onEscapeKeyDown?.(event)
+        if (event.target instanceof Element && event.target.closest('[data-select-open="true"]')) {
+          event.preventDefault()
+        }
+      }}
     >
       {children}
       {showClose && (
@@ -50,7 +56,7 @@ const DialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn("text-base font-semibold text-text-primary", className)}
+    className={cn("text-xl font-medium leading-7 text-text-primary", className)}
     {...props}
   />
 ))

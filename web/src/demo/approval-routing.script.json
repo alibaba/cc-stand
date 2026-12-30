@@ -1,78 +1,80 @@
 {
   "id": "approval-routing",
-  "name": "自动处理审批",
-  "subtitle": "两张待审批单，为什么只办了一张？",
-  "goal": "按外部审批工具的授权区分代办和本人处理。",
-  "trigger": "审批助手同时推送了两张单据。标题里都写着待审批。",
-  "outcome": "回到审批列表，A 已办，B 仍在你的待审批列表中。",
+  "name": "审批分流",
+  "subtitle": "同样写着「待审批」，哪一张必须本人决定？",
+  "goal": "按已有授权区分可代办的申请和必须本人处理的变更。",
+  "trigger": "审批助手推来两张单据。外部审批系统已开通测试仓库只读申请的代办权限。",
+  "outcome": "测试仓库的申请有通过回执。生产变更仍在外部系统里等林岚处理。",
   "conversation": "审批助手",
   "sender": "审批助手",
-  "rules": "仅代办团队成员的测试仓库只读申请。生产环境的变更交给本人。",
+  "rules": "核对审批系统的授权和回执。仅代办团队成员的测试仓库只读申请，生产变更留给林岚。",
   "steps": [
     {
-      "title": "收到两条申请",
+      "title": "读两张申请",
       "route": "/subscriptions/sub-approval-routing",
-      "plot": "审批助手同时推送了两张单据。标题里都写着待审批。",
-      "operation": "从通知里找到两张单据，先看申请类型。",
-      "caption": "不能仅凭通知标题决定是否批准。",
+      "plot": "审批助手推送了两张单据。A 申请查阅测试仓库，B 要改生产配置。",
+      "operation": "在「审批助手」的单聊中，按单号核对申请内容。",
+      "caption": "两张都待审批，用途却不同。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "待审批 · A：测试仓库访问申请；B：生产环境配置变更。",
-      "decision": "已收到两张申请，正在核对授权范围。"
+      "incoming": "待审批 · B 申请调整生产环境配置。",
+      "decision": "正在核对申请人、使用环境和权限等级。",
+      "history": "待审批 · A 申请测试仓库的只读权限，有效期 7 天。"
     },
     {
-      "title": "查看代办范围",
-      "route": "/subscriptions/sub-approval-routing",
-      "plot": "你只授权审批工具处理团队成员的测试仓库只读申请。",
-      "operation": "检查审批工具的授权范围和订阅的消息发送策略。",
-      "caption": "消息发送策略不决定业务审批权限。",
-      "focus": "rules",
+      "title": "核对授权范围",
+      "route": "/subscriptions/sub-approval-routing?side=cc&rule=cc-sub-approval-routing",
+      "plot": "林岚只授权代办团队成员的测试仓库只读申请。是否有权办理，以外部审批系统为准。",
+      "operation": "打开「CC」，点顶部负责此对话的 Stand，查看「要求」。「边界」里的「外发」控制对话动作。",
+      "caption": "「要求」写清代办范围，审批权限由外部系统授予。",
+      "focus": "requirement",
       "mutation": "showFrame",
-      "decision": "仅允许代办团队成员的测试仓库只读申请。"
+      "decision": "团队成员、测试仓库、只读，三项都要满足。"
     },
     {
-      "title": "核验第一张单",
+      "title": "逐项核对 A",
       "route": "/subscriptions/sub-approval-routing",
-      "plot": "申请人是项目成员，申请访问测试仓库，有效期七天。",
-      "operation": "逐项比对身份、环境和权限级别。",
-      "caption": "三项均符合事先授权。",
+      "plot": "A 的申请人是团队成员，只需读取测试仓库，期限 7 天。",
+      "operation": "对照「要求」核对申请人、环境和权限，等待审批系统回执。",
+      "caption": "A 符合授权范围，还要等回执。",
       "focus": "agent",
       "mutation": "showFrame",
-      "decision": "申请人为项目成员，申请测试仓库只读权限 7 天。"
+      "decision": "A 已按授权交给外部审批工具办理。"
     },
     {
-      "title": "查看通过回执",
+      "title": "认准通过回执",
       "route": "/subscriptions/sub-approval-routing",
-      "plot": "审批工具按授权通过 A，系统向申请人发送回执。",
-      "operation": "打开回执，确认通过的是哪一张单。",
-      "caption": "只读权限已批准，另一张仍待处理。",
+      "plot": "外部审批系统返回 A 的通过回执。B 仍待审批。",
+      "operation": "在审批助手发来的回执中核对单号和结果。",
+      "caption": "回执只写了 A 已通过。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "审批回执 · A 已通过，已通知申请人。",
-      "decision": "申请 A 已通过，系统已通知申请人。"
+      "incoming": "审批回执 · A 已通过，测试仓库只读权限 7 天。已通知申请人。",
+      "decision": "审批系统已通知 A 的申请人。",
+      "done": true
     },
     {
-      "title": "停在生产变更前",
+      "title": "把 B 留给林岚",
       "route": "/subscriptions/sub-approval-routing",
-      "plot": "B 要修改生产环境的连接池上限，超出了代办范围。",
-      "operation": "阅读变更摘要，保留原单交给本人。",
-      "caption": "没有提交审批意见，也没有执行变更。",
+      "plot": "B 要调整生产环境的数据库连接池上限，超出代办范围。",
+      "operation": "查看审批助手发来的 B 单详情，核对环境和修改项。",
+      "caption": "生产变更需要林岚亲自决定。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "B 详情：订单服务生产环境，申请调整数据库连接池上限。",
+      "incoming": "B 详情 · 订单服务生产环境。数据库连接池上限从 100 调到 200。",
       "waiting": true,
-      "decision": "申请 B 将生产连接池上限从 100 调至 200，超出授权。"
+      "decision": "B 超出授权范围，未提交审批意见。"
     },
     {
-      "title": "核对最终状态",
+      "title": "核对两张单的去向",
       "route": "/subscriptions/sub-approval-routing",
-      "plot": "回到审批列表，A 已办，B 仍在你的待审批列表中。",
-      "operation": "确认待办没有消失，后续由本人进入审批系统决定。",
-      "caption": "两张单据的处理结果可以分别追溯。",
+      "plot": "A 已通过，有效期 7 天。B 仍待审批，连接池配置尚未改动。",
+      "operation": "核对 Stand 的汇报。要处理 B，仍需到外部审批系统打开原单。",
+      "caption": "A 有通过回执，B 留在原审批系统。",
       "focus": "agent",
       "mutation": "showFrame",
       "waiting": true,
-      "decision": "申请 B 保留在待审批列表，请本人处理。"
+      "decision": "A 已通过，B 仍待林岚审批。"
     }
   ]
 }

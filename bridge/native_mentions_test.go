@@ -31,7 +31,7 @@ func TestHistoricalNativeMentions(t *testing.T) {
 				if calls, _ := os.ReadFile(callsPath); strings.Contains(string(calls), "chat message send") {
 					t.Fatal("mention sent before approval")
 				}
-				if err := os.Remove(engine.store.msgPath(sub.ID)); err != nil {
+				if _, err := engine.store.db.db.Exec("DELETE FROM messages"); err != nil {
 					t.Fatal(err)
 				}
 				if err := engine.Approve(context.Background(), itemID); err != nil {

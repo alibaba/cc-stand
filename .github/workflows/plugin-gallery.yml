@@ -1,0 +1,38 @@
+name: Plugin Gallery Index
+
+on:
+  schedule:
+    # 对标 herdr.dev/gallery/，每小时扫描 GitHub topic:cc-stand-plugin 更新社区插件索引与 Star 数
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-gallery-index
+  cancel-in-progress: true
+
+jobs:
+  build-index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Scan topic:cc-stand-plugin repositories and build index.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/build-plugin-gallery.mjs --out build/plugin-gallery/index.json
+
+      - name: Upload plugin gallery index artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-gallery-index
+          path: build/plugin-gallery/index.json
+          retention-days: 7

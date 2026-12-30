@@ -24,6 +24,9 @@ import (
 
 	"github.com/alibaba/cc-stand/agent/acpsession"
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/dispatch"
+	"github.com/alibaba/cc-stand/bridge/heartbeat"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -126,6 +129,8 @@ const (
 	ExecItemEnv = "CC_STAND_EXEC_ITEM_ID"
 	// ExecIDEnv identifies this execution run within the round.
 	ExecIDEnv = "CC_STAND_EXEC_ID"
+	// ExecHistoryCapabilityEnv authorizes read-only history for this lease.
+	ExecHistoryCapabilityEnv = "CC_STAND_EXEC_HISTORY_CAPABILITY"
 	// ExecSessionEnv identifies the bridge-side execution session.
 	ExecSessionEnv = "CC_STAND_EXEC_SESSION_ID"
 	// ExecSubscriptionEnv names the subscription that dispatched the task.
@@ -161,6 +166,8 @@ type ProxyTurnContext struct {
 	ItemID     string `json:"item_id"`
 	Revision   int64  `json:"revision"`
 	Capability string `json:"turn_capability"`
+	// 只供服务端核对这次实际交付的输入，与 revision 一同在 worker 锁内读取。
+	msgEnd, instrEnd int
 }
 
 const (
@@ -258,6 +265,20 @@ type Engine struct {
 	platformRegistry *platformapi.Registry
 	agentRegistry    *agentruntime.Registry
 
+	// ccs 缓存各对话的 CC（见 cc_engine.go）；独立的叶子锁。
+	ccs      ccCache
+	semantic semanticState
+	ccPolicy ccDispatchPolicy
+	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
+	plugins atomic.Pointer[PluginManager]
+	// versions 持有知识库本地 Git 版本库（可选；未装配时为 nil）。
+	versions atomic.Pointer[tree.Versions]
+	// events 是事件入口：事件收件箱和派发器（见 events.go）。
+	events eventPipeline
+	// heartbeat 是各来源共用的调度内核，只在 daemon 运行期间有值（见 engine_heartbeat.go）。
+	heartbeat atomic.Pointer[heartbeat.Scheduler]
+	timerCCs  atomic.Pointer[timerCCSource]
+
 	cfg         *dingconfig.Config
 	store       *Store
 	configPath  string
@@ -352,7 +373,7 @@ type Engine struct {
 	cleanupUnsafeTeardown atomic.Bool
 	// sessionGate 限制同时运行的 agent turn 数（SVIP-3）；nil = 不限制。
 	// 超限 turn FIFO 排队不丢，防止多订阅并发拉起 claude 子进程打爆内存。
-	sessionGate *sessionGate
+	sessionGate *dispatch.Gate
 	// roundWorkers covers the whole claimed-round goroutine lifetime, including
 	// final state writes after worker.running is cleared. Tests use it to join
 	// asynchronous rounds before removing their temporary store.
@@ -450,6 +471,7 @@ type ExternalExecuteProcessOptions struct {
 }
 
 type externalExecuteProcess struct {
+	historyCapability  string
 	usageAgentName     string
 	usageSubID         string
 	usageSubName       string
@@ -464,6 +486,17 @@ type externalExecuteProcess struct {
 
 const actionPlanRecoveryTimeout = 15 * time.Minute
 
+// 定时私报和待审批回复共用 ReplyDraft。追问期间旧私报仍在，只有提交平台
+// 动作才有 ActionPlan，不能因为追问中断就把旧正文变成待发草稿。
+func restoreReplyAfterInterruption(i *InboxItem, reportError string) {
+	if i.isTimer() && i.ReplyDraft != "" && i.ActionPlan == nil && i.SentAt == nil {
+		i.Status = StatusPendingReply
+		i.Error = reportError
+		return
+	}
+	i.Status = StatusDraft
+}
+
 // RecoverStaleRounds 在启动时清理上一个进程遗留的在途轮次。
 // 新进程没有任何 goroutine 在处理普通 processing/queued 条目：有草稿的
 // 回落为 draft，其余标记 failed 供重跑。唯一例外是已完整发送 continuation
@@ -474,24 +507,26 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 	e.recoverInterruptedRecalls()
 	for _, item := range e.store.ListInboxFor(InboxReadPurposeRecovery) {
 		if item.Status != StatusProcessing && item.Status != StatusQueued {
-			continue
-		}
-		if item.TalkReturnID != "" && item.Status == StatusQueued {
-			if sub, ok := e.subscription(item.SubscriptionID); ok && sub.IsEnabled() {
-				e.queueRecoveredExecutionResult(item.ID, false)
-				n++
+			// 定时轮次可在执行途中转为待审批或已忽略。重启后释放旧执行，
+			// 保留用户处置和审批状态，不另开结果轮次。
+			if item.isTimer() && (item.AsyncExec || len(item.ActiveExecIDs) != 0) {
+				if _, err := e.recoverInterruptedExecutionRuns(item.ID, "进程重启导致执行中断"); err != nil {
+					slog.Error("recover timer execution sessions failed", "item", item.ID, "error", err)
+				}
+				if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) { removeActiveExecID(i, "") }); err != nil {
+					slog.Error("clear stale timer executions failed", "item", item.ID, "error", err)
+				} else {
+					for _, id := range item.ActiveExecIDs {
+						e.claimExternalExecuteCompletion(id)
+					}
+					n++
+				}
 			}
 			continue
 		}
-		// Startup migration normally retires these before Engine recovery. Keep
-		// legacy markers authoritative even on an inconsistent historical record;
-		// a new message envelope must not revive an old workflow or its actions.
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				retireLegacyMissionItem(i, time.Now().UTC())
-			}); err != nil {
-				slog.Error("recover legacy mission retirement failed", "item", item.ID, "error", err)
-			} else {
+		if item.TalkReturnID != "" && item.Status == StatusQueued {
+			if sub, ok := e.subscriptionForItem(item); ok && sub.IsEnabled() {
+				e.queueRecoveredExecutionResult(item.ID, false)
 				n++
 			}
 			continue
@@ -553,9 +588,10 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		// was already persisted. Recover completed execution output as a draft,
 		// and expose interrupted async execution as failed instead of hiding it
 		// behind the reaction-only fallback.
-		if item.ReplyDraft != "" {
+		// 定时追问等待执行时仍保留旧私报，不能将它当作审批草稿盖过中断恢复。
+		if item.ReplyDraft != "" && (!item.isTimer() || !item.AsyncExec) {
 			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				i.Status = StatusDraft
+				restoreReplyAfterInterruption(i, "进程重启导致追问中断，已保留原汇报")
 				i.UpdatedAt = time.Now()
 			}); err != nil {
 				slog.Error("recover reply draft failed", "item", item.ID, "error", err)
@@ -625,7 +661,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 			continue
 		}
 		handled[item.ID] = true
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("recover trigger reaction cleanup skipped: subscription unavailable",
 				"subscription", item.SubscriptionID, "item", item.ID)
@@ -644,7 +680,7 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		if item.SentAt == nil && item.Status != StatusIgnored {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("recover trigger reaction cleanup skipped: subscription unavailable",
 				"subscription", item.SubscriptionID, "item", item.ID)
@@ -752,7 +788,7 @@ func (e *Engine) activateRecoveredExecutionResultRounds() {
 		if item == nil || item.Status != StatusQueued || (!isDurableExecutionResultRound(item) && item.TalkReturnID == "") {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("activate recovered execution result skipped", "item", itemID, "subscription", item.SubscriptionID)
 			continue
@@ -786,7 +822,7 @@ func (e *Engine) activateRecoveredExecutionProgressRounds() {
 		if item == nil || item.Status != StatusQueued || !isDurableExecutionProgressRound(item) {
 			continue
 		}
-		sub, ok := e.subscription(item.SubscriptionID)
+		sub, ok := e.subscriptionForItem(item)
 		if !ok {
 			slog.Warn("activate recovered execution progress skipped", "item", itemID, "subscription", item.SubscriptionID)
 			continue
@@ -852,7 +888,7 @@ func (e *Engine) recoverInterruptedExecution(item *InboxItem, preservePlanStatus
 	if len(events) == 0 {
 		events = []ExecResultEvent{{ExecID: "recovered-" + item.ID, ItemID: item.ID, Error: recoveryError}}
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -1089,6 +1125,7 @@ type agentRuntime struct {
 	agentType       string
 	role            string
 	subID           string
+	ccID            string // 属于某条 CC 的 Proxy runtime；PID 文件按它分开
 	contextFile     string // stable subscription CLI binding, only for Proxy
 	// configHash identifies the effective in-process runtime configuration.
 	// Unlike promptHash, it normalizes bridge-owned policy values only while
@@ -1301,12 +1338,16 @@ func (rt *agentRuntime) endTurn(cancel context.CancelFunc) {
 }
 
 type agentRuntimeSpec struct {
-	key                    string
-	agentCfg               dingconfig.AgentConfig
-	options                map[string]any
-	agentType              string
-	role                   string
-	subID                  string
+	key       string
+	ccID      string
+	agentCfg  dingconfig.AgentConfig
+	options   map[string]any
+	agentType string
+	role      string
+	subID     string
+	// binding 是这个 Proxy 会话的绑定值（处理键，见 lane.go）；lane 是它所在的通道。
+	binding                string
+	lane                   string
 	promptHash             string
 	configHash             string
 	promptDeliveryContract string
@@ -1357,6 +1398,9 @@ func OpenEngine(cfg *dingconfig.Config, store *Store, configPath string, registr
 	if err != nil {
 		return nil, err
 	}
+	if err := store.bindArchiveSources(cfg); err != nil {
+		return nil, fmt.Errorf("bridge: bind archive routes: %w", err)
+	}
 	engine := newEngineWithPlatforms(cfg, store, configPath, registry, platforms)
 	engine.agentRegistry = selectAgentRegistry(agents)
 	return engine, nil
@@ -1399,7 +1443,7 @@ func newEngineWithPlatforms(cfg *dingconfig.Config, store *Store, configPath str
 		dreamAgentGate:               make(chan struct{}, 1),
 		dreamNow:                     time.Now,
 		dreamResourceProbe:           defaultDreamResourceProbe,
-		sessionGate:                  newSessionGate(cfg.Runtime.MaxConcurrentSessions),
+		sessionGate:                  dispatch.NewGate(cfg.Runtime.MaxConcurrentSessions),
 		startedAt:                    time.Now(),
 		executionProcessKiller:       signalExecutionProcess,
 		executionProcessForceKiller:  forceKillExecutionProcess,
@@ -1554,8 +1598,10 @@ func (e *Engine) registerExternalExecuteLease(start *ExternalExecuteStart) {
 	if start == nil || strings.TrimSpace(start.ExecID) == "" {
 		return
 	}
+	start.HistoryCapability = rand.Text()
 	proc := &externalExecuteProcess{
-		ItemID: start.ItemID, ExecID: start.ExecID, DeadlineAt: start.DeadlineAt,
+		historyCapability: start.HistoryCapability,
+		ItemID:            start.ItemID, ExecID: start.ExecID, DeadlineAt: start.DeadlineAt,
 		usageAgentName: start.usageAgentName, usageSubID: start.SubscriptionID, usageSubName: start.usageSubName,
 		Complete: ExternalExecuteCompleteOptions{
 			Workspace: start.Workspace, SessionID: start.SessionID, Name: start.Name,
@@ -2034,8 +2080,10 @@ func (e *Engine) UpdateConfig(mutate func(cfg *dingconfig.Config) error, persist
 	// 对 candidate 算好，持久化成功后不再有失败回滚窗口。
 	old := e.cfg.Clone()
 	*e.cfg = *next
+	e.store.publishArchiveSources(next)
 	e.publishPlatforms(candidates)
 	revokeRemovedProxyContextFiles(old, e.cfg)
+	e.syncTimerCCs()
 	return e.cfg.Clone(), nextETag, nil
 }
 
@@ -2836,7 +2884,12 @@ func (e *Engine) resetProxyRuntimes() {
 	e.runtimeLifecycleMu.Unlock()
 }
 
-func proxyPIDFile(dataDir, subID string) string {
+func proxyPIDFile(dataDir, subID string, ccID ...string) string {
+	if len(ccID) > 0 && ccID[0] != "" {
+		// CC 的会话和对话自己的会话同时存在，各记各的进程，互不清理。
+		sum := sha256.Sum256([]byte(ccID[0]))
+		return filepath.Join(ProxyWorkDir(dataDir, subID), ".proxy-cc-"+hex.EncodeToString(sum[:8])+".pid")
+	}
 	return filepath.Join(ProxyWorkDir(dataDir, subID), ".proxy.pid")
 }
 
@@ -2861,8 +2914,8 @@ func (e *Engine) proxyIdentity(pid int) (string, error) {
 	return agentruntime.ProcessIdentity(pid)
 }
 
-func (e *Engine) cleanupOwnedProxyProcess(subID string) {
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+func (e *Engine) cleanupOwnedProxyProcess(subID string, ccID ...string) {
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
 		return
@@ -2888,7 +2941,7 @@ func (e *Engine) cleanupOwnedProxyProcess(subID string) {
 	_ = os.Remove(pidFile)
 }
 
-func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSession) {
+func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSession, ccID ...string) {
 	pider, ok := sess.(processIDer)
 	if !ok || pider.PID() <= 0 {
 		return
@@ -2899,7 +2952,7 @@ func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSessi
 		slog.Warn("cannot record proxy process identity", "subscription", subID, "pid", pid)
 		return
 	}
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	_ = os.MkdirAll(filepath.Dir(pidFile), 0o755)
 	data, _ := json.Marshal(proxyProcessRecord{PID: pid, Identity: identity})
 	// Rename prevents a restart from observing a partially written identity.
@@ -2924,7 +2977,7 @@ func (e *Engine) rememberProxyProcess(subID string, sess agentruntime.AgentSessi
 	}
 }
 
-func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession) {
+func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession, ccID ...string) {
 	pider, ok := sess.(processIDer)
 	if !ok {
 		return
@@ -2933,7 +2986,7 @@ func (e *Engine) forgetProxyProcess(subID string, sess agentruntime.AgentSession
 	if pid <= 0 {
 		return
 	}
-	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID)
+	pidFile := proxyPIDFile(e.runtimeConfigSnapshot().DataDir, subID, ccID...)
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
 		return
@@ -2960,7 +3013,7 @@ func (e *Engine) closeRuntimeSession(subID, role string, rt *agentRuntime) error
 		return err
 	}
 	if role == "proxy" {
-		e.forgetProxyProcess(subID, sess)
+		e.forgetProxyProcess(subID, sess, rt.ccID)
 	}
 	rt.session = nil
 	rt.sessionTeardown = nil
@@ -2996,7 +3049,7 @@ func (e *Engine) scheduleBlockedRuntimeRecovery(sub dingconfig.SubscriptionConfi
 		}
 		defer lifecycle.Unlock()
 		if role == "proxy" {
-			e.cleanupOwnedProxyProcess(sub.ID)
+			e.cleanupOwnedProxyProcess(sub.ID, rt.ccID)
 		}
 		if err := e.stopAgentRuntime(rt); err != nil {
 			slog.Warn("blocked runtime recovery: stop failed", "subscription", sub.ID, "role", role, "error", err)
@@ -3019,7 +3072,7 @@ func (e *Engine) ResetProxySession(ctx context.Context, subID string) (string, e
 	if _, ok := e.subscription(subID); !ok {
 		return "", fmt.Errorf("subscription %q not found", subID)
 	}
-	sKey := sessionKey(subID, "proxy")
+	sKey := e.proxyRuntimeKey(subID, "")
 	if err := e.runtimeLifecycleMu.RLockContext(ctx); err != nil {
 		return "", err
 	}
@@ -3060,7 +3113,7 @@ func (e *Engine) ResetProxySession(ctx context.Context, subID string) (string, e
 		}
 	}
 
-	if sessionID != "" {
+	if sessionID != "" && !strings.HasPrefix(sKey, "cc:") {
 		if err := e.writeProxySessionSwitchHandoff(subID, sessionID, agentType, "manual reset", "interrupted_by_manual_reset"); err != nil {
 			return "", fmt.Errorf("write proxy session handoff: %w", err)
 		}
@@ -3130,6 +3183,9 @@ func (e *Engine) pollOnce(ctx context.Context, bootstraps *[]subscriptionCommand
 		e.pollProgress.Store(&p)
 	}()
 	cycle := e.beginPollCycle()
+	// 每个对话都要有接管 CC：别的入口新建的对话（Fork、群命令、整份配置保存）在这里补上，
+	// 赶在这一轮把它们的消息送进去之前。
+	e.ensureConversationCCs(cycle.cfg.Subscriptions, ccSeedSubscription, false)
 	commandBootstraps := make([]subscriptionCommandBootstrap, 0)
 	defer func() {
 		e.lastPollUnix.Store(time.Now().Unix())
@@ -4723,11 +4779,7 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 	echoFilter := e.outboundEchoFilterFor(sub, dingconfig.EchoGuardWindow, true, cycle.cfg.Runtime)
 	pending := make([]profileIngestMessage, 0, len(conversation.Messages))
 	persisted := make([]platformapi.Message, 0, len(conversation.Messages))
-	refreshed := make([]platformapi.Message, 0, len(conversation.Messages))
-	// One batch read of the stored copies for the re-ingest path. A verified
-	// mention is the only way a message reaches the alreadySeen branch below, and
-	// loadMsgFile parses the whole message file per call, so the lookup is hoisted
-	// out of the loop exactly like the MessagesInInbox batch further down.
+	// Use indexed point lookups to preserve previously resolved attachments.
 	var storedByID map[string]platformapi.Message
 	if verifiedMention {
 		ids := make([]string, 0, len(conversation.Messages))
@@ -4736,7 +4788,11 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 				ids = append(ids, raw.ID)
 			}
 		}
-		storedByID = e.store.StoredMessages(sub.ID, ids)
+		var lookupErr error
+		storedByID, lookupErr = e.store.storedMessages(ctx, sub.ID, ids, false)
+		if lookupErr != nil {
+			return 0, fmt.Errorf("read stored mention targets: %w", lookupErr)
+		}
 	}
 	latest := int64(0)
 	cleanupCutoff := e.store.SubscriptionCleanupCutoff(sub.ID)
@@ -4776,98 +4832,18 @@ func (e *Engine) ingestProfileConversationForSubscription(ctx context.Context, c
 					msg = mergeAttachmentDownloads(msg, stored)
 				}
 				e.prepareMessageAttachmentsOpts(ctx, sub, adapter, &msg, opts)
-				// Write the resolved attachment metadata back so later readers do
-				// not fetch the same media again. Only attachments are updated: the
-				// rest of the stored copy stays authoritative.
-				if found && len(msg.Attachments) > 0 && len(msg.Attachments) == len(stored.Attachments) {
-					stored.Attachments = msg.Attachments
-					refreshed = append(refreshed, stored)
+				// Resolve again inside the transaction. The earlier copy may
+				// have been revised while the media was downloading.
+				if !found || len(msg.Attachments) > 0 {
+					persisted = append(persisted, msg)
 				}
 			}
 		}
 		pending = append(pending, profileIngestMessage{message: msg, echoLeg: echo, verifiedMention: verifiedMention})
 	}
-	inputs := make([]platformapi.Message, 0, len(pending))
-	for _, item := range pending {
-		if item.echoLeg == outboundEchoLegNone {
-			inputs = append(inputs, item.message)
-		}
-	}
-	added, talkOwned, err := e.persistProfileMessages(ctx, sub, persisted, inputs, latest)
-	if err != nil {
-		return 0, fmt.Errorf("persist profile messages for subscription %q: %w", sub.ID, err)
-	}
-	if len(refreshed) > 0 {
-		if err := e.store.UpdateMessages(sub.ID, refreshed); err != nil {
-			slog.Warn("refresh persisted message attachments failed", "subscription", sub.ID, "count", len(refreshed), "error", err)
-		}
-	}
-	if added > 0 {
-		e.emit("messages_synced", map[string]any{"subscription_id": sub.ID, "count": added})
-	}
-	// Dispatch fence: routing used the cycle snapshot, but enqueue/proactive
-	// side effects require the live subscription to still exist, be enabled
-	// and keep its routing identity. Fenced messages stay persisted and seen,
-	// and the cursor still converges so they are never replayed.
-	dispatchOK := !talkOwned && e.dispatchAuthorized(cycle, sub.ID)
-	count := 0
-	var lastHandled PollCursor
-	// One batch dedup query per ingest batch against the durable
-	// round_message_ids index; ingest is serial under Store.mu, so the
-	// precomputed answer stays valid for the whole loop.
-	batchIDs := make([]string, 0, len(pending))
-	for _, item := range pending {
-		batchIDs = append(batchIDs, item.message.ID)
-	}
-	inInbox := e.store.MessagesInInbox(sub.ID, batchIDs)
-	for _, item := range pending {
-		msg := item.message
-		alreadySeen := e.store.Seen(sub.ID, msg.ID)
-		if !alreadySeen {
-			if err := e.store.MarkSeen(sub.ID, msg.ID); err != nil {
-				return count, err
-			}
-		}
-		if item.verifiedMention {
-			if err := e.store.MarkVerifiedMentionSeen(sub.ID, msg.ID); err != nil {
-				return count, err
-			}
-		}
-		if alreadySeen && inInbox[msg.ID] {
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		if item.echoLeg != outboundEchoLegNone {
-			e.logSuppressedEcho(sub.ID, msg, item.echoLeg, "profile_ingest")
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		count++
-		if !dispatchOK {
-			slog.Debug("fenced dispatch for stale subscription snapshot", "subscription", sub.ID, "msg_id", msg.ID)
-			lastHandled = pollCursorForMessage(msg)
-			continue
-		}
-		if msg.IsSelf {
-			if command, ok := parseCCStandDingTalkCommand(msg.Content); ok {
-				if _, err := e.startProactiveForSubscription(sub, withCCStandDingTalkCommandSource(command), ProactiveOptions{
-					ownerCommand: &OwnerCommand{MessageID: msg.ID, Content: command},
-				}); err != nil {
-					return count, err
-				}
-				e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
-				lastHandled = pollCursorForMessage(msg)
-				continue
-			}
-		}
-		e.enqueueMessage(sub, msg, item.verifiedMention)
-		e.emit("message_received", map[string]any{"subscription_id": sub.ID, "message": msg})
-		lastHandled = pollCursorForMessage(msg)
-	}
-	if err := e.store.SetPollCursor(sub.ID, lastHandled); err != nil {
-		return count, err
-	}
-	return count, nil
+	return e.ingestLivePage(ctx, sub, liveMessagePage{
+		archive: persisted, inputs: pending, sync: latest,
+	})
 }
 
 func (e *Engine) ingestUnreadConversations(ctx context.Context, cycle *pollCycle, platform string, adapter *dingtalkdws.Adapter, conversations []platformapi.ActiveConversation, now time.Time, opts downloadOpts) (int, error) {
@@ -5071,9 +5047,8 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 			}
 			if ingestCandidates && isRetryableDefaultSubscription(existingSub, kind) && !e.store.Seen(existingSub.ID, conv.LastMessage.ID) {
 				candidates = append(candidates, defaultSubscriptionCandidate{
-					sub:  existingSub,
-					rule: defaultSubscriptionRuleForExisting(existingSub, rule),
-					msg:  conv.LastMessage,
+					sub: existingSub,
+					msg: conv.LastMessage,
 				})
 			}
 			continue
@@ -5090,16 +5065,14 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 			Platform:                "dingtalkdws",
 			Source:                  conv.Source,
 			Mode:                    dingconfig.ModeTranslatePrivate,
-			SendPolicy:              rule.SendPolicy,
 			ExecutionPolicy:         dingconfig.ExecutionPolicyAuto,
 			ProxyAgent:              cycle.cfg.DefaultAgentName("proxy"),
 			ExecutionAgent:          cycle.cfg.DefaultAgentName("execution"),
 			ReplyMode:               dingconfig.ReplyModeResultOnly,
-			TriggerScope:            defaultSubscriptionTriggerScope(rule),
-			TriggerKeywords:         defaultSubscriptionTriggerKeywords(kind),
 			CreatedBy:               dingconfig.DefaultSubscriptionCreatedBy,
 			DefaultSubscriptionKind: kind,
 		}
+		applyDefaultRuleToSubscription(&sub, rule)
 		existing[id] = sub
 		if identity != "" {
 			existingConversations[identity] = struct{}{}
@@ -5107,9 +5080,8 @@ func (e *Engine) applyDefaultSubscriptionConversationsWithIngest(ctx context.Con
 		added = append(added, sub)
 		if ingestCandidates {
 			candidates = append(candidates, defaultSubscriptionCandidate{
-				sub:  sub,
-				rule: rule,
-				msg:  conv.LastMessage,
+				sub: sub,
+				msg: conv.LastMessage,
 			})
 		}
 	}
@@ -5408,9 +5380,8 @@ func (e *Engine) defaultUnreadGroupMention(ctx context.Context, adapter *dingtal
 }
 
 type defaultSubscriptionCandidate struct {
-	sub  dingconfig.SubscriptionConfig
-	rule dingconfig.DefaultSubscriptionRule
-	msg  platformapi.Message
+	sub dingconfig.SubscriptionConfig
+	msg platformapi.Message
 }
 
 func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, candidates []defaultSubscriptionCandidate) error {
@@ -5430,21 +5401,10 @@ func (e *Engine) ingestDefaultSubscriptionLastMessages(ctx context.Context, cand
 			msg.ConversationID = liveSub.Source.Target
 		}
 		msg = e.markSelfMessage(msg)
-		_, talkOwned, err := e.persistProfileMessages(ctx, liveSub, []platformapi.Message{msg}, []platformapi.Message{msg}, 0)
-		if err != nil {
+		if _, err := e.ingestLivePage(ctx, liveSub, liveMessagePage{
+			archive: []platformapi.Message{msg}, inputs: []profileIngestMessage{{message: msg}}, defaultLast: true,
+		}); err != nil {
 			return fmt.Errorf("persist default message for subscription %q: %w", liveSub.ID, err)
-		}
-		if cursor := pollCursorForMessage(msg); cursor.TimestampUnixMilli > 0 {
-			if err := e.store.SetPollCursor(liveSub.ID, cursor); err != nil {
-				return err
-			}
-		}
-		if err := e.store.MarkSeen(liveSub.ID, msg.ID); err != nil {
-			return err
-		}
-		e.emit("message_received", map[string]any{"subscription_id": liveSub.ID, "message": msg})
-		if !talkOwned && c.rule.FirstMatch == dingconfig.FirstMatchCreateAndProcess {
-			e.EnqueueMessage(liveSub, msg)
 		}
 	}
 	return nil
@@ -5454,19 +5414,6 @@ func isRetryableDefaultSubscription(sub dingconfig.SubscriptionConfig, kind stri
 	return sub.CreatedBy == dingconfig.DefaultSubscriptionCreatedBy &&
 		sub.DefaultSubscriptionKind == kind &&
 		sub.IsEnabled()
-}
-
-func defaultSubscriptionRuleForExisting(sub dingconfig.SubscriptionConfig, fallback dingconfig.DefaultSubscriptionRule) dingconfig.DefaultSubscriptionRule {
-	rule := fallback
-	if sub.SendPolicy != "" {
-		rule.SendPolicy = sub.SendPolicy
-	}
-	if sub.EffectiveTriggerScope() == "none" {
-		rule.FirstMatch = dingconfig.FirstMatchCreatePassive
-	} else {
-		rule.FirstMatch = dingconfig.FirstMatchCreateAndProcess
-	}
-	return rule
 }
 
 func (e *Engine) defaultSubscriptionRuleForConversation(cycle *pollCycle, conv platformapi.ActiveConversation) (dingconfig.DefaultSubscriptionRule, string, bool) {
@@ -5503,18 +5450,16 @@ func (e *Engine) defaultGroupMentionMatches(conv platformapi.ActiveConversation)
 	return e.matchesTriggerKeyword(dingconfig.SubscriptionConfig{TriggerKeywords: []string{"{me}"}}, msg)
 }
 
-func defaultSubscriptionTriggerScope(rule dingconfig.DefaultSubscriptionRule) string {
-	if rule.FirstMatch == dingconfig.FirstMatchCreatePassive || rule.FirstMatch == dingconfig.FirstMatchCreateOnly {
-		return "none"
-	}
-	return ""
-}
-
-func defaultSubscriptionTriggerKeywords(kind string) []string {
-	if kind == dingconfig.DefaultSubscriptionKindGroupMentions {
-		return []string{"{me}"}
-	}
-	return nil
+// applyDefaultRuleToSubscription 把默认规则的触发条件和发送策略记到新建的对话配置上。
+// 对话的消息实际按接管 CC 处理（它同样照默认规则建，见 ensureConversationCC）；这里记一份，
+// 是让只读对话配置本身的地方（发现、Talk、没接 Stand 树的运行方式）看到一致的值。
+func applyDefaultRuleToSubscription(sub *dingconfig.SubscriptionConfig, rule dingconfig.DefaultSubscriptionRule) {
+	when := rule.When.Clone()
+	sub.TriggerScope = when.TriggerScope
+	sub.TriggerKeywords = when.TriggerKeywords
+	sub.TriggerMatch = when.TriggerMatch
+	sub.ReactionEmoji = when.ReactionEmoji
+	sub.SendPolicy = firstNonEmpty(rule.Boundary.SendPolicy, dingconfig.SendPolicyApproval)
 }
 
 func autoSubscriptionName(conv platformapi.ActiveConversation) string {
@@ -5596,7 +5541,12 @@ func (e *Engine) syncMessages(ctx context.Context, sub dingconfig.SubscriptionCo
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := e.store.PersistMessages(sub.ID, msgs, latestMessageTime(msgs).UnixMilli())
+	var n int
+	err = e.withCurrentArchive(sub, func() error {
+		var writeErr error
+		n, writeErr = e.store.PersistMessages(sub.ID, msgs, latestMessageTime(msgs).UnixMilli())
+		return writeErr
+	})
 	if err != nil {
 		return 0, fmt.Errorf("persist subscription messages: %w", err)
 	}
@@ -5651,7 +5601,7 @@ func (e *Engine) ProcessInbox(ctx context.Context, sub dingconfig.SubscriptionCo
 // ProcessRound 处理一个轮次：将消息发送给 proxy agent。所有正常 user/group
 // Proxy 都通过统一 Turn Context 使用 reply/act/ignore/execute。
 func (e *Engine) ProcessRound(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID string) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if !w.beginRound(itemID) {
 		return nil
 	}
@@ -5688,6 +5638,15 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 	e.pollMu.RLock()
 	policyErr := e.subscriptionMessagePolicy(item)
 	e.pollMu.RUnlock()
+	if errors.Is(policyErr, errContinuationClosed) {
+		e.updateItem(itemID, func(i *InboxItem) {
+			if !isTerminalStatus(i.Status) {
+				i.Status, i.UpdatedAt = StatusIgnored, time.Now()
+				i.Decision = &Decision{Action: "ignore", Reasoning: "这次委托已经回传，停止重复处理"}
+			}
+		})
+		return nil
+	}
 	if policyErr != nil {
 		e.updateItem(itemID, func(i *InboxItem) {
 			if !isTerminalStatus(i.Status) {
@@ -5696,6 +5655,13 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			}
 		})
 		return policyErr
+	}
+	switch takeover, state, reason := e.beginCCRound(sub.ID, itemID); state {
+	case ccRoundBlocked:
+		e.blockCCRound(itemID, reason)
+		return nil
+	case ccRoundActive:
+		defer e.finishCCRound(sub, takeover, itemID)
 	}
 	e.emit("inbox_updated", item)
 	defer func() {
@@ -5714,7 +5680,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 					return
 				}
 				if i.ReplyDraft != "" || i.ExecutionResult != "" || len(i.ExecResults) > 0 || len(i.ExecutionProgress) > 0 {
-					i.Status = StatusDraft
+					restoreReplyAfterInterruption(i, "追问中断，已保留原汇报")
 				} else {
 					i.Status = StatusFailed
 					i.Error = "轮次退出但状态未推进"
@@ -5724,6 +5690,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		}
 	}()
 
+	// 待本人查看的定时汇报也存放在 ReplyDraft。记住本次是否在追问旧汇报，
+	// 收到新正文前保留原文，不在开轮时清空它。
+	pendingTimerReport := item.isTimer() && item.Status == StatusPendingReply && len(item.Instructions) > item.DeliveredInstrCount
 	terminalPlanReminderPending := false
 	providerInterruptedTurnRetries := 0
 	toolFailureRecoveries := 0
@@ -5758,7 +5727,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		}
 
 		turnSub := sub
-		if liveSub, ok := e.subscription(sub.ID); ok {
+		if liveSub, ok := e.subscriptionForItem(item); ok {
 			turnSub = liveSub
 		}
 		promptSub := e.effectiveProxyPromptSubscription(turnSub)
@@ -5774,9 +5743,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		)
 		hasUndeliveredInput := len(allMessages) > item.DeliveredMsgCount ||
 			len(item.Instructions) > item.DeliveredInstrCount ||
-			len(item.ExecResults) > item.DeliveredExecResultCount ||
-			len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
-			(item.ExecutionResult != "" && !item.DeliveredExecutionResult)
+			hasUndeliveredExecutionInput(item)
 		terminalPlanReminderTurn := terminalPlanReminderPending && !hasUndeliveredInput
 		recoveryTurn := recoveryAttempt > 0
 		if terminalPlanReminderTurn {
@@ -5801,11 +5768,15 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			missionContext := e.missionTurnContext(sub.ID, item)
 
 			item = e.store.ItemSnapshot(item.ID)
+			recentOutbound := e.recentOutbound(sub.ID, recentOutboundPromptLimit)
+			if item != nil && item.ChatSession != "" {
+				recentOutbound = nil // Stand 对话不带「我自己」对话里发过的消息
+			}
 			prompt = buildIncomingUserMessageWithMission(
 				promptSub,
 				item,
 				missionContext,
-				e.recentOutbound(sub.ID, recentOutboundPromptLimit),
+				recentOutbound,
 			)
 			if prompt == "" {
 				// 没有未投递的消息或引导。上面已把状态翻成 processing，这里必须
@@ -5818,7 +5789,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 						i.Status = StatusFailed
 						i.Error = "terminal_plan_missing: execution result was delivered but no terminal plan was submitted"
 					} else if i.ReplyDraft != "" {
-						i.Status = StatusDraft
+						restoreReplyAfterInterruption(i, "")
 					} else {
 						i.Status = StatusFailed
 						i.Error = "没有待处理的新消息（可能已在上一轮投递），可点击重跑"
@@ -5993,6 +5964,14 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 				if continuedTurnHasUndeliveredInputs(item) {
 					return true, nil
 				}
+				// 定时通道不会收到后续群消息。进度已送达且没有执行在途时收尾，避免阻塞下次到期。
+				if item.isTimer() && !item.AsyncExec && len(item.ActiveExecIDs) == 0 {
+					err := e.closeContinuedTurn(ctx, sub, itemID, "", item.CurrentRevision(), item.ActionPlan.PlanID)
+					if err != nil && continuedTurnHasUndeliveredInputs(e.store.ItemSnapshot(itemID)) {
+						return true, nil // 收尾前又收到本人追问。
+					}
+					return false, err
+				}
 				return false, nil
 			}
 			// execute 在当前 proxy turn 期间或之后完成且尚未投递：优先重入投递。
@@ -6005,7 +5984,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			// 仅当草稿尚未发送时才保留——auto/always 下 proxy 先 reply（已 Sent，
 			// SentAt 非空）再 execute 的场景，ReplyDraft 是历史发送内容而非待审批
 			// 草稿，若在此阻断会让 execution 完成后永远卡在 draft、待审批条目不消失。
-			if item.ReplyDraft != "" && item.SentAt == nil {
+			timerReport := item.isTimer() && strings.TrimSpace(agentText) != ""
+			// 追问时即使模型只发起异步执行，旧私报也不能转成待审批草稿。
+			if item.ReplyDraft != "" && item.SentAt == nil && (!pendingTimerReport || item.ActionPlan != nil) {
 				e.updateItem(itemID, func(i *InboxItem) {
 					if i.Status != StatusProcessing {
 						return
@@ -6020,7 +6001,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			if item.AsyncExec {
 				return false, nil
 			}
-			if terminalPlanReminderTurn {
+			if terminalPlanReminderTurn && !timerReport {
 				return false, e.fail(itemID, fmt.Errorf("terminal_plan_missing: execution result was delivered but no terminal plan was submitted after one reminder"))
 			}
 			// 异步 execution 可能还在跑：立即让出，不在 proxy 轮次里等待。
@@ -6043,7 +6024,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 				deliveredExecResults > 0 ||
 				len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
 				deliveredExecProgress > 0
-			if hasExecOutput {
+			// 定时 CC 处理执行结果或进度时可直接向本人汇报。正文仍须经过下方的
+			// 错误和动作检查，再由 markPendingReply 落库，不产生外发动作。
+			if hasExecOutput && !timerReport {
 				if terminalPlanReminderPending {
 					return true, nil
 				}
@@ -6126,6 +6109,12 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 	}
 }
 
+func hasUndeliveredExecutionInput(item *InboxItem) bool {
+	return len(item.ExecResults) > item.DeliveredExecResultCount ||
+		len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
+		(item.ExecutionResult != "" && !item.DeliveredExecutionResult)
+}
+
 func hasDeliveredExecutionOutput(item *InboxItem) bool {
 	return item != nil && ((len(item.ExecResults) > 0 && item.DeliveredExecResultCount >= len(item.ExecResults)) ||
 		(len(item.ExecutionProgress) > 0 && item.DeliveredExecProgressCount >= len(item.ExecutionProgress)) ||
@@ -6178,7 +6167,7 @@ func (e *Engine) AddInstruction(ctx context.Context, itemID, content string) err
 	if item == nil {
 		return fmt.Errorf("inbox item %q not found", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6239,6 +6228,7 @@ func (e *Engine) AddInstruction(ctx context.Context, itemID, content string) err
 		// plain result is private, but an explicit publish instruction may still
 		// produce a Turn decision under the subscription send policy.
 		newItem.ConsoleOrigin = true
+		e.continueStandChat(newItem, item)
 		if err := e.store.UpsertItem(newItem); err != nil {
 			w.mu.Unlock()
 			return err
@@ -6291,10 +6281,14 @@ func (e *Engine) routeInstruction(w *subWorker, requestedItemID string) (string,
 }
 
 func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (string, bool) {
+	// Stand 对话的轮次和「我自己」对话的轮次共用这个 worker：正在跑的那一轮不是同一路的，
+	// 引导不往它里面插（见 sameStandChat）。
+	requested := e.store.Item(requestedItemID)
+
 	// 1. proxy 在跑的 → 注入到 activeProxy
 	if w.activeProxy != "" {
 		item := e.store.Item(w.activeProxy)
-		if item == nil || canAdoptPendingInputs(item) {
+		if (item == nil || canAdoptPendingInputs(item)) && sameStandChat(requested, item) {
 			return w.activeProxy, false
 		}
 	}
@@ -6302,7 +6296,7 @@ func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (s
 	// 2. execution 在跑的 → 注入到 execItem
 	if w.execItem != "" {
 		item := e.store.Item(w.execItem)
-		if item == nil || canAdoptPendingInputs(item) {
+		if (item == nil || canAdoptPendingInputs(item)) && sameStandChat(requested, item) {
 			return w.execItem, false
 		}
 	}
@@ -6331,29 +6325,36 @@ func (e *Engine) routeInstructionLocked(w *subWorker, requestedItemID string) (s
 
 type ProactiveOptions struct {
 	ownerCommand        *OwnerCommand
+	cc                  *CCRule // 插件触发：轮次归这条 CC
 	Source              string
 	ScheduleID          string
 	ScheduleDescription string
 	TriggeredAt         time.Time
+	PluginTrigger       *PluginTriggerSource
+	DocumentTrigger     *DocumentTriggerSource
 }
 
-// StartConsoleInstruction creates an operator control-plane round. Plain Agent
-// output stays in the console; only an explicit publish request may produce a
-// DingTalk Action Plan, still subject to bridge validation and send policy.
-func (e *Engine) StartConsoleInstruction(_ context.Context, subscriptionID, content string, attachments ...platformapi.Attachment) (*InboxItem, error) {
-	content = strings.TrimSpace(content)
-	if content == "" && len(attachments) == 0 {
-		return nil, fmt.Errorf("console instruction is empty")
-	}
-	sub, ok := e.subscription(subscriptionID)
-	if !ok {
-		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
-	}
+// openConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
+// （来自哪个事件、Stand 对话的会话，见 events.go、stand_chat.go），不需要时传 nil。
+// 只由派发器的处理方调用；控制台入口是 StartConsoleInstruction、StartStandChat（见 events.go）。
+func (e *Engine) openConsoleRound(sub dingconfig.SubscriptionConfig, content string, attachments []platformapi.Attachment, mark func(*InboxItem)) (*InboxItem, error) {
 	now := time.Now()
 	item := newRoundItem(sub, nil, []UserInstruction{{At: now, Content: content, OwnerAuthored: true, Attachments: append([]platformapi.Attachment(nil), attachments...)}})
 	item.ConsoleOrigin = true
+	if mark != nil {
+		mark(item)
+	}
 	if err := e.store.UpsertItem(item); err != nil {
 		return nil, err
+	}
+	// 点名额外 CC 时，原始订阅没有通道。与 workerForItem 一样，按轮次归属找活动任务。
+	sub.Lane = itemLane(item)
+	// 在发布排队状态、交给 worker 认领前尝试一次。引导事务会复核同路和目标状态，
+	// 成功时已广播两轮的更新，失败则保留原轮次照常排队。
+	if active := e.activeProxyItemIDForSubscription(processingKey(sub)); active != "" {
+		if err := e.SteerQueuedConsoleInstruction(item.ID, active); err == nil {
+			return e.store.ItemSnapshot(item.ID), nil
+		}
 	}
 	e.emit("inbox_created", item)
 	if e.skipProactiveProcessingForTest {
@@ -6375,41 +6376,41 @@ func isInstructionOnlyProactiveItem(item *InboxItem) bool {
 	return item != nil && len(item.AllMessages()) == 0 && len(item.Instructions) > 0
 }
 
-// isProactiveItem 判断是否为订阅者主动发起的消息（而非收到的对方消息）。
+// pluginEventMessagePrefix 是插件触发带来的正文的消息 id 前缀。正文来自日程、待办或外部系统，
+// 可能是别人写的：给 Agent 时角色是 plugin_event，不是 owner_instruction，不形成授权。
+const pluginEventMessagePrefix = "plugin-event-"
+
+func isPluginEventMessage(message platformapi.Message) bool {
+	return strings.HasPrefix(message.ID, pluginEventMessagePrefix)
+}
+
+// documentEventMessagePrefix 是文档变化触发带来的正文的消息 id 前缀。
+// 变更内容可能来自外部编辑或他人同步：给 Agent 时角色是 document_event，不当作本人指令。
+const documentEventMessagePrefix = "document-event-"
+
+func isDocumentEventMessage(message platformapi.Message) bool {
+	return strings.HasPrefix(message.ID, documentEventMessagePrefix)
+}
+
+// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的、插件触发的、或文档变化触发的。
 func isProactiveItem(item *InboxItem) bool {
-	if item != nil && item.SubscriptionMessage != nil {
+	if item.isTimer() || item != nil && item.SubscriptionMessage != nil {
 		return true
 	}
 	if isInstructionOnlyProactiveItem(item) {
 		return true
 	}
 	for _, message := range item.AllMessages() {
-		if strings.HasPrefix(message.ID, "proactive-") {
+		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) || isDocumentEventMessage(message) {
 			return true
 		}
 	}
 	return false
 }
 
-// StartProactive 显式发起一轮允许对外发送的主动处理（仍经 proxy 与发送策略）。
-// 立即返回创建的轮次，处理异步进行。
-func (e *Engine) StartProactive(ctx context.Context, subscriptionID, content string) (*InboxItem, error) {
-	return e.StartProactiveWithOptions(ctx, subscriptionID, content, ProactiveOptions{})
-}
-
-func (e *Engine) StartProactiveWithOptions(ctx context.Context, subscriptionID, content string, opts ProactiveOptions) (*InboxItem, error) {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return nil, fmt.Errorf("proactive content is empty")
-	}
-	sub, ok := e.subscription(subscriptionID)
-	if !ok {
-		return nil, fmt.Errorf("subscription %q not found", subscriptionID)
-	}
-	return e.startProactiveForSubscription(sub, content, opts)
-}
-
-func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions) (*InboxItem, error) {
+// openProactiveRound 建一个主动发起的轮次并开始处理；eventID 是开出它的事件。
+// 只由派发器的处理方调用；入口是 StartProactive、submitProactive（见 events.go）。
+func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content string, opts ProactiveOptions, eventID int64) (*InboxItem, error) {
 	if e.talkOwnsSource(sub) {
 		return nil, talkError("route_conflict", "该单聊正在原 App 临时会话中处理")
 	}
@@ -6423,6 +6424,14 @@ func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig
 	if opts.Source == "schedule" {
 		sender = "你（定时任务）"
 	}
+	if opts.PluginTrigger != nil {
+		msgID = fmt.Sprintf("%s%d", pluginEventMessagePrefix, now.UnixNano())
+		sender = "插件触发"
+	}
+	if opts.DocumentTrigger != nil {
+		msgID = fmt.Sprintf("%s%d", documentEventMessagePrefix, now.UnixNano())
+		sender = "文档变化"
+	}
 	msg := platformapi.Message{
 		ID:            msgID,
 		OpenMessageID: msgID,
@@ -6431,6 +6440,10 @@ func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig
 		CreateTime:    now.Format("2006-01-02 15:04:05"),
 	}
 	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
+	item.EventID = eventID
+	if opts.cc != nil {
+		item.bindTriggeredCC(opts.cc)
+	}
 	if opts.ownerCommand != nil {
 		command := *opts.ownerCommand
 		item.OwnerCommand = &command
@@ -6450,6 +6463,39 @@ func (e *Engine) startProactiveForSubscription(sub dingconfig.SubscriptionConfig
 				"schedule_id":          opts.ScheduleID,
 				"schedule_description": opts.ScheduleDescription,
 				"triggered_at":         triggeredAt.Format(time.RFC3339),
+			},
+		})
+	}
+	if pt := opts.PluginTrigger; pt != nil {
+		item.Events = append(item.Events, EventRecord{
+			At:      now,
+			Role:    "system",
+			Type:    agentruntime.EventText,
+			Content: "plugin trigger opened proactive round",
+			Metadata: map[string]any{
+				"source":          "plugin",
+				"cc_id":           pt.CCID,
+				"plugin_id":       pt.PluginID,
+				"trigger_id":      pt.TriggerID,
+				"entity_id":       pt.EntityID,
+				"entity_title":    pt.EntityTitle,
+				"occurrence_time": pt.OccurrenceTime,
+			},
+		})
+	}
+	if dt := opts.DocumentTrigger; dt != nil {
+		item.Events = append(item.Events, EventRecord{
+			At:      now,
+			Role:    "system",
+			Type:    agentruntime.EventText,
+			Content: "document trigger opened proactive round",
+			Metadata: map[string]any{
+				"source":     "document",
+				"cc_id":      dt.CCID,
+				"path":       dt.Path,
+				"commit_sha": dt.CommitSHA,
+				"author":     dt.Author,
+				"summary":    dt.Summary,
 			},
 		})
 	}
@@ -6595,7 +6641,7 @@ func (e *Engine) Reply(ctx context.Context, itemID, content string) error {
 	if item == nil {
 		return fmt.Errorf("inbox item %q not found", itemID)
 	}
-	if _, ok := e.subscription(item.SubscriptionID); !ok {
+	if _, ok := e.subscriptionForItem(item); !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
 	if item.Status == StatusIgnored {
@@ -6678,16 +6724,23 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	if item.Status == StatusPendingReply {
 		return fmt.Errorf("inbox item %q is an agent message and cannot be marked ignored", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
 	now := time.Now()
 	updated := false
 	var terminalStatus InboxStatus
+	var unsettled bool
 
 	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.Status == StatusIgnored {
+			return
+		}
+		// 手动清理不能吞掉待核对的结果。正在执行的轮次仍允许显式
+		// IgnoreContext 中止后续动作，已发起的动作由原投递路径收尾。
+		if (i.Status == StatusDraft || i.Status == StatusFailed) && roundHasUnsettledAttempts(i) {
+			unsettled = true
 			return
 		}
 		if isTerminalStatus(i.Status) {
@@ -6704,6 +6757,9 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if unsettled {
+		return fmt.Errorf("inbox item %q has an unsettled delivery; verify the result before ignoring", itemID)
 	}
 	if terminalStatus == StatusPendingReply {
 		return fmt.Errorf("inbox item %q is an agent message and cannot be marked ignored", itemID)
@@ -6732,7 +6788,7 @@ func (e *Engine) InterruptItem(itemID string) error {
 	if isTerminalStatus(item.Status) {
 		return fmt.Errorf("item %q is not currently running", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6741,8 +6797,9 @@ func (e *Engine) InterruptItem(itemID string) error {
 	// turn mutex is only held long enough to claim the current item-scoped cancel
 	// handle; Interrupt itself runs after unlock so a blocked Send cannot delay
 	// the human operation.
+	rtKey := e.proxyRuntimeKey(sub.ID, itemID)
 	e.mu.Lock()
-	proxyRT := e.runtimes[sessionKey(sub.ID, "proxy")]
+	proxyRT := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if e.interruptBeforeCommit != nil {
 		e.interruptBeforeCommit(itemID)
@@ -6842,7 +6899,7 @@ func (e *Engine) internalReply(ctx context.Context, itemID, content string, forc
 	if isTerminalStatus(item.Status) {
 		return "already_" + string(item.Status), nil
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return "", fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -6858,6 +6915,9 @@ func (e *Engine) internalReply(ctx context.Context, itemID, content string, forc
 		}
 	}
 	if err := validateExtendedSend(sub, item, len(explicitAtOpenIDs) > 0); err != nil {
+		return "", err
+	}
+	if err := e.ccActionAllowed(item, ActionTypeReply); err != nil {
 		return "", err
 	}
 	if len(explicitAtOpenIDs) > 0 && sub.Source.Type != "group" {
@@ -7004,7 +7064,7 @@ func (e *Engine) replyResultStatus(itemID, status string) string {
 }
 
 func (e *Engine) closeContinuedTurn(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, reason string, expectedRevision int64, expectedPlanID string) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if err := w.lockAfterTriggerReactionAdds(ctx); err != nil {
 		return fmt.Errorf("wait for trigger reactions: %w", err)
 	}
@@ -7095,13 +7155,18 @@ func continuedTurnWaiting(item *InboxItem) bool {
 
 func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 	return item != nil && (item.DeliveredMsgCount < len(item.AllMessages()) ||
-		item.DeliveredInstrCount < len(item.Instructions))
+		item.DeliveredInstrCount < len(item.Instructions) ||
+		item.isTimer() && hasUndeliveredExecutionInput(item))
 }
 
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
+	return e.waitingContinuedTurn(subscriptionID, "")
+}
+
+func (e *Engine) waitingContinuedTurn(subscriptionID, lane string) *InboxItem {
 	var latest *InboxItem
 	for _, item := range e.store.ListInboxForSubscriptionFor(subscriptionID, InboxReadPurposeRouting) {
-		if !continuedTurnWaiting(item) || item.UserInterrupted {
+		if !continuedTurnWaiting(item) || item.UserInterrupted || itemLane(item) != lane || blocksAutomaticInput(item) {
 			continue
 		}
 		if latest == nil || item.UpdatedAt.After(latest.UpdatedAt) {
@@ -7311,11 +7376,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 		return "", fmt.Errorf("inbox item %q not found", itemID)
 	}
 
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return "", fmt.Errorf("旧版事项已停止，请新建请求")
-	}
-
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return "", fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -7325,7 +7386,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 	w := e.workerFor(sub)
 	e.pollMu.RLock()
 	w.mu.Lock()
-	sub, ok = e.subscriptionWithConfigLockHeld(item.SubscriptionID)
+	sub, ok = e.subscriptionForItemLocked(item)
 	if !ok || !sub.IsEnabled() {
 		w.mu.Unlock()
 		e.pollMu.RUnlock()
@@ -7354,31 +7415,17 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 
 		result, err := e.runExecution(execCtx, sub, itemID, task)
 		if err != nil {
-			if errors.Is(err, errTurnInterrupted) {
-				if errors.Is(err, errProviderTurnInterrupted) {
-					e.updateItem(itemID, func(i *InboxItem) {
-						if isTerminalStatus(i.Status) {
-							return
-						}
-						i.Status = StatusFailed
-						i.AsyncExec = false
-						i.Error = err.Error()
-						i.UpdatedAt = time.Now()
-					})
+			e.updateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
+				if isTerminalStatus(i.Status) {
 					return
 				}
-				// 被打断：设为 draft 等待用户操作，不标记失败。
-				e.updateItem(itemID, func(i *InboxItem) {
-					if i.Status != StatusDraft && !isTerminalStatus(i.Status) {
-						i.Status = StatusDraft
-					}
-					i.UpdatedAt = time.Now()
-				})
-				return
-			}
-			e.updateItem(itemID, func(i *InboxItem) {
-				i.Status = StatusFailed
-				i.Error = err.Error()
+				if errors.Is(err, errTurnInterrupted) && !errors.Is(err, errProviderTurnInterrupted) {
+					i.Status = StatusDraft
+				} else {
+					i.Status = StatusFailed
+					i.Error = err.Error()
+				}
 				i.UpdatedAt = time.Now()
 			})
 			return
@@ -7394,6 +7441,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 			interrupted := false
 			var ignoredStatus InboxStatus
 			claimedItem, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
 				if i.UserInterrupted {
 					interrupted = true
 					return
@@ -7408,13 +7456,13 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 					} else {
 						i.Status = StatusSuperseded
 					}
-					i.AsyncExec = false
 					i.UpdatedAt = time.Now()
 				}
 				claimed = true
 			})
 			if err != nil {
 				e.updateItem(itemID, func(i *InboxItem) {
+					i.AsyncExec = len(i.ActiveExecIDs) > 0
 					if isTerminalStatus(i.Status) {
 						return
 					}
@@ -7457,6 +7505,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 			})
 		} else {
 			e.updateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
 				if isTerminalStatus(i.Status) {
 					return
 				}
@@ -7473,6 +7522,8 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 }
 
 type ExternalExecuteStart struct {
+	// Passed only in the internal prepared start, never in an InboxItem.
+	HistoryCapability      string `json:"history_capability,omitempty"`
 	usageAgentName         string
 	usageSubName           string
 	ItemID                 string                 `json:"item_id"`
@@ -7536,16 +7587,18 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 		return nil, fmt.Errorf("inbox item %q not found", itemID)
 	}
 
-	if item.LegacyMissionRetired || item.MissionLink != nil {
-		return nil, fmt.Errorf("旧版事项已停止，请新建请求")
-	}
-
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
 	if err := ensureExecutionEnabled(sub); err != nil {
 		return nil, err
+	}
+	// CC 轮次的执行一个任务一个会话、用完即丢；要续上已有会话时照常续。
+	if item.CCID != "" {
+		if m := normalizeExecutionStartMode(opt); m == ExecutionStartAuto || m == ExecutionStartNew {
+			opt.Mode, opt.Ephemeral = "", true
+		}
 	}
 	mode := normalizeExecutionStartMode(opt)
 	if mode == ExecutionStartExternal || (mode == ExecutionStartFork && strings.HasPrefix(strings.TrimSpace(opt.ForkSessionID), "external:")) {
@@ -7575,7 +7628,7 @@ func (e *Engine) BeginExternalExecuteContext(ctx context.Context, itemID, task s
 	if err := w.lockAfterTriggerReactionAdds(waitCtx); err != nil {
 		return nil, fmt.Errorf("wait for trigger reactions: %w", err)
 	}
-	sub, ok = e.subscriptionWithConfigLockHeld(item.SubscriptionID)
+	sub, ok = e.subscriptionForItemLocked(item)
 	if !ok || !sub.IsEnabled() {
 		w.mu.Unlock()
 		return nil, fmt.Errorf("subscription %q is unavailable", item.SubscriptionID)
@@ -7755,7 +7808,7 @@ func (e *Engine) ResolveExternalExecuteItem(itemID, proxySubscriptionID string) 
 			return "", fmt.Errorf("no active proxy round for subscription %q", proxySubscriptionID)
 		}
 		item := e.store.Item(id)
-		if item == nil || item.SubscriptionID != proxySubscriptionID {
+		if item == nil || item.SubscriptionID != proxyBindingScope(proxySubscriptionID) {
 			return "", fmt.Errorf("active proxy round %q does not belong to subscription %q", id, proxySubscriptionID)
 		}
 		return id, nil
@@ -7782,30 +7835,35 @@ func (e *Engine) ResolveProxyTurnContext(proxySubscriptionID string) (ProxyTurnC
 
 // The caller holds pollMu, avoiding nested RWMutex reads during config writes.
 func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID string) (ProxyTurnContext, error) {
+	// proxySubscriptionID 是 CLI 带回的绑定值：处理键（见 lane.go）。范围自己的通道上它就是对话的 id。
 	proxySubscriptionID = strings.TrimSpace(proxySubscriptionID)
 	if proxySubscriptionID == "" {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
-	_, ok := e.subscriptionWithConfigLockHeld(proxySubscriptionID)
+	scopeID := proxyBindingScope(proxySubscriptionID)
+	_, ok := e.subscriptionWithConfigLockHeld(scopeID)
 	if !ok {
-		return ProxyTurnContext{}, fmt.Errorf("subscription %q not found", proxySubscriptionID)
+		return ProxyTurnContext{}, fmt.Errorf("subscription %q not found", scopeID)
 	}
-	itemID, deliveredRevision := e.activeProxyContextForSubscription(proxySubscriptionID)
+	turn := e.activeProxyContextForSubscription(proxySubscriptionID)
+	itemID := turn.ItemID
 	if itemID == "" {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
 	item := e.store.Item(itemID)
-	if item == nil || item.SubscriptionID != proxySubscriptionID {
+	if item == nil || item.SubscriptionID != scopeID {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
 	if item.ControlOnly {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_forbidden")
 	}
-	if deliveredRevision < 1 {
+	if turn.Revision < 1 {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
+	// 按这条通道上活动的那个轮次找会话：同一个对话上并行的通道各有各的会话。
+	rtKey := e.proxyRuntimeKey(scopeID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(proxySubscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
@@ -7817,15 +7875,17 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	}
 	capability := rt.turnCapability
 	rt.turnMu.Unlock()
-	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability}, nil
+	turn.Capability = capability
+	return turn, nil
 }
 
 func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability string) bool {
 	if capability == "" {
 		return false
 	}
+	rtKey := e.proxyRuntimeKey(proxyBindingScope(subscriptionID), itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -7839,8 +7899,14 @@ func (e *Engine) proxyTurnHadGlobalAuthority(subscriptionID, capability string) 
 	if strings.TrimSpace(capability) == "" {
 		return false
 	}
+	// subscriptionID 可能是 CLI 带回的绑定值（处理键）：叠加 CC 的通道用它自己那条 CC 的会话。
+	scopeID, lane := dispatch.SplitProcessingKey(strings.TrimSpace(subscriptionID))
+	rtKey := e.proxyRuntimeKey(scopeID, "")
+	if ccID := dispatch.LaneCC(lane); ccID != "" {
+		rtKey = ccSessionKey(ccID)
+	}
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -7850,6 +7916,8 @@ func (e *Engine) proxyTurnHadGlobalAuthority(subscriptionID, capability string) 
 	return rt.turnCancel != nil && rt.turnCapability == capability && rt.turnGlobalAuthority
 }
 
+// activeProxyItemIDForSubscription / activeProxyContextForSubscription 按处理键找那条通道上
+// 活动的 Proxy 轮次；范围自己的通道上处理键就是对话的 id。
 func (e *Engine) activeProxyItemIDForSubscription(subscriptionID string) string {
 	e.mu.Lock()
 	w := e.workers[subscriptionID]
@@ -7862,16 +7930,16 @@ func (e *Engine) activeProxyItemIDForSubscription(subscriptionID string) string 
 	return w.activeProxy
 }
 
-func (e *Engine) activeProxyContextForSubscription(subscriptionID string) (string, int64) {
+func (e *Engine) activeProxyContextForSubscription(subscriptionID string) ProxyTurnContext {
 	e.mu.Lock()
 	w := e.workers[subscriptionID]
 	e.mu.Unlock()
 	if w == nil {
-		return "", 0
+		return ProxyTurnContext{}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.activeProxy, w.activeRevision
+	return ProxyTurnContext{ItemID: w.activeProxy, Revision: w.activeRevision, msgEnd: w.activeMsgEnd, instrEnd: w.activeInstrEnd}
 }
 
 func (e *Engine) activeProxyItemIDs() []string {
@@ -8011,7 +8079,7 @@ func (e *Engine) completeExternalExecuteClaimed(itemID, execID, result, errorMes
 	if len(opts) > 0 {
 		e.captureTokenUsage(itemID, item.SubscriptionID, item.Subscription, "execution", opts[0].usageAgentName, opts[0].TokenUsage, execID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}
@@ -8096,11 +8164,12 @@ func (e *Engine) completeExternalExecuteClaimed(itemID, execID, result, errorMes
 			interrupted = true
 			return false
 		}
+		// 用户已处置的轮次不再交付结果，仍需释放本次执行，保留并行中的其他执行。
+		removeActiveExecID(i, execID)
 		if isUserFinalStatus(i.Status) {
 			ignoredStatus = i.Status
 			return false
 		}
-		removeActiveExecID(i, execID)
 		supersedeExecutionProgressRounds(related, "")
 		switch i.Status {
 		case StatusProcessing:
@@ -8201,7 +8270,7 @@ func (e *Engine) InternalTurnIgnoreContext(ctx context.Context, itemID, reason s
 }
 
 func (e *Engine) ignoreItemAtRevision(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, reason string, expectedRevision int64) error {
-	w := e.workerFor(sub)
+	w := e.workerForItem(sub, itemID)
 	if err := w.lockAfterTriggerReactionAdds(ctx); err != nil {
 		return fmt.Errorf("wait for trigger reactions: %w", err)
 	}
@@ -8275,7 +8344,7 @@ func (e *Engine) ConvertToDraft(itemID string) error {
 	if err != nil {
 		return err
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if ok {
 		e.emit("reply_draft_ready", map[string]any{"id": itemID, "draft": item.ReplyDraft, "send_policy": sub.SendPolicy})
 		e.appendSessionSummary(item.SubscriptionID, itemID)
@@ -8298,16 +8367,16 @@ func (e *Engine) DismissAllContext(ctx context.Context, subscriptionID string) i
 	now := time.Now()
 	dismissedBySub := map[string]int{}
 	for _, item := range items {
-		if subscriptionID != "" && item.SubscriptionID != subscriptionID {
-			continue
+		if subscriptionID != "" && (item.SubscriptionID != subscriptionID || item.ChatSession != "") {
+			continue // 按对话清理时不带上记在它名下的 Stand 对话轮次
 		}
-		if !isBulkDismissibleStatus(item.Status) {
+		if !isBulkDismissibleItem(item) {
 			continue
 		}
 
 		itemDismissed := false
 		_, err := e.store.MutateItem(item.ID, func(i *InboxItem) {
-			if !isBulkDismissibleStatus(i.Status) {
+			if !isBulkDismissibleItem(i) {
 				return
 			}
 			i.Status = StatusIgnored
@@ -8352,8 +8421,9 @@ func (e *Engine) supersede(itemID string) {
 // A deferred stale marker blocks steering and the delayed closure remains bound
 // to A even if the adapter has already started B.
 func (e *Engine) steerProxyTurn(subID, itemID, prompt string, images []agentruntime.ImageAttachment, beforeCapture func() error) (steered, deferred bool, err error) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false, false, nil
@@ -8479,8 +8549,12 @@ func dispatchClaimedInterrupt(claimed claimedRuntimeInterrupt, reason string) {
 }
 
 func (e *Engine) interruptTurnForItem(subID, role, itemID string) bool {
+	rtKey := sessionKey(subID, role)
+	if role == "proxy" {
+		rtKey = e.proxyRuntimeKey(subID, itemID)
+	}
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, role)]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	claimed, ok, _ := claimRuntimeInterrupt(rt, itemID, 0, false)
 	if !ok {
@@ -8503,8 +8577,9 @@ func (e *Engine) deferActiveProxyStaleInterrupt(subID, itemID, capability string
 // Protocol I/O happens after releasing turnMu so a human interrupt remains
 // able to persist its marker and cancel a blocked Send promptly.
 func (e *Engine) interruptProxyTurnIfCurrent(subID, itemID, capability string, deferUntilToolResult bool) bool {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false
@@ -8533,8 +8608,9 @@ func (e *Engine) interruptProxyTurnIfCurrent(subID, itemID, capability string, d
 // interruptProxyTurnForReentry atomically observes the deferred stale fence
 // and claims cancellation. It replaces the former check-then-role-cancel path.
 func (e *Engine) interruptProxyTurnForReentry(subID, itemID string) (interrupted, deferred bool) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil {
 		return false, false
@@ -8571,8 +8647,10 @@ func (e *Engine) fulfillDeferredStaleInterrupt(rt *agentRuntime, itemID string, 
 		rt.turnMu.Unlock()
 		return false
 	}
-	rt.staleInterruptItemID = ""
-	rt.staleInterruptEpoch = 0
+	// Keep the stale fence through cancellation and session teardown.
+	// Releasing it here lets a concurrent message steer the old turn after
+	// its audit was committed but before the replacement turn can start.
+	// endTurn (or beginTurn of the next epoch) releases the fence.
 	epoch := rt.turnEpoch
 	rt.turnMu.Unlock()
 	claimed, ok, _ := claimRuntimeInterrupt(rt, itemID, epoch, false)
@@ -8597,6 +8675,14 @@ func (e *Engine) runExecution(ctx context.Context, sub dingconfig.SubscriptionCo
 	stateDir := executionWorkspaceForSubscription(cfg.Runtime.DataDir, sub)
 	recentMessages := e.store.LoadMessages(sub.ID, 0, 0, executionRecentMessageLimit)
 	prompt := executionPromptForAgent(sub, item, task, agentCfg.WorkDir, stateDir, agentCfg.Type, recentMessages, e.agents())
+	if sub.CCID != "" {
+		// CC 的执行一个任务一个会话：跑完就丢，下一个任务从新会话开始。
+		defer func() {
+			if err := e.discardRuntimeSessionAtBoundary(e.runtimeKey(sub, "execution")); err != nil {
+				slog.Warn("cc: discard execution session", "cc", sub.CCID, "error", err)
+			}
+		}()
+	}
 	return e.runAgentTurn(ctx, sub, itemID, "execution", prompt, imageAttachmentsFromInstructions(item.Instructions))
 }
 
@@ -8750,7 +8836,7 @@ func (e *Engine) runAgentTurnWithAutoRotate(ctx context.Context, sub dingconfig.
 // a config edit cannot move the continuation onto a fresh, context-free
 // session between Done and the bounded retry.
 func (e *Engine) runAgentTurnWithAutoRotateTracked(ctx context.Context, sub dingconfig.SubscriptionConfig, itemID, role, prompt string, images []agentruntime.ImageAttachment) (string, *agentRuntime, error) {
-	if role != "proxy" || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
+	if role != "proxy" || sub.CCID != "" || !e.runtimeConfigSnapshot().SessionRotate.IsEnabled() {
 		var rt *agentRuntime
 		result, err := e.runAgentTurnInternalWithRuntime(ctx, sub, itemID, role, prompt, images, false, nil, &rt)
 		return result, rt, err
@@ -8825,6 +8911,10 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	proxyDir := ProxyWorkDir(e.runtimeConfigSnapshot().DataDir, subID)
 	recoveryContext := buildProxySessionRecoveryContext(proxyDir)
 	memorySnapshot := buildSubscriptionMemorySnapshot(proxyDir)
+	if b, ok := e.ccBindingForItem(itemID); ok {
+		recoveryContext = buildCCRecoveryContext(proxyDir, b.workDir)
+		memorySnapshot = buildCCMemorySnapshot(proxyDir, b.workDir)
+	}
 
 	input, err := parseProxyTurnInput(currentPrompt)
 	if err != nil {
@@ -8871,6 +8961,9 @@ func (e *Engine) proxySessionStartMessage(subID, itemID, currentPrompt string) s
 	if len(recent) > proxySessionBootstrapRecentMessageLimit {
 		recent = recent[len(recent)-proxySessionBootstrapRecentMessageLimit:]
 	}
+	if item := e.store.ItemSnapshot(itemID); item != nil && (item.CCStacked || onlySelectedHistory(item)) {
+		recent = nil // 叠加 CC 和点名交办只注入本轮获准的上下文
+	}
 	return buildProxySessionStartMessage(recoveryContext, memorySnapshot, recent, currentPrompt)
 }
 
@@ -8898,10 +8991,10 @@ func (e *Engine) runAgentTurnInternalWithRuntime(ctx context.Context, sub dingco
 	// FIFO 排队（不丢）。闸在 activeTurns/lifecycle 锁之前获取，排队期间
 	// 不持有任何引擎锁。
 	if gate := e.sessionGate; gate != nil {
-		if err := gate.acquire(ctx); err != nil {
+		if err := gate.Acquire(ctx); err != nil {
 			return "", fmt.Errorf("wait session concurrency slot: %w", err)
 		}
-		defer gate.release()
+		defer gate.Release()
 	}
 	e.activeTurns.Add(1)
 	defer e.activeTurns.Add(-1)
@@ -8991,7 +9084,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	turnCtx, cancelTurn := rt.beginTurn(ctx, itemID)
 	defer func() {
 		rt.endTurn(cancelTurn)
-		if err := e.writeProxyContextFile(rt.contextFile, sub.ID, ""); err != nil {
+		if err := e.writeProxyContextFile(rt.contextFile, processingKey(sub), ""); err != nil {
 			slog.Warn("revoke proxy context file failed", "error", err)
 		}
 	}()
@@ -9000,10 +9093,11 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 		rt.turnGlobalAuthority = sub.IsGlobalAgent()
 		turnCapability := rt.turnCapability
 		rt.turnMu.Unlock()
-		if err := e.writeProxyContextFile(rt.contextFile, sub.ID, turnCapability); err != nil {
+		// 绑定值是处理键：同一个对话上并行的几条通道各有各的绑定，CLI 的回调不会落到别的通道上。
+		if err := e.writeProxyContextFile(rt.contextFile, processingKey(sub), turnCapability); err != nil {
 			return "", fmt.Errorf("%w: %v", errNotDelivered, err)
 		}
-		if err := injectAgentSessionEnvWithCapability(rt.agent, e.configPath, sub.ID, turnCapability); err != nil {
+		if err := injectAgentSessionEnvWithCapability(rt.agent, e.configPath, processingKey(sub), turnCapability); err != nil {
 			return "", fmt.Errorf("configure proxy turn capability: %w", err)
 		}
 		// Agent subprocesses snapshot their environment when StartSession is
@@ -9048,7 +9142,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	// thread。未 opt-in 的 agent (Claude Code 走原生 /compact 事件流 + bridge
 	// 的 !Done 短路续跑; qoder/opencode/iflow 同理) helper 内部会直接返回,
 	// 不越权。阈值语义、失败模式与代价见 docs/session-context-cap.md。
-	if !skipContextRotation {
+	if !skipContextRotation && rt.ccID == "" { // CC 会话不轮换
 		if err := e.maybeRotateForContextLoad(sub.ID, role, sKey, rt); err != nil {
 			return "", fmt.Errorf("%w: rotate session before turn: %v", errNotDelivered, err)
 		}
@@ -9080,7 +9174,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 			}
 		}
 		freshSession = sid == ""
-		if role == "proxy" && freshSession && previousSessionID != "" {
+		if role == "proxy" && rt.ccID == "" && freshSession && previousSessionID != "" {
 			if err := e.writeProxySessionSwitchHandoff(
 				sub.ID,
 				previousSessionID,
@@ -9092,7 +9186,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 			}
 		}
 		if role == "proxy" {
-			e.cleanupOwnedProxyProcess(sub.ID)
+			e.cleanupOwnedProxyProcess(sub.ID, rt.ccID)
 		}
 		// The session is reused across rounds, so it must NOT inherit this
 		// round's ctx — when the round ends and cancels its ctx, the persisted
@@ -9104,7 +9198,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 		if err != nil {
 			// 会话尚未建立，消息未送达；标记为 not-delivered 以保留游标。
 			if isMissingResumeSessionError(err) {
-				if role == "proxy" && sid != "" {
+				if role == "proxy" && rt.ccID == "" && sid != "" {
 					if handoffErr := e.writeProxySessionSwitchHandoff(
 						sub.ID,
 						sid,
@@ -9220,7 +9314,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	// never re-read the field, or a torn/nil read panics the whole process.
 	turnSession := sendSession
 	if role == "proxy" {
-		e.rememberProxyProcess(sub.ID, turnSession)
+		e.rememberProxyProcess(sub.ID, turnSession, rt.ccID)
 	}
 	var final strings.Builder
 	writer := turnEventWriter{
@@ -9635,7 +9729,13 @@ func (e *Engine) clearRuntimeSessionContext(ctx context.Context, key string, rt 
 // proxy 按 subscription 隔离，execution 按 workdir 聚合。
 func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) string {
 	if role == "execution" {
+		if sub.CCID != "" {
+			return "execution:cc:" + sub.CCID
+		}
 		return e.executionKeyForSubscription(sub)
+	}
+	if sub.CCID != "" {
+		return ccSessionKey(sub.CCID)
 	}
 	return sessionKey(sub.ID, role)
 }
@@ -9649,7 +9749,12 @@ func (e *Engine) runtimeKey(sub dingconfig.SubscriptionConfig, role string) stri
 // them does not rotate the Proxy runtime. Execution rules remain bound to an
 // Execution runtime because they are also part of its system prompt.
 func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string) (agentRuntimeSpec, error) {
+	sub = e.applyCCTakeover(sub)
 	spec := agentRuntimeSpec{key: e.runtimeKey(sub, role), role: role, subID: sub.ID}
+	if role == "proxy" {
+		spec.ccID = sub.CCID
+		spec.binding, spec.lane = processingKey(sub), sub.Lane
+	}
 	agentCfg, err := e.effectiveAgentConfig(sub, role)
 	spec.agentCfg = agentCfg
 	if err != nil {
@@ -9689,10 +9794,16 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 		}
 		features := e.platformPromptFor(sub)
 		promptContext := proxySystemMessageContext{SelfIdentityKnown: identity.HasIdentity(), AgentType: agentCfg.Type, Platform: &features, Agents: e.agents()}
+		if b, ok := e.ccBinding(sub.CCID); ok {
+			promptContext.TimerCC = b.rule.scheduled()
+		}
 		if filepath.Clean(proxyWorkDir) != filepath.Clean(proxyDir) {
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
 		actualPrompt := buildSystemMessage(sub, proxyDir, ownerName, promptContext)
+		if standPrompt := e.ccStandPrompt(sub, e.proxyCommandPrefix(agentCfg.Type, proxyDir, sub.Lane)); standPrompt != "" {
+			actualPrompt += "\n" + standPrompt
+		}
 		opts["system_prompt"] = actualPrompt
 
 		compatibilityPrompt = normalizeProxySystemPromptForHash(actualPrompt, pilotBinaryPath())
@@ -9773,7 +9884,7 @@ func (e *Engine) newRuntimeFromSpec(spec agentRuntimeSpec) (*agentRuntime, error
 	}
 	proxySubscriptionID := ""
 	if spec.role == "proxy" {
-		proxySubscriptionID = spec.subID
+		proxySubscriptionID = firstNonEmpty(spec.binding, spec.subID)
 	}
 	if err := injectAgentSessionEnv(agent, e.configPath, proxySubscriptionID); err != nil {
 		if stopErr := agent.Stop(); stopErr != nil {
@@ -9787,12 +9898,13 @@ func (e *Engine) newRuntimeFromSpec(spec agentRuntimeSpec) (*agentRuntime, error
 		agentType:             spec.agentType,
 		role:                  spec.role,
 		subID:                 spec.subID,
+		ccID:                  spec.ccID,
 		promptHash:            spec.promptHash,
 		configHash:            spec.configHash,
 	}
 	if spec.role == "proxy" {
-		rt.contextFile = proxyContextFilePath(ProxyWorkDir(spec.dataDir, spec.subID))
-		if err := e.writeProxyContextFile(rt.contextFile, spec.subID, ""); err != nil {
+		rt.contextFile = proxyContextFilePathForLane(ProxyWorkDir(spec.dataDir, spec.subID), spec.lane)
+		if err := e.writeProxyContextFile(rt.contextFile, firstNonEmpty(spec.binding, spec.subID), ""); err != nil {
 			if stopErr := agent.Stop(); stopErr != nil {
 				e.cleanupUnsafeTeardown.Store(true)
 			}
@@ -9813,7 +9925,7 @@ func injectAgentSessionEnvWithCapability(agent agentruntime.Agent, configPath, p
 	env := make([]string, 0, 4)
 	// Owner authority belongs to the human control process. Explicitly remove it
 	// from every supported Agent subprocess, including Execution.
-	env = append(env, OwnerControlTokenEnv)
+	env = append(env, OwnerControlTokenEnv, ExecHistoryCapabilityEnv)
 	if strings.TrimSpace(configPath) != "" {
 		env = append(env, "CC_STAND_CONFIG="+configPath)
 	}
@@ -9834,7 +9946,7 @@ func injectAgentSessionEnvWithCapability(agent agentruntime.Agent, configPath, p
 		injector.SetSessionEnv(env)
 		return nil
 	}
-	if proxySubscriptionID != "" || strings.TrimSpace(os.Getenv(OwnerControlTokenEnv)) != "" {
+	if proxySubscriptionID != "" || strings.TrimSpace(os.Getenv(OwnerControlTokenEnv)) != "" || strings.TrimSpace(os.Getenv(ExecHistoryCapabilityEnv)) != "" {
 		return fmt.Errorf("agent does not support subscription-bound session environment")
 	}
 	return nil
@@ -9853,6 +9965,9 @@ func agentConfigFrom(config *dingconfig.Config, sub dingconfig.SubscriptionConfi
 		name = config.DefaultAgentName(role)
 	}
 	cfg, ok := config.Agents[name]
+	if cfg.Type == dingconfig.APIOnly || subscriptionAgentOverride(sub, role).Type == dingconfig.APIOnly {
+		return dingconfig.AgentConfig{}, fmt.Errorf("仅 API 配置只能用于语义匹配")
+	}
 	if !ok {
 		if _, registered := selectAgentRegistry(registries).Lookup(name); registered {
 			baseName := "subscription_proxy"
@@ -10166,10 +10281,10 @@ func isUserFinalStatus(status InboxStatus) bool {
 	return status == StatusSent || status == StatusIgnored
 }
 
-func isBulkDismissibleStatus(status InboxStatus) bool {
-	// 批量忽略只扫等待用户清理的开放状态。
-	// pending_reply 是“对你说”，queued/processing 仍在运行，都不能扫进无需回复。
-	return status == StatusDraft || status == StatusFailed
+func isBulkDismissibleItem(item *InboxItem) bool {
+	// 失败不代表没送达。写入时必须再检查投递状态，保留待核对和正在投递的轮次。
+	return item.ChatSession == "" && (item.Status == StatusDraft || item.Status == StatusFailed) &&
+		!roundHasUnsettledAttempts(item)
 }
 
 // looksLikeNoReply 判断 proxy 的纯文本输出是否表示「本轮无需回复」。
@@ -10268,10 +10383,13 @@ func (e *Engine) markPendingReply(itemID, text string) {
 	if text == "" {
 		return
 	}
+	notifyTimer := false
 	item, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.Status != StatusProcessing {
 			return
 		}
+		// 只提醒到期轮次的首次汇报。追问不重复提醒，执行回传沿用执行器的完成通知。
+		notifyTimer = i.isTimer() && i.ReplyDraft == "" && !i.ConsoleOrigin && i.OriginItemID == ""
 		i.Status = StatusPendingReply
 		i.ReplyDraft = text
 		i.UpdatedAt = time.Now()
@@ -10281,6 +10399,9 @@ func (e *Engine) markPendingReply(itemID, text string) {
 		return
 	}
 	e.emit("inbox_updated", item)
+	if notifyTimer {
+		e.notifyBrowser(item.SubscriptionID, "execution_done", "定时 CC 已汇报", item.Subscription, "timer-"+item.ID)
+	}
 }
 
 // advanceDeliveredCursors 推进消息、引导和执行结果的投递游标，
@@ -10323,9 +10444,6 @@ func (e *Engine) markDeliveredInputThrough(itemID string, startRevision int64, m
 func (e *Engine) ResetDeliveryCursors(itemID string) {
 	e.pollMu.RLock()
 	updated, err := e.store.MutateItem(itemID, func(i *InboxItem) {
-		if i.LegacyMissionRetired || i.MissionLink != nil {
-			return
-		}
 		i.UserInterrupted = false
 		i.DeliveredMsgCount = 0
 		i.DeliveredInstrCount = 0
@@ -10401,15 +10519,16 @@ const sessionSummaryMaxRunes = 32000
 // proxy turn while async execution is running, so status alone is not enough
 // to decide that an external terminal action may defer summary persistence.
 func (e *Engine) activeProxyWillSummarize(subID, itemID string) bool {
-	e.mu.Lock()
-	w := e.workers[subID]
-	e.mu.Unlock()
-	if w == nil {
-		return false
+	// 这个轮次可能在对话上的任意一条通道里。
+	for _, w := range e.workersOfScope(subID) {
+		w.mu.Lock()
+		active := w.activeProxy == itemID
+		w.mu.Unlock()
+		if active {
+			return true
+		}
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.activeProxy == itemID
+	return false
 }
 
 // appendSessionSummary records canonical Store state after action fallback and
@@ -10419,7 +10538,7 @@ func (e *Engine) appendSessionSummary(subID, itemID string) {
 	e.sessionSummaryMu.Lock()
 	defer e.sessionSummaryMu.Unlock()
 	item := e.store.ItemSnapshot(itemID)
-	if item == nil {
+	if item == nil || item.CCID != "" { // CC 轮次的记录写在工作子目录（finishCCRound）
 		return
 	}
 
@@ -10633,12 +10752,33 @@ func (e *Engine) subscription(id string) (dingconfig.SubscriptionConfig, bool) {
 // hold one read lease across the Store transition that authorizes an external
 // action, making a completed config PUT a real policy cutover.
 func (e *Engine) subscriptionWithConfigLockHeld(id string) (dingconfig.SubscriptionConfig, bool) {
-	for _, sub := range e.cfg.Subscriptions {
-		if sub.ID == id {
-			return sub, true
+	sub, ok := e.rawSubscriptionLocked(id)
+	if !ok {
+		return sub, false
+	}
+	return e.applyCCTakeover(sub), true
+}
+
+// rawSubscription 取对话配置本身（不叠加任何 CC）；调用方不能已经持有 pollMu。
+func (e *Engine) rawSubscription(id string) (dingconfig.SubscriptionConfig, bool) {
+	e.pollMu.RLock()
+	defer e.pollMu.RUnlock()
+	return e.rawSubscriptionLocked(id)
+}
+
+// rawSubscriptionLocked 按范围键取配置本身，不叠加任何 CC：config.yaml 里的对话，
+// 或一个 Stand 对话的范围（现算，见 standChatScopeLocked）。
+func (e *Engine) rawSubscriptionLocked(id string) (dingconfig.SubscriptionConfig, bool) {
+	// 有的调用方手里是 Proxy 会话的绑定值（处理键）：它指的还是这个范围。
+	id = proxyBindingScope(id)
+	if e.cfg != nil {
+		for _, sub := range e.cfg.Subscriptions {
+			if sub.ID == id {
+				return sub, true
+			}
 		}
 	}
-	return dingconfig.SubscriptionConfig{}, false
+	return e.standChatScopeLocked(id)
 }
 
 func (e *Engine) emit(event string, payload any) {

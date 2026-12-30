@@ -2439,7 +2439,7 @@ esac
 
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
-	cfg.Runtime.DefaultSubscriptions.GroupMentions.FirstMatch = dingconfig.FirstMatchCreatePassive
+	cfg.Runtime.DefaultSubscriptions.GroupMentions.When.TriggerScope = dingconfig.TriggerScopeNone
 	cfg.Platforms["dingtalkdws"] = dingconfig.PlatformConfig{
 		Type:    "dingtalkdws",
 		Options: singleProfileTestOptions(dwsBin),
@@ -2554,8 +2554,8 @@ esac
 		t.Fatalf("defaultSubscribeConversations() = %d, want 1", n)
 	}
 	sub := cfg.Subscriptions[0]
-	if sub.TriggerScope != "" {
-		t.Fatalf("TriggerScope = %q, want empty default", sub.TriggerScope)
+	if sub.TriggerScope != dingconfig.TriggerScopeOthers {
+		t.Fatalf("TriggerScope = %q, want others (the factory default rule)", sub.TriggerScope)
 	}
 	if got := sub.EffectiveTriggerScope(); got != "others" {
 		t.Fatalf("EffectiveTriggerScope = %q, want others", got)
@@ -2563,7 +2563,7 @@ esac
 	if len(sub.TriggerKeywords) != 1 || sub.TriggerKeywords[0] != "{me}" {
 		t.Fatalf("TriggerKeywords = %#v, want {me}", sub.TriggerKeywords)
 	}
-	if len(saved.Subscriptions) != 1 || saved.Subscriptions[0].TriggerScope != "" {
+	if len(saved.Subscriptions) != 1 || saved.Subscriptions[0].TriggerScope != dingconfig.TriggerScopeOthers {
 		t.Fatalf("saved config subscriptions = %#v", saved.Subscriptions)
 	}
 }
@@ -2589,8 +2589,8 @@ esac
 
 	cfg := dingconfig.DefaultConfig()
 	cfg.Runtime.DataDir = dir
-	cfg.Runtime.DefaultSubscriptions.Direct.FirstMatch = dingconfig.FirstMatchCreateOnly
-	cfg.Runtime.DefaultSubscriptions.Direct.SendPolicy = dingconfig.SendPolicyAlways
+	cfg.Runtime.DefaultSubscriptions.Direct.When.TriggerScope = dingconfig.TriggerScopeNone
+	cfg.Runtime.DefaultSubscriptions.Direct.Boundary.SendPolicy = dingconfig.SendPolicyAlways
 	cfg.Runtime.DefaultSubscriptions.GroupMentions.Enabled = false
 	cfg.Platforms["dingtalkdws"] = dingconfig.PlatformConfig{
 		Type:    "dingtalkdws",
@@ -2630,7 +2630,7 @@ esac
 		t.Fatalf("TriggerKeywords = %#v, want empty for direct default subscription", sub.TriggerKeywords)
 	}
 	if got := len(store.ListInbox()); got != 0 {
-		t.Fatalf("passive first_match should not create inbox round, got %d items", got)
+		t.Fatalf("a default rule with trigger_scope none should not create inbox round, got %d items", got)
 	}
 	if msgs := store.LoadMessages(sub.ID, 0, 0, 10); len(msgs) != 1 || msgs[0].ID != "msg-direct" {
 		t.Fatalf("stored messages = %#v, want injected direct last unread message", msgs)

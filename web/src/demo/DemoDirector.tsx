@@ -1,6 +1,7 @@
 import * as React from "react"
 import { BookOpen, ChevronDown, ChevronUp, CirclePlay, Clapperboard, Maximize, Minimize, Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react"
 import { demoPlayer, demoScripts } from "./controller"
+import { concepts, sceneCopy } from "./concepts"
 import { demoDesignCases, designPlaylistId, designPlaylistScript } from "./design"
 import { stepDuration } from "./player"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -13,6 +14,8 @@ body:has(.demo-script-dialog) :is(.demo-director, .demo-coachmark, .demo-tour-sh
 @media (max-width: 760px) {
   body:has(.demo-director) main > div > aside:first-child:has(+ div) { display:none }
 }
+/* 窄屏下对话侧栏是全屏浮层：底部给播放栏留位，靠下的控件（边界里的「外发」）才能滚到播放栏上方。 */
+body:has(.demo-director) [role="dialog"] [role="tabpanel"]:is([aria-label="CC"], [aria-label="动态"]) { padding-bottom: 176px; }
 .demo-director.collapsed { width: auto; }
 .demo-director button, .demo-director select { border: 0; border-radius: 6px; background: transparent; color: #64748b; font: inherit; }
 .demo-director button { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; cursor: pointer; }
@@ -47,11 +50,16 @@ body:has(.demo-script-dialog) :is(.demo-director, .demo-coachmark, .demo-tour-sh
 @media (max-width: 600px) { .demo-director { bottom: 8px; width: calc(100vw - 64px); } .demo-director.collapsed { width: auto; } .demo-progress { width: 200px; } }
 `
 
-export function DemoDirector({ embedded }: { embedded: boolean }) {
+export function DemoDirector({ embedded, en }: { embedded: boolean; en: boolean }) {
   const theme = useAppStore((state) => state.theme)
-  const themeQuery = `&theme=${theme}`
-  const { script, stepIndex, playing, exploring, speed } = React.useSyncExternalStore(demoPlayer.subscribe, demoPlayer.getSnapshot)
-  const [collapsed, setCollapsed] = React.useState(() => innerWidth < 960)
+  const params = new URLSearchParams(location.search)
+  const wide = params.get("nav") === "wide"
+  const { script, stepIndex, playing, exploring, intro, speed } = React.useSyncExternalStore(demoPlayer.subscribe, demoPlayer.getSnapshot)
+  const homepage = params.get("playlist") === "external" && window.parent !== window && script.id !== designPlaylistId
+  const savedScene = React.useRef<ReturnType<typeof demoPlayer.getSnapshot> | null>(null)
+  const scene = concepts.find(entry => entry.script === script)
+  const themeQuery = `&theme=${theme}${wide ? "&nav=wide" : ""}${homepage ? "&playlist=external" : ""}${en ? "&lang=en" : ""}`
+  const [collapsed, setCollapsed] = React.useState(() => homepage || innerWidth < 960)
   const [showScripts, setShowScripts] = React.useState(() => new URLSearchParams(location.search).get("menu") === "open")
   const [directory, setDirectoryState] = React.useState<"scene" | "design">(() => {
     const requested = new URLSearchParams(location.search).get("tab")
@@ -67,22 +75,65 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
     setDirectoryState(value)
   }
   const [progressKey, setProgressKey] = React.useState(0)
-  const atEnd = stepIndex === script.steps.length - 1
+  const atEnd = !intro && stepIndex === script.steps.length - 1
   const step = script.steps[stepIndex]
+  const copy = sceneCopy(script, en)
+  const track = intro ? copy.name : copy.steps[stepIndex].title
+  const count = intro ? (en ? "Intro" : "预览") : (stepIndex + 1) + " / " + script.steps.length
   const activeDesignGroup = script.id === designPlaylistId ? demoDesignCases[stepIndex]?.group : undefined
   const [full, setFull] = React.useState<boolean | null>(null)
+  const playScene = React.useCallback((id: string) => {
+    if (id !== script.id) {
+      location.assign(`?player=${id}&autoplay&tab=scene${themeQuery}`)
+      return
+    }
+    demoPlayer.play()
+    setShowScripts(false)
+  }, [script.id, themeQuery])
+
   React.useEffect(() => {
     if (!embedded) return
     const receive = (event: MessageEvent) => {
-      if (event.source !== window.parent || event.data?.type !== "demo-view") return
+      if (event.source !== window.parent) return
+      if (homepage && event.origin === location.origin && event.data?.type === "demo-concept") {
+        const { index } = event.data
+        if (index === null && savedScene.current) {
+          const previous = savedScene.current
+          savedScene.current = null
+          demoPlayer.selectScript(previous.script, previous.stepIndex, previous.intro)
+          if (previous.playing) demoPlayer.play()
+        } else if (Number.isInteger(index) && concepts[index]) {
+          savedScene.current ??= demoPlayer.getSnapshot()
+          const entry = concepts[index]
+          demoPlayer.selectScript(entry.script, entry.intro, true)
+        }
+        return
+      }
+      if (homepage && event.origin === location.origin && event.data?.type === "demo-scene") {
+        const entry = concepts.find(({ script }) => script.id === event.data.id)
+        if (entry) demoPlayer.selectScript(entry.script, entry.intro, true)
+        return
+      }
+      if (event.data?.type !== "demo-view") return
       setFull(event.data.full)
       if (event.data.autoplay) demoPlayer.play()
     }
     window.addEventListener("message", receive)
-    window.parent.postMessage("demo-ready", "*")
+    if (!homepage) {
+      window.parent.postMessage("demo-ready", "*")
+    } else {
+      window.parent.postMessage({
+        type: "demo-playlist",
+        current: script.id,
+        scenes: concepts.map(({ script, labelEn }) => ({ id: script.id, label: script.name, labelEn })),
+      }, location.origin)
+    }
     return () => window.removeEventListener("message", receive)
-  }, [embedded])
-  const viewLabel = full === null ? "返回文档" : full ? "退出全屏" : "全屏"
+  }, [embedded, homepage, script.id])
+
+  const viewLabel = en
+    ? (homepage || full === null ? "View docs" : full ? "Exit fullscreen" : "Fullscreen")
+    : (homepage ? "查看文档" : full === null ? "返回文档" : full ? "退出全屏" : "全屏")
   const ViewIcon = full === null ? BookOpen : full ? Minimize : Maximize
   const viewButton = (
     <button type="button" aria-label={viewLabel} title={viewLabel}
@@ -95,15 +146,19 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
         const href = directory === "scene"
           ? `?doc=${(demoScripts.find((entry) => entry.id === script.id) ?? demoScripts[0]).id}`
           : "?design=all"
-        window.top?.location.assign(href)
+        window.top?.location.assign(href + (en ? "&lang=en" : ""))
       }}><ViewIcon aria-hidden /></button>
   )
 
   React.useEffect(() => {
     if (exploring) setCollapsed(true)
-    else if (playing && innerWidth >= 960) setCollapsed(false)
-  }, [exploring, playing])
+    else if (!homepage && playing && innerWidth >= 960) setCollapsed(false)
+  }, [exploring, playing, homepage])
 
+  // 报名演示停在审批处，等本人决定修改、发送或无需回复。继续播放可看完示范。
+  React.useEffect(() => {
+    if (script.id === "registration" && step.focus === "plan") demoPlayer.pause()
+  }, [script, step])
 
   const togglePlay = () => {
     if (atEnd) setProgressKey((value) => value + 1)
@@ -111,36 +166,41 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
     else { setShowScripts(false); demoPlayer.play() }
   }
   const playIcon = playing ? <Pause aria-hidden /> : atEnd ? <RotateCcw aria-hidden /> : <Play aria-hidden />
-  const playLabel = playing ? "暂停" : atEnd ? "重新播放" : "播放"
+  const playLabel = en ? (playing ? "Pause" : atEnd ? "Replay" : "Play") : (playing ? "暂停" : atEnd ? "重新播放" : "播放")
   const goTo = (index: number) => {
     setProgressKey((value) => value + 1)
     demoPlayer.goTo(index)
   }
 
   return (
-    <aside className={`demo-director${collapsed ? " collapsed" : ""}`} aria-label="cc-stand 演示导演台">
+    // 窄屏的 CC 面板会在外部按下时关闭。播放控件不应改变当前演示的面板。
+    <aside onPointerDown={event => event.stopPropagation()} data-homepage={homepage || undefined} data-concept={scene?.script.id} data-intro={intro || undefined} className={`demo-director${collapsed ? " collapsed" : ""}`} aria-label="cc-stand 演示导演台">
       <style>{styles}</style>
       {!collapsed && (
       <div className="demo-progress-row">
-        <nav className="demo-progress" aria-label="演示进度">
-          {script.steps.map((entry, index) => (
+        <nav className="demo-progress" aria-label={en ? "Progress" : "演示进度"}>
+          {scene && <button type="button" className="demo-progress-segment" title={en ? "Feature preview" : "功能预览"} aria-label={en ? "Feature preview" : "功能预览"}
+            aria-current={intro ? "step" : undefined} onClick={() => demoPlayer.goTo(scene.intro, true)}>
+            <span className="demo-progress-fill" style={{ width: "100%" }} />
+          </button>}
+          {copy.steps.map((entry, index) => (
             <button
               type="button"
               key={`${script.id}-${index}-${index === stepIndex ? progressKey : 0}`}
               title={entry.title}
-              aria-label={`第 ${index + 1} 步：${entry.title}`}
-              className={`demo-progress-segment${index === stepIndex ? " current" : ""}${index < stepIndex ? " completed" : ""}${index === stepIndex && playing ? " playing" : ""}${atEnd && index === stepIndex ? " finished" : ""}`}
-              aria-current={index === stepIndex ? "step" : undefined}
+              aria-label={en ? `Step ${index + 1} · ${entry.title}` : `第 ${index + 1} 步：${entry.title}`}
+              className={`demo-progress-segment${!intro && index === stepIndex ? " current" : ""}${!intro && index < stepIndex ? " completed" : ""}${index === stepIndex && playing ? " playing" : ""}${atEnd && index === stepIndex ? " finished" : ""}`}
+              aria-current={!intro && index === stepIndex ? "step" : undefined}
               onClick={() => goTo(index)}
             >
               <span className="demo-progress-fill" style={{ animationDuration: `${stepDuration(script) / speed}ms` }} />
             </button>
           ))}
         </nav>
-        <span className="demo-count">{stepIndex + 1} / {script.steps.length}</span>
+        <span className="demo-count">{count}</span>
       </div>
       )}
-      <Dialog open={showScripts} onOpenChange={(open) => {
+      <Dialog open={!homepage && showScripts} onOpenChange={(open) => {
         if (open) {
           demoPlayer.pause()
           setDirectoryState(script.id === designPlaylistId ? "design" : "scene")
@@ -150,26 +210,30 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
         {collapsed ? (
           <div className="demo-collapsed">
             {viewButton}
-            <DialogTrigger asChild>
-              <button type="button" className="demo-brand" aria-label="播放列表" title="播放列表">
-                <Clapperboard aria-hidden /><span className="demo-count">{stepIndex + 1} / {script.steps.length}</span>
-              </button>
-            </DialogTrigger>
+            {homepage ? <span className="demo-count">{count}</span> : (
+              <DialogTrigger asChild>
+                <button type="button" className="demo-brand" aria-label={en ? "Playlist" : "播放列表"} title="播放列表">
+                  <Clapperboard aria-hidden /><span className="demo-count">{count}</span>
+                </button>
+              </DialogTrigger>
+            )}
             <button type="button" className="demo-play" aria-label={playLabel} title={playLabel} onClick={togglePlay}>{playIcon}</button>
-            <button type="button" className="demo-expand" aria-label="展开导演台" title="展开" onClick={() => setCollapsed(false)}><ChevronUp aria-hidden /></button>
+            <button type="button" className="demo-expand" aria-label={en ? "Show controls" : "展开导演台"} title={en ? "Show controls" : "展开"} onClick={() => setCollapsed(false)}><ChevronUp aria-hidden /></button>
           </div>
         ) : (
         <div className="demo-track-row">
-          <DialogTrigger asChild>
-            <button type="button" className="demo-track-select" aria-label="播放列表" style={{ width: "auto", display: "flex", gap: 6 }}>
-              <Clapperboard aria-hidden />
-              <span className="demo-track-copy">
-                <span className="demo-track-primary">{script.name}</span>
-                <span className="demo-track-secondary">{step.title}</span>
-              </span>
-              <ChevronDown aria-hidden />
-            </button>
-          </DialogTrigger>
+          {homepage ? <span className="demo-track-secondary">{track}</span> : (
+            <DialogTrigger asChild>
+              <button type="button" className="demo-track-select" aria-label={en ? "Playlist" : "播放列表"} style={{ width: "auto", display: "flex", gap: 6 }}>
+                <Clapperboard aria-hidden />
+                <span className="demo-track-copy">
+                  <span className="demo-track-primary">{copy.name}</span>
+                  <span className="demo-track-secondary">{intro ? (en ? "Feature preview" : "功能预览") : track}</span>
+                </span>
+                <ChevronDown aria-hidden />
+              </button>
+            </DialogTrigger>
+          )}
         </div>
         )}
         <DialogContent className="demo-script-dialog w-[calc(100%-2rem)]">
@@ -188,14 +252,7 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
                   <button type="button" aria-label={`播放场景：${entry.name}`}
                     title={`播放${entry.name}`}
                     className="absolute right-1 top-3 grid size-9 place-items-center rounded-full bg-primary-soft text-primary hover:bg-primary hover:text-white"
-                    onClick={() => {
-                      if (entry.id !== script.id) {
-                        location.assign(`?player=${entry.id}&autoplay&tab=scene${themeQuery}`)
-                        return
-                      }
-                      demoPlayer.play()
-                      setShowScripts(false)
-                    }}><CirclePlay size={18} aria-hidden /></button>
+                    onClick={() => playScene(entry.id)}><CirclePlay size={18} aria-hidden /></button>
                   <details className="group">
                     <summary className="mr-12 flex cursor-pointer list-none items-center gap-2 py-3 text-sm hover:text-primary">
                       <ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open:rotate-0" />
@@ -251,10 +308,10 @@ export function DemoDirector({ embedded }: { embedded: boolean }) {
       </Dialog>
       {!collapsed && <div className="demo-control-row">
         {viewButton}
-        <button type="button" aria-label="上一步" title="上一步" disabled={stepIndex === 0} onClick={() => goTo(stepIndex - 1)}><SkipBack aria-hidden /></button>
+        <button type="button" aria-label={en ? "Previous" : "上一步"} title="上一步" disabled={intro || (!scene && stepIndex === 0)} onClick={() => scene && stepIndex === 0 ? demoPlayer.goTo(scene.intro, true) : goTo(stepIndex - 1)}><SkipBack aria-hidden /></button>
         <button type="button" className="demo-play" aria-label={playLabel} title={playLabel} onClick={togglePlay}>{playIcon}</button>
-        <button type="button" aria-label="下一步" title="下一步" disabled={atEnd} onClick={() => goTo(stepIndex + 1)}><SkipForward aria-hidden /></button>
-        <button type="button" className="demo-collapse" aria-label="收起播放栏" title="收起播放栏" onClick={() => setCollapsed(true)}><ChevronDown aria-hidden /></button>
+        <button type="button" aria-label={en ? "Next" : "下一步"} title="下一步" disabled={atEnd} onClick={() => goTo(intro ? 0 : stepIndex + 1)}><SkipForward aria-hidden /></button>
+        <button type="button" className="demo-collapse" aria-label={en ? "Hide controls" : "收起播放栏"} title="收起播放栏" onClick={() => setCollapsed(true)}><ChevronDown aria-hidden /></button>
       </div>}
     </aside>
   )

@@ -237,7 +237,9 @@ func TestConsoleImageInputReachesProxyAndExecution(t *testing.T) {
 			if err := engine.ProcessRound(context.Background(), sub, item.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.runExecution(context.Background(), sub, item.ID, "读取图片颜色"); err != nil {
+			// 轮次归对话的接管 CC：执行用的是按这条 CC 叠加出来的配置
+			roundSub, _ := engine.subscriptionForItem(engine.store.ItemSnapshot(item.ID))
+			if _, err := engine.runExecution(context.Background(), roundSub, item.ID, "读取图片颜色"); err != nil {
 				t.Fatal(err)
 			}
 			agent.mu.Lock()

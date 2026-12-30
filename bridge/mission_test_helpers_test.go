@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
@@ -96,9 +95,10 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 	runtime.turnMu.Lock()
 	runtime.turnGlobalAuthority = sub.IsGlobalAgent()
 	runtime.turnMu.Unlock()
+	key := testProxyRuntimeKey(t, engine, subID, itemID)
 	engine.mu.Lock()
-	previous := engine.runtimes[sessionKey(subID, "proxy")]
-	engine.runtimes[sessionKey(subID, "proxy")] = runtime
+	previous := engine.runtimes[key]
+	engine.runtimes[key] = runtime
 	engine.mu.Unlock()
 	t.Cleanup(func() {
 		runtime.endTurn(cancel)
@@ -107,9 +107,9 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 		worker.mu.Unlock()
 		engine.mu.Lock()
 		if previous == nil {
-			delete(engine.runtimes, sessionKey(subID, "proxy"))
+			delete(engine.runtimes, key)
 		} else {
-			engine.runtimes[sessionKey(subID, "proxy")] = previous
+			engine.runtimes[key] = previous
 		}
 		engine.mu.Unlock()
 	})
@@ -119,34 +119,23 @@ func installMissionTestTurn(t *testing.T, engine *Engine, subID, itemID string) 
 	return capability
 }
 
-func missionStoreFixture(id string, workStatus MissionWorkStatus) *MissionAggregate {
-	now := time.Date(2026, 8, 3, 10, 0, 0, 0, time.UTC)
-	requested := int64(0)
-	if workStatus == MissionWorkPending {
-		requested = 1
+// testProxyRuntimeKey 给手工摆出来的「正在跑的 Proxy 轮次」算 runtime 的 key，并像轮次开始时那样记归属：
+// 对话有接管 CC（接着 Stand 树的 server 启动时会补）时，轮次记到它名下，用它的会话 key；
+// 没有时是对话原来的 key。
+func testProxyRuntimeKey(t *testing.T, engine *Engine, subID, itemID string) string {
+	t.Helper()
+	takeover, ok := engine.activeCCTakeover(subID)
+	if !ok {
+		return sessionKey(subID, "proxy")
 	}
-	return &MissionAggregate{
-		Mission: Mission{
-			ID: id, Ref: "ref-" + id, Topic: "确认口径",
-			OriginSubscriptionID: "source-sub",
-			OriginEndpointRef: missionEndpointRef(dingconfig.SubscriptionConfig{
-				ID: "source-sub", Platform: "dingtalkdws", AgentRole: dingconfig.AgentRoleStandard,
-				Source: dingconfig.SourceConfig{Type: "user", Target: "requester", Profile: "corp-test"},
-			}),
-			OriginItemID: "source-round", OriginRevision: 2,
-			OriginMessageIDs: []string{"source-message"}, RequesterDisplayName: "请求人",
-			Brief: MissionBrief{
-				Goal: "确认口径并形成结论", Deliverable: "结论回复",
-				CompletionCriteria:    []string{"A 口径已确认"},
-				KnownResponsibilities: []MissionKnownResponsibility{{PersonQuery: "A", Responsibility: "确认口径", ExpectedEvidence: "A 的回复"}},
-				RelevantContext:       "已有查询结果",
-			},
-			SourceEvidenceRefs: []string{"execution:query-1"},
-			BeginIntentKey:     "source-sub:source-round:intent", BeginPayloadHash: "hash-1",
-			Status: MissionStatusActive, Revision: 1, CreatedAt: now, UpdatedAt: now,
-		},
-		Work: MissionCoordinatorWork{Status: workStatus, RequestedRevision: requested, UpdatedAt: now},
+	if engine.store.ItemSnapshot(itemID) != nil {
+		if _, err := engine.store.MutateItem(itemID, func(item *InboxItem) {
+			item.CCID, item.StandID = takeover.rule.ID, takeover.rule.StandID
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	return ccSessionKey(takeover.rule.ID)
 }
 
 func newReplayHTTPServer(t *testing.T, server *Server) *httptest.Server {

@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="auth-title auth-desc">
+  <title id="auth-title">插件安装审批、扩权拦截与运行时四层权限收紧</title>
+  <desc id="auth-desc">左侧展示从发现、全局 Stand 审计、静态校验到本人确认安装与扩权自动暂停的流程；右侧展示运行时四层权限交集检查。</desc>
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .title { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px; fill: #64748b; }
+      .panel { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.2; rx: 12; }
+      .panel-title { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .node { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.2; rx: 8; }
+      .node-teal { fill: #f0fdfa; stroke: #0f766e; stroke-width: 1.5; rx: 8; }
+      .node-amber { fill: #fffbeb; stroke: #d97706; stroke-width: 1.4; rx: 8; }
+      .node-red { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.4; rx: 8; }
+      .ntitle { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12.5px; font-weight: 600; fill: #0f172a; }
+      .ntext { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; fill: #475569; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+      .red-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; font-weight: 600; fill: #b91c1c; }
+      .amber-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; font-weight: 600; fill: #b45309; }
+      .teal-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; font-weight: 600; fill: #0f766e; }
+      .line { stroke: #475569; stroke-width: 1.4; fill: none; }
+      .line-teal { stroke: #0f766e; stroke-width: 1.6; fill: none; }
+      .line-red { stroke: #dc2626; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .line-amber { stroke: #d97706; stroke-width: 1.5; fill: none; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="518" rx="14" class="bg"/>
+  <text x="28" y="34" class="title">授权模型：安装确认、防静默扩权与运行时四层收紧</text>
+  <text x="28" y="54" class="subtitle">不靠提示词赌模型自觉，靠后端鉴权硬拒绝 + 清单与状态分离 + 运行时逐层收紧</text>
+
+  <!-- Left Panel: Install & Reapproval -->
+  <rect x="24" y="72" width="448" height="424" class="panel"/>
+  <text x="40" y="96" class="panel-title">A. 安装与热重载防扩权链路</text>
+
+  <rect x="40" y="110" width="194" height="62" class="node"/>
+  <text x="52" y="130" class="ntitle">入口 1：插件库点安装</text>
+  <text x="52" y="148" class="ntext">官方内置（待办/日历）</text>
+  <text x="52" y="163" class="ntext">或社区 Gallery 条目</text>
+
+  <rect x="252" y="110" width="204" height="62" class="node"/>
+  <text x="264" y="130" class="ntitle">入口 2：交给全局 Stand</text>
+  <text x="264" y="148" class="ntext">读 RECIPE.md 与源码审计</text>
+  <text x="264" y="163" class="ntext">写入目录并跑 plugin check</text>
+
+  <line x1="137" y1="172" x2="137" y2="196" class="line" marker-end="url(#arr)"/>
+  <line x1="354" y1="172" x2="354" y2="196" class="line" marker-end="url(#arr)"/>
+
+  <rect x="40" y="198" width="416" height="58" class="node"/>
+  <text x="52" y="218" class="ntitle">静态校验（不执行任何外部代码）</text>
+  <text x="52" y="236" class="ntext">校验 plugin.yaml 结构、ID 与目录名一致、无路径穿越；失败置 status=error</text>
+
+  <line x1="248" y1="256" x2="248" y2="282" class="line-teal" marker-end="url(#arr-teal)"/>
+
+  <rect x="40" y="284" width="240" height="72" class="node-teal"/>
+  <text x="52" y="304" class="ntitle">本人点击「同意并安装」</text>
+  <text x="52" y="322" class="ntext">展示三档风险、触发器/动作/页面</text>
+  <text x="52" y="338" class="ntext">写入 state.db 的 granted_permissions</text>
+
+  <rect x="296" y="284" width="160" height="72" class="node-red"/>
+  <text x="308" y="304" class="red-text">Agent 直接调写接口</text>
+  <text x="308" y="322" class="ntext">install / 改授权 / 卸载</text>
+  <text x="308" y="340" class="red-text">→ 后端硬拒绝 403</text>
+
+  <line x1="160" y1="356" x2="160" y2="386" class="line-teal" marker-end="url(#arr-teal)"/>
+  <rect x="40" y="388" width="194" height="88" class="node-teal"/>
+  <text x="52" y="408" class="teal-text">运行态 status = active</text>
+  <text x="52" y="426" class="ntext">• 导航栏挂载入口</text>
+  <text x="52" y="442" class="ntext">• CC 可选触发器与动作</text>
+  <text x="52" y="458" class="ntext">• 仅对 stand_ids 生效</text>
+
+  <rect x="252" y="388" width="204" height="88" class="node-amber"/>
+  <text x="264" y="408" class="amber-text">热改/升级新增了未授权限</text>
+  <text x="264" y="426" class="ntext">对比 plugin.yaml 与库中授权</text>
+  <text x="264" y="442" class="amber-text">→ 自动暂停 pending_reapproval</text>
+  <text x="264" y="458" class="ntext">必须本人重新确认才恢复</text>
+
+  <path d="M 234 422 L 250 422" class="line-amber" marker-end="url(#arr-amber)"/>
+  <path d="M 354 388 L 354 370 L 200 370 L 200 358" class="line-amber" marker-end="url(#arr-amber)"/>
+
+  <!-- Right Panel: 4-Layer Runtime Gate -->
+  <rect x="488" y="72" width="448" height="424" class="panel"/>
+  <text x="504" y="96" class="panel-title">B. 运行时四层权限收紧检查（任一层不满足即拒绝）</text>
+
+  <rect x="508" y="114" width="408" height="64" class="node"/>
+  <rect x="520" y="124" width="24" height="24" rx="12" fill="#0f766e"/>
+  <text x="528" y="140" font-family="sans-serif" font-size="12" font-weight="700" fill="#ffffff">1</text>
+  <text x="556" y="138" class="ntitle">插件处于激活且健康状态</text>
+  <text x="556" y="156" class="mono">installed &amp;&amp; enabled &amp;&amp; status == "active"</text>
+  <text x="556" y="170" class="ntext">停用、清单报错或待重审时直接阻断</text>
+
+  <line x1="712" y1="178" x2="712" y2="196" class="line-teal" marker-end="url(#arr-teal)"/>
+
+  <rect x="508" y="198" width="408" height="64" class="node"/>
+  <rect x="520" y="208" width="24" height="24" rx="12" fill="#0f766e"/>
+  <text x="528" y="224" font-family="sans-serif" font-size="12" font-weight="700" fill="#ffffff">2</text>
+  <text x="556" y="222" class="ntitle">已授权限覆盖动作/触发器声明</text>
+  <text x="556" y="240" class="mono">requires_permission ∈ granted_permissions</text>
+  <text x="556" y="254" class="ntext">未在安装时明确授予的权限不可调用</text>
+
+  <line x1="712" y1="262" x2="712" y2="280" class="line-teal" marker-end="url(#arr-teal)"/>
+
+  <rect x="508" y="282" width="408" height="64" class="node"/>
+  <rect x="520" y="292" width="24" height="24" rx="12" fill="#0f766e"/>
+  <text x="528" y="308" font-family="sans-serif" font-size="12" font-weight="700" fill="#ffffff">3</text>
+  <text x="556" y="306" class="ntitle">Stand 白名单放行</text>
+  <text x="556" y="324" class="mono">stand_ids == nil || stand_id ∈ stand_ids</text>
+  <text x="556" y="338" class="ntext">未授权的 Stand 看不到动作、不注入 skills/</text>
+
+  <line x1="712" y1="346" x2="712" y2="364" class="line-teal" marker-end="url(#arr-teal)"/>
+
+  <rect x="508" y="366" width="408" height="68" class="node-amber"/>
+  <rect x="520" y="376" width="24" height="24" rx="12" fill="#d97706"/>
+  <text x="528" y="392" font-family="sans-serif" font-size="12" font-weight="700" fill="#ffffff">4</text>
+  <text x="556" y="390" class="ntitle">CC 边界与外发审批（只收紧不放宽）</text>
+  <text x="556" y="408" class="ntext">检查 CC allowed_actions</text>
+  <text x="556" y="424" class="amber-text">external_write 必过 send_policy / Action Plan</text>
+
+  <line x1="712" y1="434" x2="712" y2="452" class="line-teal" marker-end="url(#arr-teal)"/>
+
+  <rect x="612" y="454" width="200" height="30" class="node-teal"/>
+  <text x="648" y="473" class="teal-text">通过四层门禁 → 执行动作</text>
+</svg>

@@ -1,150 +1,112 @@
 # 入门指南
 
-用一条钉钉单聊消息试试 cc-stand。你会在本机打开控制台，接入一个 AI Agent，看到它为你拟好的回复。
-**看到「待审批」就完成了这次练习**，无需向对方发送消息，也无需在群里添加机器人。
+用一条钉钉单聊练习起草回复。先限定 Stand 能做什么，再核对草稿。**点「无需回复」就能结束练习，全程不用给对方发消息。**
 
 ## 准备环境
 
-- 在 macOS、Linux 或 Windows 上安装 [Node.js](https://nodejs.org/)（含 npm 和 npx）。
-- 安装并登录一个受支持的 **AI Agent**，例如 Claude Code 或 Codex。确认它能独立回答一个简单问题。Antigravity 的 ACP 版本检查和登录方式见[配置指南](./configuration.md#antigravity)。
-- 准备好**个人钉钉账号**。cc-stand 通过钉钉官方命令行工具 DWS 收发消息，启动后可按提示安装、登录。
+- 准备个人钉钉账号。cc-stand 通过钉钉官方命令行工具 DWS 接入，安装和登录都可以在控制台完成。
+- 在本机安装并登录一个 Agent，例如 Codex 或 Claude Code。先在终端提一个简单问题，确认能正常回答。使用 Antigravity 时，先按[配置指南](./configuration.md#antigravity)检查 ACP 支持和登录状态。
+- 使用 npm 启动时，在 macOS、Linux 或 Windows 上安装带 npm 和 npx 的 [Node.js](https://nodejs.org/)。
 
 ## 最快启动
 
-用 npx 启动，首次运行时按提示确认下载当前平台的预编译程序。
+已在使用 cc-stand 4.0 时，直接打开控制台即可。**从 3.x 升级时，先停服并备份完整数据目录。** 旧版无法直接打开升级后的状态库，详见[升级与回滚指南](./deployment.md#更新与回滚)。
+
+首次使用可以通过 npm 启动，也可以从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载预编译程序或[自行构建](./getting-started.md#用-go-工具链从源码构建)。
 
 ```bash
 npx cc-stand
 ```
 
-也可以全局安装，之后直接运行 `cc-stand`。
+首次运行按提示下载对应平台的程序。默认同时启动控制台和后台服务（Daemon）。保持终端运行，浏览器未自动打开时访问[本机控制台](http://127.0.0.1:8420)。
+
+### 先配置再启动（可选）
+
+首次只想试一个单聊，可改用这条命令，先打开控制台。
+
+```bash
+npx cc-stand server --addr 127.0.0.1:8420 --open
+```
+
+点左侧对话列表上方的「新对话的默认规则」，分别打开「新私聊」和「新群聊」，关闭「自动建立对话」并各自保存。这只影响新对话。已有对话仍按各自的 CC 处理，可在列表里暂停不参与练习的对话。
+
+### 确认所用的 Agent
+
+打开左下角「全局设置 → Agent」。在「全局默认」里，将「消息处理」选为已登录的 Agent。列表里没有合适的配置时，点「＋ 新建 Agent」，选「Agent 类型」并保存，再回到「全局默认」选择它。
+
+「任务执行」可以使用同一个 Agent。本次练习用输入框直接交办，无需设置「语义匹配」。
+
+## 完成 DWS 登录
+
+1. 打开「全局设置 → 服务与连接」，展开「钉钉 DWS」。未安装时点「一键安装」。
+2. 点「登录」，用钉钉扫码或打开授权链接，核对账号和组织。已登录时直接检查当前账号。
+3. 在同一页确认 **Daemon** 显示「运行中」。若显示「已停止」，点「启动」。
+
+## 添加第一个对话
+
+1. 首次使用时，在「动态」页保留默认工作方式，点引导区的 **＋**。已有对话时，点左侧「对话」旁的 **＋**。目标单聊已经在列表里，可直接打开。
+2. 在「添加对话」里选「人」，输入姓名，点「搜索」。核对姓名和部门，选一位愿意配合练习的联系人。
+3. 确认名称。只用本次练习的内容时，取消勾选「先读一遍最近的消息」，点「添加」。
+
+### 设置 CC 边界
+
+打开单聊右上角的 **CC**，点面板顶部的 Stand，编辑这段对话已有的接管 CC。
+
+1. 确认对话未暂停，接管 CC 已启用。
+2. 在「边界 → 动作」中只勾选「回复」。
+3. 将「外发」设为 **「请求批准」**，点「保存」。返回 CC 列表，核对顶部 Stand 下方的「外发请求批准」。
+
+一个对话可以有多条 CC。上述设置只作用于刚编辑的这一条。首次练习可选一段只有接管 CC 的单聊。
+
+## 核对第一条草稿
+
+在刚添加的单聊输入框里写下这句交代，点 **「交给 Stand」**。
+
+> 请回复对方，明天 16:00 起，凭取件码到东门领取参展照片。先把回复草稿交给我批准。
+
+这句交代只在控制台里可见。「直发」会把输入框里的原文发给对方。
+
+1. **核对。** 查看草稿，例如「明天 16:00 起，凭取件码到东门领照片。」核对联系人、时间、地点和取件凭证。
+2. **修改。** 点草稿正文，把「领照片」改成「领取参展照片」，点「保存修改」。保存后仍在等候批准。
+3. **结束练习。** 点草稿旁的 **「无需回复」**，这条草稿就不会发出。若确实需要回复，点「批准发送」会通过已登录的钉钉账号发给对方。发出后可见「已发送」标记。
+
+若只看到一条私下答复，检查交代中是否明确要求回复对方，以及接管 CC 是否允许「回复」。若出现整组行动方案，先逐项核对，点「批准并执行」会批准整组动作。
+
+### 工作角色与风险偏好
+
+首次引导中的「通用」和「适当」决定 Agent 的关注重点和谨慎程度。回复是否需要批准，由这段对话的「CC → 边界 → 外发」决定。
+
+## 查看 Agent 执行过程
+
+展开草稿下方的「处理过程」，查看执行记录。出现「参考」时可展开核对依据。需要补充条件时，趁 Stand 还在处理，在同一输入框补一句，再点「交给 Stand」。草稿已经生成时，直接点正文修改。
+
+点消息时间旁的复制图标可复制正文。Agent 回复下方的「复制消息」会保留 Markdown 原文和所有代码块。只需要一段代码时，点代码块右上角的「复制代码块」，即可保留缩进和空行，去掉首尾的 Markdown 围栏。复制不会发送消息或批准草稿。
+
+## 其他安装方式
+
+全局安装后，可直接运行 `cc-stand`。
 
 ```bash
 npm install -g cc-stand
 cc-stand
 ```
 
-如果 npm 提示找不到包，请从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载与你的系统和处理器匹配的压缩包。解压后将可执行文件重命名为 `cc-stand`（Windows 上保留 `.exe` 扩展名）。在该目录打开终端，macOS 和 Linux 运行 `./cc-stand`，Windows PowerShell 运行 `.\cc-stand.exe`。
-
-不带参数运行会同时启动控制台和后台服务（daemon），按当前订阅设置处理消息。若想先检查配置，使用 `npx cc-stand server --addr 127.0.0.1:8420 --open`。
+也可从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载与操作系统和处理器匹配的压缩包。解压后将可执行文件命名为 `cc-stand`，Windows 保留 `.exe` 扩展名。在该目录打开终端，macOS 和 Linux 运行 `./cc-stand`，Windows PowerShell 运行 `.\cc-stand.exe`。
 
 ### 用 Go 工具链从源码构建
 
-在 macOS 或 Linux 上准备 Git、GNU Make、[Go 1.25 或更高版本](https://go.dev/dl/) 和 Node.js 24（含 npm）。下面的构建命令会打包 Web 控制台并跳过内嵌 DWS，稍后可在设置中在线安装。
+在 macOS 或 Linux 上准备 Git、GNU Make、[Go 1.25 或更高版本](https://go.dev/dl/) 和 Node.js 24（含 npm）。下列命令构建 4.0.0 正式版和 Web 控制台，跳过内嵌 DWS，随后可在「服务与连接」里安装。
 
 ```bash
-git clone https://github.com/alibaba/cc-stand.git
+git clone --branch v4.0.0 --single-branch https://github.com/alibaba/cc-stand.git
 cd cc-stand
 make build CC_STAND_SKIP_BUNDLED_DWS=1
 ./cc-stand server --addr 127.0.0.1:8420 --open
 ```
 
-保持终端运行。如果浏览器未自动打开，请访问 `http://127.0.0.1:8420`。
-这条启动命令只打开控制台。负责处理消息的后台进程（daemon）要等你在首页手动启动。
+此命令只启动控制台。保持终端运行，完成 Agent 和钉钉设置后，在「服务与连接」中启动 Daemon。
 
-### 先配置再启动（可选）
-
-启动 daemon 后，默认会为新私聊和群里 @ 你的消息自动创建订阅并开始处理，等你批准后再发出回复。
-如果只想试一个会话，请先进入「设置 → 默认订阅」，关闭「私聊」和「群 @ 我」。这只影响新订阅，已有订阅仍按原配置运行。
-
-### 确认所用的 Agent
-
-打开「设置 → Agent Profile」，检查标有「Proxy 默认」和「Execution 默认」的配置。新配置默认使用 Claude Code。
-如果你用的是 Codex，就分别把这两项的「Agent 类型」改成 Codex 并保存。Proxy 负责理解消息和拟回复，
-Execution 按需接手任务，只返回结果，不能直接向钉钉发消息。
-
-## 完成 DWS 登录
-
-1. 打开「设置 → DWS 可用性」。如果提示未安装，点击「一键安装」，等待安装完成。
-2. 点击「登录 DWS」，用钉钉扫码或打开授权链接，核对账号和组织后确认。已登录时直接核对当前账号。
-3. 确认所用的 Agent 和默认订阅范围后，回到首页，若服务还未运行，点击「启动 daemon」。首次使用时，看到「设置工作方式，再创建第一个订阅」就可以继续了。如果侧栏已有目标会话，打开它核对发送策略即可。
-
-如果仍显示「先让 cc-stand 连上钉钉」，按首页提示检查 daemon 和 [DWS 登录状态](./troubleshooting.md#dws-未安装或未登录)。
-请勿把 DWS token、cookie 或 Agent API key 写进 `config.yaml`、日志或 Prompt。
-
-## 添加第一个订阅
-
-订阅决定 cc-stand 跟进哪个会话、哪些消息会触发 Agent，以及谁来决定发送回复。
-
-1. 在首页保留工作角色「通用」和风险偏好「适当」，点击「添加订阅」。修改过工作方式时，按钮会变为「保存并添加订阅」，新选择会成为全局默认。
-2. 选择「搜人」，搜索一位愿意配合测试的同事，核对姓名和组织后选中对方。
-3. 将「发送策略」保留为 **「请求批准」**（`send_policy: approval`）。若暂时不需要用聊天历史初始化记忆，取消勾选「创建后初始化记忆」。
-4. 点击「创建订阅」。控制台会打开这位同事的会话，侧栏也会出现对应的订阅。确认「触发范围」为「他人」。
-
-如果改用群聊，建议先设置「触发关键词」，例如 `{me}` 匹配群里 @ 你的消息。详见[订阅配置](./configuration.md#订阅配置)。
-
-## 核对第一条草稿
-
-请同事在刚才订阅的单聊里发来一个简单问题，例如「今天的评审时间定了吗？麻烦回复一下。」默认只处理他人发来的消息，自己在钉钉里发一句话通常不会触发这个流程。
-
-1. 打开该订阅，找到**原消息**，核对发送人和问题。
-2. 展开原消息下方的 **Agent 气泡**，查看处理进度。
-3. 在「**待审批**」中找到这条回复，检查收件人、时间和措辞。需要修改时点击铅笔图标。
-
-练习到这里就可以结束。只有一条回复时，点击「无需回复」即可放弃草稿。点击「发送」会将回复发到真实的钉钉会话。
-如果还包含其他动作，请先逐项核对，「批准并执行」会批准整组动作。
-
-如果看不到原消息，先检查[订阅和触发条件](./troubleshooting.md#消息未进入或重复)。如果原消息下方只显示「无需回复」，说明本轮没有生成待发草稿，可以换一个明确需要答复的问题。若处理失败，查看气泡中的报错并检查 [Agent 是否可用](./troubleshooting.md#agent-不可用)。
-
-## 工作角色与风险偏好
-
-风险偏好决定 Agent 何时需要先征求你的意见，发送策略单独控制回复是否需要批准。
-
-引导页只要求做两个容易理解的选择，不要求编写 Prompt。角色可选通用、运营、HR、研发、需求交接，风险可选
-放行、适当、保守；三档风险都不能覆盖付款、合同签署等固定最终提交边界。需要微调时再进入设置页的
-“Prompt 工作台”。角色/风险只负责载入一份起始 Markdown；右侧主要区域可以直接编辑这份全局内容，
-也可以切换为 Markdown 渲染或最终原文。单个订阅不重复展示全局 Prompt；需要微调某个会话时，只在
-订阅 inspector 填写简短的执行规则和回复规则，它们会随每个 turn 的 typed JSON 上下文传入。
-
-## 查看 Agent 执行过程
-
-输入框支持直接粘贴截图，也可点击“添加图片”选择文件。发送前可预览、删除，可不写文字
-只提交图片；每次最多 6 张，每张不超过 10 MiB，支持 PNG、JPEG、GIF 和 WebP。
-“给 Agent”把图片作为私有任务输入，默认只在控制台回答；忙时排队和“调整方向”都会保留图片。
-“直发”把图片发送到订阅的聊天，目前 DWS 会显示为可下载的文件附件，图片和文字分别发送。
-直发仍有短暂撤销窗口；若提示未全部完成，先核对原发送记录，避免重复提交整组图片。
-
-Agent 返回的 Markdown 图片和 PNG/JPEG/GIF/WebP 文件链接会在「对你说」、运行记录和
-执行结果中直接显示，点击图片可放大查看，按 Esc 关闭。支持图片 URL 和本机生成的图片；
-本地图片每张不超过 20 MiB，相对路径以订阅 Proxy 的工作目录解析，Execution 的图片建议
-返回绝对路径。编辑消息时仍显示完整 Markdown 原文。图片被删除或无法加载时，可点击
-“重新加载图片”；查看图片本身不会发送钉钉消息。
-
-在订阅时间线中，点击消息时间旁的复制图标可复制正文。Agent 回复下方的“复制消息”会保留
-Markdown 原文，包含所有代码块。只需要一段代码时，点击该代码块右上角的“复制代码块”，
-即可保留缩进和空行，去掉首尾的 Markdown 围栏。复制不会发送消息或批准草稿。
-
-在输入框点击“给 Agent”或按 Enter，空闲时直接显示准备/处理过程，不显示待发栏；
-已有任务执行时，消息集中显示在输入框上方的待发栏，按顺序等待处理；正文点击后可展开，
-翻看历史时队列仍保持可见。需要让某条消息立即影响当前任务时，点击它旁边的“调整方向”：消息会合入当前轮次，原排队任务不再单独执行。
-如果点击时消息已开始或当前任务已结束，页面会提示状态已变化，原消息仍保留。
-本人从 IM 发送的 `/cc-stand <指令>` 也遵循同一规则：忙时进入待发栏，可在控制台调整方向；
-空闲时直接处理。普通 IM 消息和他人的命令文本不进入此待发栏，仍按订阅触发规则处理。
-IM 指令独立执行时保留原有回复策略；调整方向后沿用当前轮次的回复方式。
-忙时排队的消息开始执行后才显示该轮次的 Agent 处理气泡；HTTP 提交尚未返回时，忙碌订阅显示
-“正在加入队列”，空闲订阅显示“准备中”。
-
-钉钉消息触发处理轮次后也会立即显示 Agent 气泡：排队时显示“排队中”，开始处理且尚无输出时
-显示“处理中，等待 Agent 输出”。初始化或恢复重试会以带时间的“系统进度”显示后端提示，
-与 Agent 文本、工具调用区分；这些提示不会成为待发送的回复。失败即使没有正常输出也会保留
-气泡和错误信息。自动入站最终无需回复且没有 Agent 产出时，气泡收起为原消息下的“无需回复”；
-控制台主动请求保留处理反馈。只同步到历史、未触发处理的消息和普通直发不会生成 Agent 气泡。
-
-订阅时间线中的 Agent 卡片会把可识别的 cc-stand 工具调用显示为“忽略本轮”“提交回复”
-或“委托执行”等动作。点击工具行可查看和复制完整命令及返回结果；长路径在卡片内换行。
-复杂的 shell 脚本仍显示普通命令详情。
-
-Web Runtime 的会话列表和环境信息不汇总提示历史错误。工具调用失败可在具体事件中查看，
-任务实际失败仍显示失败状态。
-
-执行事件中的用量分为“输入”和“输出”：输入是提供给模型的内容，输出是模型返回的内容。
-例如“输入 9.5 万 · 输出 1,077 token”表示 Agent 上报了约 9.5 万输入 token 和 1,077
-输出 token。token 是模型计量文本的单位，不等同于字数；悬停可查看完整数字和解释。
-某一项没有上报时显示“未提供”，不会当作 0；这些数字也不直接代表费用。
-
-## 其他安装方式
-
-如果想在仓库外使用命令行，可在仓库根目录将程序和控制台资源安装到 `~/.cc-stand`，并在当前终端将程序目录加入 `PATH`。
+若要在仓库外使用命令行，可从仓库根目录安装到 `~/.cc-stand`，再把可执行文件目录加入当前终端的 `PATH`。
 
 ```bash
 make install-runtime CC_STAND_SKIP_BUNDLED_DWS=1
@@ -152,7 +114,7 @@ export PATH="$HOME/.cc-stand/bin:$PATH"
 cc-stand doctor
 ```
 
-不带子命令运行已构建的 `./cc-stand` 会同时启动控制台和 daemon。已完成配置后，也可以在仓库根目录直接用 Go 启动。
+已配置好环境时，也可在仓库根目录直接用 Go 启动。
 
 ```bash
 go run ./cmd/cc-stand init-config
@@ -162,89 +124,51 @@ go run ./cmd/cc-stand server --addr 127.0.0.1:8420 --start-daemon --open
 
 ## 可用的 Agent
 
-Antigravity、Claude Code、Codex、Cursor、DeepSeek Harness、Hermes、Kimi CLI、OpenClaw、OpenCode、Pi、Qoder、Qoder CN、Qwen Code、千问办公和 Trae CLI 都可用作订阅代理（Proxy）或执行代理（Execution）。需要本地 CLI 的类型，请先安装并完成对应的原生认证。
-
-- [千问办公](./qwenwork.md)介绍集团登录。
-- [Pi](./pi.md)介绍安装和私有会话目录。
-- [DeepSeek Harness](./configuration.md#deepseek-harness)介绍安装、凭据和预览版限制。
-- 各 Agent 的接入方式与会话续接能力见[配置指南](./configuration.md)。
+消息处理和任务执行可选 Antigravity、Claude Code、Codex、Cursor、DeepSeek Harness、Hermes、Kimi CLI、OpenClaw、OpenCode、[Pi](./pi.md)、Qoder、Qoder CN、Qwen Code、千问办公和 Trae CLI。各 Agent 的安装和认证方式见[配置指南](./configuration.md)，DeepSeek Harness 见[专门说明](./configuration.md#deepseek-harness)。
 
 ## DWS 命令与授权
 
-安装 DWS CLI 并确认终端能找到 `dws` 后，也可运行以下命令检查登录状态。若尚未登录，运行 `dws auth login`。
+终端能找到 `dws` 时，可检查登录状态。尚未登录时运行 `dws auth login`。
 
 ```bash
 dws auth status --format json
 ```
 
-登录和凭据由官方 `dws auth` 命令管理。cc-stand 只调用配置的 `dws` 二进制，不复制或迁移凭据。
-登录后可在仓库根目录另开终端运行 `./cc-stand doctor`，确认 server、daemon 和 DWS 状态。
-
-若遇到 [DWS 行为授权不足](./troubleshooting.md#dws-行为授权不足)，请到「设置 → DWS 可用性」查看 DWS profile。
-每个活跃的 profile 都有独立的「一键授权」入口。页面不检测或展示具体 scope。阅读风险说明、核对账号及实际执行命令并确认后，DWS 才会授予当前服务端推荐的长期权限。健康检查不会静默授权。
-
-## 遥测
-
-cc-stand 公开版本不采集、不上报任何数据。npm 启动器的遥测钩子只提供本地空实现，不创建统计
-ID、不写状态文件、不发起网络请求，也不会读取 DWS 凭据或消息内容。
+凭据由官方工具管理，无需把令牌或 Cookie 写入 cc-stand 配置。若提示权限不足，在「全局设置 → 服务与连接 → 钉钉 DWS」核对账号。点「申请授权」后，先阅读风险说明和授权命令，再决定是否继续。
 
 ## 常用用户命令
 
-若尚未将程序目录加入 `PATH`，请在仓库根目录把下列命令中的 `cc-stand` 换成 `./cc-stand`。
+直接使用仓库内的程序时，把 `cc-stand` 换成 `./cc-stand`。
 
 ```text
 cc-stand init-config   生成默认 YAML 配置
 cc-stand doctor        检查依赖和运行状态
-cc-stand server        启动 API server 与 WebUI
-cc-stand daemon        无 WebUI 的持续轮询模式
-cc-stand poll-once     独立执行一次轮询
+cc-stand server        启动本地服务和控制台
+cc-stand daemon        在后台持续处理消息，不打开控制台
+cc-stand poll-once     执行一次轮询
+cc-stand status        查看服务状态
 cc-stand logs          查看最近日志
+cc-stand tui           打开终端界面
 ```
 
-运行中的 server 还提供 headless 控制命令：`tui`、`status`、`inbox`、`config`、
-`agent`、`subs`、`schedule`、`search`、`dws` 和 `poll`。`reply`、`execute`、
-`ignore`、`history`、`rich`、`notify` 等主要供 proxy Agent 和控制台调用。
+### 查看、继续和分叉 Execution Session
 
-## 查看、继续和分叉 Execution Session
+运行 `cc-stand execution list` 查看执行会话。在已有任务的代理上下文中，将下列占位符替换为配置名、会话 ID 和任务内容。
 
-WebUI 的 Runtime 页面和 `cc-stand tui` 的 Runtime 页会同时列出：
-
-- `Managed`：已经由 cc-stand 管理的 Execution；
-- `External`：已配置 Agent 在其工作目录中创建、当前可发现的 provider session；
-  Claude Code、Codex、Hermes、OpenCode、OpenClaw 和 Qoder 可参与发现，实际结果取决于
-  provider 的列表能力与当前安装。
-
-Execution 列表不会混入 Proxy session。列表会展示 provider、最近任务、最近活动、
-`running/idle/failed/unknown` 状态以及不能继续时的原因。命令行也可查看同一 catalog：
-
-```bash
-cc-stand execution list
+```text
+cc-stand execute --new --agent <配置名> --name <名称> "<任务>"
+cc-stand execute --id <session_id> "<任务>"
+cc-stand execute --fork <session_id> --name <名称> "<任务>"
 ```
 
-Qoder 的 ACP title 为空、为通用空会话名或异常过长时，cc-stand 会在系统权限允许时用经过长度
-限制的本地 transcript 摘要补全显示；不可读时保留 ACP 元数据。Managed 行始终使用创建 Execution
-时保存的任务名。当前 Proxy id、bridge Inbox 历史中记录的 Proxy session，以及能够由版本化 Turn
-Input 精确验证的历史 Proxy 都会被排除，不会作为 External Execution 出现。
+## 遥测
 
-Web Runtime 可直接在底部选择“继续”或“分叉”，分叉时填写新会话名；右上角“新建 Execution”
-可选已配置 Agent、接收结果的 Proxy、名称与任务。分叉沿用来源 Agent 配置和工作目录，
-默认不建 Git worktree。若多个 subscription Proxy 都能接收该 session 的结果，先选择本次的
-接收方。TUI Runtime 用 `[` / `]` 选择 Proxy，按 `r` 输入继续要求，按 `f` 依次输入
-分叉名称与任务。
-两处操作都先进入 Proxy，再由 Proxy 调用 Execution；不会绕过发送策略直接回复钉钉。
-
-命令行可以用 `cc-stand execute --new --agent <配置名> --name <名称> <任务>` 新建；
-`--agent` 可省略，此时沿用订阅默认 Agent。从已有会话分叉时使用
-`cc-stand execute --fork <session_id> --name <名称> <任务>`；外部会话可把
-`session_id` 换成列表返回的 External catalog key。执行前不额外探活；provider 启动、恢复或分叉失败会
-作为本轮 Execution 失败交给发起它的 Proxy。
-
-外部 session 显示 `running` 时，应先在原 Agent 客户端完成或取消当前 turn 后刷新。
-`unknown` 表示 provider 能恢复该 session，但不能可靠报告是否有 live writer；显式继续时会以
-真实 resume/load 结果做最后校验。
+开源版 npm 启动器不采集使用数据。选择云端模型时，相关消息仍可能发送至模型服务，使用前请核对数据处理要求。
 
 ## 下一步
 
-- 需要修改 YAML：读 [配置指南](./configuration.md)。
-- 需要后台常驻或桌面安装：读 [部署指南](./deployment.md)。
-- 启动或消息处理异常：读 [故障排查](./troubleshooting.md)。
+- [和 Stand 单独聊聊](./stand-chat.md)
+- [更正记忆与编辑工作指南](./configuration.md#更正记忆与编辑工作指南)
+- [设置群聊中的触发条件](./group-mentions.md)
+- [后台运行或桌面安装](./deployment.md)
+- [排查 DWS 登录问题](./troubleshooting.md#dws-未安装或未登录) · [排查 Agent 启动问题](./troubleshooting.md#agent-不可用)

@@ -54,21 +54,6 @@ export interface RuntimeEvent {
   sender?: string
 }
 
-export interface RuntimeSession {
-  key: string
-  subscriptionId: string
-  subscriptionName: string
-  /** 当前可恢复的底层 agent session id；历史 id 仍保留在事件上 */
-  sessionId: string
-  events: RuntimeEvent[]
-  /** 该 session 关联的 inbox items（按更新时间倒序） */
-  items: InboxItem[]
-  /** 最新关联 item 的状态，作为 session 状态展示 */
-  latestStatus: InboxStatus
-  lastEventAt: number
-  hasError: boolean
-}
-
 /** 对话 Session — 按 subscription 聚合 proxy 事件 + 叙事事件 */
 export interface ConversationSession {
   key: string
@@ -108,10 +93,6 @@ export interface ExecutionRuntimeSession {
   statusSource?: string
   lastEventAt: number
   hasError: boolean
-}
-
-export function sessionKey(subscriptionId: string, sessionId: string): string {
-  return `${subscriptionId}::${sessionId || "default"}`
 }
 
 function subscriptionSessionKey(subscriptionId: string): string {
@@ -255,77 +236,6 @@ function buildNarrativeEvents(item: InboxItem): RuntimeEvent[] {
   }
 
   return narratives
-}
-
-export function buildSessions(items: InboxItem[]): RuntimeSession[] {
-  const map = new Map<string, RuntimeSession>()
-
-  for (const item of items) {
-    const agentEvents = (item.events ?? []).filter(isRuntimeVisibleEvent)
-    const narratives = buildNarrativeEvents(item)
-
-    // 即使没有 agent events，有叙事事件也要显示
-    if (agentEvents.length === 0 && narratives.length === 0) continue
-
-    const key = subscriptionSessionKey(item.subscription_id)
-    let session = map.get(key)
-    if (!session) {
-      session = {
-        key,
-        subscriptionId: item.subscription_id,
-        subscriptionName: item.subscription,
-        sessionId: "default",
-        events: [],
-        items: [],
-        latestStatus: item.status,
-        lastEventAt: 0,
-        hasError: false,
-      }
-      map.set(key, session)
-    }
-    session.items.push(item)
-
-    for (const ev of agentEvents) {
-      session.events.push({
-        ...ev,
-        done: ev.done || (isACPProgressEvent(ev) && item.status !== "processing" && item.status !== "queued"),
-        key: `agent-${item.id}-${ev.session_id ?? "x"}-${ev.at}-${ev.type}-${ev.tool_name ?? ""}`,
-        kind: "agent",
-        sourceItemId: item.id,
-      })
-      if (ev.error) session.hasError = true
-      session.lastEventAt = Math.max(session.lastEventAt, toMillis(ev.at))
-    }
-
-    for (const nev of narratives) {
-      session.events.push(nev)
-      session.lastEventAt = Math.max(session.lastEventAt, toMillis(nev.at))
-    }
-  }
-
-  const sessions = [...map.values()]
-  for (const s of sessions) {
-    s.events.sort((a, b) => toMillis(a.at) - toMillis(b.at))
-    for (let i = s.events.length - 1; i >= 0; i--) {
-      const sid = s.events[i].session_id
-      if (sid) {
-        s.sessionId = sid
-        break
-      }
-    }
-    s.items.sort((a, b) => toMillis(b.updated_at) - toMillis(a.updated_at))
-    s.latestStatus = s.items[0]?.status ?? "queued"
-    if (!s.lastEventAt && s.items[0]) {
-      s.lastEventAt = toMillis(s.items[0].updated_at)
-    }
-  }
-  sessions.sort((a, b) => b.lastEventAt - a.lastEventAt)
-  return sessions
-}
-
-/** 从某条 inbox item 找到它所属的订阅 proxy session key。 */
-export function sessionKeyOfItem(item: InboxItem): string {
-  return subscriptionSessionKey(item.subscription_id)
 }
 
 /** 构建对话 Sessions — 只含 proxy 事件和叙事事件 */
