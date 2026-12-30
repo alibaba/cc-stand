@@ -4,6 +4,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router"
@@ -31,6 +32,12 @@ const queryClient = new QueryClient({
 })
 
 const rootRoute = createRootRoute({ component: RootLayout })
+
+const workspaceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workspace",
+  component: lazyRouteComponent(() => import("@/workspace/WorkspacePage"), "WorkspacePage"),
+})
 
 // 首页是全部对话的动态
 const indexRoute = createRoute({
@@ -170,6 +177,7 @@ const routeTree = rootRoute.addChildren([
   missionsRoute,
   missionRoute,
   indexRoute,
+  workspaceRoute,
   subscriptionRoute,
   settingsRoute,
   standsRoute,

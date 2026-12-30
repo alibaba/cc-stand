@@ -46,7 +46,7 @@
       "title": "草稿待审批",
       "plot": "草稿写着「明天 16:00 起，凭取件码到东门领。」此时周杨还看不到。",
       "route": "/subscriptions/sub-zhou",
-      "operation": "对照通知核对草稿，点正文可修改，确认后点「发送」。",
+      "operation": "对照通知核对草稿，点正文可修改，确认后点「批准发送」。",
       "decision": "时间、地点和凭证均与撤展通知一致。",
       "mutation": "organizeRoutineDraft",
       "caption": "核对草稿，确认后再发送。",

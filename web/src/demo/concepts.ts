@@ -37,7 +37,7 @@ export const concepts: ConceptScene[] = [
         title: "Review the draft",
         caption: "Both instructions and the draft stay private.",
         plot: "The revised reply addresses the exhibition and the catalog separately.",
-        operation: "Read the draft and choose Send or No reply needed.",
+        operation: "Read the draft and choose Approve and send or No reply needed.",
       },
       {
         title: "Send the reply",
@@ -225,7 +225,7 @@ export const concepts: ConceptScene[] = [
       },
       {
         title: "Ten minutes to go",
-        caption: "Expand Plugin trigger to compare the task and reminder.",
+        caption: "Check the task and deadline in the plugin event details.",
         plot: "At 16:50 on Friday, the task is still open, triggering a reminder.",
         operation: "Check the title and deadline under Trigger details, separate from DingTalk’s own reminders.",
       },

@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   ListTodo,
+  PanelsTopLeft,
   Puzzle,
   Search,
   Share2,
@@ -46,6 +47,11 @@ import {
 const pluginIcons: Record<string, LucideIcon> = {
   todos: ListTodo,
   calendar: CalendarDays,
+  workspace: PanelsTopLeft,
+}
+
+function hasStandCapabilities(plugin: PluginEntry) {
+  return Boolean(plugin.triggers?.length || plugin.actions?.length || plugin.skills?.length)
 }
 
 // 对齐北极星原型（roadmap-web/src/demo/roadmap/session-triggers/PluginsPage.tsx）与 #35 设计文档：
@@ -60,6 +66,7 @@ export function PluginsPage() {
   const { rules: pluginCCRules } = usePluginCcRules()
   const [confirming, setConfirming] = useState<PluginEntry | null>(null)
   const [uninstalling, setUninstalling] = useState<PluginEntry | null>(null)
+  const uninstallingBuiltinPageOnly = uninstalling?.builtin && uninstalling.page && !hasStandCapabilities(uninstalling)
   const [purgeData, setPurgeData] = useState(false)
   const [triggerPlugin, setTriggerPlugin] = useState<PluginEntry | null>(null)
 
@@ -265,7 +272,7 @@ export function PluginsPage() {
             </DialogDescription>
             <div className="mt-3 space-y-3 text-sm">
               <div className="rounded-lg bg-surface-muted/55 p-3">
-                <div className="mb-1.5 text-xs font-medium text-text-secondary">需要授权</div>
+                <div className="mb-1.5 text-xs font-medium text-text-secondary">{confirming.permissions?.length ? "需要授权" : "无需额外授权"}</div>
                 <ul className="space-y-1.5">
                   {(confirming.permissions ?? []).map((perm) => {
                     const badge = permissionRiskLabel(perm.risk)
@@ -335,9 +342,11 @@ export function PluginsPage() {
           <DialogContent>
             <DialogTitle>卸载「{uninstalling.name}」</DialogTitle>
             <DialogDescription>
-              卸载后会移除 <code>plugins/{uninstalling.id}/</code> 与授权记录，并从导航中移除入口；引用它的 CC 会保留并暂停；外部平台数据不会被删除。
+              {uninstallingBuiltinPageOnly
+                ? "卸载后，页面会从导航中移除。当前浏览器会保留布局，重新安装后可以继续使用。"
+                : <>卸载后会移除 <code>plugins/{uninstalling.id}/</code> 与授权记录，并从导航中移除入口。引用它的 CC 会保留并暂停。外部平台数据不会被删除。</>}
             </DialogDescription>
-            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+            {!uninstallingBuiltinPageOnly && <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
               <input
                 type="checkbox"
                 className="size-3.5 accent-primary"
@@ -345,7 +354,7 @@ export function PluginsPage() {
                 onChange={(e) => setPurgeData(e.target.checked)}
               />
               <span>同时清除插件数据目录（<code>plugin-data/{uninstalling.id}/</code>）</span>
-            </label>
+            </label>}
             <div className="mt-5 flex justify-end gap-2">
               <Button type="button" variant="ghost" onClick={() => setUninstalling(null)}>取消</Button>
               <Button type="button" variant="destructive" disabled={uninstallPlugin.isPending} onClick={handleConfirmUninstall}>
@@ -519,7 +528,7 @@ function PluginCard({
           <div className="flex shrink-0 items-center gap-2">
             {plugin.enabled && plugin.status === "active" && plugin.page && (
               <Link
-                to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                to={plugin.page as "/plugins/todos" | "/plugins/calendar" | "/workspace"}
                 className="inline-flex h-8 items-center gap-1 rounded-md bg-surface px-2.5 text-xs text-text-secondary hover:text-primary"
               >
                 打开
@@ -584,7 +593,7 @@ function PluginCard({
       </dl>
 
       {/* 全局安装，再按 Stand 授权 */}
-      {plugin.installed && stands.length > 0 && (
+      {plugin.installed && stands.length > 0 && hasStandCapabilities(plugin) && (
         <fieldset className="mt-3 pl-12">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <legend className="text-xs text-text-muted">哪些 Stand 能用</legend>
@@ -1157,9 +1166,9 @@ function GalleryDetailDialog({
                   安装并确认授权
                 </Button>
               ) : plugin.official ? (
-                plugin.page ? (
+                plugin.enabled && plugin.status === "active" && plugin.page ? (
                   <Link
-                    to={plugin.page as "/plugins/todos" | "/plugins/calendar"}
+                    to={plugin.page as "/plugins/todos" | "/plugins/calendar" | "/workspace"}
                     onClick={onClose}
                     className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
                   >

@@ -179,10 +179,10 @@ export const standTargets: Record<string, string> = {
   standLauncher: '[aria-label="展开完整对话"]',
   standChat: 'section[aria-label="与小岚的对话"] [role="log"] article[aria-label="Stand 处理气泡"]',
   standGroup: '[data-message-id="msg-photo-permission"]',
-  permissionSource: 'article[aria-labelledby="knowledge-document"] [data-doc-body]',
+  permissionSource: 'article[aria-labelledby] [data-doc-body]',
   correctMemory: `${profile} details button`,
-  savedMemory: `${profile} section[aria-label="${today}"] .prose p`,
-  standGuide: `${profile} section[aria-label="工作指南"] .prose p:last-child`,
+  savedMemory: `${profile} section[aria-label="${today}"] [data-doc-body] p`,
+  standGuide: `${profile} section[aria-label="工作指南"] [data-doc-body] p:last-child`,
 }
 
 // 浮标跨页面保留。按当前镜头开合，回退和跳播也能从同一位置继续。

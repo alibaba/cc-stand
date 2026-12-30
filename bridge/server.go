@@ -42,7 +42,8 @@ type Server struct {
 	historyPages       historyPageCache
 	engine             *Engine
 	plugins            *PluginManager
-	triggers           atomic.Pointer[triggerScheduler] // 只在 daemon 运行期间有
+	triggers           atomic.Pointer[triggerScheduler]    // 只在 daemon 运行期间有
+	docTriggers        atomic.Pointer[docTriggerScheduler] // 只在 daemon 运行期间有
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
@@ -237,6 +238,8 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		s.workspace = ws
 		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
 			slog.Warn("knowledge versions unavailable", "error", err)
+		} else {
+			engine.SetVersions(s.versions)
 		}
 	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
@@ -247,11 +250,15 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
 	}
+	subs := s.configSnapshot().Subscriptions
 	if wsErr == nil {
 		s.SetWorkspace(ws)
 		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
 		// 照它原来的触发条件和发送策略建，行为不变。
-		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
+		engine.ensureConversationCCs(subs, ccSeedSubscription, true)
+	}
+	if err := engine.migrateSubscriptionMemory(subs); err != nil {
+		return nil, fmt.Errorf("迁移 3.x 订阅记忆失败，请保留数据目录，修复后重启：%w", err)
 	}
 	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
 	engine.SetPluginManager(s.plugins)
@@ -785,6 +792,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/knowledge/", s.json(s.handleKnowledgeTurn))
 	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
 	mux.HandleFunc("/api/internal/timer/", s.json(s.handleTimerCommand))
 	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
@@ -3116,6 +3124,23 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	subscriptionID := strings.TrimSpace(r.URL.Query().Get("subscription_id"))
 	includeSystem := r.URL.Query().Get("include_system") == "1" || r.URL.Query().Get("include_system") == "true"
+	visible := func(id, subID, talkID string, generation uint64) bool {
+		if subscriptionID != "" && subID != subscriptionID || !includeSystem && isMemoryRunItemID(id) {
+			return false
+		}
+		if talkID != "" {
+			return talkOwnsInboxItem(talkOwners[talkID], &InboxItem{ID: id, SubscriptionID: subID, TalkID: talkID, TalkGeneration: generation})
+		}
+		if activeSubscriptions[subID] {
+			return true
+		}
+		// Stand 对话的范围不在 config.yaml 里，完整列表仍按 chat_session 单独归类。
+		_, isChat := standChatScopeStand(subID)
+		return isChat
+	}
+	if r.URL.Query().Get("view") == "activity" {
+		return s.engine.Store().listInboxActivity(r.Context(), visible, r.URL.Query().Get("sort") == "asc")
+	}
 	// When a subscription filter is present, copy and sort only that
 	// subscription's items instead of the entire global inbox. The merged
 	// variants include terminal rounds evicted from memory (issue #688576)
@@ -3126,17 +3151,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	filtered := make([]*InboxItem, 0, len(items))
 	for _, item := range items {
-		if item.TalkID != "" {
-			if !talkOwnsInboxItem(talkOwners[item.TalkID], item) {
-				continue
-			}
-		} else if !activeSubscriptions[item.SubscriptionID] {
-			// Stand 对话的范围不在 config.yaml 里，它的轮次照常列出（前端按 chat_session 归到对话里）。
-			if _, isChat := standChatScopeStand(item.SubscriptionID); !isChat {
-				continue
-			}
-		}
-		if !includeSystem && isMemoryRunItemID(item.ID) {
+		if !visible(item.ID, item.SubscriptionID, item.TalkID, item.TalkGeneration) {
 			continue
 		}
 		filtered = append(filtered, s.engine.markSelfInboxItem(item))
@@ -4496,7 +4511,7 @@ func (s *Server) handleInitMemory(w http.ResponseWriter, r *http.Request, subID 
 	}
 	var body struct {
 		Since       string `json:"since"`
-		EnableDream bool   `json:"enable_dream"`
+		EnableDream *bool  `json:"enable_dream"`
 		Async       bool   `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -4521,20 +4536,32 @@ func (s *Server) handleInitMemory(w http.ResponseWriter, r *http.Request, subID 
 
 	ctx, cancel := operationContext()
 	defer cancel()
-	res, err := s.engine.InitMemory(ctx, subID, MemoryInitOptions{Since: since, EnableDream: body.EnableDream})
+	return s.initSubscriptionMemory(ctx, subID, since, body.EnableDream)
+}
+
+func (s *Server) initSubscriptionMemory(ctx context.Context, subID string, since time.Time, enableDream *bool) (*MemoryInitResult, error) {
+	// 对话工具栏只申请回填。未明确要求修改时，不写回（可能已变化的）记忆巩固配置。
+	sub, _, _ := s.engine.memorySubscriptionSnapshot(subID)
+	opts := MemoryInitOptions{Since: since, EnableDream: sub.DreamEnabled}
+	if enableDream != nil {
+		opts.EnableDream = *enableDream
+	}
+	res, err := s.engine.InitMemory(ctx, subID, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.applyDreamConfig(subID, body.EnableDream); err != nil {
-		return nil, err
+	if enableDream != nil {
+		if err := s.applyDreamConfig(subID, *enableDream); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
 
-func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream bool) {
+func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream *bool) {
 	ctx, cancel := operationContext()
 	defer cancel()
-	res, err := s.engine.InitMemory(ctx, subID, MemoryInitOptions{Since: since, EnableDream: enableDream})
+	res, err := s.initSubscriptionMemory(ctx, subID, since, enableDream)
 	if err != nil {
 		slog.Error("async init-memory failed", "subscription", subID, "err", err)
 		s.Broadcast("memory_init_failed", map[string]any{
@@ -4542,9 +4569,6 @@ func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream b
 			"error":           err.Error(),
 		})
 		return
-	}
-	if err := s.applyDreamConfig(subID, enableDream); err != nil {
-		slog.Error("save async dream config failed", "subscription", subID, "err", err)
 	}
 	s.Broadcast("memory_init_complete", res)
 }
@@ -4977,10 +5001,11 @@ func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
 	stopHeartbeat := s.engine.startHeartbeat(ctx)
 	waitTriggers := s.startPluginTriggers(ctx)
+	waitDocTriggers := s.startDocumentTriggers(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitTriggers(); stopHeartbeat() })
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitDocTriggers(); waitTriggers(); stopHeartbeat() })
 	}()
 	return nil
 }

@@ -26,7 +26,7 @@ The first checks the service and its dependencies. The second checks DWS as used
 | Message visible, no activity | Open **CC** in this group. If paused, choose **Resume (恢复)** when ready. Open the assigned Stand and check **Enabled (启用)** and the [mention rule](./group-mentions.md#群里谁来接什么时候接). |
 | **No reply needed (无需回复)** | Processing finished without a draft. Test with a specific question that calls for an answer. |
 | Processing failed | Expand **Processing details (处理过程)** in the bubble. Read the error and [check the agent](./troubleshooting.md#agent-不可用). |
-| Draft ready, no group reply | **Request approval (请求批准)** holds the draft. Select **No reply needed** to finish testing. **Send (发送)** posts to the real group from the signed-in DingTalk account. |
+| Draft ready, no group reply | **Request approval (请求批准)** holds the draft. Select **No reply needed** to finish testing. **Approve and send (批准发送)** posts to the real group from the signed-in DingTalk account. |
 
 ## Check account identity {#仍然没触发时检查本人身份}
 

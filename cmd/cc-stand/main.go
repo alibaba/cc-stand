@@ -121,6 +121,10 @@ func main() {
 		runHistory(os.Args[2:])
 	case "rich":
 		runRich(os.Args[2:])
+	case "knowledge":
+		if err := runKnowledgeCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
 	case "notify":
 		runNotify(os.Args[2:])
 	case "a2a":
@@ -902,6 +906,7 @@ headless console (client of a running server, no browser needed):
   timer        在当前对话创建和管理自己的定时 CC（Proxy）
   history      query conversation history for a subscription (used by proxy agent)
   rich         list/read/search rich media refs (used by proxy agent)
+  knowledge    查资料、提修改建议（供 Stand 处理一轮时使用）
   notify       push a browser notification to the user (used by proxy agent)
   a2a          delegate a task to a configured A2A target (used by proxy/execution agent)
 

@@ -26,7 +26,9 @@ func createCCSchemaTx(tx *sql.Tx) error {
 	return err
 }
 
-func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
+const metaPendingSubscriptionMemory = "subscription_memory_v3_pending"
+
+func (b *sqliteBackend) migrateSQLiteV7ToV8(fromV3 bool) error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
@@ -46,7 +48,33 @@ func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
 	if n != 1 {
 		return fmt.Errorf("bridge: cc migration lost schema version fence")
 	}
+	// 只有直接从 3.x 升级才导入。此时 Stand 树还没接入，留给 server 在恢复轮次前完成。
+	if fromV3 {
+		if _, err := tx.Exec("INSERT INTO meta(key, value) VALUES (?, '1')", metaPendingSubscriptionMemory); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (s *Store) subscriptionMemoryPending() (bool, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	_, pending, err := db.metaGet(metaPendingSubscriptionMemory)
+	return pending, err
+}
+
+func (s *Store) completeSubscriptionMemoryMigration() error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec("DELETE FROM meta WHERE key=?", metaPendingSubscriptionMemory)
+	return err
 }
 
 // ErrCCTakeoverExists：一个来源只能有一条接管 CC。
@@ -363,6 +391,69 @@ func (s *Store) RenameCCSource(kind, oldRef, newRef string) (int, error) {
 		}
 	}
 	return len(rules), tx.Commit()
+}
+
+// RenameDocCCPaths 在知识库文档或目录改名、移动后，把对应文档变化 CC 的 source.ref 同步改过去。
+func (s *Store) RenameDocCCPaths(fromPath, toPath string) (int, error) {
+	fromPath = strings.Trim(strings.TrimSpace(fromPath), "/")
+	toPath = strings.Trim(strings.TrimSpace(toPath), "/")
+	if fromPath == "" || toPath == "" || fromPath == toPath {
+		return 0, nil
+	}
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	tx, err := db.beginTx()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query("SELECT data FROM cc WHERE source_kind=?", CCSourceDoc)
+	if err != nil {
+		return 0, err
+	}
+	var updated []CCRule
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		var rule CCRule
+		if err := decodeStoredCC([]byte(data), &rule); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("bridge: decode doc cc: %w", err)
+		}
+		ref := strings.Trim(strings.TrimSpace(rule.Source.Ref), "/")
+		var next string
+		switch {
+		case ref == fromPath:
+			next = toPath
+		case strings.HasPrefix(ref, fromPath+"/"):
+			next = toPath + strings.TrimPrefix(ref, fromPath)
+		default:
+			continue
+		}
+		rule.Source.Ref = next
+		rule.UpdatedAt = time.Now().UnixMilli()
+		updated = append(updated, rule)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, rule := range updated {
+		data, err := encodeStoredCC(rule)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec("UPDATE cc SET source_ref=?, updated_at=?, data=? WHERE id=?", rule.Source.Ref, rule.UpdatedAt, string(data), rule.ID); err != nil {
+			return 0, err
+		}
+	}
+	return len(updated), tx.Commit()
 }
 
 // SavePendingCCRelocation 在移动磁盘目录前持久化迁移意图，防止进程在移动与提交之间退出导致目录和数据库脱节。

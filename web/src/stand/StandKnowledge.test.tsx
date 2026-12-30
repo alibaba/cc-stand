@@ -46,6 +46,8 @@ function backend({ files = {}, cc = [] }: { files?: Record<string, string>; cc?:
     const path = url.searchParams.get("path") ?? ""
     if (url.pathname === "/api/cc") return { cc }
     if (url.pathname === "/api/subscriptions") return []
+    if (url.pathname === "/api/knowledge/doc-cc") return { cc: [], statuses: [] }
+    if (/^\/api\/stands\/[^/]+\/knowledge$/.test(url.pathname)) return { docs: [], refs: [], shared: [], auto_send: false }
     if (url.pathname === "/api/tree") {
       const entries = list(path)
       if (!entries.length) throw new ApiError(404, "目录不存在")
@@ -428,6 +430,16 @@ describe("empty sections", () => {
 
     await user.click(prompts[0])
     expect(screen.getByRole("textbox", { name: "编辑工作指南" })).toHaveValue(content)
+  })
+
+  it("renders Stand knowledge with KnowledgeMarkdown (GFM tables and sanitized exported HTML)", async () => {
+    const content = "# 评审助手\n\n| 规则 | 说明 |\n| --- | --- |\n| 优先级 | <span style=\"color:red\">高</span> |\n"
+    backend({ files: { "team/评审助手/AGENTS.md": content } })
+    mount(review)
+
+    expect(await screen.findByRole("table")).toBeInTheDocument()
+    expect(screen.getByText("高").closest("[data-doc-body]")).not.toBeNull()
+    expect(screen.queryByText(/<span/)).not.toBeInTheDocument()
   })
 
   it("shows memory files as written, without 还没写 prompts", async () => {

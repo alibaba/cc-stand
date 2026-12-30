@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { todoEvent } from "./conceptEvents"
-import { scenarios } from "./scenarios"
+import { registrationScript, scenarios } from "./scenarios"
 import { applyDemoScript } from "./store"
 import { emitDemoSnapshot, fetchResponse, openEventStream } from "./transport"
 
@@ -135,16 +135,30 @@ it("talks to a Stand even without a self conversation", async () => {
   expect((await send("PUT", "/api/subscriptions/sub-direct", self)).ok).toBe(true)
 })
 
+it("keeps activity and conversation controls local and leaves running rounds alone", async () => {
+  const outside = vi.fn()
+  vi.stubGlobal("fetch", outside)
+  const post = async (path: string, body: object = {}) => (await send("POST", path, body)).json()
+  expect(await post("/api/poll-once")).toEqual({ new_messages: 0 })
+  expect(await post("/api/subscriptions/sub-product/messages/sync")).toMatchObject({ new_messages: 0 })
+  expect(await post("/api/subscriptions/sub-product/init-memory", { async: true })).toMatchObject({ status: "started" })
+  const result = await post("/api/inbox/batch-dismiss", { ids: ["round-review", "round-review", "round-dependencies"] })
+  expect(result).toMatchObject({ dismissed: 1, results: [{ id: "round-review", ok: true }, { id: "round-dependencies", ok: false }] })
+  expect((await get("/api/inbox/round-review")).status).toBe("ignored")
+  expect((await get("/api/inbox/round-dependencies")).status).toBe("processing")
+  expect(outside).not.toHaveBeenCalled()
+})
+
 it("no longer answers the endpoints of deleted pages and controls", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
   for (const path of ["/api/usage", "/api/session-shortcuts", "/api/subscriptions/sub-product/agents-md", "/api/subscriptions/sub-product/dreams"]) {
     expect((await fetchResponse(path)).status).toBe(404)
   }
-  for (const path of ["/api/prompt-preview", "/api/poll-once", "/api/subscriptions/sub-product/messages/sync", "/api/subscriptions/sub-product/dismiss-all"]) {
+  for (const path of ["/api/prompt-preview", "/api/subscriptions/sub-product/dismiss-all"]) {
     expect((await send("POST", path, {})).status).toBe(404)
   }
   expect((await send("DELETE", "/api/subscriptions/sub-product")).status).toBe(404)
-  expect(warn).toHaveBeenCalledTimes(9)
+  expect(warn).toHaveBeenCalledTimes(7)
 })
 
 it.each([
@@ -201,6 +215,21 @@ it("手动直发只回显一次，跳过本对话排队中的自动回复", asyn
   expect(pending.status).toBe("ignored")
   expect(other.status).toBe("queued")
   expect(privateTurn.status).toBe("queued")
+})
+
+it.each(["retry", "reconcile"])("演示里的 %s 只处理状态匹配的发送记录", async action => {
+  const step = registrationScript.steps.findIndex(frame => frame.focus === "send")
+  const item = applyDemoScript(registrationScript, step).inbox.at(-1)!
+  const attempt = item.action_attempts![0]
+  item.status = "failed"
+  attempt.status = "failed"
+  attempt.delivery_uncertain = action === "reconcile"
+  const path = `/api/inbox/${item.id}/action-plan/`
+  const wrongAction = action === "retry" ? "reconcile" : "retry"
+  expect((await send("POST", path + wrongAction)).status).toBe(409)
+  expect((await send("POST", path + action)).ok).toBe(true)
+  expect(item.status).toBe("sent")
+  expect(attempt.delivery_uncertain).toBe(false)
 })
 
 const personalTodo = scenarios.find(script => script.id === "personal-todo")!

@@ -39,6 +39,8 @@ export interface KnowledgeVersion {
   /** cc-stand 表示改动前补记的内容，不知道是谁改的 */
   author: "owner" | "stand" | "cc-stand"
   summary: string
+  /** 这一版采纳的修改建议：哪个 Stand、在哪个对话里、为什么改 */
+  proposal?: KnowledgeProposal
 }
 
 export interface StandInfo {
@@ -142,7 +144,7 @@ export interface CCRule {
   folder: string
   takeover?: boolean
   state: CCState
-  source: { kind: "conversation" | "timer" | "script" | "plugin"; ref: string }
+  source: { kind: "conversation" | "timer" | "script" | "plugin" | "document"; ref: string }
   when?: CCWhen
   prompt?: string
   boundary?: CCBoundary | null
@@ -195,6 +197,13 @@ export const standKeys = {
   treeDir: (path: string) => ["stand-workspace", "tree", "dir", path] as const,
   treeFile: (path: string) => ["stand-workspace", "tree", "file", path] as const,
   treeHistory: (path: string) => ["stand-workspace", "tree", "history", path] as const,
+  treeSnapshot: (path: string, commit: string) => ["stand-workspace", "tree", "snapshot", path, commit] as const,
+  standKnowledge: (standId: string) => ["stand-workspace", "tree", "stand-knowledge", standId] as const,
+  sharedKnowledge: ["stand-workspace", "tree", "shared"] as const,
+  origin: (path: string) => ["stand-workspace", "tree", "origin", path] as const,
+  recentChanges: ["stand-workspace", "tree", "recent-changes"] as const,
+  proposals: ["stand-workspace", "knowledge-proposals"] as const,
+  docCC: (filter: { path?: string; stand_id?: string }) => ["stand-workspace", "doc-cc", filter] as const,
   treeRecent: (limit: number) => ["stand-workspace", "tree", "recent", limit] as const,
   cc: ["stand-workspace", "cc"] as const,
   ccList: (filter: CCFilter) => ["stand-workspace", "cc", "list", filter] as const,
@@ -234,10 +243,10 @@ export function useStandById(standId: string | undefined) {
   return { ...rest, stand: stands.find((s) => s.id === standId) }
 }
 
-/** Stand 的显示名：根 Stand 显示为「根」 */
+/** Stand 的显示名：根 Stand 显示为「全局 Stand」 */
 export function standLabel(stand: Pick<StandInfo, "id" | "name"> | undefined): string {
   if (!stand) return "未知 Stand"
-  return stand.id === ROOT_STAND_ID ? "根" : stand.name
+  return stand.id === ROOT_STAND_ID ? "全局 Stand" : stand.name
 }
 
 /** 改 Stand 的名字、用的 Agent 和形象；字段不传表示不改，Agent 和形象传空串表示用默认。给本对话的 Stand 起名即转为正式 Stand */
@@ -287,6 +296,7 @@ function useInvalidateAll() {
 
 /** 写文件；ifMatch 为读到的 ETag，不符时后端返回 409 */
 export function useSaveTreeFile() {
+  const client = useQueryClient()
   const invalidate = useInvalidateAll()
   return useMutation({
     mutationFn: ({ path, content, ifMatch }: { path: string; content: string; ifMatch?: string }) =>
@@ -297,7 +307,10 @@ export function useSaveTreeFile() {
           ifMatch ? { "If-Match": ifMatch } : undefined,
         )
         .then((res) => res.body),
-    onSuccess: invalidate,
+    onSuccess: (res, { path, content }) => {
+      client.setQueryData<TreeFile>(standKeys.treeFile(path), (old) => ({ ...old, path, content, etag: res.etag }))
+      void invalidate()
+    },
   })
 }
 
@@ -380,10 +393,198 @@ export function useImportKnowledge() {
   })
 }
 
+/** Stand 查阅时看到的内容；current 表示现在还是这样 */
+export function useKnowledgeSnapshot(path: string, commit: string) {
+  return useQuery({
+    queryKey: standKeys.treeSnapshot(path, commit),
+    queryFn: () => api.get<{ content: string; current: boolean; exists: boolean }>(`/api/knowledge/snapshot${query({ path, commit_sha: commit })}`),
+    retry: false,
+  })
+}
+
+/** Stand 提的一条资料修改建议 */
+export interface KnowledgeProposal {
+  id: string
+  path: string
+  create?: boolean
+  reason: string
+  stand_id: string
+  item_id?: string
+  /** 提建议时 Stand 的名字；全局 Stand 没有 */
+  stand_name?: string
+  /** 在哪个对话里提的；和 Stand 直接说话时没有 */
+  conversation?: string
+  subscription_id?: string
+  created_at: string
+  status: "pending" | "applied" | "rejected"
+}
+
+/** 待批准的修改建议，新的在前 */
+export function usePendingProposals() {
+  const result = useQuery({
+    queryKey: standKeys.proposals,
+    queryFn: () => api.get<{ proposals: KnowledgeProposal[] }>("/api/knowledge/proposals"),
+    retry: false,
+  })
+  return result.data?.proposals ?? noProposals
+}
+const noProposals: KnowledgeProposal[] = []
+
+export function useKnowledgeProposal(id: string) {
+  return useQuery({
+    queryKey: [...standKeys.proposals, id],
+    queryFn: () => api.get<KnowledgeProposal & { content: string; diff: string }>(`/api/knowledge/proposals/${enc(id)}`),
+    retry: false,
+  })
+}
+
+/** 批准或拒绝一条修改建议；和后来的修改合不上时后端返回 409，正文不变 */
+export function useDecideProposal() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: "approve" | "reject" }) =>
+      api.post<KnowledgeProposal & VersionReceipt>(`/api/knowledge/proposals/${enc(id)}/decision`, { decision }),
+    onSettled: invalidate,
+  })
+}
+
+export interface StandKnowledgeInfo {
+  /** 现在能查的全部文档，含它自己目录底下的 */
+  docs: string[]
+  /** 本人指定的文档和文件夹 */
+  refs: KnowledgeRef[]
+  /** 所有对话可用的 */
+  shared: KnowledgeRef[]
+  /** 有不经批准就发送的对话 */
+  auto_send: boolean
+}
+
+export interface KnowledgeRef {
+  path: string
+  folder?: boolean
+  missing?: boolean
+}
+
+/** 所有对话可用的资料；auto_send 表示有不经批准就发送的对话 */
+export function useSharedKnowledge() {
+  return useQuery({
+    queryKey: standKeys.sharedKnowledge,
+    queryFn: () => api.get<{ refs: KnowledgeRef[]; auto_send: boolean }>("/api/knowledge/shared"),
+    retry: false,
+  })
+}
+
+export function useSetSharedKnowledge() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (paths: string[]) => api.put<{ refs: KnowledgeRef[]; auto_send: boolean }>("/api/knowledge/shared", { paths }),
+    onSuccess: (info) => {
+      client.setQueryData(standKeys.sharedKnowledge, info)
+      void client.invalidateQueries({ queryKey: [...standKeys.tree, "stand-knowledge"] })
+    },
+  })
+}
+
+/** 一份文档的出处：第一版，和最近一次改内容的那一版；没记过版本时都没有 */
+export function useKnowledgeOrigin(path: string, enabled = true) {
+  return useQuery({
+    queryKey: standKeys.origin(path),
+    queryFn: () => api.get<{ created: KnowledgeVersion | null; updated: KnowledgeVersion | null }>(`/api/knowledge/origin${query({ path })}`),
+    enabled,
+    retry: false,
+  })
+}
+
+/** 最近改动里，每份文档最后一次是谁改的 */
+export function useRecentChanges() {
+  const result = useQuery({
+    queryKey: standKeys.recentChanges,
+    queryFn: () => api.get<{ changes: Record<string, KnowledgeVersion> }>("/api/knowledge/recent-changes"),
+    retry: false,
+  })
+  return result.data?.changes ?? noChanges
+}
+const noChanges: Record<string, KnowledgeVersion> = {}
+
+export function useStandKnowledge(standId: string) {
+  return useQuery({
+    queryKey: standKeys.standKnowledge(standId),
+    queryFn: () => api.get<StandKnowledgeInfo>(`/api/stands/${enc(standId)}/knowledge`),
+    retry: false,
+  })
+}
+
+export function useSetStandKnowledge(standId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (paths: string[]) => api.put<StandKnowledgeInfo>(`/api/stands/${enc(standId)}/knowledge`, { paths }),
+    onSuccess: (info) => client.setQueryData(standKeys.standKnowledge(standId), info),
+  })
+}
+
 /** 在运行 cc-stand 的电脑上打开；reveal 时只在文件管理器里显示 */
 export function useOpenKnowledge() {
   return useMutation({
     mutationFn: (input: { path: string; reveal: boolean }) => api.post<{ status: string }>("/api/knowledge/open", input),
+  })
+}
+
+export interface DocCCTriggerStatus {
+  cc_id: string
+  checking_from?: string
+  last_success?: string
+  next_check?: string
+  last_error?: string
+  backing_off?: boolean
+  pending_hits?: number
+  failed_hits?: number
+  last_hit_error?: string
+}
+
+/** 文档变化触发 CC 列表及检查状态 */
+export function useKnowledgeDocCC(filter: { path?: string; stand_id?: string } = {}, enabled = true) {
+  return useQuery({
+    queryKey: standKeys.docCC(filter),
+    queryFn: () =>
+      api.get<{ cc: CCRule[]; statuses: DocCCTriggerStatus[] }>(`/api/knowledge/doc-cc${query(filter)}`),
+    enabled,
+    retry: false,
+  })
+}
+
+export function useCreateKnowledgeDocCC() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { path: string; stand_id: string; prompt?: string; state?: CCState; boundary?: CCBoundary | null }) =>
+      api.post<CCRule>("/api/knowledge/doc-cc", input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useUpdateKnowledgeDocCC() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: string; prompt?: string; state?: CCState; boundary?: CCBoundary | null }) =>
+      api.put<CCRule>(`/api/knowledge/doc-cc/${enc(id)}`, body),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteKnowledgeDocCC() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (id: string) => api.delete<{ status: string }>(`/api/knowledge/doc-cc/${enc(id)}`),
+    onSuccess: invalidate,
+  })
+}
+
+/** 手动触发：让原 Stand 基于改稿差异起草知识修改建议（不点击不调用模型） */
+export function useDistillDraftToKnowledge() {
+  const invalidate = useInvalidateAll()
+  return useMutation({
+    mutationFn: (input: { item_id: string; note?: string }) =>
+      api.post<{ status: string; stand_id: string; item_id: string }>("/api/knowledge/distill-draft", input),
+    onSuccess: invalidate,
   })
 }
 

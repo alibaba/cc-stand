@@ -10,6 +10,40 @@ import (
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
+func TestWorkspacePluginLifecycle(t *testing.T) {
+	store := newTestStore(t)
+	dir := store.dataDir
+	pm := NewPluginManager(dir, store)
+	check := func(status string) {
+		t.Helper()
+		entry, found, err := pm.Get("workspace")
+		if err != nil || !found || !entry.Official || entry.Status != status ||
+			entry.PageKind != "builtin" || entry.Page != "/workspace" ||
+			entry.Enabled != (status == "active") || entry.Installed != (status != "available") ||
+			len(entry.Permissions)+len(entry.Actions)+len(entry.Triggers)+len(entry.Skills) != 0 {
+			t.Fatalf("工作区插件状态应为 %s，得到 %+v，错误 %v", status, entry, err)
+		}
+	}
+	check("available")
+	if _, err := pm.Install("workspace", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if report := CheckPluginDir(filepath.Join(dir, "plugins", "workspace")); !report.OK || len(report.Warnings) != 0 {
+		t.Fatalf("工作区插件清单或说明有误：%v，%v", report.Errors, report.Warnings)
+	}
+	pm = NewPluginManager(dir, store)
+	check("active")
+	enabled := false
+	if _, err := pm.Update("workspace", PluginPatch{Enabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	check("disabled")
+	if err := pm.Uninstall("workspace", false); err != nil {
+		t.Fatal(err)
+	}
+	check("available")
+}
+
 func TestPluginManagerSQLiteLifecycleReapprovalAndDataIsolation(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
@@ -174,8 +208,12 @@ triggers:
 		t.Fatalf("Install crm-helper: %v", err)
 	}
 	allowed := []string{"stand_sales"}
-	if _, err := pm.Update("crm-helper", PluginPatch{StandIDs: &allowed}); err != nil {
+	entry, err := pm.Update("crm-helper", PluginPatch{StandIDs: &allowed})
+	if err != nil {
 		t.Fatalf("Update stand_ids: %v", err)
+	}
+	if len(entry.Skills) != 1 || entry.Skills[0] != "skills/SKILL.md" {
+		t.Fatalf("expected relative skill path in plugin entry, got %v", entry.Skills)
 	}
 	if got := pm.ActiveSkillsForStand("stand_sales"); len(got) != 1 {
 		t.Fatalf("expected 1 skill for stand_sales, got %d", len(got))

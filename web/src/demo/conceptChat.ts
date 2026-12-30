@@ -78,7 +78,7 @@ export const steerReply: DemoScript = {
       title: "看看草稿",
       caption: "核对草稿，仍可修改。",
       plot: "Stand 收到补充，把参展和印刷分开回答。",
-      operation: "核对草稿。点「发送」前，也可以选「无需回复」。",
+      operation: "核对草稿。点「批准发送」前，也可以选「无需回复」。",
       focus: "plan",
       draft: photoReply,
       route: direct,

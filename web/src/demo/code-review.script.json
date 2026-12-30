@@ -44,7 +44,7 @@
       "title": "给周杨起草初审意见",
       "route": "/subscriptions/sub-code-review",
       "plot": "草稿标出问题行、修改建议和一个能复现问题的输入。",
-      "operation": "核对预期导入的页码。点正文可以修改，确认后点「发送」。",
+      "operation": "核对预期导入的页码。点正文可以修改，确认后点「批准发送」。",
       "caption": "把出错条件和预期页码一起写进回复。",
       "focus": "plan",
       "mutation": "showFrame",

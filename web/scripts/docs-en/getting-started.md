@@ -65,8 +65,8 @@ Enter this instruction in the chat and select **交给 Stand** (Hand to Stand).
 The instruction stays private in the console. **直发** (Direct send) sends the text in the input box to the contact.
 
 1. **Review.** A draft might read “Pick up the photos at the east gate from 16:00 tomorrow with a pickup code.” Check the recipient, time, location and pickup requirement.
-2. **Edit.** Select the draft text, change “photos” to “exhibition photos” and select **保存** (Save). The draft still needs approval.
-3. **Finish.** Select **× 无需回复** (No reply needed) to discard the draft. To send a real message from the signed-in DingTalk account, select **发送** (Send) and look for **已发送** (Sent).
+2. **Edit.** Select the draft text, change “photos” to “exhibition photos” and select **保存修改** (Save changes). The draft still needs approval.
+3. **Finish.** Select **无需回复** (No reply needed) to discard the draft. To send a real message from the signed-in DingTalk account, select **批准发送** (Approve and send) and look for **已发送** (Sent).
 
 If only a private answer appears, check that the instruction explicitly asks for a reply to the contact and that the CC rule allows Reply. If a plan lists several actions, review each one before selecting **批准并执行** (Approve and execute), which approves the entire plan.
 

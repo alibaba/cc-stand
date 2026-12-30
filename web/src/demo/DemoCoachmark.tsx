@@ -64,7 +64,7 @@ function positionTip(box: DOMRect, card: HTMLElement) {
   card.style.setProperty("--arrow-y", arrowY + "px")
 }
 
-// 只有一条回复的轮次是回复气泡：正文点一下就能改，旁边是「发送」。其余轮次是 Stand 处理气泡，完整过程收在里面。
+// 只有一条回复的轮次是回复气泡，其余轮次是 Stand 处理气泡。
 const bubble = 'article[aria-label="Agent 处理气泡"]'
 const round = 'article[aria-label="Stand 处理气泡"]'
 const targets: Record<string, string> = {
@@ -80,7 +80,7 @@ const targets: Record<string, string> = {
   todoPlan: '[aria-label="整组行动方案"]',
   todoOpen: `li:has(> button[aria-label="标记「${todoTitle}」为已完成"])`,
   todoCompleted: `li:has(> button[aria-label="标记「${todoTitle}」为未完成"])`,
-  todoEvent: '[aria-labelledby="activity-title"] [aria-label="最近"] li > details',
+  todoEvent: 'article[aria-label="动态详情"] section[aria-label="原始消息"]',
   subscription: 'aside [data-subscription-id="sub-zhou"]',
   incoming: "[data-message-id]",
   agentButton: 'main button[aria-label="交给 Stand"]',
@@ -109,9 +109,8 @@ const visible = (element: Element) => element.getClientRects().length > 0
 
 function findTarget(focus: string) {
   const found = Array.from(document.querySelectorAll(targets[focus])).filter(visible)
-  if (focus === "todoEvent") return found.find(node => node.querySelector("summary")?.textContent?.includes("插件触发"))
-  // 「发送」没有单独的标签，按按钮文字找。
-  return (focus === "send" ? found.filter(button => button.textContent === "发送") : found).at(-1)
+  if (focus === "todoEvent") return found.find(node => node.textContent?.includes(todoTitle))
+  return (focus === "send" ? found.filter(button => button.textContent === "批准发送") : found).at(-1)
 }
 
 // 输入框没有固定的 id，按它的标签「交给 Stand 或直发」找。
@@ -211,9 +210,10 @@ export function DemoCoachmark({ en }: { en: boolean }) {
           if (tab.getAttribute("aria-pressed") !== "true") tab.click()
         }
         if (step.focus === "todoEvent") {
-          const details = findTarget(step.focus) as HTMLDetailsElement | undefined
-          if (!details) return
-          details.open = true
+          const row = Array.from(document.querySelectorAll<HTMLButtonElement>('ol[aria-label="动态列表"] button[data-current]'))
+            .find(button => button.textContent?.includes("插件触发"))
+          if (!row) return
+          if (row.dataset.current !== "true") row.click()
         }
         if (step.focus === "todoCompleted") {
           const tab = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="待办筛选"] [role=tab]'))

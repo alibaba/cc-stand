@@ -45,15 +45,15 @@
   }
 }
 
-/* 官网内嵌演示：让工作台和播放栏各占一行，收放时按实际高度分配空间。 */
-#root:has(> .demo-director[data-homepage]) {
+/* 首页和文档中的理念演示共用布局，展开播放栏时给原文和动态详情留出空间。 */
+#root:has(> .demo-director:is([data-homepage], [data-concept])) {
   display: flex;
   flex-direction: column;
 }
 #root:has(> .demo-director[data-homepage]) :has(> .max-w-conversation-input) {
   padding-bottom: 2px;
 }
-.demo-director[data-homepage] {
+.demo-director:is([data-homepage], [data-concept]) {
   position: relative;
   inset: auto;
   transform: none;

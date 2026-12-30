@@ -331,7 +331,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 								return err
 							}
 						}
-						if err := s.db.migrateSQLiteV7ToV8(); err != nil {
+						if err := s.db.migrateSQLiteV7ToV8(version == sqliteV7SchemaVersion); err != nil {
 							return err
 						}
 					}
@@ -1591,6 +1591,8 @@ func cloneInboxItem(item *InboxItem) *InboxItem {
 			cp.Messages[index].QuotedMessage = &quote
 		}
 	}
+	cp.KnowledgeReads = append([]KnowledgeRead(nil), item.KnowledgeReads...)
+	cp.KnowledgeProposals = append([]string(nil), item.KnowledgeProposals...)
 	cp.TriggerReactions = append([]TriggerReaction(nil), item.TriggerReactions...)
 	for index := range cp.TriggerReactions {
 		if item.TriggerReactions[index].RemovedAt != nil {

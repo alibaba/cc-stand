@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,6 +234,33 @@ func TestInitMemoryBudgetExpiryPartialThenResume(t *testing.T) {
 }
 
 // 空窗口：首页为空即 completed，scaffold 正常生成，不留断点。
+func TestInitMemoryFromConversationPreservesDreamConfig(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "dws")
+	writeFakeDWS(t, bin, "", nil)
+	engine, dir := newInitMemoryTestEngine(t, bin)
+	engine.cfg.Subscriptions[0].DreamEnabled = true
+	engine.cfg.Subscriptions[0].Source.Profile = "memory-test"
+	config := filepath.Join(dir, "config.yaml")
+	writes := 0
+	server, err := newServer(config, engine.cfg, engine, func(path string, cfg *dingconfig.Config) error {
+		writes++
+		return dingconfig.Save(path, cfg)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := writes // 启动时可能会规范化订阅 ID，回填本身不得触发写入。
+	subID := server.configSnapshot().Subscriptions[0].ID
+	response := doBatchRequest(t, server.Handler(), http.MethodPost, "/api/subscriptions/"+subID+"/init-memory",
+		fmt.Sprintf(`{"since":%q}`, initMemoryTestSince.Format(time.RFC3339)))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"dream_enabled":true`) {
+		t.Fatalf("omitted option did not preserve subscription setting: %d %s", response.Code, response.Body.String())
+	}
+	if writes != before {
+		t.Fatal("history-only request wrote configuration")
+	}
+}
+
 func TestInitMemoryEmptyWindowCompletes(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "dws")
 	writeFakeDWS(t, bin, "", nil)

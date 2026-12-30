@@ -829,7 +829,72 @@ func TestCreateFileAndLocalPath(t *testing.T) {
 	}
 	for _, path := range []string{"脚本.command", "../self.md", "/etc/hosts"} {
 		if _, _, err := workspace.LocalPath(path); !errors.Is(err, ErrInvalidPath) {
-			t.Errorf("LocalPath(%q) error = %v", path, err)
+			t.Errorf("LocalPath(%q) error = %v, want ErrInvalidPath", path, err)
 		}
+	}
+}
+
+func TestDocContentRevisionQuietWindowAndRename(t *testing.T) {
+	f := newVersionsFixture(t)
+	f.disk("笔记/规范.md", "初始版本\n")
+	base, err := f.versions.EnsureSnapshot("笔记/规范.md")
+	if err != nil || base.Commit == "" {
+		t.Fatalf("EnsureSnapshot = %#v, %v", base, err)
+	}
+
+	// 1. 外部编辑在静默期内不提交也不报告，改回原文后也不产生新提交。
+	f.disk("笔记/规范.md", "临时草稿\n")
+	rev, err := f.versions.DocContentRevision("笔记/规范.md", time.Now(), time.Minute)
+	if err != nil || !rev.Exists || !rev.QuietWait || rev.Commit != "" {
+		t.Fatalf("during quiet window = %#v, %v", rev, err)
+	}
+	f.disk("笔记/规范.md", "初始版本\n")
+	rev, err = f.versions.DocContentRevision("笔记/规范.md", time.Now().Add(2*time.Minute), time.Minute)
+	if err != nil || rev.QuietWait || rev.Commit != base.Commit {
+		t.Fatalf("reverted during quiet window = %#v, %v (want base %s)", rev, err, base.Commit)
+	}
+
+	// 2. 静默期过后检测到正文变化，产出新 Commit 和 Diff。
+	f.disk("笔记/规范.md", "修订版 B\n")
+	revB, err := f.versions.DocContentRevision("笔记/规范.md", time.Now().Add(2*time.Minute), time.Minute)
+	if err != nil || !revB.Exists || revB.QuietWait || revB.Commit == "" || revB.Commit == base.Commit {
+		t.Fatalf("after quiet window = %#v, %v", revB, err)
+	}
+	if !strings.Contains(revB.Diff, "+修订版 B") {
+		t.Errorf("diff missing updated line: %q", revB.Diff)
+	}
+
+	// 3. 纯改名不改变有效正文修订 SHA。
+	f.rename("笔记/规范.md", "新规范.md")
+	revRenamed, err := f.versions.DocContentRevision("笔记/新规范.md", time.Now().Add(2*time.Minute), time.Minute)
+	if err != nil || revRenamed.Commit != revB.Commit {
+		t.Fatalf("pure rename changed content revision: got %#v, want %s", revRenamed, revB.Commit)
+	}
+
+	// 4. 再改回初始内容（A -> B -> A），产生不同于 B 和初始基线的新有效修订。
+	f.disk("笔记/新规范.md", "初始版本\n")
+	revA2, err := f.versions.DocContentRevision("笔记/新规范.md", time.Now().Add(4*time.Minute), time.Minute)
+	if err != nil || revA2.Commit == "" || revA2.Commit == revB.Commit || revA2.Commit == base.Commit {
+		t.Fatalf("A->B->A revision = %#v, %v (base=%s, B=%s)", revA2, err, base.Commit, revB.Commit)
+	}
+
+	// 5. 已超过静默期的外部编辑在提交快照后不再额外等待第二次静默期。
+	f.disk("笔记/新规范.md", "已静默的外部编辑\n")
+	abs := filepath.Join(f.dataDir, "workspace", "笔记", "新规范.md")
+	now := time.Now()
+	oldTime := now.Add(-30 * time.Second)
+	if err := os.Chtimes(abs, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	revImmediate, err := f.versions.DocContentRevision("笔记/新规范.md", now, 10*time.Second)
+	if err != nil || revImmediate.QuietWait || revImmediate.Commit == "" || revImmediate.Commit == revA2.Commit {
+		t.Fatalf("already-quiet external edit waited twice: %#v, %v", revImmediate, err)
+	}
+
+	// 6. Git 异常时返回错误，不能被掩盖为 QuietWait=true。
+	t.Setenv("PATH", t.TempDir())
+	f.versions.ready = false
+	if revErr, err := f.versions.DocContentRevision("笔记/新规范.md", now, time.Minute); err == nil || revErr.QuietWait {
+		t.Fatalf("expected git error instead of QuietWait, got rev=%#v err=%v", revErr, err)
 	}
 }

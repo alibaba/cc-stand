@@ -10,7 +10,7 @@ Xiaoman forwards two notices about a photo exhibition. The first requests an app
 
 1. In the chat with Xiaoman, enter “Use only these two notices. Summarize the materials and deadline in one sentence.” Select **Hand to Stand (交给 Stand)**.
 2. Check the draft against both notices. It might read “Submit the application form and description by 5 PM on Friday.” Xiaoman cannot see the draft.
-3. Lin Lan decides to write the description. Click the draft text and add “I’ll write the description.” Select **Save (保存)** to update the draft.
+3. Lin Lan decides to write the description. Click the draft text and add “I’ll write the description.” Select **Save changes (保存修改)** to update the draft.
 
 ## Try one conversation {#先选一个单聊试用}
 
@@ -21,8 +21,8 @@ Xiaoman forwards two notices about a photo exhibition. The first requests an app
 
 ## Review without sending {#走完一次审批不必真的发出去}
 
-- **Practice only.** Select **× No reply needed (无需回复)** to end the round without sending anything.
-- **Send the reply.** Check the recipient and the added commitment. Select **Send (发送)** and look for **Sent (已发送)**. Xiaoman receives the final message from Lin Lan’s personal DingTalk account. The instruction and first draft stay private.
+- **Practice only.** Select **No reply needed (无需回复)** to end the round without sending anything.
+- **Send the reply.** Check the recipient and the added commitment. Select **Approve and send (批准发送)** and look for **Sent (已发送)**. Xiaoman receives the final message from Lin Lan’s personal DingTalk account. The instruction and first draft stay private.
 
 ## Decide which data to share {#能控制哪些数据交给-ai}
 

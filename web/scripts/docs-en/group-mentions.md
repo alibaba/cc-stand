@@ -31,6 +31,6 @@ Select **Add conversation → Group (添加对话 → 群)**. Search and check t
 1. Chen Dong posts “DingTalk is connected, but group messages get no response.” The message may appear in the conversation. It should not trigger this rule.
 2. Chen Dong selects Lin Lan from the DingTalk member list and posts “@Lin Lan DingTalk is connected, but group messages get no response. What should I check?” Open **Activity (动态)** for the support group to verify the new entry. The draft should ask Chen Dong to open **CC** in the affected chat and check for **This conversation is paused (这个对话已暂停)**. If paused, select **Resume (恢复)** beside the notice.
 
-The website demo uses sample data. In a real group, select **No reply needed (无需回复)** to end the exercise. **Send (发送)** posts to the group from the signed-in DingTalk account.
+The website demo uses sample data. In a real group, select **No reply needed (无需回复)** to end the exercise. **Approve and send (批准发送)** posts to the group from the signed-in DingTalk account.
 
 Plain text containing `@` followed by the account holder’s real name can also match. Other messages may still sync and provide context for later replies. If no activity appears, see [DWS diagnostics](./dws-diagnostics.md).
