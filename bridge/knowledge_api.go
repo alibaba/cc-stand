@@ -57,9 +57,24 @@ func (s *Server) handleKnowledge(w http.ResponseWriter, r *http.Request) (any, e
 		return s.handleKnowledgeImport(w, r)
 	case "/api/knowledge/open":
 		return s.handleKnowledgeOpen(r)
-	default:
-		return nil, httpError{status: http.StatusNotFound, msg: "not found"}
+	case "/api/knowledge/shared":
+		return s.handleSharedKnowledge(r)
+	case "/api/knowledge/origin":
+		return s.handleKnowledgeOrigin(r)
+	case "/api/knowledge/recent-changes":
+		return s.handleKnowledgeRecentChanges(r)
+	case "/api/knowledge/snapshot":
+		return s.handleKnowledgeSnapshot(r)
+	case "/api/knowledge/distill-draft":
+		return s.handleKnowledgeDistillDraft(r)
 	}
+	if r.URL.Path == "/api/knowledge/doc-cc" || strings.HasPrefix(r.URL.Path, "/api/knowledge/doc-cc/") {
+		return s.handleKnowledgeDocCC(r)
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/knowledge/proposals") {
+		return s.handleKnowledgeProposals(r)
+	}
+	return nil, httpError{status: http.StatusNotFound, msg: "not found"}
 }
 
 // handleKnowledgeHistory 列一份文档的版本；带 commit_sha 时取那一版的正文和改动。
@@ -133,6 +148,7 @@ func (s *Server) handleKnowledgeRevert(w http.ResponseWriter, r *http.Request) (
 		return nil, treeAPIError(err)
 	}
 	w.Header().Set("ETag", etag)
+	s.wakeDocumentTriggers()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path}})
 	return struct {
 		Path         string `json:"path"`

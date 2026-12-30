@@ -13,6 +13,7 @@ import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { InboxItem } from "@/types/api"
 import { replyDraftAction, type BubbleRef } from "./DraftBubble"
+import { DistillDraftButton, KnowledgeBasis, RoundProposals } from "./KnowledgeReview"
 import { useProcessView } from "./stands"
 import { ReviewBadge } from "./ReviewBadge"
 import { canDismiss, reviewState } from "./review"
@@ -170,9 +171,12 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
               onSuccess: () => toast.success("已重新进入处理队列"), ...done("重跑"), onSettled: () => setConfirmRetry(false),
             })} />
         )}
+        <KnowledgeBasis item={item} />
+        <DistillDraftButton item={item} />
         <ProcessFold item={item} processItem={processItem} onOpenMission={onOpenMission} open={planControls && (item.status === "draft" || failed)}>
           {planControls ? <AgentBubble item={item} processItem={processItem} onOpenMission={onOpenMission} signature={signature} agentName={agentName} /> : undefined}
         </ProcessFold>
+        <RoundProposals item={item} />
       </div>
     </article>
   )

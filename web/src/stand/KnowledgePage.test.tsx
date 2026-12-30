@@ -1,14 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { ApiError, api } from "@/api/client"
-import type { RecentFile, StandInfo, TreeEntry } from "@/api/stands"
+import type { KnowledgeProposal, RecentFile, StandInfo, TreeEntry } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import { KnowledgePage } from "./KnowledgePage"
-import { useKnowledgeTreeView, useOpenDocs } from "./stands"
+import { useStandLauncherControl } from "./StandLauncher"
+import { useKnowledgeDrafts, useKnowledgeTreeView, useOpenDocs } from "./stands"
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
@@ -33,6 +34,8 @@ function backend(init: {
   dirs?: Record<string, TreeEntry[]>
   files?: Record<string, string | { content: string; unversioned?: boolean }>
   recent?: RecentFile[]
+  proposals?: KnowledgeProposal[]
+  shared?: string[]
   versions?: Record<string, { commit_sha: string; committed_at: string; author: "owner" | "stand" | "cc-stand"; summary: string; content: string; diff: string }[]>
 } = {}) {
   let version = 1
@@ -57,6 +60,17 @@ function backend(init: {
     const { pathname, path, url } = target(raw)
     if (pathname === "/api/stands") return { stands }
     if (pathname === "/api/prompt-profiles") return { roles: [], risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [] }
+    if (pathname === "/api/knowledge/proposals") return { proposals: init.proposals ?? [] }
+    if (pathname.startsWith("/api/knowledge/proposals/")) {
+      const id = pathname.slice("/api/knowledge/proposals/".length)
+      const hit = (init.proposals ?? []).find((item) => item.id === id)
+      if (!hit) throw new ApiError(404, "not found")
+      return { ...hit, content: "", diff: "" }
+    }
+    if (pathname === "/api/knowledge/doc-cc") return { cc: [], statuses: [] }
+    if (pathname === "/api/knowledge/shared") return { refs: (init.shared ?? []).map((p) => ({ path: p, folder: !p.endsWith(".md") })), auto_send: false }
+    if (pathname === "/api/knowledge/origin") return { created: null, updated: null }
+    if (pathname === "/api/knowledge/recent-changes") return { changes: {} }
     if (pathname === "/api/tree/recent") return { files: init.recent ?? [] }
     if (pathname === "/api/tree") {
       if (!state.dirs[path]) throw new ApiError(404, "目录不存在")
@@ -169,26 +183,67 @@ beforeEach(() => {
   useKnowledgeTreeView.setState({ expanded: [] })
   useOpenDocs.setState({ paths: [], collapsed: false, height: null })
   useKnowledgeTreeView.setState({ collapsed: false })
+  useKnowledgeDrafts.setState({ drafts: {} })
   // 路由每次导航后会调 window.scrollTo，jsdom 没实现
   vi.spyOn(window, "scrollTo").mockImplementation(() => {})
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(errorToast).mockClear(); vi.mocked(toast.success).mockClear() })
 
 describe("recent documents", () => {
-  it("lists recently changed documents when no path is given", async () => {
+  it("hides daily memory logs and MEMORY.md by default in 动态 and reveals them with the toggle", async () => {
     const { get } = backend({ recent: [
       { path: "team/评审助手/memory/2026-12-16.md", name: "2026-12-16.md", modified_at: "2026-12-16T08:00:00Z" },
+      { path: "team/MEMORY.md", name: "MEMORY.md", modified_at: "2026-12-15T08:00:00Z" },
       { path: "USER.md", name: "USER.md", modified_at: "2026-12-10T08:00:00Z" },
     ] })
-    mount("/knowledge")
+    const { user } = mount("/knowledge")
 
     expect(await screen.findByRole("heading", { name: "动态", level: 1 })).toBeInTheDocument()
+    expect(await screen.findByRole("link", { name: /^关于你/ })).toHaveAttribute("href", "/knowledge?path=USER.md")
+    expect(screen.queryByRole("link", { name: /^2026-12-16/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: /^MEMORY/ })).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledWith("/api/tree/recent?limit=30")
+
+    // 切换显示记忆记录
+    await user.click(screen.getByRole("button", { name: "显示记忆记录" }))
     const first = await screen.findByRole("link", { name: /^2026-12-16/ })
     expect(first).toHaveAttribute("href", `/knowledge?path=${encodeURIComponent("team/评审助手/memory/2026-12-16.md")}`)
     // memory 目录在界面上叫「记忆」
     expect(first).toHaveTextContent("team / 评审助手 / 记忆")
-    expect(screen.getByRole("link", { name: /^关于你/ })).toHaveAttribute("href", "/knowledge?path=USER.md")
-    expect(get).toHaveBeenCalledWith("/api/tree/recent?limit=30")
+    expect(screen.getByRole("link", { name: /^MEMORY/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "隐藏记忆记录" })).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "隐藏记忆记录" }))
+    expect(screen.queryByRole("link", { name: /^2026-12-16/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: /^MEMORY/ })).not.toBeInTheDocument()
+  })
+
+  it("hides 已打开 when no documents are open, shows pending proposal count badge and tree row dot, and dims runtime entries", async () => {
+    backend({
+      dirs: {
+        "": [folder("memory"), folder("notes"), file("AGENTS.md"), file("USER.md")],
+        notes: [file("notes/plan.md")],
+      },
+      proposals: [{
+        id: "p1", path: "notes/plan.md", reason: "补充说明", stand_id: "root",
+        created_at: "2026-12-16T08:00:00Z", status: "pending",
+      }],
+    })
+    useKnowledgeTreeView.setState({ expanded: ["notes"] })
+    mount("/knowledge")
+
+    await screen.findByRole("heading", { name: "动态", level: 1 })
+    // 未打开任何文档时不显示「已打开」分区
+    expect(screen.queryByRole("region", { name: "已打开" })).not.toBeInTheDocument()
+    // 「动态」导航显示待审数量角标
+    expect(await tree().findByLabelText("1 条待批准修改建议")).toHaveTextContent("1")
+    // 目录树中对应文件行带待审小圆点
+    const planLink = await tree().findByRole("link", { name: "plan" })
+    expect(within(planLink).getByTitle("有待批准修改建议")).toBeInTheDocument()
+    // 运行态条目在单棵树内弱化显示
+    expect(tree().getByRole("link", { name: "记忆" }).className).toContain("text-text-muted")
+    expect(tree().getByRole("link", { name: "AGENTS" }).className).toContain("text-text-muted")
+    expect(tree().getByRole("link", { name: "notes" }).className).toContain("text-text-secondary")
   })
 
   it("marks 动态 as the current page when no path is given", async () => {
@@ -288,15 +343,13 @@ describe("folders", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("读取失败：磁盘读不了")
   })
 
-  it("opens a new document without calling the backend; the file is created by its first save", async () => {
+  it("opens a new document inline in the tree without calling the backend; the file is created by its first save", async () => {
     const { post, putWithMeta } = backend({ dirs })
     const { user, router } = mount("/knowledge?path=notes")
 
     await user.click(await screen.findByRole("button", { name: "新建文件" }))
-    const dialog = await screen.findByRole("dialog", { name: "新建文件" })
-    expect(dialog).toHaveTextContent("建在：notes")
-    await user.type(within(dialog).getByRole("textbox", { name: "文件名" }), "发布计划")
-    await user.click(within(dialog).getByRole("button", { name: "打开" }))
+    const input = await tree().findByRole("textbox", { name: "新文件名" })
+    await user.type(input, "发布计划{Enter}")
 
     await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/发布计划.md" }))
     expect(post).not.toHaveBeenCalled()
@@ -307,14 +360,13 @@ describe("folders", () => {
     await waitFor(() => expect(putWithMeta).toHaveBeenCalledWith(`/api/tree/file?path=${encodeURIComponent("notes/发布计划.md")}`, { content: "# 发布计划" }, undefined))
   })
 
-  it("creates a folder through the tree API and opens it", async () => {
+  it("creates a folder inline through the tree API and opens it", async () => {
     const { post } = backend({ dirs })
     const { user, router } = mount("/knowledge?path=notes")
 
     await user.click(await screen.findByRole("button", { name: "新建文件夹" }))
-    const dialog = await screen.findByRole("dialog", { name: "新建目录" })
-    await user.type(within(dialog).getByRole("textbox", { name: "名称" }), "2026")
-    await user.click(within(dialog).getByRole("button", { name: "确定" }))
+    const input = await tree().findByRole("textbox", { name: "新文件夹名" })
+    await user.type(input, "2026{Enter}")
 
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tree/nodes", { parent: "notes", name: "2026", kind: "folder" }))
     await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/2026" }))
@@ -336,18 +388,37 @@ describe("folders", () => {
     expect(screen.queryByRole("dialog", { name: "新建 Stand" })).not.toBeInTheDocument()
   })
 
-  it("shows the reason when creating a folder is rejected and keeps the dialog open", async () => {
+  it("shows the reason when creating a folder inline is rejected and keeps the input open", async () => {
     const { post } = backend({ dirs })
     post.mockRejectedValue(new ApiError(409, "already exists"))
     const { user } = mount("/knowledge?path=notes")
 
     await user.click(await screen.findByRole("button", { name: "新建文件夹" }))
-    const dialog = await screen.findByRole("dialog", { name: "新建目录" })
-    await user.type(within(dialog).getByRole("textbox", { name: "名称" }), "2026")
-    await user.click(within(dialog).getByRole("button", { name: "确定" }))
+    const input = await tree().findByRole("textbox", { name: "新文件夹名" })
+    await user.type(input, "2026{Enter}")
 
     await waitFor(() => expect(errorToast).toHaveBeenCalledWith("新建目录失败：同名的项已存在（already exists）"))
-    expect(screen.getByRole("dialog", { name: "新建目录" })).toBeInTheDocument()
+    expect(tree().getByRole("textbox", { name: "新文件夹名" })).toBeInTheDocument()
+  })
+
+  it("keeps empty folder view minimal without extra action buttons, and supports hover + and ⋮ on tree rows", async () => {
+    backend({ dirs })
+    const { user, router } = mount("/knowledge?path=notes")
+
+    expect(await screen.findByText("还没有内容")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "写一篇" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "从文件夹导入" })).not.toBeInTheDocument()
+
+    // 目录树悬停「⋮」打开操作菜单
+    await user.click(await tree().findByRole("button", { name: "notes的更多操作" }))
+    expect(within(screen.getByRole("menu", { name: "目录操作" })).getByRole("menuitem", { name: "新建文件" })).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+
+    // 目录树悬停「+」在目标目录下原地新建文档
+    await user.click(tree().getByRole("button", { name: "在notes里新建文件" }))
+    const input = await tree().findByRole("textbox", { name: "新文件名" })
+    await user.type(input, "周报{Enter}")
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/周报.md" }))
   })
 })
 
@@ -356,15 +427,23 @@ describe("documents", () => {
   const files = { "notes/plan.md": "# 计划\n\n## 目标\n\n周五发布\n\n## 风险\n\n暂无", "USER.md": "我是产品经理" }
   const planUrl = "/api/tree/file?path=notes%2Fplan.md"
 
-  it("renders a Markdown document with its outline", async () => {
+  it("renders a Markdown document in read-only view with its outline, and enters source editor on 编辑", async () => {
     backend({ dirs, files })
     mount("/knowledge?path=notes%2Fplan.md")
 
     expect(await screen.findByRole("heading", { name: "plan", level: 1 })).toBeInTheDocument()
-    expect(await screen.findByRole("heading", { name: "目标", level: 2 })).toBeInTheDocument()
-    expect(screen.getByText("周五发布")).toBeInTheDocument()
+    expect(await screen.findByText("周五发布")).toBeInTheDocument()
+    expect(screen.queryByRole("textbox", { name: "编辑plan" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "放弃" })).not.toBeInTheDocument()
     const outline = within(screen.getByRole("navigation", { name: "本页大纲" }))
-    expect(outline.getAllByRole("button").map(button => button.textContent)).toEqual(["计划", "目标", "风险"])
+    const outlineButtons = outline.getAllByRole("button")
+    expect(outlineButtons.map(button => button.textContent)).toEqual(["计划", "目标", "风险"])
+    // 默认高亮第一项，且 H2 相对 H1 有层级缩进并带完整标题提示
+    expect(outlineButtons[0]).toHaveAttribute("aria-current", "location")
+    expect(outlineButtons[1]).toHaveAttribute("title", "目标")
+    expect(parseFloat(outlineButtons[1].style.paddingInlineStart)).toBeGreaterThan(parseFloat(outlineButtons[0].style.paddingInlineStart))
     // 文件名只在顶上路径的最后一段，点它重命名
     expect(within(screen.getByRole("navigation", { name: "当前位置" })).getByRole("button", { name: "plan.md" })).toHaveAttribute("title", "点击重命名")
     expect(screen.queryByRole("button", { name: "移动" })).not.toBeInTheDocument()
@@ -374,8 +453,9 @@ describe("documents", () => {
     const { putWithMeta, state } = backend({ dirs, files })
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "编辑" }))
-    const editor = screen.getByRole("textbox", { name: "编辑plan" })
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
     expect(editor).toHaveValue(files["notes/plan.md"])
     await user.clear(editor)
     await user.type(editor, "## 新目标")
@@ -384,22 +464,50 @@ describe("documents", () => {
     await waitFor(() => expect(putWithMeta).toHaveBeenCalledWith(planUrl, { content: "## 新目标" }, { "If-Match": '"v1-notes/plan.md"' }))
     expect(putWithMeta).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已保存"))
-    // 回到阅读，显示的是存下的内容
-    expect(await screen.findByRole("heading", { name: "新目标", level: 2 })).toBeInTheDocument()
-    expect(screen.queryByRole("textbox", { name: "编辑plan" })).not.toBeInTheDocument()
+    // 保存后回到只读阅读态，保存/放弃按钮收起，正文是存下的内容
+    await waitFor(() => expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument())
+    expect(screen.getByRole("heading", { name: "新目标", level: 2 })).toBeInTheDocument()
     expect(state.files["notes/plan.md"].content).toBe("## 新目标")
   })
 
-  it("discards the draft on 取消 and starts the next edit from the stored content", async () => {
+  it("updates the file cache immediately on save so the next edit uses the new ETag without flashing old text", async () => {
+    const { get, putWithMeta } = backend({ dirs, files })
+    const originalGet = get.getMockImplementation()!
+    let blockRefetch = false
+    get.mockImplementation(async (raw) => {
+      if (blockRefetch && raw === planUrl) return new Promise(() => {})
+      return originalGet(raw)
+    })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
+    blockRefetch = true
+    await user.clear(editor)
+    await user.type(editor, "第一改")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument())
+    // 后台重拉还没回来，阅读态也保持刚存的内容，不闪回旧版
+    expect(screen.getByText("第一改")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    await user.type(await screen.findByRole("textbox", { name: "编辑plan" }), "再改")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(putWithMeta).toHaveBeenLastCalledWith(planUrl, { content: "第一改再改" }, { "If-Match": '"v2-notes/plan.md"' }))
+  })
+
+  it("discards the draft on 放弃 and restores the stored content", async () => {
     const { putWithMeta } = backend({ dirs, files })
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "编辑" }))
-    await user.type(screen.getByRole("textbox", { name: "编辑plan" }), "临时改动")
-    await user.click(screen.getByRole("button", { name: "取消" }))
-    expect(screen.getByText("周五发布")).toBeInTheDocument()
+    await screen.findByText("周五发布")
     await user.click(screen.getByRole("button", { name: "编辑" }))
-    expect(screen.getByRole("textbox", { name: "编辑plan" })).toHaveValue(files["notes/plan.md"])
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
+    await user.type(editor, "临时改动")
+    await user.click(screen.getByRole("button", { name: "放弃" }))
+    expect(await screen.findByText("周五发布")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument()
     expect(putWithMeta).not.toHaveBeenCalled()
   })
 
@@ -407,8 +515,9 @@ describe("documents", () => {
     const { putWithMeta, write, get, state } = backend({ dirs, files })
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "编辑" }))
-    const editor = screen.getByRole("textbox", { name: "编辑plan" })
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
     await user.clear(editor)
     await user.type(editor, "我的改动")
     // 别处（比如 Stand 自己）在这期间改了文件
@@ -431,13 +540,178 @@ describe("documents", () => {
     expect(state.files["notes/plan.md"].content).toBe("我的改动")
   })
 
+  const kept = "没保存"
+
+  it("keeps what was not saved when switching documents, and marks it in 已打开", async () => {
+    const { putWithMeta, state } = backend({ dirs, files })
+    const { router, user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
+    expect(screen.queryByText("未保存 · ⌘S 保存")).not.toBeInTheDocument()
+    await user.type(editor, "，写了一半")
+    expect(screen.getByText("未保存 · ⌘S 保存")).toBeInTheDocument()
+
+    await router.navigate({ to: "/knowledge", search: { path: "USER.md" } })
+    expect(await screen.findByText("我是产品经理")).toBeInTheDocument()
+    expect(screen.getByRole("img", { name: kept })).toBeInTheDocument()
+
+    await router.navigate({ to: "/knowledge", search: { path: "notes/plan.md" } })
+    expect(await screen.findByRole("textbox", { name: "编辑plan" })).toHaveValue(`${files["notes/plan.md"]}，写了一半`)
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(putWithMeta).toHaveBeenCalledWith(planUrl, expect.anything(), { "If-Match": '"v1-notes/plan.md"' }))
+    await waitFor(() => expect(screen.queryByRole("img", { name: kept })).not.toBeInTheDocument())
+    expect(state.files["notes/plan.md"].content).toBe(`${files["notes/plan.md"]}，写了一半`)
+  })
+
+  it("does not overwrite a change made elsewhere while the text was waiting", async () => {
+    const { write, state } = backend({ dirs, files })
+    const { router, user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    await user.type(await screen.findByRole("textbox", { name: "编辑plan" }), "我的")
+    await router.navigate({ to: "/knowledge", search: { path: "USER.md" } })
+    await screen.findByText("我是产品经理")
+    write("notes/plan.md", "别处的改动")
+    // 回来时页面已经读到新的一版；仍要按动笔时那一版核对
+    await router.navigate({ to: "/knowledge", search: { path: "notes/plan.md" } })
+    await user.click(await screen.findByRole("button", { name: "保存" }))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(expect.stringContaining("文档已被别处修改")))
+    expect(state.files["notes/plan.md"].content).toBe("别处的改动")
+    expect(screen.getByRole("textbox", { name: "编辑plan" })).toHaveValue(`${files["notes/plan.md"]}我的`)
+  })
+
+  it("clears the kept text when a save finishes after leaving, and on 放弃", async () => {
+    const { putWithMeta } = backend({ dirs, files })
+    let finish = () => {}
+    putWithMeta.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ body: { path: "notes/plan.md", etag: '"v2"' }, etag: '"v2"' }) }))
+    const { router, user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    await user.type(await screen.findByRole("textbox", { name: "编辑plan" }), "x")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    await router.navigate({ to: "/knowledge", search: { path: "USER.md" } })
+    expect(await screen.findByRole("img", { name: kept })).toBeInTheDocument()
+    await act(async () => finish())
+    await waitFor(() => expect(useKnowledgeDrafts.getState().drafts).toEqual({}))
+
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    await user.type(await screen.findByRole("textbox", { name: "编辑关于你" }), "y")
+    await user.click(screen.getByRole("button", { name: "放弃" }))
+    expect(useKnowledgeDrafts.getState().drafts).toEqual({})
+  })
+
+  it("keeps newer draft typed after unmount/remount when an older in-flight save resolves", async () => {
+    const { putWithMeta } = backend({ dirs, files })
+    let finishFirstSave = () => {}
+    putWithMeta.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        finishFirstSave = () => resolve({ body: { path: "notes/plan.md", etag: '"v2-notes/plan.md"' }, etag: '"v2-notes/plan.md"' })
+      }),
+    )
+    const { router, user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
+    await user.clear(editor)
+    await user.type(editor, "A")
+    await user.click(screen.getByRole("button", { name: "保存" }))
+
+    // 切走卸载旧视图，再切回来继续编辑成 A+B
+    await router.navigate({ to: "/knowledge", search: { path: "USER.md" } })
+    await screen.findByText("我是产品经理")
+    await router.navigate({ to: "/knowledge", search: { path: "notes/plan.md" } })
+    const editor2 = await screen.findByRole("textbox", { name: "编辑plan" })
+    expect(editor2).toHaveValue("A")
+    await user.type(editor2, "+B")
+    expect(useKnowledgeDrafts.getState().drafts["notes/plan.md"]?.content).toBe("A+B")
+
+    // 旧实例的保存返回，不应清掉新实例里打的 A+B 草稿
+    await act(async () => finishFirstSave())
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已保存"))
+    expect(useKnowledgeDrafts.getState().drafts["notes/plan.md"]?.content).toBe("A+B")
+    expect(screen.getByRole("textbox", { name: "编辑plan" })).toHaveValue("A+B")
+  })
+
+  it("does not resurrect a deleted draft or overwrite a newer draft when an unmounted 409 refetch completes", async () => {
+    const { get, write } = backend({ dirs, files })
+    const originalGet = get.getMockImplementation()!
+    let finishRefetch: (() => void) | null = null
+    let holdRefetch = false
+    get.mockImplementation(async (raw) => {
+      if (holdRefetch && raw === planUrl) {
+        return new Promise((resolve) => {
+          finishRefetch = () => resolve(originalGet(raw))
+        })
+      }
+      return originalGet(raw)
+    })
+
+    const { router, user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const editor = await screen.findByRole("textbox", { name: "编辑plan" })
+    await user.clear(editor)
+    await user.type(editor, "A")
+    write("notes/plan.md", "别处的改动")
+    holdRefetch = true
+
+    await user.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(expect.stringContaining("文档已被别处修改")))
+    // 409 重拉期间禁用保存按钮
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled()
+
+    // 切走并删掉草稿（模拟文档被删除）
+    await router.navigate({ to: "/knowledge", search: { path: "USER.md" } })
+    await screen.findByText("我是产品经理")
+    useKnowledgeDrafts.getState().removePrefix("notes/plan.md")
+    expect(useKnowledgeDrafts.getState().drafts["notes/plan.md"]).toBeUndefined()
+
+    // 旧实例的 409 重拉完成，绝不能把已删掉的草稿重新写回 store
+    expect(finishRefetch).not.toBeNull()
+    await act(async () => finishRefetch!())
+    expect(useKnowledgeDrafts.getState().drafts["notes/plan.md"]).toBeUndefined()
+  })
+
+  it("tracks fence char/length in edit-mode outline so nested fences do not desync headings", async () => {
+    const nestedFenceDoc = [
+      "# 第一节",
+      "",
+      "````markdown",
+      "```",
+      "# 代码里的假标题",
+      "```",
+      "````",
+      "",
+      "## 第二节",
+    ].join("\n")
+    backend({ dirs, files: { "notes/plan.md": nestedFenceDoc } })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByRole("heading", { name: "第二节", level: 2 })
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    const outline = within(screen.getByRole("navigation", { name: "本页大纲" }))
+    expect(outline.getAllByRole("button").map((btn) => btn.textContent)).toEqual(["第一节", "第二节"])
+  })
+
+  it("keeps the unsaved text when the document is renamed, and forgets it when the document is deleted", () => {
+    const { keep, rebase, removePrefix } = useKnowledgeDrafts.getState()
+    const draft = { content: "新", base: { content: "旧", etag: "e" } }
+    keep("a/一.md", draft)
+    keep("ab/二.md", draft)
+    rebase("a", "c")
+    expect(Object.keys(useKnowledgeDrafts.getState().drafts).sort()).toEqual(["ab/二.md", "c/一.md"])
+    removePrefix("c")
+    expect(useKnowledgeDrafts.getState().drafts).toEqual({ "ab/二.md": draft })
+  })
+
   it("reports other save failures and keeps the editor open", async () => {
     const { putWithMeta } = backend({ dirs, files })
     putWithMeta.mockRejectedValue(new ApiError(500, "磁盘写不了"))
     const { user } = mount("/knowledge?path=notes%2Fplan.md")
 
-    await user.click(await screen.findByRole("button", { name: "编辑" }))
-    await user.type(screen.getByRole("textbox", { name: "编辑plan" }), "x")
+    await screen.findByText("周五发布")
+    await user.click(screen.getByRole("button", { name: "编辑" }))
+    await user.type(await screen.findByRole("textbox", { name: "编辑plan" }), "x")
     await user.click(screen.getByRole("button", { name: "保存" }))
 
     await waitFor(() => expect(errorToast).toHaveBeenCalledWith("磁盘写不了"))
@@ -450,15 +724,15 @@ describe("documents", () => {
 
     const editor = await screen.findByRole("textbox", { name: "编辑new" })
     expect(editor).toHaveValue("")
-    // 还没有可以回去的内容：没有「取消」，也不报读取失败
-    expect(screen.queryByRole("button", { name: "取消" })).not.toBeInTheDocument()
+    // 还没有可以回去的内容：没有「放弃」，也不报读取失败
+    expect(screen.queryByRole("button", { name: "放弃" })).not.toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
     await user.type(editor, "第一版")
     await user.click(screen.getByRole("button", { name: "保存" }))
 
     await waitFor(() => expect(putWithMeta).toHaveBeenCalledWith("/api/tree/file?path=notes%2Fnew.md", { content: "第一版" }, undefined))
-    expect(await screen.findByText("第一版", { selector: "p" })).toBeInTheDocument()
-    expect(screen.queryByRole("textbox", { name: "编辑new" })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument())
+    expect(await screen.findByText("第一版")).toBeInTheDocument()
     expect(state.files["notes/new.md"].content).toBe("第一版")
   })
 
@@ -472,7 +746,6 @@ describe("documents", () => {
     mount("/knowledge?path=notes%2Fplan.md")
 
     expect(await screen.findByRole("alert")).toHaveTextContent("读取失败：磁盘读不了")
-    expect(screen.getByRole("button", { name: "编辑" })).toBeDisabled()
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
 
@@ -483,7 +756,6 @@ describe("documents", () => {
     expect(await screen.findByRole("heading", { name: "关于你", level: 1 })).toBeInTheDocument()
     expect(await screen.findByText("我是产品经理")).toBeInTheDocument()
     expect(screen.getByText("所有 Stand 共用")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "编辑" })).toBeEnabled()
     expect(screen.queryByRole("button", { name: /USER\.md/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: /全局 Stand/ })).not.toBeInTheDocument()
     // 目录树和「已打开」里各有一条，都标成当前
@@ -588,9 +860,9 @@ describe("documents", () => {
     await waitFor(() => expect(router.state.location.search).toEqual({ path: "notes/roadmap.md" }))
   })
 
-  it("目录树右键菜单：在访达中显示、在文件夹里新建", async () => {
+  it("目录树右键菜单：在访达中显示、在文件夹里原地新建", async () => {
     const { post } = backend({ dirs, files })
-    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    const { user, router } = mount("/knowledge?path=notes%2Fplan.md")
     await screen.findByRole("heading", { name: "plan", level: 1 })
     fireEvent.contextMenu(await tree().findByRole("link", { name: "plan" }))
     const menu = screen.getByRole("menu", { name: "目录操作" })
@@ -601,7 +873,43 @@ describe("documents", () => {
 
     fireEvent.contextMenu(tree().getByRole("link", { name: "archive" }))
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "新建文件" }))
-    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    const input = await tree().findByRole("textbox", { name: "新文件名" })
+    await user.type(input, "归档说明{Enter}")
+    await waitFor(() => expect(router.state.location.search).toEqual({ path: "archive/归档说明.md" }))
+  })
+
+  it("shows a visible document title only when content lacks an H1, moves open-local into ⋯, disables double-click edit, and shows shared badge", async () => {
+    const { post } = backend({ dirs, files, shared: ["notes"] })
+    const { user } = mount("/knowledge?path=notes%2Fplan.md")
+    await screen.findByText("周五发布")
+    const planTitle = screen.getByRole("heading", { name: "plan", level: 1 })
+    // 正文以 # 计划 开头：页面大标题隐去不重复
+    expect(planTitle.className).toContain("sr-only")
+    // 继承父目录共享时，标题下方显示「所有对话可用」徽章
+    expect(screen.getByText("所有对话可用")).toBeInTheDocument()
+    // 顶栏不再重复放置独立的「用本地应用打开」按钮，统一收在「⋯」里
+    expect(screen.queryByRole("button", { name: "用本地应用打开" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "编辑" })).toHaveAttribute("title", "编辑")
+
+    // 双击正文不再误入源码编辑态
+    fireEvent.doubleClick(screen.getByText("周五发布"))
+    expect(screen.queryByRole("textbox", { name: "编辑plan" })).not.toBeInTheDocument()
+
+    // 宽画布与 xl 断点大纲
+    expect(document.querySelector(".kb-doc-canvas")).not.toBeNull()
+    expect(screen.getByRole("complementary", { name: "大纲" }).className).toContain("xl:flex")
+
+    await user.click(screen.getByRole("button", { name: "这份文档的更多操作" }))
+    const docMenu = within(screen.getByRole("menu", { name: "文档操作" }))
+    expect(docMenu.getByRole("menuitem", { name: "删除" })).toBeInTheDocument()
+    await user.click(docMenu.getByRole("menuitem", { name: "用本地应用打开" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/knowledge/open", { path: "notes/plan.md", reveal: false }))
+
+    // 正文没有 # 标题时显示大标题
+    await user.click(tree().getByRole("link", { name: "关于你" }))
+    await screen.findByText("我是产品经理")
+    const aboutTitle = screen.getByRole("heading", { name: "关于你", level: 1 })
+    expect(aboutTitle.className).not.toContain("sr-only")
   })
 
   it("Cmd 点选多项后一起拖到文件夹里", async () => {
@@ -662,11 +970,11 @@ describe("documents", () => {
       { path: "notes/plan.md", commit_sha: "sha-1" },
       { "If-Match": '"v1-notes/plan.md"' },
     ))
-    expect(await screen.findByText("周四发布")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText("周四发布")).toBeInTheDocument())
 
     cleanup()
     mount("/knowledge?path=AGENTS.md")
-    await screen.findByRole("heading", { name: "规则", level: 1 })
+    expect(await screen.findByRole("heading", { name: "规则", level: 1 })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "历史" })).not.toBeInTheDocument()
   })
 
@@ -724,5 +1032,57 @@ describe("documents", () => {
       files: [{ path: "vault/faq.md", content: "# vault/faq.md" }],
     }))
     expect(router.state.location.search).toEqual({ path: "notes" })
+  })
+})
+
+describe("the launcher", () => {
+  it("shows the global Stand quietly the first time the knowledge base is opened, not on narrow screens", async () => {
+    backend()
+    const width = window.innerWidth
+    const signal = () => useStandLauncherControl.getState().signal
+    const before = signal()
+    try {
+      window.innerWidth = 1024
+      mount("/knowledge")
+      await screen.findByRole("heading", { name: "动态", level: 1 })
+      expect(signal()).toBe(before)
+      cleanup()
+      window.innerWidth = 1440
+      mount("/knowledge")
+      await screen.findByRole("heading", { name: "动态", level: 1 })
+      expect(useStandLauncherControl.getState()).toMatchObject({ signal: before + 1, targetStandId: "root", quiet: true })
+      cleanup()
+      mount("/knowledge")
+      await screen.findByRole("heading", { name: "动态", level: 1 })
+      expect(signal()).toBe(before + 1)
+    } finally {
+      window.innerWidth = width
+    }
+  })
+
+  it("does not auto-open the global Stand when opening a specific document directly on wide screens", async () => {
+    backend({ dirs: { "": [folder("notes")], notes: [file("notes/plan.md")] }, files: { "notes/plan.md": "# 计划\n\n内容" } })
+    const width = window.innerWidth
+    const signal = () => useStandLauncherControl.getState().signal
+    const before = signal()
+    try {
+      window.innerWidth = 1440
+      mount("/knowledge?path=notes%2Fplan.md")
+      await screen.findByText("内容")
+      expect(signal()).toBe(before)
+    } finally {
+      window.innerWidth = width
+    }
+  })
+
+  it("strips inline HTML tags such as <span style=...> from outline titles", async () => {
+    backend({
+      files: {
+        "notes/html-heading.md": "# 1.1 总览\n\n## 1.2 <span style=\"color: #121212;\">术语解释</span>\n\n正文",
+      },
+    })
+    mount("/knowledge?path=" + encodeURIComponent("notes/html-heading.md"))
+    const nav = within(await screen.findByRole("navigation", { name: "本页大纲" }))
+    expect(nav.getByRole("button", { name: "1.2 术语解释" })).toBeInTheDocument()
   })
 })

@@ -42,7 +42,8 @@ type Server struct {
 	historyPages       historyPageCache
 	engine             *Engine
 	plugins            *PluginManager
-	triggers           atomic.Pointer[triggerScheduler] // 只在 daemon 运行期间有
+	triggers           atomic.Pointer[triggerScheduler]    // 只在 daemon 运行期间有
+	docTriggers        atomic.Pointer[docTriggerScheduler] // 只在 daemon 运行期间有
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
@@ -237,6 +238,8 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		s.workspace = ws
 		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
 			slog.Warn("knowledge versions unavailable", "error", err)
+		} else {
+			engine.SetVersions(s.versions)
 		}
 	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
@@ -785,6 +788,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/knowledge/", s.json(s.handleKnowledgeTurn))
 	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
 	mux.HandleFunc("/api/internal/timer/", s.json(s.handleTimerCommand))
 	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
@@ -4993,10 +4997,11 @@ func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
 	stopHeartbeat := s.engine.startHeartbeat(ctx)
 	waitTriggers := s.startPluginTriggers(ctx)
+	waitDocTriggers := s.startDocumentTriggers(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitTriggers(); stopHeartbeat() })
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitDocTriggers(); waitTriggers(); stopHeartbeat() })
 	}()
 	return nil
 }

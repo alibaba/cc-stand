@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ const (
 	trashItemName   = "item"
 	trashOriginName = "origin"
 	trashAnchorName = "anchor"
+	trashSharedName = "shared" // 删除时从「所有对话可用」里拿掉了哪些
 )
 
 var (
@@ -232,7 +234,19 @@ func (w *workspace) Remove(path string) (string, error) {
 	if err := os.WriteFile(filepath.Join(trash, trashOriginName), []byte(rel), 0o600); err != nil {
 		return "", fmt.Errorf("tree: remove %s: %w", rel, err)
 	}
+	shared, err := w.unshare(rel)
+	if err != nil {
+		return "", err
+	}
+	if len(shared) > 0 {
+		if err := os.WriteFile(filepath.Join(trash, trashSharedName), []byte(strings.Join(shared, "\n")), 0o600); err != nil {
+			return "", errors.Join(fmt.Errorf("tree: remove %s: %w", rel, err), w.reshare(shared))
+		}
+	}
 	if err := os.Rename(abs, filepath.Join(trash, trashItemName)); err != nil {
+		if len(shared) > 0 {
+			err = errors.Join(err, w.reshare(shared))
+		}
 		return "", fmt.Errorf("tree: remove %s: %w", rel, err)
 	}
 	return id, nil
@@ -321,7 +335,12 @@ func (w *workspace) Unremove(trashID string) (Entry, string, error) {
 	if err := os.Rename(filepath.Join(trash, trashItemName), abs); err != nil {
 		return Entry{}, "", pathError(err, trashID)
 	}
-	_ = os.RemoveAll(trash) // 只剩 origin 和 anchor 记录
+	if shared, err := os.ReadFile(filepath.Join(trash, trashSharedName)); err == nil {
+		if err := w.reshare(strings.Split(string(shared), "\n")); err != nil {
+			slog.Warn("tree: share again after restoring", "path", rel, "error", err)
+		}
+	}
+	_ = os.RemoveAll(trash) // 只剩记录，没有内容了
 	entry, err := w.entryAt(rel)
 	return entry, anchor, err
 }

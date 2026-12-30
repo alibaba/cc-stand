@@ -309,6 +309,7 @@ func (w *workspace) Rename(path, newName string) (Entry, error) {
 	if err := os.Rename(abs, newAbs); err != nil {
 		return Entry{}, fmt.Errorf("tree: rename %s: %w", rel, err)
 	}
+	w.rebaseKnowledge(rel, newRel)
 	return w.entryAt(newRel)
 }
 
@@ -375,6 +376,7 @@ func (w *workspace) Move(path, newParentPath string) (Entry, error) {
 	if err := os.Rename(abs, newAbs); err != nil {
 		return Entry{}, fmt.Errorf("tree: move %s: %w", rel, err)
 	}
+	w.rebaseKnowledge(rel, newRel)
 	return w.entryAt(newRel)
 }
 
@@ -386,6 +388,25 @@ func (w *workspace) rejectSymlink(rel string) error {
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: %s is a symbolic link", ErrInvalidPath, rel)
+	}
+	return nil
+}
+
+// rejectSymlinkChain 拒绝路径本身或其任意祖先目录是符号链接。
+func (w *workspace) rejectSymlinkChain(rel string) error {
+	cur := w.root
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return pathError(err, rel)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s is a symbolic link", ErrInvalidPath, rel)
+		}
 	}
 	return nil
 }
@@ -1155,6 +1176,7 @@ func (w *workspace) UpdateStand(standID string, patch StandPatch) (Stand, error)
 			_ = writeStandMetadataFull(abs, before)
 			return Stand{}, fmt.Errorf("tree: rename stand %s: %w", stand.Path, err)
 		}
+		w.rebaseKnowledge(stand.Path, newRel)
 		stand.Name, stand.Path = filepath.Base(newRel), newRel
 		stand.ParentID = w.nearestParentID(filepath.Dir(newAbs))
 	}

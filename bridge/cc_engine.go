@@ -99,6 +99,15 @@ func (e *Engine) SetPluginManager(pm *PluginManager) {
 	e.plugins.Store(pm)
 }
 
+// SetVersions 为 Engine 装配知识库版本库，供文档变化 CC 核对资料范围与修订。
+func (e *Engine) SetVersions(v *tree.Versions) {
+	e.versions.Store(v)
+}
+
+func (e *Engine) knowledgeVersions() *tree.Versions {
+	return e.versions.Load()
+}
+
 func (e *Engine) ccWorkspace() tree.Workspace {
 	e.ccs.mu.RLock()
 	defer e.ccs.mu.RUnlock()
@@ -169,8 +178,8 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		// 整批 CC 对着同一份 Stand 快照解析，树只扫一遍。
 		view := ccTreeView(ws)
 		chatGone = e.loadStandChatCCs(view, byCC)
-		// 插件和定时轮次按 CC ID 找配置，不参与消息匹配。分开加载，单个来源损坏不影响其他来源。
-		for _, kind := range []string{CCSourcePlugin, CCSourceTimer, CCSourceScript} {
+		// 插件、文档和定时轮次按 CC ID 找配置，不参与消息匹配。分开加载，单个来源损坏不影响其他来源。
+		for _, kind := range []string{CCSourcePlugin, CCSourceDoc, CCSourceTimer, CCSourceScript} {
 			triggered, err := e.store.ListCC(CCFilter{SourceKind: kind})
 			if err != nil {
 				slog.Warn("cc: load trigger rules", "kind", kind, "error", err)
@@ -604,7 +613,7 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig, command string
 	if b.rule.Source.Kind == CCSourceChat && !hasSendTarget(sub) {
 		// 没有连接任何消息平台账号的 Stand 对话：明说不能对外发送，免得 Agent 反复提交被拒绝的动作。
 		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：这个对话里不能对外发送消息、表情或待办，提交这类动作会被拒绝。本人要求对外发送时，直接告诉本人需要先在控制台连接消息平台（例如登录钉钉）。")
-	} else if b.rule.Source.Kind == CCSourcePlugin && !hasSendTarget(sub) {
+	} else if (b.rule.Source.Kind == CCSourcePlugin || b.rule.Source.Kind == CCSourceDoc) && !hasSendTarget(sub) {
 		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：不能对外发送消息、表情或待办，提交这类动作会被拒绝。需要对外发送时，在输出里告诉本人先在控制台连接消息平台（例如登录钉钉）。")
 	} else {
 		base = buildCCStandPrompt(b)
@@ -685,6 +694,8 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 		fmt.Fprintf(&sb, "这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.Source.Kind == CCSourcePlugin {
 		fmt.Fprintf(&sb, "这是插件触发器交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
+	} else if b.rule.Source.Kind == CCSourceDoc {
+		fmt.Fprintf(&sb, "这是知识库文档变化触发交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.scheduled() {
 		fmt.Fprintf(&sb, "定时 CC `%s` 由 Stand「%s」处理。默认直接向本人汇报。仅在定时规则或本人本轮指令明确要求且当前权限允许时执行对外动作。\n\n", b.rule.ID, b.stand.Name)
 	} else if b.rule.Takeover {

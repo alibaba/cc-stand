@@ -22,6 +22,8 @@ const (
 	CCSourceScript       = "script"
 	// CCSourcePlugin：插件触发器来源，Ref 形如 "<plugin_id>:<trigger_id>"。
 	CCSourcePlugin = "plugin"
+	// CCSourceDoc：知识库文档变化来源，Ref 为单篇文档相对 workspace 的路径。
+	CCSourceDoc = "document"
 	// CCSourceChat：本人在控制台里直接和一个 Stand 说话（见 stand_chat.go）。每个 Stand 一条，系统建，
 	// Ref 是 Stand 的 id；不是用户管理的 CC，不进 CC 列表和 Stand 的 CC 计数，也不能经 /api/cc 改或删。
 	CCSourceChat = "chat"
@@ -128,14 +130,14 @@ func normalizeCC(c *CCRule) error {
 	if c.State != CCStateActive && c.State != CCStatePaused {
 		return ccInvalid("state must be %q or %q", CCStateActive, CCStatePaused)
 	}
-	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin && !c.scheduled() {
+	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin && c.Source.Kind != CCSourceDoc && !c.scheduled() {
 		return ccInvalid("source.kind %q is not supported yet", c.Source.Kind)
 	}
 	if c.Source.Kind != CCSourceConversation && c.When.Semantic != nil {
 		return ccInvalid("语义匹配仅适用于对话 CC")
 	}
-	if c.Source.Kind == CCSourcePlugin && c.Takeover {
-		return ccInvalid("plugin cc cannot be takeover")
+	if (c.Source.Kind == CCSourcePlugin || c.Source.Kind == CCSourceDoc) && c.Takeover {
+		return ccInvalid("%s cc cannot be takeover", c.Source.Kind)
 	}
 	c.Source.Ref = strings.TrimSpace(c.Source.Ref)
 	if c.Source.Ref == "" {

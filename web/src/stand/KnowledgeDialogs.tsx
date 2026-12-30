@@ -1,28 +1,26 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Import } from "lucide-react"
-import { standKeys, useCreateTreeNode, useImportKnowledge, useMoveTreeNode, type TreeEntry } from "@/api/stands"
+import { standKeys, useImportKnowledge, useMoveTreeNode, useSetSharedKnowledge, useSharedKnowledge, useTreeDir, type TreeEntry } from "@/api/stands"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { errorToast } from "@/lib/error-toast"
 import { cn } from "@/lib/utils"
+import { toast } from "sonner"
 import { NewStandDialog } from "./NewStandDialog"
-import { baseName, changedToast, isMarkdownPath, joinPath, parentPath, treeErrorToast, withMarkdownExt } from "./paths"
+import { baseName, changedToast, isMarkdownPath, parentPath, treeErrorToast } from "./paths"
 
 export type KnowledgeAction =
-  | { type: "folder" | "file"; parent: string }
   | { type: "stand"; parent: string }
   | { type: "import"; parent: string }
   | { type: "move"; entry: Pick<TreeEntry, "kind" | "name" | "path"> }
+  | { type: "share"; entry: Pick<TreeEntry, "kind" | "name" | "path"> }
 
 const placeLabel = (path: string) => (path ? path : "根目录")
 const cleanFolder = (value: string) => value.trim().replace(/^\/+|\/+$/g, "")
 
-/**
- * 知识库的弹窗操作：新建文件/目录/Stand、移动目录、批量导入文档（重命名和拖拽移动仍在目录上直接做）。
- * 新建文件不调接口：只定下路径并打开，第一次保存时才建出文件。
- */
+/** 知识库的弹窗操作：新建 Stand、移动目录、设置所有对话可用、批量导入文档（新建文件/目录、重命名与拖拽在目录树原地完成）。 */
 export function KnowledgeActionDialog({
   action,
   onClose,
@@ -49,12 +47,10 @@ export function KnowledgeActionDialog({
   return (
     <Dialog open={!!action} onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
-        {(action?.type === "folder" || action?.type === "file") && (
-          <ActionForm key={JSON.stringify(action)} action={action} onClose={onClose} onCreated={onCreated} />
-        )}
         {action?.type === "move" && (
           <MoveForm key={action.entry.path} entry={action.entry} onClose={onClose} onRelocated={onRelocated} />
         )}
+        {action?.type === "share" && <ShareForm key={action.entry.path} entry={action.entry} onClose={onClose} />}
         {action?.type === "import" && (
           <ImportForm key={action.parent} parent={action.parent} onClose={onClose} onImported={onCreated} />
         )}
@@ -63,92 +59,27 @@ export function KnowledgeActionDialog({
   )
 }
 
-function ActionForm({
-  action,
-  onClose,
-  onCreated,
-}: {
-  action: { type: "folder" | "file"; parent: string }
-  onClose: () => void
-  onCreated: (path: string) => void
+/** 选一个目录：输入路径，留空为根目录；候选取左侧已经展开过的目录。except 及其下的不列；documents 时文档也能选 */
+export function FolderField({ label, value, onChange, except, autoFocus, hint, documents = false }: {
+  label: string; value: string; onChange: (value: string) => void; except?: string; autoFocus?: boolean; hint?: string; documents?: boolean
 }) {
-  const create = useCreateTreeNode()
-  const [name, setName] = React.useState("")
-  const pending = create.isPending
-  const value = name.trim()
-
-  const submit = (event: React.FormEvent) => {
-    event.preventDefault()
-    if (pending) return
-    switch (action.type) {
-      case "file":
-        if (!value) return
-        onCreated(joinPath(action.parent, withMarkdownExt(value)))
-        onClose()
-        return
-      case "folder":
-        if (!value) return
-        create.mutate(
-          { parent: action.parent, name: value, kind: "folder" },
-          {
-            onSuccess: (res) => {
-              changedToast("已新建目录", res)
-              onCreated(res.path)
-              onClose()
-            },
-            onError: (err) => treeErrorToast("新建目录", err),
-          },
-        )
-        return
-    }
-  }
-
-  const title = action.type === "folder" ? "新建目录" : "新建文件"
-  const description = `建在：${placeLabel(action.parent)}`
-
-  return (
-    <form onSubmit={submit} className="space-y-4">
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription className="text-xs text-text-muted">{description}</DialogDescription>
-      </DialogHeader>
-      <label className="block space-y-1.5 text-sm text-text-secondary">
-        <span>{action.type === "file" ? "文件名" : "名称"}</span>
-        <div className="flex items-center gap-1.5">
-          <Input autoFocus aria-label={action.type === "file" ? "文件名" : "名称"} value={name} onChange={(e) => setName(e.target.value)} />
-          {action.type === "file" && !isMarkdownPath(name) && <span className="text-xs text-text-muted">.md</span>}
-        </div>
-      </label>
-      {action.type === "file" && <p className="text-xs text-text-muted">打开后编辑，第一次保存时建出文件。</p>}
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={pending}>取消</Button>
-        <Button type="submit" size="sm" disabled={pending || !value}>
-          {action.type === "file" ? "打开" : "确定"}
-        </Button>
-      </div>
-    </form>
-  )
-}
-
-/** 选一个目录：输入路径，留空为根目录；候选取左侧已经展开过的目录。except 及其下的不列 */
-function FolderField({ label, value, onChange, except, autoFocus, hint }: {
-  label: string; value: string; onChange: (value: string) => void; except?: string; autoFocus?: boolean; hint?: string
-}) {
+  // 从别的页面打开时目录树还没读过，至少列出最外层
+  useTreeDir("", documents)
   const client = useQueryClient()
   const listId = React.useId()
   const folders = React.useMemo(() => {
     const seen = new Set<string>()
     for (const [, data] of client.getQueriesData<{ entries: TreeEntry[] }>({ queryKey: [...standKeys.tree, "dir"] })) {
       for (const { kind, path } of data?.entries ?? []) {
-        if (kind !== "file" && !(except !== undefined && (path === except || path.startsWith(`${except}/`)))) seen.add(path)
+        if ((documents || kind !== "file") && !(except !== undefined && (path === except || path.startsWith(`${except}/`)))) seen.add(path)
       }
     }
     return [...seen].sort()
-  }, [client, except])
+  }, [client, except, documents, value])
   return (
     <label className="block space-y-1.5 text-sm text-text-secondary">
       <span>{label}</span>
-      <Input autoFocus={autoFocus} aria-label="目标目录" list={listId} value={value} onChange={(e) => onChange(e.target.value)} placeholder="根目录" />
+      <Input autoFocus={autoFocus} aria-label={documents ? label : "目标目录"} list={listId} value={value} onChange={(e) => onChange(e.target.value)} placeholder={documents ? "比如 资料" : "根目录"} />
       <datalist id={listId}>{folders.map((path) => <option key={path} value={path} />)}</datalist>
       {hint && <span className="block text-xs text-text-muted">{hint}</span>}
     </label>
@@ -187,6 +118,38 @@ function MoveForm({ entry, onClose, onRelocated }: {
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={move.isPending}>取消</Button>
         <Button type="submit" size="sm" disabled={move.isPending}>确定</Button>
+      </div>
+    </form>
+  )
+}
+
+/** 打开「所有对话可用」之前说清楚：以后新建的对话也能查，内容可能进到给别人的回复里 */
+function ShareForm({ entry, onClose }: { entry: Pick<TreeEntry, "kind" | "name" | "path">; onClose: () => void }) {
+  const shared = useSharedKnowledge()
+  const save = useSetSharedKnowledge()
+  const name = entry.name.replace(/\.md$/i, "")
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!shared.data) return
+    save.mutate([...shared.data.refs.map((ref) => ref.path), entry.path], {
+      onSuccess: () => { toast.success(`「${name}」所有对话都能查了`); onClose() },
+      onError: (error) => errorToast(`没有保存：${error.message}`),
+    })
+  }
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <DialogHeader>
+        <DialogTitle>所有对话可用</DialogTitle>
+        <DialogDescription className="text-xs text-text-muted">{entry.path}</DialogDescription>
+      </DialogHeader>
+      <p className="text-sm text-text-secondary">
+        每个对话的 Stand 都能查到{entry.kind === "file" ? "这份文档" : "这个文件夹里的文档，包括以后新增的"}，以后新建的对话也一样。它们会用来起草给别人的回复，只放可以让对方知道的内容。
+      </p>
+      {shared.data?.auto_send && <p role="note" className="rounded-md bg-warning-soft px-3 py-2 text-sm">你有不经批准就发送的对话，内容可能直接发给对方。</p>}
+      {shared.error && <p role="alert" className="text-sm text-destructive">读取失败：{shared.error.message}</p>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={save.isPending}>取消</Button>
+        <Button type="submit" size="sm" disabled={!shared.data || save.isPending}>打开</Button>
       </div>
     </form>
   )

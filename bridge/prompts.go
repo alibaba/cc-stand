@@ -360,6 +360,9 @@ func buildTurnSystemMessage(sub dingconfig.SubscriptionConfig, proxyWorkDir stri
 		writePromptBullet(&sb, fmt.Sprintf("需要稍后继续时用 `%s continuation wake --after 10m --stdin` 或 --at <带时区的 RFC3339 时间>，正文写目标、已完成步骤、届时需核实的条件和下一步。用 continuation pending 查看、continuation cancel --id <等待ID> 取消。send 和 wake 可附 --mission <id> 共享事项和往来，同轮不同等待用不同 --request-id。只在有明确需要时登记，不能自行无限续期。", pilot))
 		writePromptBullet(&sb, fmt.Sprintf("若输入有 stand_continuation，优先按本节解释 internal_message。return_to 非空表示只对内工作，最终结果用 `%s continuation reply --in-reply-to <return_to> --stdin` 显式回传一次，不能对外发送或改走 subs message。登记等待或回传成功后用 ignore 释放本轮。普通输出不会回传。没有 return_to 时由你决定是否按当前 CC 的审批策略回复，不能把内部回执当作送达证明。", pilot))
 	}
+	if sub.CCID != "" {
+		writeKnowledgePrompt(&sb, binary, pilot, prefixArgs)
+	}
 	writePromptHeading(&sb, 2, "Mission 记录与订阅间消息")
 	writePromptBullet(&sb, "只有明确收件人被唤醒，消息可正常忽略或中断。订阅是共享 harness 在专属上下文中的执行体。mission_context.records 是共享事项记忆，不是待执行的流程。由你判断目标、联系对象、进展和下一步；系统不会自动协调、催办或等待所有人回复。")
 	writePromptBullet(&sb, "mission start 只保存记录，不联系任何人。发起订阅通过 mission update 维护目标、背景和进展；参与者共享明确写入该 Mission 的记录和内部消息，不自动共享各订阅的其他聊天或记忆。只有实际工具结果能证明执行或发送，摘要不能当作发送回执。")

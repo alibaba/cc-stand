@@ -63,6 +63,8 @@ func (s *Server) handleStandByID(w http.ResponseWriter, r *http.Request) (any, e
 			return nil, methodNotAllowed()
 		}
 		return s.patchStand(r, id)
+	case "knowledge":
+		return s.handleStandKnowledge(r, id)
 	case "chat":
 		switch r.Method {
 		case http.MethodGet:
@@ -237,6 +239,9 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	}
 	if err != nil {
 		return nil, treeAPIError(err)
+	}
+	if len(paths) > 0 && paths[0] != stand.Path {
+		s.renameDocCCPaths(treePath(paths[0]), treePath(stand.Path))
 	}
 	if len(paths) == 0 || paths[0] != stand.Path {
 		paths = append(paths, stand.Path)
