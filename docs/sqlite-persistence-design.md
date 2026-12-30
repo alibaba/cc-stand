@@ -22,6 +22,10 @@
 
 ## CC 与缓存会话（schema 8）
 
+3.x 直接升级时，原库的 `schema_version` 为 7。7 → 8 的事务在 `meta` 写入 `subscription_memory_v3_pending`，供首次启动 server 时[复制旧订阅记忆](workspace-tree-design.md#从-3x-升级时继承对话记忆27)。仅打开 Store 的命令会保留标记。新安装、已升级的 4.0 库和从更早版本逐级升级经过 7 的库均不补写。
+
+文件复制在数据目录排他锁内、恢复轮次之前执行。先独占新建归档文件，再用 ETag 校验并原子替换初始记忆。归档同名同内容可重入，内容冲突或读写出错时中止启动并保留标记。所有订阅处理完才清除标记。中断后重启会复核已写的文件，不重复追加，也不覆盖已编辑的记忆。
+
 schema 8 新增 `cc` 和 `cc_sessions`，不新增对话表。没有接管 CC 的对话仍完全由 `config.yaml`
 中的旧订阅处理；CC 只保存事件订阅本身。模型、路由边界和失效规则见
 [Workspace 树与 CC 设计](workspace-tree-design.md)。

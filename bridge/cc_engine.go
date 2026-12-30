@@ -306,6 +306,10 @@ func resolveCC(ws tree.View, rule CCRule) ccBinding {
 	return b
 }
 
+func initialCCMemory(folder string) string {
+	return "# " + filepath.Base(folder) + "\n\n这类事情的长期记录：结论、约定、待跟进。\n"
+}
+
 // initCCFolder 第一次用到工作子目录时建好它，并放一份空的 MEMORY.md 和 memory/。
 func initCCFolder(workDir, folder string) error {
 	if err := os.MkdirAll(filepath.Join(workDir, "memory"), 0o755); err != nil {
@@ -313,8 +317,7 @@ func initCCFolder(workDir, folder string) error {
 	}
 	memoryPath := filepath.Join(workDir, "MEMORY.md")
 	if _, err := os.Stat(memoryPath); errors.Is(err, os.ErrNotExist) {
-		body := "# " + filepath.Base(folder) + "\n\n这类事情的长期记录：结论、约定、待跟进。\n"
-		return dingconfig.WriteFileAtomic(memoryPath, []byte(body), 0o644)
+		return dingconfig.WriteFileAtomic(memoryPath, []byte(initialCCMemory(folder)), 0o644)
 	} else if err != nil {
 		return err
 	}

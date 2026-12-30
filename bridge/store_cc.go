@@ -26,7 +26,9 @@ func createCCSchemaTx(tx *sql.Tx) error {
 	return err
 }
 
-func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
+const metaPendingSubscriptionMemory = "subscription_memory_v3_pending"
+
+func (b *sqliteBackend) migrateSQLiteV7ToV8(fromV3 bool) error {
 	tx, err := b.beginTx()
 	if err != nil {
 		return err
@@ -46,7 +48,33 @@ func (b *sqliteBackend) migrateSQLiteV7ToV8() error {
 	if n != 1 {
 		return fmt.Errorf("bridge: cc migration lost schema version fence")
 	}
+	// 只有直接从 3.x 升级才导入。此时 Stand 树还没接入，留给 server 在恢复轮次前完成。
+	if fromV3 {
+		if _, err := tx.Exec("INSERT INTO meta(key, value) VALUES (?, '1')", metaPendingSubscriptionMemory); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (s *Store) subscriptionMemoryPending() (bool, error) {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	_, pending, err := db.metaGet(metaPendingSubscriptionMemory)
+	return pending, err
+}
+
+func (s *Store) completeSubscriptionMemoryMigration() error {
+	db, unlock, err := s.lockDB()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = db.db.Exec("DELETE FROM meta WHERE key=?", metaPendingSubscriptionMemory)
+	return err
 }
 
 // ErrCCTakeoverExists：一个来源只能有一条接管 CC。
