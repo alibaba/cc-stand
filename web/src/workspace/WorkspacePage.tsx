@@ -101,7 +101,7 @@ function WorkspaceLayout() {
   const frame = useRef<HTMLDivElement>(null)
   const [externalChange, setExternalChange] = useState(false)
   const [undo, setUndo] = useState<LayoutState>()
-  const { editors, beforeLeave, dialog } = usePaneEditing(id => {
+  const { editors, beforeLeave, dialog } = usePaneEditing(layout.panes, id => {
     setLayout(current => layoutReducer(current, { type: "focus", id }))
   })
   const [edit, setEdit] = useState<Edit>()
@@ -173,13 +173,13 @@ function WorkspaceLayout() {
     tabBar.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
   }, [tab.id, size.width])
   useLayoutEffect(() => {
-    if (active && !previewTab) focus.current.get(active)?.focus({ preventScroll: true })
+    if (active && !previewTab && returnToTab.current === undefined) focus.current.get(active)?.focus({ preventScroll: true })
   }, [tab.id, previewTab])
   useLayoutEffect(() => {
     if (returnToTab.current === undefined) return
     tabBar.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[returnToTab.current]?.focus({ preventScroll: true })
     returnToTab.current = undefined
-  }, [renaming])
+  }, [renaming, tab.id])
 
   // 悬停只预览，松手才把目标标签写进布局。拖动经过标签或取消时保持原位。
   const hoveredTab = drag?.kind === "pane" && ws.tabs.find(item => item.id === target?.id)?.id
@@ -289,8 +289,8 @@ function WorkspaceLayout() {
     if (!delta || event.ctrlKey || event.altKey) return
     event.preventDefault()
     const next = (index + delta + ws.tabs.length) % ws.tabs.length
+    if (ws.tabs[next].id !== tab.id) returnToTab.current = next
     dispatch({ type: "selectTab", id: ws.tabs[next].id })
-    tabBar.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
   }
 
   function moveOptions(id: string): Option[] {

@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import type { Recipient } from "@/components/composer/stand-picker"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import type { Pane } from "./model"
+import type { LayoutState, Pane } from "./model"
 
 export type MessageDraft = { text: string; images: File[]; recipient?: Recipient }
 type MessageEdit = { kind: "message"; undoDirect: () => void; keep: () => void }
@@ -31,23 +31,28 @@ type Decision = { leave: () => void; cancel?: () => void } & (
   | { documents: PendingDocument[]; discardMessages?: boolean }
 )
 
-export function usePaneEditing(focusPane: (id: string) => void) {
+export function usePaneEditing(openPanes: LayoutState["panes"], focusPane: (id: string) => void) {
   const editors = useRef<PaneEditors>(new Map()).current
   const [decision, setDecision] = useState<Decision>()
   const [saving, setSaving] = useState(false)
 
-  // 离开路由会卸载整个工作区，包括隐藏窗格和切换资源时保留的草稿。
+  // 已关闭的文档已在关闭前处理完。可撤销的消息草稿则要在离开工作区时才会丢失。
+  function pendingEdit(id: string, edit: PaneEditor["edit"]) {
+    return edit?.kind === "document" && !openPanes[id] ? undefined : edit
+  }
+
   useBlocker({
-    enableBeforeUnload: () => Array.from(editors.values()).some(pane => !!pane.edit || pane.drafts.size > 0),
+    enableBeforeUnload: () => Array.from(editors).some(([id, pane]) => !!pendingEdit(id, pane.edit) || pane.drafts.size > 0),
     shouldBlockFn: ({ current, next }) => {
       if (current.pathname === next.pathname) return false
       if (decision) return true
       const documents: PendingDocument[] = []
       let discardMessages = false
-      for (const [id, { edit, drafts }] of editors) {
+      for (const [id, pane] of editors) {
+        const edit = pendingEdit(id, pane.edit)
         if (edit?.kind === "document") documents.push({ id, edit })
         if (edit?.kind === "message") edit.undoDirect()
-        if (edit?.kind === "message" || drafts.size > 0) discardMessages = true
+        if (edit?.kind === "message" || pane.drafts.size > 0) discardMessages = true
       }
       if (!documents.length && !discardMessages) return false
       if (documents.some(({ edit }) => edit.saving)) {

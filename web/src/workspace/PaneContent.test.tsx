@@ -248,6 +248,33 @@ function mount(component: () => React.ReactElement) {
   return router.history
 }
 
+it("关闭窗格时已放弃新文档，离开工作区不再要求保存或创建空文件", async () => {
+  const get = vi.mocked(api.get).getMockImplementation()!
+  vi.mocked(api.get).mockImplementation(async raw => {
+    if (raw.startsWith("/api/tree/file?")) throw new ApiError(404, "文件不存在")
+    return get(raw)
+  })
+  const put = vi.spyOn(api, "putWithMeta")
+  const history = workspace(documentFile)
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "临时文档" } })
+  fireEvent.click(button("关闭窗格"))
+  fireEvent.click(button("放弃修改"))
+  act(() => { history.push("/") })
+  await screen.findByText("对话首页")
+  expect(put).not.toHaveBeenCalled()
+})
+
+it("仅剩可撤销的消息草稿时离开仍有提醒，取消后可恢复输入", async () => {
+  const history = workspace(conversation)
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "尚未发送" } })
+  fireEvent.click(button("关闭窗格"))
+  act(() => { history.push("/") })
+  expect(await screen.findByRole("dialog")).toHaveTextContent("离开工作区？")
+  fireEvent.click(button("取消"))
+  fireEvent.click(button("撤销关闭"))
+  expect(await screen.findByRole("textbox")).toHaveValue("尚未发送")
+})
+
 it("离开工作区前检查隐藏标签的文档，取消后可继续编辑，保存成功才导航", async () => {
   const put = vi.spyOn(api, "putWithMeta").mockResolvedValue({ body: { path: documentFile.id, etag: "v2" }, etag: "v2" })
   const history = workspace(documentFile)

@@ -369,6 +369,23 @@ it("窗格只在标题栏拦截右键，保留正文原生菜单", () => {
   expect(screen.getByRole("menu", { name: "窗格选项" })).toBeVisible()
 })
 
+it("左右键连续切换时焦点留在标签栏，数字快捷键仍恢复窗格输入焦点", async () => {
+  const user = userEvent.setup()
+  render(<WorkspacePage />)
+  open("联调")
+  const input = draft()
+  act(() => input.focus())
+  shortcut("KeyN")
+  const second = tabNamed("标签 2")
+  act(() => second.focus())
+  await user.keyboard("{ArrowLeft}")
+  expect(tabNamed("工作台")).toHaveFocus()
+  await user.keyboard("{ArrowRight}")
+  expect(second).toHaveFocus()
+  shortcut("Digit1")
+  expect(input).toHaveFocus()
+})
+
 it("保留跨标签移动的草稿、DOM 和焦点，撤销关闭时仍可继续输入", () => {
   render(<WorkspacePage />)
   open("联调")
