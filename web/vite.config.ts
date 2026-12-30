@@ -21,5 +21,14 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (id.includes("node_modules/@mermaid-js/")) return "mermaid"
+          if (id.includes("node_modules/@codemirror/legacy-modes/")) return "code-modes"
+        },
+      },
+    },
   },
 })

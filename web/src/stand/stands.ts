@@ -211,6 +211,35 @@ export const useOpenDocs = create<{
   setCollapsed: (collapsed) => set({ collapsed }),
 }), { name: "cc-stand-open-docs", storage: createJSONStorage(() => sessionStorage) }))
 
+/** 知识库里没保存就切走的内容；base 是动笔时的那一版 */
+export type KnowledgeDraft = { content: string; base: { content: string; etag?: string } }
+
+/** 按窗口记，刷新后还在；保存、取消或删掉文档时清掉 */
+export const useKnowledgeDrafts = create<{
+  drafts: Record<string, KnowledgeDraft>
+  keep: (path: string, draft: KnowledgeDraft | null) => void
+  removePrefix: (gone: string) => void
+  rebase: (from: string, to: string) => void
+}>()(persist((set, get) => ({
+  drafts: {},
+  keep: (path, draft) => {
+    const { [path]: old, ...rest } = get().drafts
+    if (draft) set({ drafts: { ...rest, [path]: draft } })
+    else if (old) set({ drafts: rest })
+  },
+  removePrefix: (gone) => set({ drafts: Object.fromEntries(Object.entries(get().drafts).filter(([path]) => path !== gone && !path.startsWith(`${gone}/`))) }),
+  rebase: (from, to) => set({ drafts: Object.fromEntries(Object.entries(get().drafts).map(([path, draft]) =>
+    [path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, draft])) }),
+}), {
+  name: "cc-stand-knowledge-drafts",
+  storage: createJSONStorage(() => ({
+    getItem: (name) => sessionStorage.getItem(name),
+    removeItem: (name) => sessionStorage.removeItem(name),
+    // 存不下时只留在内存里，不能让打字报错
+    setItem: (name, value) => { try { sessionStorage.setItem(name, value) } catch { sessionStorage.removeItem(name) } },
+  })),
+}))
+
 /** 知识库目录树展开了哪些文件夹：切走再回来保持原样。按窗口记。 */
 export const useKnowledgeTreeView = create<{
   expanded: string[]

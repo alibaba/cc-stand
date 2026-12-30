@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/input"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { InboxItem } from "@/types/api"
+import { DistillDraftButton, KnowledgeBasis, RoundProposals } from "./KnowledgeReview"
 import { ProcessFold, References } from "./RoundBubble"
 
 /** 对话页里只有一条回复的轮次（待批准、已发送、无需回复）用这个精简气泡；其余情况仍用产品的 Agent 气泡 */
@@ -97,7 +98,10 @@ export function DraftBubble({ item, processItem, onOpenMission, signature, agent
             )}
           </div>
         )}
+        {!editing && <KnowledgeBasis item={item} />}
+        {!editing && <DistillDraftButton item={item} />}
         {!editing && <ProcessFold item={item} processItem={processItem} onOpenMission={onOpenMission} />}
+        <RoundProposals item={item} />
       </div>
     </article>
   )

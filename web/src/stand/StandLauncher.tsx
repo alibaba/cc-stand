@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
-import { Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
+import { Check, ChevronDown, Maximize2, SquarePen, X } from "lucide-react"
 import { CcStandMark } from "@/components/cc-stand-mark"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
@@ -47,11 +47,13 @@ function spaced(name: string) {
 export const useStandLauncherControl = create<{
   signal: number
   targetStandId?: string
-  openForStand: (standId?: string) => void
+  /** 只是把它亮出来：不把光标抢到输入框里 */
+  quiet?: boolean
+  openForStand: (standId?: string, quiet?: boolean) => void
 }>((set) => ({
   signal: 0,
   targetStandId: undefined,
-  openForStand: (standId) => set((state) => ({ signal: state.signal + 1, targetStandId: standId })),
+  openForStand: (standId, quiet) => set((state) => ({ signal: state.signal + 1, targetStandId: standId, quiet })),
 }))
 
 // 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
@@ -66,12 +68,16 @@ export function StandLauncher() {
   const externalSignal = useStandLauncherControl((state) => state.signal)
   const externalStandId = useStandLauncherControl((state) => state.targetStandId)
 
+  const isOpen = useRef(open)
+  isOpen.current = open
+  const quietOpen = useRef(false)
+
   useEffect(() => {
     if (!externalSignal) return
-    if (externalStandId) {
-      setLauncher((current) => ({ ...current, standId: externalStandId }))
-    }
-    setOpen(true)
+    const quiet = !!useStandLauncherControl.getState().quiet
+    if (quiet && isOpen.current) return
+    quietOpen.current = quiet
+    setLauncher((current) => ({ ...current, ...(externalStandId ? { standId: externalStandId } : {}), open: true }))
   }, [externalSignal, externalStandId])
   // 拖动中的实时位置（左上角坐标）；松手后贴边并清空
   const [dragAt, setDragAt] = useState<{ x: number; y: number } | null>(null)
@@ -213,7 +219,11 @@ export function StandLauncher() {
       </DialogTrigger>
       <DialogContent showClose={false} style={panelStyle}
         // 打开时直接能打字，不把焦点（和焦点框）放在切换按钮上
-        onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus() }}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          if (!quietOpen.current) input.current?.focus()
+          quietOpen.current = false
+        }}
         // 点页面别处（换页面、点导航）不关；只有点浮标或按 Esc 才收起
         onInteractOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
@@ -247,6 +257,10 @@ export function StandLauncher() {
               <Maximize2 className="size-4" aria-hidden />
             </Link>
           )}
+          <button type="button" aria-label="收起" title="收起" onClick={() => setOpen(false)}
+            className={cn(!current && "ml-auto", "grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary")}>
+            <X className="size-4" aria-hidden />
+          </button>
           {menuOpen && <>
             <div aria-hidden className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
             <div role="menu" aria-label="切换 Stand" className="absolute top-full left-3 z-20 w-64 rounded-xl bg-surface p-1.5 shadow-lg ring-1 ring-border/50">
