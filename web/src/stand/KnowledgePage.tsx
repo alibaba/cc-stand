@@ -1135,19 +1135,30 @@ function KnowledgeDocumentView({ path, onRelocated, menuOf }: {
         <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
           <div className={`${knowledgeContent} space-y-4 pb-20 pt-6`}>
             <PendingProposals proposals={proposals} />
-            <header className={`${knowledgeProse} space-y-1.5`}>
+            <header className={`${knowledgeProse} space-y-2`}>
               <h1 id="knowledge-document" className={titled ? "sr-only" : "break-words text-[26px] font-bold leading-9 tracking-tight text-text-primary"}>
                 {title}
               </h1>
               {(sharedDoc || (file.data && !file.data.unversioned)) && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted empty:hidden [&_[aria-label=出处]]:flex [&_[aria-label=出处]]:flex-wrap [&_[aria-label=出处]]:items-center [&_[aria-label=出处]]:gap-x-3 [&_[aria-label=出处]]:gap-y-0.5 [&_[aria-label=出处]]:space-y-0">
-                  {file.data && !file.data.unversioned && <DocumentOrigin path={path} />}
-                  {sharedDoc && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary">
-                      <MessagesSquare className="size-3" aria-hidden />
-                      所有对话可用
-                    </span>
-                  )}
+                <div className="has-[p]:border-b has-[p]:border-border/50 has-[p]:pb-3 has-[[data-shared-badge]]:border-b has-[[data-shared-badge]]:border-border/50 has-[[data-shared-badge]]:pb-3">
+                  {file.data && !file.data.unversioned ? (
+                    <DocumentOrigin
+                      path={path}
+                      badge={sharedDoc ? (
+                        <span data-shared-badge className="inline-flex items-center gap-1 rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium leading-4 text-primary">
+                          <MessagesSquare className="size-3" aria-hidden />
+                          所有对话可用
+                        </span>
+                      ) : null}
+                    />
+                  ) : sharedDoc ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span data-shared-badge className="inline-flex items-center gap-1 rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium leading-4 text-primary">
+                        <MessagesSquare className="size-3" aria-hidden />
+                        所有对话可用
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
               )}
             </header>
