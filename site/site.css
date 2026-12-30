@@ -122,6 +122,7 @@ h2 { font-size: clamp(28px, 2.6vw, 38px); }
 #tagline:lang(en) em { font-style: italic; }
 .actions { margin: 32px 0 10px; white-space: nowrap; }
 .actions .pill { padding: 12px 22px; gap: 10px; font-size: 16px; border-radius: 11px; }
+.actions .pill svg { height: 1.65em; }
 .platform-summary { display: inline-block; font-size: 13px; color: var(--muted); }
 .platform-summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 
@@ -259,7 +260,7 @@ h2 { font-size: clamp(28px, 2.6vw, 38px); }
   color: var(--accent);
   white-space: nowrap;
 }
-.platforms svg { width: 16px; }
+.platforms svg { width: 16px; height: 21px; }
 .start-guide h3 { font-size: 20px; font-weight: 600; line-height: 1.4; }
 .start-guide p { margin-top: 10px; font-size: 15px; color: var(--soft); line-height: 1.75; }
 .install-line { border-radius: 10px; background: var(--accent-soft); padding: 10px 16px; margin: 18px 0 14px; }
