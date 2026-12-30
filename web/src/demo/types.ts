@@ -1,5 +1,6 @@
 import type { GlobalSettings } from "@/api/queries"
 import type { CCRule, StandInfo } from "@/api/stands"
+import type { PluginEntry, TodoTask } from "@/stand/plugins"
 import type { StandChat } from "@/stand/chat"
 import type {
   Config,
@@ -12,6 +13,7 @@ import type {
 } from "@/types/api"
 
 export interface DemoState {
+  todoDemo?: { plugin: PluginEntry; tasks: TodoTask[] }
   subscriptions: Subscription[]
   inbox: InboxItem[]
   messages: Record<string, SubscriptionMessages>

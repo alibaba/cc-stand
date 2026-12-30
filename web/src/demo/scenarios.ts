@@ -3,6 +3,8 @@ import review from "./code-review.script.json"
 import approval from "./approval-routing.script.json"
 import todo from "./personal-todo.script.json"
 import handoff from "./agent-handoff.script.json"
+import registration from "./registration.script.json"
+import { installTodoPlugin } from "./eventTodos"
 import { addDemoConversation, createReplyPlan, createRound, createSubscription, demoEvent, demoMessage, demoSelf, markDemoSent, removeDemoConversation } from "./data"
 import type { DemoScript, DemoScriptText, DemoState } from "./types"
 
@@ -10,6 +12,7 @@ type Frame = DemoScriptText["steps"][number] & {
   decision: string
   incoming?: string
   history?: string
+  notices?: string[]
   self?: string
   instruction?: string
   direct?: string
@@ -38,11 +41,54 @@ function addConversation(state: DemoState, scene: Scenario, manager = false) {
   sub.source = { type: group ? "group" : "user", target: sub.name, target_open_id: id, conversation_id: "cid-" + id, profile: "" }
   // 一人群绑定了全局 Stand：只有自己发的消息触发，外发替我决定。
   // 其余对话交给自己的 Stand，剧本里的规则写在接管 CC 的「要求」里，群聊只处理别人的 @。
-  addDemoConversation(state, sub, manager ? {
-    stand_id: "root", when: { trigger_scope: "me" }, prompt: "按本人要求查找待办和来源对话，完成前先征求本人确认。",
-    boundary: { allowed_actions: null, send_policy: "auto" },
-  } : { when: { trigger_scope: "others", ...(group ? { trigger_keywords: ["{me}"] } : {}) }, prompt: scene.rules })
+  const cc = addDemoConversation(state, sub, manager ? {
+    stand_id: "root", when: { trigger_scope: "me" }, prompt: "按本人转来的反馈核对待办。仅有一条匹配时才提议完成，执行前先出草稿。",
+    boundary: { allowed_actions: ["reply", "todo_create", "todo_update", "todo_done"], send_policy: "auto" },
+  } : {
+    when: { trigger_scope: scene.id === registration.id ? "none" : "others", ...(group ? { trigger_keywords: ["{me}"] } : {}) },
+    prompt: scene.rules,
+    ...([registration.id, support.id, review.id, handoff.id].includes(scene.id)
+      ? { boundary: { allowed_actions: ["reply"], send_policy: "approval" as const } } : {}),
+  })
+  if (scene.id === approval.id) {
+    // 审批结果由外部系统发回，Stand 只向本人汇报。
+    cc.boundary = { allowed_actions: [], send_policy: "approval" }
+  }
+  if (scene.id === todo.id && !manager) {
+    // 插件页只能给已命名的 Stand 授权，给方晴单聊的 Stand 起名后保留其对话身份。
+    const stand = state.stands.find(entry => entry.id === cc.stand_id)!
+    const oldGuide = stand.path + "/AGENTS.md"
+    stand.name = stand.path = "联调助手"
+    delete stand.placeholder
+    state.files[stand.path + "/AGENTS.md"] = { ...state.files[oldGuide], content: scene.rules }
+    delete state.files[oldGuide]
+    cc.boundary = { allowed_actions: ["reply", "todo_create", "todo_update", "todo_done"], send_policy: "approval" }
+    installTodoPlugin(state, [stand.id, "root"])
+  }
   return sub
+}
+
+// 播放和手动批准都依据同一张执行回执更新待办列表。
+export function syncPersonalTodo(state: DemoState, item: DemoState["inbox"][number]) {
+  const tasks = state.todoDemo?.tasks
+  if (!tasks || !item.id.startsWith("personal-todo-")) return
+  const attempt = item.action_attempts?.find(a => a.status === "sent" && (a.type === "todo_create" || a.type === "todo_done"))
+  if (!attempt) return
+  const action = item.action_plan?.actions.find(a => a.action_id === attempt.action_id)
+  if (!action) return
+  delete attempt.remote_message_id
+  if (action.type === "todo_create") {
+    attempt.resource_id = "todo-1042"
+    if (!tasks.some(task => task.id === attempt.resource_id)) {
+      tasks.push({ id: attempt.resource_id, title: action.title!, done: false })
+    }
+  } else {
+    const task = tasks.find(task => task.id === action.target?.task_id)
+    if (task) {
+      task.done = true
+      attempt.resource_id = task.id
+    }
+  }
 }
 
 function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: number) {
@@ -57,8 +103,7 @@ function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: numb
   const finish = (entry: DemoState["inbox"][number]) => {
     markDemoSent(entry)
     entry.sent_at = time
-    const created = entry.action_attempts?.find(action => action.type === "todo_create")
-    if (created) created.resource_id = "todo-1042"
+    if (scene.id === todo.id) syncPersonalTodo(state, entry)
   }
   const append = (name: string, text: string) => {
     const message = demoMessage(key + "-" + messages.length, name, text)
@@ -86,12 +131,27 @@ function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: numb
     state.inbox.push(item)
     return
   }
+  if (frame.notices) {
+    // 先展示原始对话，等本人主动交办后才有 Stand 轮次。
+    frame.notices.forEach(text => append(sender, text))
+    append(sender, frame.incoming!)
+    return
+  }
   if (frame.history) append(sender, frame.history)
   if (frame.self) append(demoSelf.name, frame.self)
   // 这个对话的 Stand 自己记下的长期记忆，在它的「知识与技能」里能看到。
   if (frame.memory) {
     const own = state.stands.find(stand => stand.conversation_id === sub.id)!
     state.files[own.path + "/MEMORY.md"] = { content: "# 长期记忆\n\n- " + frame.memory + "\n", modified_at: time }
+  }
+  if (frame.instruction && !state.inbox.length) {
+    const message = messages.at(-1)!
+    const round = createRound(state, sub, key, sender, message.content, 0)
+    round.message = message
+    round.messages = [message]
+    round.triggered_message_ids = [message.id]
+    round.created_at = round.updated_at = time
+    state.inbox.push(round)
   }
   if (frame.incoming || index === 0) {
     const previous = state.inbox.at(-1)
@@ -131,7 +191,7 @@ function applyFrame(state: DemoState, scene: Scenario, frame: Frame, index: numb
       target: { task_id: original.resource_id }, done: true,
     }] : [])
     item.action_plan!.actions.find(action => action.type === "reply")!.review_basis = frame.decision
-    if (frame.manager) item.action_plan!.force_draft = false
+    if (frame.manager) item.action_plan!.force_draft = !!frame.completeTodo
     if (frame.sent) finish(item)
   }
 }
@@ -152,4 +212,5 @@ function scenario(scene: Scenario): DemoScript {
   }
 }
 
-export const scenarios = [handoff, todo, support, review, approval].map(scenario)
+export const registrationScript = scenario(registration)
+export const scenarios = [...[handoff, todo, support, review, approval].map(scenario), registrationScript]

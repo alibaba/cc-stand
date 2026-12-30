@@ -31,3 +31,77 @@
 .dark .demo-coachmark { border-color: rgb(118 239 202 / 55%); }
 .dark .demo-coachmark [aria-live] { color: inherit; }
 .dark .demo-coachmark button { color: #c7d2cf; }
+
+#root:has(> .demo-director[data-homepage]) [data-message-id] > .bg-surface-muted { max-width: 100%; }
+
+/* 放大时保留原生播放栏，给对话和长期记忆留出空间。 */
+#root:has(> .demo-director[data-concept]) {
+  & nav.fixed { display: none; }
+  @media (max-width: 640px) {
+    & ol:has([data-message-id]) > :not(:last-child) { margin-block-end: 6px; }
+  }
+  @media (max-width: 1023px) {
+    & nav:is([aria-label="Stand 列表"], [aria-label="Stand 知识目录"]) { display: none; }
+  }
+}
+
+/* 首页和文档中的理念演示共用布局，展开播放栏时给原文和动态详情留出空间。 */
+#root:has(> .demo-director:is([data-homepage], [data-concept])) {
+  display: flex;
+  flex-direction: column;
+}
+#root:has(> .demo-director[data-homepage]) :has(> .max-w-conversation-input) {
+  padding-bottom: 2px;
+}
+.demo-director:is([data-homepage], [data-concept]) {
+  position: relative;
+  inset: auto;
+  transform: none;
+  align-self: center;
+  flex: none;
+  margin-block: 6px;
+}
+/* 左侧的文档按钮和步数合计 62px，右侧预留同宽。 */
+.demo-director[data-homepage] .demo-collapsed {
+  display: grid;
+  grid-template-columns: 30px 32px 38px 62px;
+  justify-items: center;
+  gap: 0;
+}
+/* 窄屏展开播放栏时，给三条来信与右下的 Stand 浮钮留位。 */
+@media (max-width: 760px) {
+  #root:has(> .demo-director[data-homepage]:not(.collapsed)) [data-message-id] > .bg-surface-muted { padding-block: 5px; }
+  #root:has(> .demo-director[data-homepage]:not(.collapsed)) ol:has([data-message-id]) > :not(:last-child) { margin-block-end: 6px; }
+}
+@media (max-width: 600px) {
+  .demo-director[data-homepage]:not(.collapsed) { width: clamp(182px, 100vw - 152px, 360px); }
+  .demo-director[data-homepage] .demo-control-row { gap: clamp(0px, 50vw - 167px, 9px); }
+}
+@media (max-width: 330px) {
+  #root:has(> .demo-director[data-homepage]) .max-w-conversation-input textarea + div {
+    padding-inline: 3px;
+    gap: 2px;
+    & > div { gap: 0; }
+    & button:not(.w-11) { padding-inline: 5px; }
+  }
+  #root:has(> .demo-director[data-homepage]) button.fixed[aria-label="全局 Stand"] { translate: 14px 0; }
+}
+
+/* 导览和播放共用产品里的焦点色，周围仍能读清来信和交代。 */
+#root .demo-focus-outline {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 13%, transparent), 0 0 0 150vmax rgb(12 33 27 / 12%);
+}
+#root .demo-coachmark {
+  border-radius: 12px;
+  max-width: min(278px, calc(100vw - 28px));
+}
+#root .demo-coachmark [aria-live] { text-wrap: pretty; }
+#root .demo-director,
+#root .demo-coachmark { pointer-events: auto; }
+#root .demo-director .demo-play {
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+  border-color: color-mix(in srgb, var(--color-primary) 30%, transparent);
+}
+#root .demo-director .demo-progress-fill { background-color: var(--color-primary); }

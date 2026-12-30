@@ -1,3 +1,4 @@
+import { scenarios } from "./scenarios"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { demoDesignCases, designPlaylistScript } from "./design"
 import { DemoPlayer } from "./player"
@@ -59,13 +60,18 @@ describe("routine reply script", () => {
 })
 
 describe("guided scenarios", () => {
-  it.each(demoScripts.slice(1))("rebuilds every $id scene when seeking backwards", (script) => {
+  it.each(scenarios)("rebuilds every $id scene when seeking backwards", (script) => {
     expect(script.steps.length).toBeGreaterThan(1)
     for (let i = script.steps.length - 1; i >= 0; i--) {
       const state = applyDemoScript(script, i)
       const step = script.steps[i]
       const current = state.inbox.at(-1)!
       const [path, search] = step.route.split("?")
+      if (script.id === "registration" && i === 0) {
+        expect(state.inbox).toHaveLength(0)
+        expect(state.messages["sub-registration"].messages).toHaveLength(3)
+        continue
+      }
       expect(path).toBe("/subscriptions/" + current.subscription_id)
       // 每个对话恰有一条接管 CC，轮次记着它；路由里要打开的 CC 就是它。
       const takeover = state.cc.filter(rule => rule.takeover && rule.source.ref === current.subscription_id)
@@ -78,6 +84,16 @@ describe("guided scenarios", () => {
       expect(state.messages[current.subscription_id].messages).toContain(current.message)
       expect(state.inbox.some(item => item.subscription_id === "sub-zhou")).toBe(false)
     }
+  })
+
+  it("报名通知只在交办后生成私有草稿，最终只发本人修改后的回复", () => {
+    const script = demoScripts.find(entry => entry.id === "registration")!
+    const draft = applyDemoScript(script, 1).inbox[0]
+    expect(draft).toMatchObject({ status: "draft", send_policy: "approval", reply_draft: "周五下午五点前交报名表和作品简介。" })
+    expect(draft.instructions?.[0].content).toBe(script.steps[0].compose)
+    const final = applyDemoScript(script, script.steps.length - 1)
+    expect(final.inbox[0]).toMatchObject({ status: "sent", reply_draft: "周五下午五点前交报名表和作品简介。简介我来写。" })
+    expect(final.messages["sub-registration"].messages.map(m => m.content)).not.toContain(script.steps[0].compose)
   })
 
   it("keeps private instructions out of the shared conversation", () => {
@@ -112,6 +128,7 @@ describe("guided scenarios", () => {
     expect(creation.action_plan?.actions[1].depends_on).toEqual(["todo"])
     const receipt = creation.action_attempts![0].resource_id
     expect(receipt).toBeTruthy()
+    expect(state.todoDemo?.tasks).toMatchObject([{ id: receipt, done: true }])
     expect(state.inbox.at(-1)?.action_plan?.actions[0]).toMatchObject({ type: "todo_done", target: { task_id: receipt }, done: true })
     expect(state.inbox.at(-1)?.status).toBe("sent")
     expect(state.inbox[0].action_attempts?.map(action => action.status)).toEqual(["sent", "sent"])

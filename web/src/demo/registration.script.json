@@ -1,0 +1,70 @@
+{
+  "id": "registration",
+  "name": "两条报名通知，一句回复",
+  "subtitle": "小满问的是报名要求，林岚还想补一句「简介我来写」。",
+  "goal": "让 Stand 整理材料和截止时间，由林岚补上承诺后再发送。",
+  "trigger": "小满转发了摄影展的报名要求，截止时间写在第二条通知里。",
+  "outcome": "小满只收到林岚确认的答复，包括最后补上的「简介我来写」。",
+  "conversation": "小满",
+  "sender": "小满",
+  "rules": "只根据小满转发的通知整理材料和截止时间。没有明确交代，不替我作承诺。",
+  "steps": [
+    {
+      "title": "把两条通知交给 Stand",
+      "route": "/subscriptions/sub-registration",
+      "plot": "小满问要交什么、何时截止。输入框里已经写好林岚给 Stand 的交代。",
+      "operation": "点「交给 Stand」。这条单聊的 CC 只允许回复，外发设为「请求批准」。",
+      "caption": "点「交给 Stand」，这句话只交给替身。",
+      "focus": "agentButton",
+      "mutation": "showFrame",
+      "decision": "等待林岚交办。",
+      "notices": ["【摄影展报名】请交报名表和作品简介。", "【补充通知】本周五下午五点截止。"],
+      "incoming": "要交哪些材料？最晚什么时候交？"
+    },
+    {
+      "title": "对照通知核对草稿",
+      "route": "/subscriptions/sub-registration",
+      "plot": "材料来自第一条通知，时间来自第二条。草稿只回答了小满的两个问题。",
+      "operation": "点草稿正文进入编辑。也可以选「无需回复」，结束这一轮。",
+      "caption": "草稿还没发出。点正文可以修改。",
+      "focus": "plan",
+      "mutation": "showFrame",
+      "decision": "两条通知只说明了提交材料和截止时间。",
+      "instruction": "只看这两条通知，把材料和截止时间整理成一句话。",
+      "draft": "周五下午五点前交报名表和作品简介。"
+    },
+    {
+      "title": "补上林岚的承诺",
+      "route": "/subscriptions/sub-registration",
+      "plot": "林岚愿意写作品简介，亲自在草稿末尾补了一句。",
+      "operation": "核对末尾补上的「简介我来写。」，点「保存修改」。",
+      "caption": "「简介我来写。」是林岚自己补的。",
+      "focus": "edit",
+      "mutation": "showFrame",
+      "decision": "最后一句由林岚补充。",
+      "draft": "周五下午五点前交报名表和作品简介。简介我来写。"
+    },
+    {
+      "title": "确认发送",
+      "route": "/subscriptions/sub-registration",
+      "plot": "保存只更新草稿。小满仍然看不到这条回复。",
+      "operation": "核对末尾新增的承诺，点「批准发送」。",
+      "caption": "点「批准发送」，小满才会收到这一版。",
+      "focus": "send",
+      "mutation": "showFrame",
+      "decision": "已保存林岚修改的内容，等待确认。",
+      "draft": "周五下午五点前交报名表和作品简介。简介我来写。"
+    },
+    {
+      "title": "核对小满收到的回复",
+      "route": "/subscriptions/sub-registration",
+      "plot": "对话里只有一条标着「已发送」的答复。",
+      "operation": "对照已发送的正文和上方的交代，核实对外发送的内容。",
+      "caption": "交代和初稿都没有发给小满。",
+      "focus": "receipt",
+      "mutation": "showFrame",
+      "decision": "林岚确认后发送了修改稿。",
+      "approve": true
+    }
+  ]
+}
