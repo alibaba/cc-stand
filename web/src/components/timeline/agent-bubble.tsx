@@ -27,7 +27,7 @@ import {
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
-import { api } from "@/api/client"
+import { useAppendRequirement } from "@/stand/requirement"
 import {
   useApproveItem,
   useEditActionPlanReply,
@@ -39,7 +39,7 @@ import {
   useRetryActionPlan,
   useRecallSentAction,
 } from "@/api/queries"
-import type { AgentEvent, InboxItem, Subscription, UserInstruction } from "@/types/api"
+import type { AgentEvent, InboxItem, UserInstruction } from "@/types/api"
 import { decisionActionLabel, statusLabel, statusTone } from "@/lib/labels"
 import { formatClock, formatTime, toMillis } from "@/lib/time"
 import { cn } from "@/lib/utils"
@@ -54,6 +54,7 @@ import { AgentMarkdown } from "@/components/ui/agent-markdown"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { Textarea } from "@/components/ui/input"
 import { ActionPlanPreview } from "@/components/timeline/action-plan-preview"
+import { MyBubble } from "@/components/timeline/message-bubble"
 
 /**
  * Agent 气泡（D2/D6）：已受理的活动轮次、失败和 Agent 产出都可见。
@@ -374,10 +375,21 @@ export function AgentBubble({
   item,
   processItem,
   onOpenMission,
+  replyContext,
+  signature,
+  agentName,
+  headerAction,
 }: {
   item: InboxItem
   processItem?: InboxItem
+  replyContext?: { destination: string; author?: string }
   onOpenMission?: (id: string) => void
+  /** 替换头部的「Agent」身份，例如由哪个 Stand 处理 */
+  signature?: React.ReactNode
+  /** 替身名称：用于折叠记录和「代你发出」标注 */
+  agentName?: string
+  /** 头部最前的附加操作，例如点击打开对应 CC */
+  headerAction?: React.ReactNode
 }) {
   const approve = useApproveItem()
   const reply = useReplyItem()
@@ -401,15 +413,14 @@ export function AgentBubble({
   const msgs = traceItem.messages?.length ? traceItem.messages : traceItem.message?.content ? [traceItem.message] : []
   const isProactive = msgs[0]?.id?.startsWith("proactive-")
 
-  // Show ALL events and instructions across all proxy rounds so that
-  // guidance and tool-call steps from earlier rounds are never lost.
+  // 本人输入已在对话里单独展示，气泡内不重复，详情仍保留完整记录。
   // round_event_offset / delivered_instr_count are backend delivery cursors
   // — only lastProxyTextOrResult still uses them to find the latest output.
   const currentRoundEvents = React.useMemo(() => mergeMissionCommandEvents(traceItem.events ?? [])
     .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
   const allInstructions = React.useMemo(() => {
     const raw = traceItem.instructions ?? []
-    const current = [...raw]
+    const current = raw.filter((instruction) => !instruction.owner_authored)
     if (isProactive && msgs[0]?.content) {
       current.unshift({ at: traceItem.created_at, content: msgs[0].content })
     }
@@ -457,8 +468,14 @@ export function AgentBubble({
   const resultTone = agentResultTone(item.status, rewriteOpen)
   const vars = { id: item.id, subscriptionId: item.subscription_id }
 
+  const replyAction = item.action_plan?.actions.length === 1 ? item.action_plan.actions[0] : undefined
+  const sentReply = item.status === "sent" && replyAction?.type === "reply"
+    && item.action_attempts?.some((attempt) => attempt.action_id === replyAction.action_id
+      && attempt.status === "sent" && attempt.remote_message_id && !attempt.recall_status)
+    ? replyAction.content?.trim()
+    : undefined
   const hasProcessDetails =
-    steps.length > 0 || allInstructions.length > 0 || (currentRoundEvents?.length ?? 0) > 0 || !!traceItem.decision
+    !!sentReply || steps.length > 0 || allInstructions.length > 0 || (currentRoundEvents?.length ?? 0) > 0 || !!traceItem.decision
   const showInlineProcess = isRunning && hasProcessDetails
   const isCompactComplete = !isRunning
 
@@ -575,8 +592,10 @@ export function AgentBubble({
               hasProcessDetails ? "cursor-pointer" : "cursor-default",
             )}
           >
-            <Bot className="h-3 w-3 text-decision" aria-hidden />
-            <span className="text-xs font-medium text-decision">Agent</span>
+            {signature ?? <>
+              <Bot className="h-3 w-3 text-decision" aria-hidden />
+              <span className="text-xs font-medium text-decision">Agent</span>
+            </>}
             <time className="text-[11px] text-text-subtle">{formatTime(agentOutputTime(item))}</time>
             {hasProcessDetails && (
               <span className="ml-auto text-text-subtle">
@@ -672,6 +691,18 @@ export function AgentBubble({
     )
   }
 
+  if (sentReply && !expanded) return (
+    <article className="space-y-3" aria-label="Agent 处理气泡">
+      <button type="button" aria-expanded={false} onClick={() => setExpanded(true)}
+        className="flex items-center gap-1.5 rounded px-1 py-1 text-xs text-text-muted hover:text-text-primary">
+        <ChevronRight className="size-3.5" aria-hidden />
+        {agentName ?? "Agent"} 处理记录
+      </button>
+      <MyBubble content={sentReply} at={item.sent_at}
+        annotation={<span className="mt-1 px-1 text-[11px] text-primary" role="status">{agentName ? `已发送 · ${agentName} 代你发出` : "已发送"}</span>} />
+    </article>
+  )
+
   return (
     <div className="flex flex-col items-end">
       <article
@@ -683,28 +714,34 @@ export function AgentBubble({
         )}
         aria-label="Agent 处理气泡"
       >
-        {/* 头部：身份 + 状态 */}
+        {/* 头部：身份 + 状态；headerAction 放在最前，例如可点击的 CC 触发器 */}
+        <div className={cn(headerAction && cn("flex items-center gap-1.5", isCompactComplete ? "mb-1 justify-end px-1" : "pl-3"))}>
+        {headerAction}
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
+          aria-label={sentReply ? "Agent 处理记录" : undefined}
           className={cn(
-            "flex w-full items-center gap-2 text-left transition-colors focus-visible:outline-none focus-visible:text-primary",
+            "flex w-full min-w-0 items-center gap-2 text-left transition-colors focus-visible:outline-none focus-visible:text-primary",
+            headerAction && (isCompactComplete ? "mb-0 w-auto px-0" : "flex-1 pl-2"),
             isCompactComplete
               ? "mb-1 justify-end px-1 text-[11px] text-text-subtle"
               : "px-3 pt-2 pb-1",
             hasProcessDetails ? "cursor-pointer" : "cursor-default",
           )}
         >
-          <Bot className={cn(isCompactComplete ? resultTone.icon : "text-primary", isCompactComplete ? "h-3 w-3" : "h-3.5 w-3.5")} aria-hidden />
-          <span
-            className={cn(
-              "font-medium text-text-secondary",
-              isCompactComplete ? "text-[11px]" : "text-xs",
-            )}
-          >
-            Agent
-          </span>
+          {signature ?? <>
+            <Bot className={cn(isCompactComplete ? resultTone.icon : "text-primary", isCompactComplete ? "h-3 w-3" : "h-3.5 w-3.5")} aria-hidden />
+            <span
+              className={cn(
+                "font-medium text-text-secondary",
+                isCompactComplete ? "text-[11px]" : "text-xs",
+              )}
+            >
+              Agent
+            </span>
+          </>}
           {!isCompactComplete && (
             <Badge role="status" aria-label={`Agent 状态：${statusText}`} className={cn("text-[11px]", tone.bg, tone.text)}>
               {isRunning && <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden />}
@@ -729,6 +766,7 @@ export function AgentBubble({
             </span>
           )}
         </button>
+        </div>
 
         {isRunning && currentRoundEvents.length === 0 && !hasAgentOutput(traceItem) && (
           <p className="px-3 pb-2 text-xs text-text-muted">
@@ -814,6 +852,11 @@ export function AgentBubble({
           <div className={cn("relative rounded-lg px-4 pb-7 pt-3", resultTone.bubble)}>
             {statusCorner}
             {compactProcessTrace}
+            {replyContext && item.action_plan.actions.some((action) => action.type === "reply") && (
+              <p className="mb-2 text-xs text-text-muted">
+                {replyContext.author && `${replyContext.author} · `}回复至 {replyContext.destination}
+              </p>
+            )}
             <ActionPlanPreview
               plan={item.action_plan}
               attempts={item.action_attempts ?? []}
@@ -1442,23 +1485,14 @@ function InlineInstructionRow({
   const [saving, setSaving] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
 
-  const saveAsRule = async (target: "reply_rules" | "execution_rules") => {
+  const appendRequirement = useAppendRequirement(subscriptionId)
+  const saveAsRequirement = async () => {
     setSaving(true)
     try {
-      const sub = await api.get<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      )
-      const existing = sub[target] || ""
-      const next = existing ? existing.replace(/\n*$/, "\n") + content : content
-      await api.put<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}`,
-        { ...sub, [target]: next },
-      )
+      await appendRequirement(content)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
-      toast.success(
-        `已追加到${target === "reply_rules" ? "回复规则" : "执行规则"}`,
-      )
+      toast.success("已追加到这个对话的要求")
     } catch (err) {
       errorToast(`保存失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -1505,26 +1539,15 @@ function InlineInstructionRow({
                   已存
                 </span>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAsRule("reply_rules")}
-                    className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
-                  >
-                    <BookmarkPlus className="h-3 w-3" aria-hidden />
-                    存为回复规则
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAsRule("execution_rules")}
-                    className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
-                  >
-                    <BookmarkPlus className="h-3 w-3" aria-hidden />
-                    存为执行规则
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={saveAsRequirement}
+                  className="flex cursor-pointer items-center gap-0.5 transition-colors hover:text-primary disabled:opacity-50"
+                >
+                  <BookmarkPlus className="h-3 w-3" aria-hidden />
+                  存为要求
+                </button>
               )}
             </div>
           </div>
@@ -1620,3 +1643,18 @@ function InlineInstructionRow({
   )
 }
 */
+
+/**
+ * 一轮的完整处理过程（ACP 事件流加你中途的引导），不带气泡外框。
+ * Stand 的气泡把它收在「处理过程」里；processItem 是并进来的上一轮时用它的过程。
+ */
+export function ProcessTrace({ item, processItem, onOpenMission }: { item: InboxItem; processItem?: InboxItem; onOpenMission?: (id: string) => void }) {
+  const traceItem = processItem ?? item
+  const events = React.useMemo(() => mergeMissionCommandEvents(traceItem.events ?? [])
+    .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
+  const instructions = traceItem.instructions ?? []
+  if (events.length === 0 && instructions.length === 0) return <p className="text-xs text-text-muted">还没有处理过程。</p>
+  return events.length > 0
+    ? <InlineEventTrace events={events} instructions={instructions} subscriptionId={traceItem.subscription_id} itemId={traceItem.id} onOpenMission={onOpenMission} />
+    : <>{instructions.map((ins, i) => <InlineInstructionRow key={i} content={ins.content} subscriptionId={traceItem.subscription_id} isLast={i === instructions.length - 1} />)}</>
+}

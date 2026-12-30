@@ -298,7 +298,7 @@ func (e *Engine) recoverACPPrompt(ctx context.Context, sub dingconfig.Subscripti
 		return nil, errors.New("agent changed the original ACP session during recovery")
 	}
 	if role == "proxy" {
-		e.rememberProxyProcess(sub.ID, session)
+		e.rememberProxyProcess(sub.ID, session, sub.CCID)
 	}
 	return session, nil
 }

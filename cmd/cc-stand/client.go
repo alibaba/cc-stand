@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -188,6 +189,10 @@ func doAPIRequest(configPath, method, path string, body any, headers map[string]
 }
 
 func doAPIRequestWithClient(client *http.Client, configPath, method, path string, body any, headers map[string]string) (apiResponse, error) {
+	return doAPIRequestContext(context.Background(), client, configPath, method, path, body, headers)
+}
+
+func doAPIRequestContext(ctx context.Context, client *http.Client, configPath, method, path string, body any, headers map[string]string) (apiResponse, error) {
 	if client == nil {
 		client = apiHTTPClient
 	}
@@ -200,7 +205,7 @@ func doAPIRequestWithClient(client *http.Client, configPath, method, path string
 		}
 		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, internalURL(addr, path), reader)
+	req, err := http.NewRequestWithContext(ctx, method, internalURL(addr, path), reader)
 	if err != nil {
 		return apiResponse{}, err
 	}
@@ -209,10 +214,18 @@ func doAPIRequestWithClient(client *http.Client, configPath, method, path string
 	}
 	capability := currentTurnCapability()
 	ownerControlAllowed := isLoopbackControlURL(req.URL)
+	if headers[bridge.HistoryExecCapabilityHeader] != "" {
+		if !ownerControlAllowed || capability != "" {
+			return apiResponse{}, fmt.Errorf("execution history requires a local service")
+		}
+		local := *client
+		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &local
+	}
 	if capability != "" {
 		req.Header.Set(bridge.ProxyTurnCapabilityHeader, capability)
 		req.Header.Set(bridge.ProxySubscriptionHeader, strings.TrimSpace(os.Getenv(bridge.ProxySubscriptionEnv)))
-	} else if ownerControlAllowed && isMutatingHTTPMethod(method) {
+	} else if ownerControlAllowed && isMutatingHTTPMethod(method) && headers[bridge.HistoryExecIDHeader] == "" {
 		// Owner authority belongs to the human control process and is stripped
 		// from every Agent session. Carry it on ordinary CLI control-plane calls
 		// so they remain usable while a standard Proxy Turn is active.

@@ -1,0 +1,254 @@
+import type { RoadmapScript } from "../../types"
+import { createSubscription, demoMessage } from "../../data"
+import {
+  approveAllDrafts, approveRound, bindScriptConversation, ensureScriptStand, nameConversationStand, newConversationId,
+  processMessage, scriptStandDraft, scriptStandId, setScriptRule, setStandChat,
+} from "./backend"
+import { reviewArtifacts } from "./background"
+import { roundUri } from "./resources"
+import { groupId, groupReviewRoundIds, groupRoute, prepareBase, processGroupMessage, reviewRoute, setMentionRules } from "./scenario"
+import { globalStandId, reviewStandId, setScriptUi, type ConversationTrigger } from "./stands"
+
+// 场景 3～10 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
+
+/** 托付一件事之后的状态：那条 CC 在，周杨的消息已到，三个 Stand 各出了草稿 */
+function afterDelegation() {
+  const state = prepareBase({ groupMessage: true })
+  setMentionRules(true)
+  processGroupMessage(state)
+  return state
+}
+
+const activityScript = {
+  id: "activity",
+  name: "看 Stand 做了什么",
+  subtitle: "场景 3 · 不进每个对话，也知道 Stand 做了什么、在等你什么",
+  goal: "从动态里看清 Stand 的工作，处理待你决定的事。",
+  trigger: "Stand 处理完周杨的消息，留下三份待批准的草稿。",
+  outcome: "待你处理清空，每条动态都能回到出处。",
+  track: "roadmap",
+  route: groupRoute,
+  steps: [
+    { title: "有新动态", caption: "Stand 处理完周杨的消息，CC 按钮右段亮起未读数。",
+      plot: "三个 Stand 各出了一份草稿，都在等你。", operation: "看按钮右段的头像和未读数。", route: groupRoute },
+    { title: "对话里的动态", caption: "打开这个对话的动态，待你处理的三份草稿置顶。",
+      plot: "动态是 Stand 在这个对话里做的事，不含人发的消息。", operation: "点按钮右段打开动态。", route: `${groupRoute}?side=activity` },
+    { title: "全部动态", caption: "左侧导航的动态汇总所有对话：群里的草稿、产品评审里的会前准备产出。",
+      plot: "同一份动态，只是不按对话筛选。", operation: "点左侧导航的动态。", route: "/" },
+    { title: "回到出处", caption: "点事项条目，进入事项详情；回复类条目会定位到对应的气泡。",
+      plot: "每条动态都能回到它的出处。", operation: "点「确认新版登录页评审安排」。", route: `${groupRoute}?mission=mission-login-review` },
+    { title: "处理完", caption: "三份草稿都处理完，待你处理清空。",
+      plot: "评审 Stand 的回复发出，其余两份也已发出。", operation: "看动态里的状态变化。", route: `${groupRoute}?side=activity` },
+  ],
+  apply(stepIndex: number) {
+    afterDelegation()
+    if (stepIndex >= 4) approveAllDrafts(groupId)
+  },
+} satisfies RoadmapScript
+
+const tuneScript = {
+  id: "tune",
+  name: "认识和调教一个 Stand",
+  subtitle: "场景 4 · 知道评审 Stand 是谁、会什么、最近做得怎样",
+  goal: "看清一个 Stand 负责什么、做了什么，并调整它。",
+  trigger: "评审 Stand 刚代你回复了周杨。",
+  outcome: "说得清它负责哪些对话的哪些事，配置改在哪里。",
+  track: "roadmap",
+  route: "/stands",
+  steps: [
+    { title: "Stand 一览", caption: "左上角进入 Stand：全局 Stand 单独一项，下面是专职 Stand 和它们今天的运行。",
+      plot: "运行热力图汇总所有 Stand 过去一年的运行。", operation: "点左上角的 Stand。", route: "/stands" },
+    { title: "评审 Stand 的概览", caption: "它今天的运行与产出、待你处理的事，以及 CC 给它的事：日历的会前准备、产品共创群里 @ 我的消息。",
+      plot: "CC 给它的事说明它负责哪些对话的哪些事。", operation: "点评审 Stand。", route: `/stands/${reviewStandId}` },
+    { title: "动态", caption: "热力图选日期，下面是那几天它做的每一件事；点开看它在产品共创群怎么处理周杨的消息。",
+      plot: "每一轮都留有记录，可以回看依据。", operation: "打开动态。", route: `/stands/${reviewStandId}/activity` },
+    { title: "知识与技能", caption: "它的身份（SOUL.md）、工作指南（AGENTS.md）、关于你（USER.md，所有 Stand 共用）和记忆，处理时会引用。",
+      plot: "身份和工作指南由你来写，记忆是它自己记的。", operation: "打开知识与技能。", route: `/stands/${reviewStandId}/knowledge` },
+    { title: "配置", caption: "形象、署名、处理与执行用的 Agent 配置。",
+      plot: "改完之后，下一次处理按新配置来。", operation: "打开配置。", route: `/stands/${reviewStandId}/settings` },
+  ],
+  apply() {
+    afterDelegation()
+    approveRound(groupId, groupReviewRoundIds[0])
+  },
+} satisfies RoadmapScript
+
+const chenxi = { name: "陈曦", text: "林岚你好，想约个时间聊下登录页的埋点方案。" }
+
+const firstContactScript = {
+  id: "first-contact",
+  name: "新对话开箱即用",
+  subtitle: "场景 5 · 什么都不配，新私聊也能被处理",
+  goal: "新对话自动建立，由它自带的 Stand 按默认规则处理。",
+  trigger: "陈曦第一次私聊林岚。",
+  outcome: "新对话里直接有草稿，等你批准。",
+  track: "roadmap",
+  route: "/conversation-defaults",
+  steps: [
+    { title: "默认规则", caption: "新私聊、新群聊的默认 CC：交给新对话自带的 Stand，外发前请求批准。",
+      plot: "这就是出厂设置，和现在的产品行为一致。", operation: "打开默认规则页。", route: "/conversation-defaults" },
+    { title: "新私聊", caption: "陈曦第一次私聊林岚，对话自动建立。",
+      plot: "不用先订阅，也不用先配 CC。", operation: "看左侧多出来的对话。", route: `/subscriptions/${newConversationId}` },
+    { title: "本对话的 Stand 起草", caption: "这个对话自带的 Stand 按默认规则起草回复，等你批准。",
+      plot: "它只参考这个对话里的内容。", operation: "看气泡里的草稿。", route: `/subscriptions/${newConversationId}` },
+    { title: "它是谁", caption: "CC 面板顶部就是这个对话自带的 Stand，可以直接起名或绑定已有 Stand。",
+      plot: "用顺手了再给它起名，或交给专职 Stand。", operation: "打开 CC。", route: `/subscriptions/${newConversationId}?side=cc` },
+  ],
+  apply(stepIndex: number) {
+    const state = prepareBase()
+    if (stepIndex < 1) return
+    const subscription = createSubscription(newConversationId, chenxi.name)
+    subscription.source = { type: "user", target: chenxi.name, target_open_id: "demo-open-chenxi", conversation_id: "cid-chenxi", profile: "" }
+    const message = demoMessage("chenxi-first", chenxi.name, chenxi.text, 1)
+    state.subscriptions = [subscription, ...state.subscriptions]
+    state.config.subscriptions = state.subscriptions
+    state.messages[subscription.id] = { messages: [message], pending: [], has_more: false }
+    if (stepIndex >= 2) processMessage(subscription.id, message)
+  },
+} satisfies RoadmapScript
+
+const nameStandScript = {
+  id: "name-stand",
+  name: "给本对话的 Stand 起名或换人",
+  subtitle: "场景 6 · 用顺手的处理者转正，或交给已有的 Stand",
+  goal: "把本对话的 Stand 变成正式 Stand，或把对话交给已有 Stand。",
+  trigger: "产品共创群里那个还没名字的 Stand 用顺手了。",
+  outcome: "它进入 Stand 列表；产品评审对话交给了资料 Stand。",
+  track: "roadmap",
+  route: `${groupRoute}?side=cc`,
+  steps: [
+    { title: "本对话的 Stand", caption: "产品共创群自带一个还没名字的 Stand，虚线头像。",
+      plot: "它按自己的触发器处理这个对话的消息，只服务这个对话。", operation: "打开 CC。", route: `${groupRoute}?side=cc` },
+    { title: "起名字", caption: "给它起名「群聊对接 Stand」，它成为正式 Stand，记忆保留。",
+      plot: "起名时默认沿用它现在的形象。", operation: "点起名字，填名称，保存。", route: `${groupRoute}?side=cc` },
+    { title: "进入 Stand 列表", caption: "它出现在 Stand 列表里，可以接手其他对话。",
+      plot: "知识与技能里带着这个对话的记忆。", operation: "打开 Stand 页。", route: `/stands/conversation-${groupId}/knowledge` },
+    { title: "换人", caption: "产品评审对话把默认处理交给已有的资料 Stand，面板顶部显示「已交给 资料 Stand」。",
+      plot: "原来那个 Stand 的记忆保留，解除绑定就能回来。", operation: "在产品评审的 CC 面板点绑定已有 Stand。", route: `${reviewRoute}?side=cc` },
+  ],
+  apply(stepIndex: number) {
+    prepareBase()
+    if (stepIndex >= 1) nameConversationStand(groupId)
+    if (stepIndex >= 3) bindScriptConversation()
+  },
+} satisfies RoadmapScript
+
+const launcherScript = {
+  id: "launcher",
+  name: "随手找 Stand",
+  subtitle: "场景 7 · 不知道交给谁时，先跟全局 Stand 说",
+  goal: "从浮标找全局 Stand 分派，或直接找某个 Stand。",
+  trigger: "林岚想知道今天有什么要她决定的。",
+  outcome: "全局 Stand 汇总待决定的事；切到评审 Stand 继续聊。",
+  track: "roadmap",
+  route: groupRoute,
+  steps: [
+    { title: "点开浮标", caption: "右下角的浮标是全局 Stand，点开就能对话。",
+      plot: "浮标可以拖动，贴到左边或右边。", operation: "点浮标。", route: groupRoute },
+    { title: "交给全局 Stand", caption: "全局 Stand 汇总各个 Stand 在等你的事，问你要交给谁。",
+      plot: "它兜底接手、分派、汇总，外发一律要你批准。", operation: "问它今天有什么要决定的。", route: groupRoute },
+    { title: "切到评审 Stand", caption: "左上角下拉切到评审 Stand，原地和它对话。",
+      plot: "浮标换成评审 Stand 的形象。", operation: "在下拉框里选评审 Stand。", route: groupRoute },
+    { title: "展开完整对话", caption: "展开到评审 Stand 的对话页继续聊。",
+      plot: "对话页左侧列着所有对话和 Stand。", operation: "点展开。", route: `/stand-chats/${reviewStandId}` },
+  ],
+  apply(stepIndex: number) {
+    afterDelegation()
+    setStandChat(globalStandId, stepIndex >= 1 ? [
+      { from: "user", text: "今天有什么要我决定的？" },
+      // 回复里直接写资源地址（cc-stand://…），提到的草稿在消息下面变成能直接发送的卡片
+      { from: "stand", text: `产品共创群有三份回复草稿等你批准：[评审 Stand](${roundUri(groupId, groupReviewRoundIds[0])})、[资料 Stand](${roundUri(groupId, groupReviewRoundIds[1])}) 和[这个群自带的 Stand](${roundUri(groupId, groupReviewRoundIds[2])}) 各一份。可以直接在下面发送，或点名字去对话里看。` },
+    ] : [])
+    setStandChat(reviewStandId, stepIndex >= 2 ? [
+      { from: "user", text: "评审材料齐了吗？" },
+      { from: "stand", text: "设计稿和走查记录已备齐，还差会议链接，我已经放进待办。" },
+    ] : [])
+    setScriptUi({ launcherOpen: stepIndex <= 2, launcherStandId: stepIndex >= 2 ? reviewStandId : globalStandId })
+  },
+} satisfies RoadmapScript
+
+const weeklyRule: ConversationTrigger = {
+  id: "weekly", standIds: [scriptStandId], enabled: true, condition: "keywords", keywords: ["周报"],
+  instruction: "把群里的周报汇总成一页。",
+}
+
+const newStandScript = {
+  id: "new-stand",
+  name: "新建一个 Stand",
+  subtitle: "场景 8 · 为一类事建一个专职 Stand",
+  goal: "建一个周报 Stand，再把群里的周报 CC 给它。",
+  trigger: "产品共创群每周五都有人发周报。",
+  outcome: "周报 Stand 出现在列表里，接手群里含「周报」的消息。",
+  track: "roadmap",
+  route: "/stands",
+  steps: [
+    { title: "Stand 列表", caption: "Stand 页列着已有的专职 Stand。",
+      plot: "专职 Stand 可以跨对话、积累自己的记忆。", operation: "点列表旁的加号。", route: "/stands" },
+    { title: "新建", caption: "填名称、一句话职责，选一个形象；模板可不选。",
+      plot: "名称和职责写进它的身份（SOUL.md）。", operation: "填写并创建。", route: "/stands" },
+    { title: "创建好了", caption: "周报 Stand 的身份里是刚填的职责；还没有 CC 给它，它暂时不会处理消息。",
+      plot: "建好后先看概览，知道下一步去哪里给它活。", operation: "看概览。", route: `/stands/${scriptStandId}` },
+    { title: "CC 给它", caption: "在产品共创群新建一条 CC：包含「周报」时交给周报 Stand。",
+      plot: "接上场景 1：托付一件事。", operation: "选交给谁、触发器、要求、边界，保存。", route: `${groupRoute}?side=cc&rule=${weeklyRule.id}` },
+  ],
+  apply(stepIndex: number) {
+    prepareBase()
+    setScriptUi({ newStandOpen: stepIndex === 1, newStandDraft: stepIndex === 1 ? scriptStandDraft : undefined })
+    if (stepIndex >= 2) ensureScriptStand()
+    setScriptRule(groupId, weeklyRule, stepIndex >= 3)
+  },
+} satisfies RoadmapScript
+
+const prepScript = {
+  id: "prep",
+  name: "定时的事：会前准备",
+  subtitle: "场景 9 · 会议之前，Stand 把材料准备好",
+  goal: "会前拿到材料，知道是哪个 Stand 准备的。",
+  trigger: "16:00 新版登录页评审，评审前 30 分钟。",
+  outcome: "日历、产品评审对话和动态里都能看到会前准备的产出。",
+  track: "roadmap",
+  route: "/calendar/month",
+  steps: [
+    { title: "日历里的会", caption: "16:00 新版登录页评审；15:30 的会前准备标明由评审 Stand 负责。",
+      plot: "会前准备是一条日历触发的 CC。", operation: "打开日历。", route: "/calendar/month" },
+    { title: "CC 给评审 Stand", caption: "评审 Stand 的「CC 给它的事」里有这条：评审前 30 分钟。",
+      plot: "同一个 Stand 可以同时接日历和对话里的事。", operation: "打开评审 Stand。", route: `/stands/${reviewStandId}` },
+    { title: "会前准备完成", caption: "15:30 定时计划触发，评审 Stand 在产品评审对话里核对了时间和材料。",
+      plot: "结果留在产品评审对话里。", operation: "打开产品评审对话。", route: reviewRoute },
+    { title: "产出", caption: `动态里有它的产出：待办「${reviewArtifacts.todo}」、日历、文档「${reviewArtifacts.document.title}」。`,
+      plot: "会议链接留给你自己发。", operation: "打开动态。", route: `${reviewRoute}?side=activity` },
+    { title: "待办", caption: `待办里有「${reviewArtifacts.todo}」，会前由你发出。`,
+      plot: "完成后在待办里勾掉。", operation: "打开待办。", route: "/todos/list" },
+  ],
+  apply() {
+    prepareBase()
+  },
+} satisfies RoadmapScript
+
+const knowledgeScript = {
+  id: "knowledge",
+  name: "Stand 的产出沉淀进知识库",
+  subtitle: "场景 10 · Stand 写的文档能找回来，下次接着用",
+  goal: "从动态找到 Stand 写的文档，在知识库和 Stand 的知识里都能找到。",
+  trigger: "评审 Stand 写了登录页走查记录。",
+  outcome: "知识库里能找到这份文档，评审 Stand 处理时会引用。",
+  track: "roadmap",
+  route: `${reviewRoute}?side=activity`,
+  steps: [
+    { title: "动态里的文档", caption: `产品评审对话的动态里有评审 Stand 写的「${reviewArtifacts.document.title}」。`,
+      plot: "文档类动态点开就到知识库。", operation: "打开动态。", route: `${reviewRoute}?side=activity` },
+    { title: "知识库", caption: "知识库收着 Stand 写的文档和你放进来的资料，「最近」按时间排，写明谁、什么时候。",
+      plot: "每份文档标明来源。", operation: "打开知识库。", route: "/knowledge" },
+    { title: "文档", caption: `「${reviewArtifacts.document.title}」的正文、出处（评审 Stand 在产品评审里做会前准备时写的）和 CC 给了哪些 Stand。`,
+      plot: "可以直接编辑，也可以 CC 给别的 Stand：只作资料，或文档改了时让它处理。", operation: "打开这份文档。", route: `/knowledge/${reviewArtifacts.document.id}` },
+    { title: "Stand 的知识", caption: "评审 Stand 的知识与技能里有身份、工作指南、关于你、记忆，以及 CC 给它的知识库资料。",
+      plot: "处理时会引用这些；资料在知识库文档页的 CC 里加减。", operation: "打开评审 Stand 的知识与技能。", route: `/stands/${reviewStandId}/knowledge` },
+  ],
+  apply() {
+    prepareBase()
+  },
+} satisfies RoadmapScript
+
+export const scenarioScripts: RoadmapScript[] = [
+  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript,
+]

@@ -234,19 +234,20 @@ func TestSubscriptionCleanupSealedShutdownWithLeakedProcessFailsWithoutDeletion(
 func TestSubscriptionCleanupMessagesIndependentAndWatermark(t *testing.T) {
 	f := newCleanupFixture(t)
 	s := f.store
+	if err := s.SetInitCursor("target", &MemoryInitCursor{Since: "since", NextSince: "next"}); err != nil {
+		t.Fatal(err)
+	}
 	s.mu.Lock()
-	mf, err := s.loadMsgFile("target")
+	_, err := s.persistMessagesLocked(t.Context(), "target", nil, 0, "route", &HistoryRange{Start: 1, End: 500})
+	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mf.HistoryRoute = "route"
-	mf.HistoryCoverage = []HistoryRange{{Start: 1, End: 500}}
-	mf.InitCursor = &MemoryInitCursor{Since: "since", NextSince: "next"}
-	if err := s.saveMsgFile("target", mf); err != nil {
-		t.Fatal(err)
+	meta, err := s.archiveProgress("target")
+	if err != nil || len(meta.coverage) != 1 {
+		t.Fatal("missing coverage fixture", err)
 	}
-	s.mu.Unlock()
-	originalCursor, sequence := mf.SyncCursor, mf.NextSequence
+	originalCursor, sequence := meta.sync, meta.high
 	job := f.queue(SubscriptionCleanupMessages)
 	if len(s.LoadMessages("target", 0, 0, 10)) != 1 {
 		t.Fatal("queue deleted messages")
@@ -255,10 +256,8 @@ func TestSubscriptionCleanupMessagesIndependentAndWatermark(t *testing.T) {
 	if got := f.result(); got.Status != "completed" || got.RequiresRestart {
 		t.Fatalf("%+v", got)
 	}
-	f.store.mu.Lock()
-	cleaned, err := f.store.loadMsgFile("target")
-	f.store.mu.Unlock()
-	if err != nil || len(cleaned.Messages) != 0 || len(cleaned.MessageSequence) != 0 || cleaned.SyncCursor != originalCursor || cleaned.NextSequence != sequence || cleaned.HistoryRoute != "route" || len(cleaned.HistoryCoverage) != 1 || cleaned.InitCursor == nil {
+	cleaned, err := f.store.archiveProgress("target")
+	if err != nil || cleaned.count != 0 || cleaned.bytes != 0 || cleaned.sync != originalCursor || cleaned.high != sequence || cleaned.route != "route" || len(cleaned.coverage) != 0 || cleaned.init == nil {
 		t.Fatalf("progress lost: %+v err=%v", cleaned, err)
 	}
 	if f.store.Item("target-item") == nil || f.store.Session("subscription:target:proxy") == "" || !f.exists("subscriptions/target/memory.md") || !f.exists("attachments/dingtalkdws/target/photo.png") {
@@ -318,9 +317,6 @@ func TestSubscriptionCleanupProcessingArchiveIndexesAndNoResurrection(t *testing
 		if _, err := f.store.db.db.Exec("INSERT INTO todo_intent_index VALUES(?,?,?,?,?,?)", sid+"-item", "a", sid+"-intent", "hash", "sent", "resource"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.store.db.db.Exec("INSERT INTO mission_link_index VALUES(?,?,?)", sid+"-link", sid+"-item", "mission"); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := f.store.db.db.Exec("INSERT INTO token_usage VALUES(?,?,?,?,?,?,?)", "test", "session", sid, sid+"-item", sid, 1, `{"status":"completed"}`); err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +342,7 @@ func TestSubscriptionCleanupProcessingArchiveIndexesAndNoResurrection(t *testing
 	if len(f.store.LastActiveAtBySubscription()) != 1 {
 		t.Fatal("stale activity projection")
 	}
-	for _, table := range []string{"todo_intent_index", "action_plan_index", "mission_link_index", "reaction_pending_index", "program_notifications", "token_usage"} {
+	for _, table := range []string{"todo_intent_index", "action_plan_index", "reaction_pending_index", "program_notifications", "token_usage"} {
 		var n int
 		if err := f.store.db.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s count=%d err=%v", table, n, err)
@@ -506,7 +502,14 @@ func TestSubscriptionCleanupIdempotencyValidationAndPendingStartup(t *testing.T)
 		unexpected.Close()
 		t.Fatal("plain startup executed pending work")
 	}
-	if data, err := os.ReadFile(filepath.Join(f.dir, "messages", "target.json")); err != nil || !strings.Contains(string(data), "target-private-body") {
+	checkDB, err := openSQLiteBackend(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	err = checkDB.db.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE payload LIKE '%target-private-body%')").Scan(&found)
+	_ = checkDB.close()
+	if err != nil || !found {
 		t.Fatal("plain startup deleted data")
 	}
 	var openErr error
@@ -652,10 +655,46 @@ func TestSubscriptionCleanupRootBoundaries(t *testing.T) {
 	})
 }
 
+// 升级前留下的 schema 13 备份没有 cc_routes 表，清理时不能因此失败。
+func TestSubscriptionCleanupHandlesBackupWithoutRoutes(t *testing.T) {
+	f := newCleanupFixture(t)
+	backup := newCleanupFixture(t)
+	if err := backup.store.bindArchiveSources(backup.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.store.db.db.Exec("DROP TABLE cc_routes; UPDATE meta SET value='13' WHERE key='schema_version'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(backup.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("state.db.snapshot.bak", data)
+	f.queue(SubscriptionCleanupBackups)
+	f.reopen(true)
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "state.db.snapshot.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for sid, want := range map[string]int{"target": 0, "target-other": 1} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM inbox WHERE json_extract(data,'$.subscription_id')=?", sid).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s: %d rows left, want %d: %v (%+v)", sid, count, want, err, f.result())
+		}
+	}
+}
+
 func TestSubscriptionCleanupStructuredBackupsAndCorruptPartial(t *testing.T) {
 	f := newCleanupFixture(t)
 	// Produce a standalone schema-current backup using a second synthetic store.
 	backup := newCleanupFixture(t)
+	if err := backup.store.bindArchiveSources(backup.cfg); err != nil {
+		t.Fatal(err)
+	}
 	if err := backup.store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -690,6 +729,12 @@ func TestSubscriptionCleanupStructuredBackupsAndCorruptPartial(t *testing.T) {
 	}
 	defer db.Close()
 	var count int
+	if err := db.QueryRow("SELECT count(*) FROM messages JOIN message_bindings USING(stream_id) WHERE subscription_id='target'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("backup archive target retained %d %v", count, err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM messages JOIN message_bindings USING(stream_id) WHERE subscription_id='target-other'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("backup archive other changed %d %v", count, err)
+	}
 	if err := db.QueryRow("SELECT count(*) FROM inbox WHERE json_extract(data,'$.subscription_id')='target'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("backup target retained %d %v", count, err)
 	}

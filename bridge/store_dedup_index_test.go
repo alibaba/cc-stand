@@ -267,6 +267,7 @@ func TestDedupIndexBackfillFromV2(t *testing.T) {
 	if _, err := store.db.db.Exec("DELETE FROM round_message_ids"); err != nil {
 		t.Fatal(err)
 	}
+	removeV12ArchiveForLegacyFixture(t, store)
 	if _, err := store.db.db.Exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'"); err != nil {
 		t.Fatal(err)
 	}

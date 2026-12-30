@@ -823,7 +823,7 @@ func newTalkEngineFixture(t *testing.T, existingPolicy string) *talkEngineFixtur
 
 func (f *talkEngineFixture) open(t *testing.T) {
 	t.Helper()
-	store, err := NewStore(f.cfg.Runtime.DataDir)
+	store, err := NewStoreWithSubscriptionCleanup(f.cfg.Runtime.DataDir, f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

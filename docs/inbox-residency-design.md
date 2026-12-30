@@ -3,6 +3,13 @@
 状态：L1 实施中。审计依据见 `docs/inbox-residency-audit-20260820.md`；
 终态年龄驱逐的安全网见 `docs/inbox-terminal-eviction-design.md`。
 
+## 动态列表的读路径
+
+全局动态与侧栏反复刷新。若每次把所有归档轮次连同事件、工具入参和计划历史解码、传给浏览器，刷新会和新请求重叠。
+为此 `GET /api/inbox?view=activity` 从同一次 Store 快照读取常驻轮次和归档摘要，共用正常列表的订阅、Talk 所有权和系统轮次过滤。单条详情和默认列表保持完整契约。
+
+启动缩载和运行期驱逐沿用同一个摘要构造器。每条额外保留展示和关联字段，原消息与结果各截取至多 120 个字符并断开长字符串的引用，保留命中消息 ID 用于关联语义匹配。摘要没有可执行计划、事件、附件路径或工具内容。它只随内存中的常驻与归档转换更新，无新持久化副本。代价是每条归档增加小块内存，换取刷新不解码归档正文。读取失败不能把缺失的详情当成可审批的草稿。
+
 ## 背景
 
 `State.Inbox` 曾把全部历史 round 常驻内存，loadState 启动时全量解码
@@ -51,17 +58,16 @@ SQLite inbox 行（issue #688576 OOM）。fix/oom-inbox-eviction 引入按年龄
 
 - 常驻（完整对象）：非终态 round（queued/processing/draft/failed/
   pending_reply）；带未决投递 attempt（sending/unknown/recalling/
-  uncertain）的 round；带未清理 trigger reaction 的 round；MissionLink
-  非空的 round（幂等扫描依赖常驻集，L2 mission_link 索引落地前保持）；
+  uncertain）的 round；带未清理 trigger reaction 的 round；
   保留窗（runtime.inbox_terminal_retention，默认 7 天）内的终态 round
   （回显守卫/本人回复守卫/prompt 上下文需要近期已发送内容，与驱逐
   安全网的稳态保持一致）。
-- 摘要（`inboxSummary`：ID/订阅/状态/Direct/时间戳/ActivityAt）：其余
+- 摘要（`inboxSummary`，含动态列表所需的短预览、标识、状态与时间）：其余
   终态 round。聚合读者（LastActiveAtBySubscription、HasDirectSendSince）
   合并摘要；点查/变更经归档回读与 rehydrate 兜底；`InsertItem` 对摘要
   存在的 ID 拒绝插入，防止覆盖归档行。
 - 归档（仅 SQLite 行）：摘要数据也不需要的超龄历史——当前版本摘要
-  全量保留（ID 级开销小），年龄驱逐只作用于完整对象。
+  全量保留，短预览的内存成本随条目数增长，年龄驱逐只作用于完整对象。
 
 外部 Execution catalog 需要排除曾被 Proxy 使用过的 provider session，但不能为每次列表请求
 全量解码归档。`Store` 因此在 `loadState` 本来就逐行解码 Inbox 时，额外构建一个去重的
@@ -106,7 +112,7 @@ guard/dedup/aggregate/point/merged）。观测只读、不改变行为，后续�
   切换 + 内存 msgIndex 移除。L1b 的启动收窄以本层为硬前提。
 - L1b：loadState 只加载非终态 round + 订阅摘要（消息 ID 集合不再装
   内存）；点查/变更按需 rehydrate，保持 revision CAS 与单写者不变量。
-- L2：todo_intent/plan_id/mission_link 语义索引（R4/R5）。
+- L2：todo_intent/plan_id 语义索引（R4/R5）。
 - L3（暂缓，2026-08-20 评估）：时间窗读者（outboundEchoes 回显守卫、
   bindOutboundMessage 撤回对账）改持久结构 + handleInbox 分页投影。
   暂缓原因：守卫窗口（回显 10 分钟 / 绑定 15 分钟）远小于最小保留窗

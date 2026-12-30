@@ -31,13 +31,19 @@ import (
 
 	"github.com/alibaba/cc-stand/a2a"
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
 )
 
 type Server struct {
+	historyPages       historyPageCache
 	engine             *Engine
+	plugins            *PluginManager
+	triggers           atomic.Pointer[triggerScheduler]    // 只在 daemon 运行期间有
+	docTriggers        atomic.Pointer[docTriggerScheduler] // 只在 daemon 运行期间有
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
@@ -68,8 +74,10 @@ type Server struct {
 	schedules         *ScheduleScheduler
 	waitDaemonRestart func()
 
-	a2aExec *agentExecutor
-	webFS   fs.FS
+	a2aExec   *agentExecutor
+	webFS     fs.FS
+	workspace tree.Workspace
+	versions  *tree.Versions // 知识文档的版本；为 nil 时改动照常，只是不记版本
 
 	deviceMu    sync.Mutex
 	deviceLogin *deviceLoginState
@@ -180,15 +188,17 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	})
 	if hasNamedSubscriptionProfile(cfg.Subscriptions) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		before := cfg.Clone()
-		err := canonicalizeSubscriptionProfiles(ctx, cfg, nil, false)
+		canonical := cfg.Clone()
+		err := canonicalizeSubscriptionProfiles(ctx, canonical, nil, false)
 		cancel()
 		if err != nil {
 			slog.Warn("canonicalize loaded subscription profiles failed", "error", err)
-		} else if configPath != "" && !subscriptionProfilesEqual(before.Subscriptions, cfg.Subscriptions) {
-			if err := s.saveConfig(configPath, cfg); err != nil {
-				slog.Warn("save canonical subscription profiles failed", "error", err)
+		} else if !subscriptionProfilesEqual(cfg.Subscriptions, canonical.Subscriptions) {
+			if err := engine.store.persistLearnedSources(cfg, canonical, true, s.configSaver); err != nil {
+				return nil, fmt.Errorf("save canonical subscription profiles: %w", err)
 			}
+			*cfg = *canonical
+			engine.store.publishArchiveSources(cfg)
 		}
 	}
 	// 空 profile 订阅启动期一次性解析（#692955，D1 修复引擎启动触发模式）。
@@ -219,6 +229,19 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		}
 	}
 	s.disableDuplicateRoutingSubscriptions()
+	// Stand 和资料的树（<data_dir>/workspace/）；打不开时相关接口返回 503，其余照常。
+	// 先只交给 server：订阅 ID 迁移要用它把 Stand 上记的对话 id 一起改掉；迁移完再接到引擎上。
+	ws, wsErr := tree.New(cfg.Runtime.DataDir)
+	if wsErr != nil {
+		slog.Warn("workspace tree unavailable", "error", wsErr)
+	} else {
+		s.workspace = ws
+		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
+			slog.Warn("knowledge versions unavailable", "error", err)
+		} else {
+			engine.SetVersions(s.versions)
+		}
+	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
 		slog.Error("subscription ID migration failed closed", "error", err)
 		return nil, fmt.Errorf("migrate subscription IDs: %w", err)
@@ -226,6 +249,21 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	if err := s.migrateExecutionSessionKeys(); err != nil {
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
+	}
+	subs := s.configSnapshot().Subscriptions
+	if wsErr == nil {
+		s.SetWorkspace(ws)
+		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
+		// 照它原来的触发条件和发送策略建，行为不变。
+		engine.ensureConversationCCs(subs, ccSeedSubscription, true)
+	}
+	if err := engine.migrateSubscriptionMemory(subs); err != nil {
+		return nil, fmt.Errorf("迁移 3.x 订阅记忆失败，请保留数据目录，修复后重启：%w", err)
+	}
+	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
+	engine.SetPluginManager(s.plugins)
+	if err := s.plugins.EnsurePluginsGuide(); err != nil {
+		slog.Warn("ensure plugins AGENTS.md guide failed", "error", err)
 	}
 	if scheduleStore, err := NewScheduleStore(cfg.Runtime.DataDir); err != nil {
 		slog.Warn("schedule store unavailable", "error", err)
@@ -458,15 +496,15 @@ func (s *Server) migrateSubscriptionIDs() error {
 	}
 	configChanged := false
 	type migrationPair struct {
-		oldID, newID                string
-		messagesMoved, workdirMoved bool
+		oldID, newID string
+		workdirMoved bool
 	}
 	committed := make([]migrationPair, 0)
 	rollback := func(cause error) error {
 		var rollbackErr error
 		for index := len(committed) - 1; index >= 0; index-- {
 			pair := committed[index]
-			if err := s.engine.Store().rollbackSubscriptionResources(pair.oldID, pair.newID, pair.messagesMoved, pair.workdirMoved); err != nil {
+			if err := s.engine.Store().rollbackSubscriptionWorkdir(pair.oldID, pair.newID, pair.workdirMoved); err != nil {
 				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("rollback subscription %s: %w", pair.oldID, err))
 			}
 		}
@@ -521,7 +559,7 @@ func (s *Server) migrateSubscriptionIDs() error {
 			continue
 		}
 		sub.ID = newID
-		committed = append(committed, migrationPair{oldID: oldID, newID: newID, messagesMoved: stats.MessagesMoved, workdirMoved: stats.WorkdirMoved})
+		committed = append(committed, migrationPair{oldID: oldID, newID: newID, workdirMoved: stats.WorkdirMoved})
 		configChanged = true
 		slog.Info("migrated subscription ID", "old", oldID, "new", newID, "name", sub.Name,
 			"items", stats.Migrated, "skipped_quarantined", stats.Skipped, "errors", stats.Errors)
@@ -555,6 +593,24 @@ func (s *Server) migrateSubscriptionIDs() error {
 			return rollback(fmt.Errorf("save config after subscription ID migration: %w", err))
 		}
 		*s.config = *next
+		// 订阅 ID 已经落盘，CC 的来源引用和对话 Stand 上记的对话 id 跟着改；失败只记日志，不回滚已完成的迁移。
+		for _, pair := range committed {
+			for _, kind := range []string{CCSourceConversation, CCSourceTimer, CCSourceScript} {
+				if n, err := s.engine.Store().RenameCCSource(kind, pair.oldID, pair.newID); err != nil {
+					slog.Error("migrate cc source after subscription ID migration failed", "kind", kind, "old", pair.oldID, "new", pair.newID, "error", err)
+				} else if n > 0 {
+					slog.Info("migrated cc source", "kind", kind, "old", pair.oldID, "new", pair.newID, "cc", n)
+				}
+			}
+			if s.workspace == nil {
+				continue
+			}
+			if n, err := s.workspace.RenameConversation(pair.oldID, pair.newID); err != nil {
+				slog.Error("migrate conversation stand after subscription ID migration failed", "old", pair.oldID, "new", pair.newID, "error", err)
+			} else if n > 0 {
+				slog.Info("migrated conversation stand", "old", pair.oldID, "new", pair.newID, "stands", n)
+			}
+		}
 	}
 	return nil
 }
@@ -691,6 +747,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/usage", s.json(s.handleUsage))
 	mux.HandleFunc("/api/status", s.json(s.handleStatus))
+	mux.HandleFunc("/api/data-dir/open", s.json(s.handleDataDirOpen))
 	mux.HandleFunc("/api/version/check", s.json(s.handleVersionCheck))
 	mux.HandleFunc("/api/version/update", s.json(s.handleVersionUpdate))
 	mux.HandleFunc("/api/events", s.handleEvents)
@@ -717,12 +774,29 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/conversations/top", s.json(s.handleTopConversations))
 	mux.HandleFunc("/api/subscriptions", s.json(s.handleSubscriptions))
 	mux.HandleFunc("/api/subscriptions/", s.json(s.handleSubscriptionByID))
+	mux.HandleFunc("/api/tree", s.json(s.handleTree))
+	mux.HandleFunc("/api/tree/", s.json(s.handleTree))
+	mux.HandleFunc("/api/knowledge/", s.json(s.handleKnowledge))
+	mux.HandleFunc("/api/stands", s.json(s.handleStands))
+	mux.HandleFunc("/api/stands/", s.json(s.handleStandByID))
+	mux.HandleFunc("/api/plugins", s.json(s.handlePlugins))
+	mux.HandleFunc("/api/plugins/", s.json(s.handlePluginRoute))
+	mux.HandleFunc("/api/cc", s.json(s.handleCC))
+	mux.HandleFunc("/api/cc/", s.json(s.handleCCByID))
+	mux.HandleFunc("/api/cc-defaults", s.json(s.handleCCDefaults))
+	mux.HandleFunc("/api/cc-defaults/", s.json(s.handleCCDefaultByKind))
+	mux.HandleFunc("/api/activity", s.json(s.handleActivity))
 	mux.HandleFunc("/api/schedules", s.json(s.handleSchedules))
 	mux.HandleFunc("/api/schedules/", s.json(s.handleScheduleByID))
 	mux.HandleFunc("/api/missions", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/knowledge/", s.json(s.handleKnowledgeTurn))
+	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
+	mux.HandleFunc("/api/internal/timer/", s.json(s.handleTimerCommand))
+	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
+	mux.HandleFunc("/api/continuations/", s.json(s.handleContinuationActivity))
 	mux.HandleFunc("/api/internal/program-notify", s.json(s.handleProgramNotify))
 	mux.HandleFunc("/api/talk", s.json(s.handleTalk))
 	mux.HandleFunc("/api/talk/start", s.json(s.handleTalk))
@@ -775,6 +849,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/internal/execution/interrupt", s.json(s.handleInternalExecutionInterrupt))
 	mux.HandleFunc("/api/internal/ignore", s.json(s.handleInternalIgnore))
 	mux.HandleFunc("/api/internal/history", s.json(s.handleInternalHistory))
+	mux.HandleFunc("/api/internal/history/query", s.json(s.handleInternalHistory))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -850,6 +925,12 @@ func (s *Server) Handler() http.Handler {
 			go s.engine.activateRecoveredExecutionResultRounds()
 			go s.engine.activateRecoveredExecutionProgressRounds()
 			go s.engine.activateRecoveredSubscriptionMessages()
+			// 上一个进程接收了、还没落到轮次上的事件，在这里重新交付：它们开出的轮次同样会回调本服务。
+			go func() {
+				if n := s.engine.RecoverEvents(context.Background()); n > 0 {
+					slog.Info("redelivered unfinished events from previous process", "count", n)
+				}
+			}()
 		})
 		handler.ServeHTTP(w, r)
 	})
@@ -1095,7 +1176,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		w.Header().Set("ETag", etag)
 		return snapshot, nil
 	case http.MethodPut:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConfigWrite); err != nil {
 			return nil, err
 		}
 		expectETag, ok := parseIfMatch(r.Header.Get("If-Match"))
@@ -1120,10 +1201,19 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		next.ApplyDefaults()
 		baseline := s.configSnapshot()
+		if err := s.prepareRouterProfiles(baseline, &next); err != nil {
+			return nil, err
+		}
 		// 纯结构校验先行：已有订阅 ID 的路由身份（含 profile）不可变，
 		// 确定性换绑直接 409，零 DWS 调用。
 		if err := next.Validate(); err != nil {
 			return nil, err
+		}
+		// 新对话默认规则里允许的动作只有 bridge 认得，和 /api/cc-defaults 用同一套校验。
+		for _, rule := range []dingconfig.DefaultSubscriptionRule{next.Runtime.DefaultSubscriptions.Direct, next.Runtime.DefaultSubscriptions.GroupMentions} {
+			if err := validateCCBoundary(rule.Boundary.AllowedActions, rule.Boundary.SendPolicy); err != nil {
+				return nil, ccAPIError(err)
+			}
 		}
 		if err := validateSubscriptionRoutingUpdates(baseline.Subscriptions, next.Subscriptions); err != nil {
 			return nil, err
@@ -1253,7 +1343,7 @@ func (s *Server) handleGlobalSettings(w http.ResponseWriter, r *http.Request) (a
 	case http.MethodGet:
 		return s.globalRulesSettings(), nil
 	case http.MethodPatch:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpGlobalSettingsWrite); err != nil {
 			return nil, err
 		}
 		var updates struct {
@@ -1780,35 +1870,14 @@ func (s *Server) handleDWSFix(w http.ResponseWriter, r *http.Request) (any, erro
 		logDir := filepath.Join(cfg.Runtime.DataDir, "logs")
 		_ = os.MkdirAll(logDir, 0o755)
 		s.daemonMu.Lock()
-		if s.daemonRunning {
-			s.daemonMu.Unlock()
-			result["daemon"] = "restarted"
-		} else {
-			ctx, newCancel := context.WithCancel(context.Background())
-			s.daemonCancel = newCancel
-			s.daemonRunning = true
-			s.daemonHealth.Store(true)
-			s.daemonGen++
-			daemonGen := s.daemonGen
-			pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-			_ = os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644)
-			if s.schedules != nil {
-				if err := s.schedules.Start(); err != nil {
-					newCancel()
-					s.daemonCancel = nil
-					s.daemonRunning = false
-					s.daemonHealth.Store(false)
-					s.daemonMu.Unlock()
-					_ = os.Remove(pidFile)
-					return nil, err
-				}
+		if !s.daemonRunning {
+			if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+				s.daemonMu.Unlock()
+				return nil, err
 			}
-			reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
-
-			s.daemonMu.Unlock()
-			go s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
-			result["daemon"] = "restarted"
 		}
+		s.daemonMu.Unlock()
+		result["daemon"] = "restarted"
 	}
 
 	after := s.resolvedDWSStatus(r.Context())
@@ -2045,7 +2114,7 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) (an
 	case http.MethodGet:
 		return s.subscriptionViews(s.configSnapshot().Subscriptions), nil
 	case http.MethodPost:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationCreate); err != nil {
 			return nil, err
 		}
 		var sub dingconfig.SubscriptionConfig
@@ -2086,6 +2155,10 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) (an
 			return nil
 		}); err != nil {
 			return nil, err
+		}
+		// 对话一建立就交给 Stand：照这类对话的默认规则建它的接管 CC。
+		if _, err := s.engine.ensureConversationCC(created, ccSeedDefaultRule); err != nil && !errors.Is(err, errCCWorkspaceUnavailable) {
+			slog.Warn("ensure takeover cc for new subscription failed", "subscription_id", created.ID, "error", err)
 		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return s.subscriptionView(created), nil
@@ -2186,7 +2259,7 @@ func (s *Server) handleSubscriptionPromptProfile(r *http.Request, id string) (an
 		}
 		return cfg.Subscriptions[idx].PromptProfile, nil
 	case http.MethodPatch:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationPromptProfile); err != nil {
 			return nil, err
 		}
 		var updates promptProfilePatch
@@ -2250,7 +2323,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationFork); err != nil {
 			return nil, err
 		}
 		var body SubscriptionForkRequest
@@ -2291,7 +2364,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationSync); err != nil {
 			return nil, err
 		}
 		if _, ok := s.engine.subscription(id); !ok {
@@ -2311,7 +2384,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDismissAll); err != nil {
 			return nil, err
 		}
 		if _, ok := s.engine.subscription(id); !ok {
@@ -2341,7 +2414,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationProactive); err != nil {
 			return nil, err
 		}
 		return s.handleConsoleSubmission(w, r, id, false)
@@ -2351,7 +2424,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDirectSend); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -2435,7 +2508,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		resp.ExecutionSession = s.engine.ExecutionSessionForSubscription(id)
 		return resp, nil
 	case http.MethodPut:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationWrite); err != nil {
 			return nil, err
 		}
 		var sub dingconfig.SubscriptionConfig
@@ -2497,7 +2570,7 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(after.Subscriptions))
 		return s.subscriptionView(updated), nil
 	case http.MethodDelete:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpConversationDelete); err != nil {
 			return nil, err
 		}
 		if _, err := s.withNarrowConfigCommit(func(cfg *dingconfig.Config) error {
@@ -2511,75 +2584,34 @@ func (s *Server) handleSubscriptionByID(w http.ResponseWriter, r *http.Request) 
 		}); err != nil {
 			return nil, err
 		}
+		var deleted []CCRule
+		for _, kind := range []string{CCSourceConversation, CCSourceTimer, CCSourceScript} {
+			doomed, _ := s.engine.store.ListCC(CCFilter{SourceKind: kind, SourceRef: id})
+			if _, err := s.engine.store.DeleteCCBySource(kind, id); err != nil {
+				slog.Warn("delete subscription cc rules failed", "subscription_id", id, "kind", kind, "error", err)
+				continue
+			}
+			deleted = append(deleted, doomed...)
+		}
+		if len(deleted) > 0 {
+			s.reloadCCs()
+			for _, rule := range deleted {
+				s.engine.discardCCSession(rule.ID)
+				s.Broadcast("cc_changed", map[string]any{"id": rule.ID})
+			}
+		}
+		// 对话自己的 Stand：还没起名的一起删掉，起过名的留着。
+		if removed, err := s.engine.removePlaceholderConversationStand(id); err != nil {
+			slog.Warn("remove placeholder conversation stand failed", "subscription_id", id, "error", err)
+		} else if removed != "" {
+			s.reloadCCs()
+			s.Broadcast("tree_changed", map[string]any{"paths": []string{tree.ConversationsDir, removed}})
+		}
 		s.Broadcast("subscriptions_changed", s.subscriptionViews(s.configSnapshot().Subscriptions))
 		return map[string]string{"status": "ok"}, nil
 	default:
 		return nil, methodNotAllowed()
 	}
-}
-
-func (s *Server) authorizeProactiveRequest(r *http.Request) error {
-	return s.authorizeManualSubscriptionControl(r)
-}
-
-// Conversation input belongs to the owner control plane. Global Agents retain
-// management authority, but communicate with other Agents through subs message.
-// Checking every active Proxy also prevents a global Turn from becoming an
-// anonymous manual request merely by omitting its identity headers.
-func (s *Server) authorizeManualSubscriptionControl(r *http.Request) error {
-	if strings.TrimSpace(r.Header.Get(ProxyTurnCapabilityHeader)) != "" || strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader)) != "" {
-		return httpError{status: http.StatusForbidden, msg: "此入口仅供本人操作；Agent 跨订阅沟通请使用 subs message"}
-	}
-	if len(s.engine.activeProxyItemIDs()) == 0 {
-		return nil
-	}
-	if strings.TrimSpace(r.Header.Get(OwnerControlTokenHeader)) != "" {
-		if err := requireLocalOwnerControl(r, s.ownerControlToken); err == nil {
-			return nil
-		}
-	}
-	if s.isSameOriginBrowserControl(r) {
-		return nil
-	}
-	return httpError{status: http.StatusForbidden, msg: "活动 Agent 期间需要本人控制权限；Agent 跨订阅沟通请使用 subs message"}
-}
-
-// authorizeManualOrGlobalSubscriptionControl preserves the trusted manual
-// control plane while ensuring an active standard Proxy cannot become
-// anonymous merely by omitting its Turn headers. Legacy global Proxy Turns
-// retain their established cross-subscription authority.
-//
-// This is a harness boundary, not isolation from a malicious same-UID process:
-// a process that can deliberately impersonate the browser or steal owner
-// authority still requires an OS sandbox/independent user boundary.
-func (s *Server) authorizeManualOrGlobalSubscriptionControl(r *http.Request) error {
-	capability := strings.TrimSpace(r.Header.Get(ProxyTurnCapabilityHeader))
-	if capability == "" {
-		if strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader)) != "" {
-			return httpError{status: http.StatusForbidden, msg: "active Proxy Turn authority required"}
-		}
-		if !s.hasActiveStandardProxyTurn() {
-			return nil
-		}
-		if strings.TrimSpace(r.Header.Get(OwnerControlTokenHeader)) != "" {
-			if err := requireLocalOwnerControl(r, s.ownerControlToken); err == nil {
-				return nil
-			}
-		}
-		if s.isSameOriginBrowserControl(r) {
-			return nil
-		}
-		return httpError{status: http.StatusForbidden, msg: "manual control authority required while a standard Proxy Turn is active"}
-	}
-	sourceID := strings.TrimSpace(r.Header.Get(ProxySubscriptionHeader))
-	if err := s.authorizeProxyTurnView(sourceID, capability); err != nil {
-		return httpError{status: http.StatusForbidden, msg: "active Proxy Turn authority required"}
-	}
-	source, ok := s.engine.subscription(sourceID)
-	if !ok || !source.IsGlobalAgent() || !s.engine.proxyTurnHadGlobalAuthority(sourceID, capability) {
-		return httpError{status: http.StatusForbidden, msg: "ordinary subscription proxy cannot use proactive; use subs message"}
-	}
-	return nil
 }
 
 func (s *Server) hasActiveStandardProxyTurn() bool {
@@ -2588,7 +2620,7 @@ func (s *Server) hasActiveStandardProxyTurn() bool {
 		if item == nil {
 			continue
 		}
-		sub, ok := s.engine.subscription(item.SubscriptionID)
+		sub, ok := s.engine.subscriptionForItem(item)
 		if ok && !sub.IsGlobalAgent() {
 			return true
 		}
@@ -2866,7 +2898,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) (any, e
 	case http.MethodGet:
 		return schedules.ListViews(), nil
 	case http.MethodPost:
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpScheduleCreate); err != nil {
 			return nil, err
 		}
 		var body ScheduleCreateRequest
@@ -2885,7 +2917,7 @@ func (s *Server) handleScheduleByID(w http.ResponseWriter, r *http.Request) (any
 		return nil, err
 	}
 	if r.Method != http.MethodGet {
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpScheduleWrite); err != nil {
 			return nil, err
 		}
 	}
@@ -3057,6 +3089,9 @@ func (s *Server) subscriptionLastActiveAt(subID string) time.Time {
 	}
 	last := s.engine.Store().LastMessageTime(subID)
 	for _, item := range s.engine.Store().ListInboxForSubscriptionFor(subID, InboxReadPurposeAggregate) {
+		if item.ChatSession != "" {
+			continue // Stand 对话不算这个对话的活动
+		}
 		candidate := item.UpdatedAt
 		if item.SentAt != nil && item.SentAt.After(candidate) {
 			candidate = *item.SentAt
@@ -3089,6 +3124,23 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	subscriptionID := strings.TrimSpace(r.URL.Query().Get("subscription_id"))
 	includeSystem := r.URL.Query().Get("include_system") == "1" || r.URL.Query().Get("include_system") == "true"
+	visible := func(id, subID, talkID string, generation uint64) bool {
+		if subscriptionID != "" && subID != subscriptionID || !includeSystem && isMemoryRunItemID(id) {
+			return false
+		}
+		if talkID != "" {
+			return talkOwnsInboxItem(talkOwners[talkID], &InboxItem{ID: id, SubscriptionID: subID, TalkID: talkID, TalkGeneration: generation})
+		}
+		if activeSubscriptions[subID] {
+			return true
+		}
+		// Stand 对话的范围不在 config.yaml 里，完整列表仍按 chat_session 单独归类。
+		_, isChat := standChatScopeStand(subID)
+		return isChat
+	}
+	if r.URL.Query().Get("view") == "activity" {
+		return s.engine.Store().listInboxActivity(r.Context(), visible, r.URL.Query().Get("sort") == "asc")
+	}
 	// When a subscription filter is present, copy and sort only that
 	// subscription's items instead of the entire global inbox. The merged
 	// variants include terminal rounds evicted from memory (issue #688576)
@@ -3099,14 +3151,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	filtered := make([]*InboxItem, 0, len(items))
 	for _, item := range items {
-		if item.TalkID != "" {
-			if !talkOwnsInboxItem(talkOwners[item.TalkID], item) {
-				continue
-			}
-		} else if !activeSubscriptions[item.SubscriptionID] {
-			continue
-		}
-		if !includeSystem && isMemoryRunItemID(item.ID) {
+		if !visible(item.ID, item.SubscriptionID, item.TalkID, item.TalkGeneration) {
 			continue
 		}
 		filtered = append(filtered, s.engine.markSelfInboxItem(item))
@@ -3130,7 +3175,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	// response differences as a control-plane oracle, much less approve, edit,
 	// reconcile, resend, or dismiss work in another subscription.
 	if r.Method == http.MethodPost {
-		if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundControl); err != nil {
 			return nil, err
 		}
 	}
@@ -3206,7 +3251,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	switch rest {
 	case "steer":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundSteer); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3223,7 +3268,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		return map[string]string{"status": "ok"}, nil
 	case "instruction":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundInstruction); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3236,6 +3281,12 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.AddInstruction(ctx, id, body.Content)
 	case "approve":
+		// 异常提醒转为草稿后，批准与直接回复都只允许本人操作。
+		if item.scriptAlert() {
+			if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
+				return nil, err
+			}
+		}
 		var body struct {
 			PlanID string `json:"plan_id"`
 		}
@@ -3248,7 +3299,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		defer cancel()
 		return map[string]string{"status": "ok"}, s.engine.ApproveExpected(ctx, id, body.PlanID)
 	case "reply":
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpRoundReply); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -3331,10 +3382,7 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 		if item.SteeredTo != "" {
 			return nil, httpError{status: http.StatusConflict, msg: "这条消息已用于引导，请在当前轮次继续"}
 		}
-		if item.LegacyMissionRetired || item.MissionLink != nil {
-			return nil, httpError{status: 409, msg: "旧版事项已停止，请新建内部消息"}
-		}
-		sub, ok := s.engine.subscription(item.SubscriptionID)
+		sub, ok := s.engine.subscriptionForItem(item)
 		if !ok {
 			return nil, httpError{status: http.StatusNotFound, msg: "subscription not found"}
 		}
@@ -3355,8 +3403,20 @@ func (s *Server) handleInboxByID(w http.ResponseWriter, r *http.Request) (any, e
 }
 
 func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.SubscriptionConfig, r *http.Request) (any, error) {
-	// 首次查看时懒加载：如果本地仓库没有该订阅的消息，触发一次同步。
-	syncIssue := s.engine.EnsureSync(ctx, sub)
+	// Web projections include pending rounds and attachment metadata, and are
+	// not the restricted history tool used by an Agent.
+	if !s.historyOwner(r, false) {
+		return nil, errHistoryDenied
+	}
+	localOnly := r.URL.Query().Get("local_only") == "true"
+	snapshot, err := s.timelineSnapshot(sub, strings.TrimSpace(r.URL.Query().Get("before")), localOnly)
+	if err != nil {
+		return nil, timelineError(err)
+	}
+	var syncIssue *DWSAvailabilityIssue
+	if !localOnly && snapshot.pivot.stream == 0 {
+		syncIssue = s.engine.EnsureSync(ctx, sub)
+	}
 
 	limit := 80
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -3364,37 +3424,42 @@ func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.Subscr
 			limit = n
 		}
 	}
-	var before int64
-	if raw := strings.TrimSpace(r.URL.Query().Get("before")); raw != "" {
-		t, err := parseMessageBefore(raw)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: "invalid before"}
-		}
-		before = t.UnixMilli()
+	messages, next, err := s.engine.store.timelineRows(ctx, snapshot, limit)
+	if err != nil {
+		return nil, timelineError(err)
 	}
-
-	messages := s.engine.Store().LoadMessages(sub.ID, before, 0, limit)
-	hasMore := false
-	if before == 0 {
-		hasMore = len(messages) > 0
-	} else {
-		hasMore = len(messages) >= limit
-	}
+	before := snapshot.before
+	hasMore := len(messages) > 0 && (snapshot.pivot.stream != 0 || before == 0 || len(messages) >= limit)
 	pcfg := s.configSnapshot().Platforms["dingtalkdws"]
 	adapter := dingtalkdws.New(pcfg.Options)
-	s.engine.prepareMessagesAttachments(ctx, sub, adapter, messages)
-	_ = s.engine.Store().UpdateMessages(sub.ID, messages)
-	if before > 0 && len(messages) < limit {
+	if !localOnly {
+		if err := s.engine.prepareTimelineMedia(ctx, sub, adapter, messages, &next.bounds[0]); err != nil {
+			return nil, timelineError(err)
+		}
+	}
+	cutoff := s.engine.Store().SubscriptionCleanupCutoff(sub.ID)
+	if !cutoff.IsZero() && before > 0 && before <= cutoff.UnixMilli()+1 {
+		hasMore = false
+	}
+	if !localOnly && snapshot.pivot.stream == 0 && before > 0 && len(messages) < limit && (cutoff.IsZero() || before > cutoff.UnixMilli()+1) {
 		end := time.UnixMilli(before)
 		start := end.Add(-30 * 24 * time.Hour)
+		if !cutoff.IsZero() && !start.After(cutoff) {
+			start = time.UnixMilli(cutoff.UnixMilli() + 1)
+		}
 		msgs, err := adapter.History(ctx, sub.Source, start, end, limit)
 		if err != nil {
 			syncIssue = classifyDWSAvailabilityError(err)
 			hasMore = true
 		} else if len(msgs) > 0 {
 			s.engine.prepareMessagesAttachments(ctx, sub, adapter, msgs)
-			s.engine.Store().AppendMessages(sub.ID, msgs)
-			messages = s.engine.Store().LoadMessages(sub.ID, before, 0, limit)
+			if err := s.engine.withCurrentArchive(sub, func() error { _, e := s.engine.Store().AppendMessagesPersisted(sub.ID, msgs); return e }); err != nil {
+				return nil, timelineError(err)
+			}
+			messages, next, err = s.engine.store.timelineRows(ctx, snapshot, limit)
+			if err != nil {
+				return nil, timelineError(err)
+			}
 			hasMore = len(messages) >= limit
 		} else {
 			hasMore = false
@@ -3407,8 +3472,8 @@ func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.Subscr
 
 	pending := make([]*InboxItem, 0)
 	for _, item := range s.engine.Store().ListInboxFor(InboxReadPurposeUIList) {
-		if item.SubscriptionID != sub.ID {
-			continue
+		if item.SubscriptionID != sub.ID || item.ChatSession != "" {
+			continue // Stand 对话的轮次记在「我自己」名下，但不属于它的时间线
 		}
 		if item.Status == StatusSent || item.Status == StatusIgnored {
 			continue
@@ -3420,6 +3485,16 @@ func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.Subscr
 		"pending":     pending,
 		"has_more":    hasMore,
 		"next_before": nextMessagesBefore(messages),
+		"archive":     s.engine.store.archiveInfo(sub.ID),
+	}
+	if err := s.engine.withCurrentArchive(sub, func() error { return nil }); err != nil {
+		return nil, timelineError(err)
+	}
+	if localOnly {
+		resp["has_more"] = next.pivot.stream != 0
+	}
+	if next.pivot.stream != 0 {
+		resp["next_cursor"] = "page:" + s.historyPages.put(next)
 	}
 	if syncIssue != nil {
 		resp["sync_error"] = syncIssue
@@ -4307,38 +4382,6 @@ func (s *Server) handleInternalRichSearch(w http.ResponseWriter, r *http.Request
 	return map[string]string{"content": sb.String()}, nil
 }
 
-func (s *Server) handleInternalHistory(w http.ResponseWriter, r *http.Request) (any, error) {
-	if r.Method != http.MethodPost {
-		return nil, methodNotAllowed()
-	}
-	var body struct {
-		SubscriptionID string `json:"subscription_id"`
-		AfterMilli     int64  `json:"after_milli"`
-		BeforeMilli    int64  `json:"before_milli"`
-		Limit          int    `json:"limit"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, err
-	}
-	if body.SubscriptionID == "" {
-		return nil, httpError{status: http.StatusBadRequest, msg: "subscription_id is required"}
-	}
-	if body.Limit <= 0 || body.Limit > 100 {
-		body.Limit = 20
-	}
-	result, err := s.engine.QueryHistory(r.Context(), body.SubscriptionID, body.AfterMilli, body.BeforeMilli, body.Limit)
-	if errors.Is(err, errHistoryInvalidRange) {
-		return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
-	}
-	if errors.Is(err, errHistorySubscriptionMissing) {
-		return nil, httpError{status: http.StatusNotFound, msg: err.Error()}
-	}
-	if errors.Is(err, errHistoryRouteChanged) {
-		return nil, httpError{status: http.StatusConflict, msg: "订阅路由已变化，请重新查询历史"}
-	}
-	return result, err
-}
-
 // ── AGENTS.md + memory/ 文件管理 API ──
 
 func (s *Server) proxyDir(subID string) string {
@@ -4468,7 +4511,7 @@ func (s *Server) handleInitMemory(w http.ResponseWriter, r *http.Request, subID 
 	}
 	var body struct {
 		Since       string `json:"since"`
-		EnableDream bool   `json:"enable_dream"`
+		EnableDream *bool  `json:"enable_dream"`
 		Async       bool   `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -4493,20 +4536,32 @@ func (s *Server) handleInitMemory(w http.ResponseWriter, r *http.Request, subID 
 
 	ctx, cancel := operationContext()
 	defer cancel()
-	res, err := s.engine.InitMemory(ctx, subID, MemoryInitOptions{Since: since, EnableDream: body.EnableDream})
+	return s.initSubscriptionMemory(ctx, subID, since, body.EnableDream)
+}
+
+func (s *Server) initSubscriptionMemory(ctx context.Context, subID string, since time.Time, enableDream *bool) (*MemoryInitResult, error) {
+	// 对话工具栏只申请回填。未明确要求修改时，不写回（可能已变化的）记忆巩固配置。
+	sub, _, _ := s.engine.memorySubscriptionSnapshot(subID)
+	opts := MemoryInitOptions{Since: since, EnableDream: sub.DreamEnabled}
+	if enableDream != nil {
+		opts.EnableDream = *enableDream
+	}
+	res, err := s.engine.InitMemory(ctx, subID, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.applyDreamConfig(subID, body.EnableDream); err != nil {
-		return nil, err
+	if enableDream != nil {
+		if err := s.applyDreamConfig(subID, *enableDream); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
 
-func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream bool) {
+func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream *bool) {
 	ctx, cancel := operationContext()
 	defer cancel()
-	res, err := s.engine.InitMemory(ctx, subID, MemoryInitOptions{Since: since, EnableDream: enableDream})
+	res, err := s.initSubscriptionMemory(ctx, subID, since, enableDream)
 	if err != nil {
 		slog.Error("async init-memory failed", "subscription", subID, "err", err)
 		s.Broadcast("memory_init_failed", map[string]any{
@@ -4514,9 +4569,6 @@ func (s *Server) runInitMemoryAsync(subID string, since time.Time, enableDream b
 			"error":           err.Error(),
 		})
 		return
-	}
-	if err := s.applyDreamConfig(subID, enableDream); err != nil {
-		slog.Error("save async dream config failed", "subscription", subID, "err", err)
 	}
 	s.Broadcast("memory_init_complete", res)
 }
@@ -4621,7 +4673,7 @@ func (s *Server) proxyAgentTypeForSubscription(subID string) string {
 
 func (s *Server) handleExecutionSessions(w http.ResponseWriter, r *http.Request) (any, error) {
 	if r.Method == http.MethodPost {
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpExecutionSessionCreate); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -4677,7 +4729,7 @@ func (s *Server) handleExecutionSessionByKey(w http.ResponseWriter, r *http.Requ
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpExecutionSessionSend); err != nil {
 			return nil, err
 		}
 		var body struct {
@@ -4900,6 +4952,25 @@ func (s *Server) StartDaemon() (any, error) {
 		}
 		return map[string]any{"status": "running", "pid": os.Getpid()}, nil
 	}
+	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
+	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
+	bundledCtx, bundledCancel := context.WithTimeout(context.Background(), time.Minute)
+	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
+		slog.Warn("bundled DWS ensure failed", "error", err)
+	} else if res.Action != "skip" {
+		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
+	}
+	bundledCancel()
+	if err := s.launchDaemonLocked(cfg.Runtime.DataDir); err != nil {
+		return nil, err
+	}
+	s.Broadcast("schedule_status_changed", nil)
+	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+}
+
+// launchDaemonLocked 登记并启动新一代 daemon，所有启动入口都走这里。
+// 调用方持有 daemonMu，并已确认没有在运行。
+func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	s.daemonCancel = cancel
@@ -4908,41 +4979,35 @@ func (s *Server) StartDaemon() (any, error) {
 	s.daemonHealth.Store(true)
 	s.daemonGen++
 	daemonGen := s.daemonGen
-	// 本机无 dws 或低于门禁时落盘构建内嵌的官方 DWS。best-effort：
-	// 失败不阻塞 daemon，状态页与在线升级路径照常可用。
-	bundledCtx, bundledCancel := context.WithTimeout(ctx, time.Minute)
-	if res, err := EnsureBundledDWS(bundledCtx); err != nil {
-		slog.Warn("bundled DWS ensure failed", "error", err)
-	} else if res.Action != "skip" {
-		slog.Info("bundled DWS installed", "action", res.Action, "bin", res.Bin, "version", res.Version)
-	}
-	bundledCancel()
-	pidFile := filepath.Join(cfg.Runtime.DataDir, "daemon.pid")
-	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
-		s.daemonCancel = nil
-		s.daemonDone = nil
-		s.daemonRunning = false
-		s.daemonHealth.Store(false)
-		return nil, err
-	}
-	if s.schedules != nil {
-		if err := s.schedules.Start(); err != nil {
+	defer func() {
+		if err != nil {
+			cancel()
 			s.daemonCancel = nil
 			s.daemonDone = nil
 			s.daemonRunning = false
 			s.daemonHealth.Store(false)
+		}
+	}()
+	pidFile := filepath.Join(dataDir, "daemon.pid")
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0o644); err != nil {
+		return err
+	}
+	if s.schedules != nil {
+		if err := s.schedules.Start(); err != nil {
 			_ = os.Remove(pidFile)
-			return nil, err
+			return err
 		}
 	}
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
+	stopHeartbeat := s.engine.startHeartbeat(ctx)
+	waitTriggers := s.startPluginTriggers(ctx)
+	waitDocTriggers := s.startDocumentTriggers(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle)
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitDocTriggers(); waitTriggers(); stopHeartbeat() })
 	}()
-	s.Broadcast("schedule_status_changed", nil)
-	return map[string]any{"status": "started", "pid": os.Getpid()}, nil
+	return nil
 }
 
 func (s *Server) handleDaemonStop(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -4993,7 +5058,7 @@ func (s *Server) stopDaemon() bool {
 	return true
 }
 
-func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle) {
+func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, reactionLifecycle *triggerReactionLifecycle, stopHeartbeat func()) {
 	runtimeConfig := s.engine.runtimeConfigSnapshot()
 	messageEvents := s.engine.startMessageEvents(ctx, runtimeConfig.DataDir)
 	defer s.engine.stopMessageEvents(messageEvents)
@@ -5005,6 +5070,9 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 	dataDir := runtimeConfig.DataDir
 	defer s.finishDaemonGeneration(daemonGen, dataDir)
 	defer s.engine.stopTriggerReactionLifecycle(reactionLifecycle)
+	defer s.engine.recoverSemantic(ctx)()
+	defer stopHeartbeat()
+	defer s.engine.startContinuationDelivery(ctx)()
 	slog.Info("cc-stand in-process daemon started", "interval", runtimeConfig.ListenInterval, "config", s.configPath)
 	lastInboxEviction := time.Time{}
 	for {
@@ -5021,6 +5089,7 @@ func (s *Server) runInProcessDaemon(ctx context.Context, daemonGen uint64, react
 		dreamCancel()
 		if now := time.Now(); now.Sub(lastInboxEviction) >= inboxEvictionInterval {
 			s.engine.EvictArchivedInbox(now)
+			s.engine.PruneEvents(now)
 			lastInboxEviction = now
 		}
 		// Wait after the completed cycle. A fixed ticker can already be ready when

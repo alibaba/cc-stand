@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge"
 	"github.com/alibaba/cc-stand/internal/distribution"
 )
 
@@ -198,7 +199,7 @@ func TestInitMemoryPartialRoundCapThenResumeCompletes(t *testing.T) {
 	configPath := writeConfig(t, dir, dataDir, dwsBin, "127.0.0.1:0")
 
 	since := time.Now().Add(-7 * 24 * time.Hour).Format("2006-01-02 15:04:05")
-	msgFile := filepath.Join(dataDir, "messages", "sub_ci_direct.json")
+	messageDir := dataDir
 
 	out := runCCStandStdout(t, configPath, dataDir, "init-memory", "--since", since, "--config", configPath, "sub_ci_direct")
 	var first struct {
@@ -214,7 +215,7 @@ func TestInitMemoryPartialRoundCapThenResumeCompletes(t *testing.T) {
 	if first.NextSince == "" {
 		t.Fatalf("partial result missing next_since\n%s", out)
 	}
-	count, cursorSet := readMessageStore(t, msgFile)
+	count, cursorSet := readMessageStore(t, messageDir)
 	if count == 0 {
 		t.Fatal("partial run did not persist any messages")
 	}
@@ -256,7 +257,7 @@ func TestInitMemoryPartialRoundCapThenResumeCompletes(t *testing.T) {
 		t.Fatalf("resume did not start from persisted cursor %q:\n%s", wantResumeAt, resumeCalls)
 	}
 
-	count, cursorSet = readMessageStore(t, msgFile)
+	count, cursorSet = readMessageStore(t, messageDir)
 	if cursorSet {
 		t.Fatal("completed run left init cursor behind")
 	}
@@ -269,20 +270,14 @@ func TestInitMemoryPartialRoundCapThenResumeCompletes(t *testing.T) {
 	}
 }
 
-func readMessageStore(t *testing.T, path string) (count int, cursorSet bool) {
+func readMessageStore(t *testing.T, dataDir string) (count int, cursorSet bool) {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	s, err := bridge.NewStore(dataDir)
 	if err != nil {
-		t.Fatalf("read message store: %v", err)
+		t.Fatal(err)
 	}
-	var store struct {
-		Messages   []json.RawMessage `json:"messages"`
-		InitCursor *json.RawMessage  `json:"init_cursor"`
-	}
-	if err := json.Unmarshal(data, &store); err != nil {
-		t.Fatalf("parse message store: %v", err)
-	}
-	return len(store.Messages), store.InitCursor != nil
+	defer s.Close()
+	return len(s.LoadMessages("sub_ci_direct", 0, 0, 10000)), s.InitCursor("sub_ci_direct") != nil
 }
 
 // writeInitMemoryPagedDWS returns a fake dws that pages history forward from

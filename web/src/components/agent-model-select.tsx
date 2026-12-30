@@ -1,7 +1,5 @@
 import * as React from "react"
 import { ComboboxSelect } from "@/components/combobox-select"
-import { Input } from "@/components/ui/input"
-import { isIMEComposing } from "@/lib/ime"
 
 type ModelChoice = {
   value: string
@@ -54,7 +52,6 @@ export function AgentModelSelect({
   agentType,
   value,
   disabled,
-  placeholder = "留空使用 agent 默认模型",
   onChange,
   onCommit,
 }: {
@@ -62,7 +59,6 @@ export function AgentModelSelect({
   agentType: string
   value: string
   disabled?: boolean
-  placeholder?: string
   onChange: (value: string) => void
   onCommit?: (value: string) => void
 }) {
@@ -70,108 +66,24 @@ export function AgentModelSelect({
     () => modelChoicesForAgent(agentType),
     [agentType],
   )
+  // DeepSeek 的模型是完整的 ACP 模型 ID，必须原样保存，不去首尾空格
   const isDeepSeek = agentType.trim().toLowerCase() === "deepseek"
-  const modelValue = isDeepSeek ? value : value.trim()
-  const known = modelValue === "" || choices.some((choice) => choice.value === modelValue)
-  const [customEditing, setCustomEditing] = React.useState(!known)
-  const [customValue, setCustomValue] = React.useState(known ? "" : modelValue)
-  const customInputRef = React.useRef<HTMLInputElement>(null)
-  const selectValue = customEditing || !known ? "__custom__" : modelValue
-  const selectedChoice = choices.find((choice) => choice.value === modelValue)
-  const selectedLabel = selectValue === "__custom__"
-    ? "自定义模型..."
-    : selectedChoice?.label || placeholder
-  const entries = React.useMemo(
-    () => [
-      { value: "", label: placeholder },
-      ...choices,
-      { value: "__custom__", label: "自定义模型..." },
-    ],
-    [choices, placeholder],
-  )
-
-  React.useEffect(() => {
-    setCustomEditing(!known)
-    setCustomValue(known ? "" : modelValue)
-  }, [known, modelValue])
-
-  React.useEffect(() => {
-    if (!customEditing || disabled) return
-    customInputRef.current?.focus()
-    customInputRef.current?.select()
-  }, [customEditing, disabled])
-
-  const commit = (next: string) => {
-    const model = isDeepSeek ? next : next.trim()
-    setCustomEditing(model !== "" && !choices.some((choice) => choice.value === model))
-    onChange(model)
-    if (onCommit && model !== modelValue) {
-      onCommit(model)
-    }
-  }
-
-  const choose = (next: string) => {
-    if (next === "__custom__") {
-      setCustomEditing(true)
-      setCustomValue(modelValue)
-      return
-    }
-    commit(next)
-  }
 
   return (
-    <div className="space-y-2">
-      <ComboboxSelect
-        id={id}
-        value={selectValue}
-        entries={entries}
-        disabled={disabled}
-        onChange={choose}
-        renderButton={() => (
-          <span className={modelValue && selectValue !== "__custom__" ? "font-mono" : "text-text-muted"}>
-            {selectedLabel}
-          </span>
-        )}
-        renderEntry={(entry) => (
-          <div className="flex flex-col">
-            <span className={entry.value && entry.value !== "__custom__"
-              ? "font-mono text-xs font-medium"
-              : "text-xs font-medium"}
-            >
-              {entry.value && entry.value !== "__custom__" ? entry.value : entry.label}
-            </span>
-            {entry.value && entry.value !== "__custom__" && (
-              <span className="text-xs text-text-muted">{entry.label}</span>
-            )}
-          </div>
-        )}
-      />
-      {selectValue === "__custom__" && (
-        <Input
-          ref={customInputRef}
-          value={customValue}
-          disabled={disabled}
-          onChange={(e) => setCustomValue(e.target.value)}
-          onBlur={() => commit(customValue)}
-          onKeyDown={(e) => {
-            if (isIMEComposing(e)) return
-            if (e.key === "Enter") {
-              e.currentTarget.blur()
-            }
-          }}
-          placeholder={isDeepSeek ? "输入完整 ACP 模型 ID" : "输入供应商模型名"}
-          className="h-8 font-mono text-xs"
-        />
+    <>
+      <ComboboxSelect id={id} value={value} disabled={disabled} editable
+        preserveWhitespace={isDeepSeek}
+        placeholder={isDeepSeek ? "输入完整 ACP 模型 ID" : "输入或选择模型"}
+        entries={[{ value: "", label: "默认模型" }, ...choices]}
+        renderButton={() => value || "默认模型"}
+        renderEntry={(entry) => entry.value || entry.label}
+        onChange={onChange}
+        onCommit={onCommit} />
+      {isDeepSeek && (
+        <p className="mt-1.5 text-[11px] text-text-muted">
+          留空使用 dsh 原生模型；自定义须填写目录中的完整 ACP 模型 ID，不是 API 模型名。
+        </p>
       )}
-      <p className="text-[11px] text-text-muted">
-        {isDeepSeek
-          ? "留空使用 dsh 原生模型；自定义须填写目录中的完整 ACP 模型 ID，不是 API 模型名。"
-          : agentType
-            ? choices.length > 0
-              ? "预置候选模型，可手填其他供应商模型名。"
-              : "该 agent 无预置候选，可手填供应商模型名。"
-            : "无法识别 runtime 类型，可使用自定义模型名。"}
-      </p>
-    </div>
+    </>
   )
 }

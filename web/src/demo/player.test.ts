@@ -11,7 +11,7 @@ describe("demo script source", () => {
     expect(routineReplyScript.steps).toHaveLength(routineReplyText.steps.length)
     expect(routineReplyText.steps.map((step) => step.route)).toEqual([
       "/",
-      "/subscriptions/sub-zhou",
+      "/subscriptions/sub-zhou?side=cc&rule=cc-sub-zhou",
       "/subscriptions/sub-zhou",
       "/subscriptions/sub-zhou",
       "/subscriptions/sub-zhou",
@@ -32,12 +32,16 @@ describe("routine reply script", () => {
 
     const configured = applyDemoScript(routineReplyScript, 1)
     expect(configured.inbox).toHaveLength(0)
-    expect(configured.subscriptions.find(entry => entry.id === "sub-zhou")?.send_policy).toBe("approval")
-    expect(routineReplyScript.steps[1].focus).toBe("sendPolicy")
+    // 怎么处理写在对话的接管 CC 上：交给它自己的 Stand，外发请求批准。
+    expect(configured.cc.find(rule => rule.id === "cc-sub-zhou")).toMatchObject({
+      takeover: true, stand_id: "stand-sub-zhou", source: { ref: "sub-zhou" }, boundary: { send_policy: "approval" },
+    })
+    expect(configured.stands.find(stand => stand.id === "stand-sub-zhou")).toMatchObject({ conversation_id: "sub-zhou", placeholder: true })
+    expect(routineReplyScript.steps[1].focus).toBe("outbound")
 
     const incoming = applyDemoScript(routineReplyScript, 2)
     expect(incoming.subscriptions.some((entry) => entry.id === "sub-zhou")).toBe(true)
-    expect(incoming.inbox[0].status).toBe("queued")
+    expect(incoming.inbox[0]).toMatchObject({ status: "queued", stand_id: "stand-sub-zhou", cc_id: "cc-sub-zhou" })
     expect(incoming.inbox[0].events).toEqual([])
 
     const processing = applyDemoScript(routineReplyScript, 3)
@@ -61,7 +65,13 @@ describe("guided scenarios", () => {
       const state = applyDemoScript(script, i)
       const step = script.steps[i]
       const current = state.inbox.at(-1)!
-      expect(step.route).toBe("/subscriptions/" + current.subscription_id)
+      const [path, search] = step.route.split("?")
+      expect(path).toBe("/subscriptions/" + current.subscription_id)
+      // 每个对话恰有一条接管 CC，轮次记着它；路由里要打开的 CC 就是它。
+      const takeover = state.cc.filter(rule => rule.takeover && rule.source.ref === current.subscription_id)
+      expect(takeover).toHaveLength(1)
+      expect(current).toMatchObject({ stand_id: takeover[0].stand_id, cc_id: takeover[0].id })
+      expect(new URLSearchParams(search).get("rule") ?? takeover[0].id).toBe(takeover[0].id)
       expect(step.focus).toBeTruthy()
       expect(step.caption).toBeTruthy()
       expect(current.decision?.reasoning).not.toBe(step.caption)
@@ -105,7 +115,11 @@ describe("guided scenarios", () => {
     expect(state.inbox.at(-1)?.action_plan?.actions[0]).toMatchObject({ type: "todo_done", target: { task_id: receipt }, done: true })
     expect(state.inbox.at(-1)?.status).toBe("sent")
     expect(state.inbox[0].action_attempts?.map(action => action.status)).toEqual(["sent", "sent"])
-    expect(state.subscriptions.find(s => s.id === "sub-manager")?.agent_role).toBe("global")
+    // 一人群绑定了全局 Stand：只有自己发的消息触发，外发替我决定。
+    expect(state.cc.find(rule => rule.takeover && rule.source.ref === "sub-manager")).toMatchObject({
+      stand_id: "root", when: { trigger_scope: "me" }, boundary: { send_policy: "auto" },
+    })
+    expect(state.inbox.at(-1)?.stand_id).toBe("root")
   })
 })
 

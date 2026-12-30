@@ -1,5 +1,4 @@
 import {
-  type QueryClient,
   useMutation,
   useMutationState,
   useQuery,
@@ -20,7 +19,6 @@ import type {
   BatchDismissResponse,
   BatchRetryResponse,
   BlockedInboxEntry,
-  CleanupJob,
   Config,
   Contact,
   DaemonStatus,
@@ -36,45 +34,35 @@ import type {
   ExecutionSessionInfo,
   Group,
   InboxItem,
+  InboxRow,
   PromptProfile,
   PromptRole,
   PromptRisk,
   ReactionEmojiOptions,
   RepairPreview,
   SelfInfo,
-  SessionsMap,
   StatusResponse,
   StockMigrationConfirmResponse,
   Subscription,
-  SubscriptionCleanupInput,
-  SubscriptionCleanupPreview,
-  SubscriptionForkTarget,
   SubscriptionMessages,
   VersionCheckResponse,
   VersionUpdateResponse,
 } from "@/types/api"
 
 export const queryKeys = {
-  sessionShortcuts: ["session-shortcuts"] as const,
   status: ["status"] as const,
   config: ["config"] as const,
   reactionEmojis: ["reaction-emojis"] as const,
   promptProfiles: ["prompt-profiles"] as const,
   globalSettings: ["global-settings"] as const,
-  promptPreview: (draft: PromptPreviewDraft | undefined) => ["prompt-preview", draft ?? null] as const,
-  subscriptionPromptPreview: (id: string) => ["subscription-prompt-preview", id] as const,
   subscriptions: ["subscriptions"] as const,
   subscription: (id: string) => ["subscriptions", id] as const,
   subscriptionMessages: (id: string) =>
     ["subscriptions", id, "messages"] as const,
-  subscriptionCleanupPreview: (id: string) => ["subscription-cleanup", id, "preview"] as const,
-  subscriptionCleanupJob: (id: string, jobId: string) => ["subscription-cleanup", id, "jobs", jobId] as const,
-  subscriptionCleanupRequest: (id: string) => ["subscription-cleanup", id, "request"] as const,
   subscriptionCleanupVersion: (id: string) => ["subscription-cleanup", id, "version"] as const,
   inbox: ["inbox"] as const,
   blockedInbox: ["inbox-blocked"] as const,
-  inboxItem: (id: string) => ["inbox", id] as const,
-  sessions: ["sessions"] as const,
+  inboxItem: (id: string) => ["inbox", "detail", id] as const,
   executionSessions: ["execution-sessions"] as const,
   daemonStatus: ["daemon", "status"] as const,
   dwsStatus: ["dws", "status"] as const,
@@ -84,10 +72,7 @@ export const queryKeys = {
   self: ["self"] as const,
   agentsMd: (id: string) => ["subscriptions", id, "agents-md"] as const,
   memoryFiles: (id: string) => ["subscriptions", id, "memory"] as const,
-  memoryFile: (id: string, name: string) =>
-    ["subscriptions", id, "memory", name] as const,
   dreams: (id: string) => ["subscriptions", id, "dreams"] as const,
-  dream: (id: string, date: string) => ["subscriptions", id, "dreams", date] as const,
 }
 
 // ---------- Queries ----------
@@ -104,6 +89,16 @@ export function useStatus() {
 export function useCheckVersion() {
   return useMutation({
     mutationFn: () => api.get<VersionCheckResponse>("/api/version/check"),
+  })
+}
+
+export function useVersionStatus() {
+  return useQuery({
+    queryKey: ["version", "check"],
+    queryFn: () => api.get<VersionCheckResponse>("/api/version/check"),
+    staleTime: 30 * 60_000,
+    refetchInterval: 30 * 60_000,
+    retry: false,
   })
 }
 
@@ -179,67 +174,6 @@ export interface GlobalSettings {
   prompt_profile: PromptProfile
 }
 
-export interface PromptRuleSource {
-  scope: "global" | "subscription"
-  label: string
-  order: number
-  rules: string
-}
-
-export interface PromptChannelPreview {
-  sources: PromptRuleSource[]
-  effective_rules: string
-  system_prompt: string
-  user_prompt: string
-}
-
-export interface SubscriptionPromptPreview {
-  subscription_id: string
-  profile: {
-    role: ResolvedPromptModule
-    risk: ResolvedPromptModule
-    sources: ResolvedPromptSource[]
-  }
-  modules: PromptPreviewModule[]
-  execution: PromptChannelPreview
-  reply: PromptChannelPreview
-}
-
-export interface PromptPreviewDraft {
-  subscription_id?: string
-  prompt_profile: PromptProfile
-  global_execution_rules: string
-  global_reply_rules: string
-  subscription_prompt_profile?: PromptProfile
-  subscription_execution_rules?: string
-  subscription_reply_rules?: string
-}
-
-export type PromptProfilePatch = Omit<Partial<PromptProfile>, "role" | "risk"> & {
-  role?: PromptRole | ""
-  risk?: PromptRisk | ""
-}
-
-export interface ResolvedPromptModule {
-  id: string
-  label: string
-  source: "builtin" | "global" | "subscription" | "effective"
-  instructions: string
-}
-
-export interface ResolvedPromptSource {
-  scope: "global" | "subscription" | "effective"
-  label: string
-  content: string
-}
-
-export interface PromptPreviewModule {
-  id: string
-  title: string
-  content: string
-  editable: boolean
-}
-
 // Management API wraps responses in {ok, data}. Extract the inner payload,
 // falling back to the raw response when the wrapper is absent.
 function unwrapMgmt<T>(raw: unknown): T {
@@ -300,26 +234,7 @@ export function useUpdateGlobalSettings() {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: queryKeys.globalSettings })
       qc.invalidateQueries({ queryKey: queryKeys.config })
-      qc.invalidateQueries({ queryKey: ["prompt-preview"] })
-      qc.invalidateQueries({ queryKey: ["subscription-prompt-preview"] })
     },
-  })
-}
-
-export function usePromptPreview(draft: PromptPreviewDraft | undefined) {
-  return useQuery({
-    queryKey: queryKeys.promptPreview(draft),
-    queryFn: () => api.post<SubscriptionPromptPreview>("/api/prompt-preview", draft),
-    enabled: Boolean(draft),
-    placeholderData: (previous) => previous,
-  })
-}
-
-export function useSubscriptionPromptPreview(id: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.subscriptionPromptPreview(id ?? ""),
-    queryFn: () => api.get<SubscriptionPromptPreview>(`/api/subscriptions/${id}/prompt-preview`),
-    enabled: Boolean(id),
   })
 }
 
@@ -327,17 +242,6 @@ export function useSubscriptions() {
   return useQuery({
     queryKey: queryKeys.subscriptions,
     queryFn: () => api.get<Subscription[]>("/api/subscriptions"),
-  })
-}
-
-export function useSubscription(id: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.subscription(id ?? ""),
-    queryFn: () =>
-      api.get<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(id!)}`,
-      ),
-    enabled: !!id,
   })
 }
 
@@ -357,116 +261,6 @@ export function useSubscriptionMessages(id: string | undefined) {
     enabled: !!id,
   })
   return { ...messages, cleanupVersion: cleanupVersion.data }
-}
-
-export function isCleanupJobActive(job: CleanupJob) {
-  return job.status === "queued" || job.status === "running"
-}
-
-function recordCleanupJob(qc: QueryClient, job: CleanupJob) {
-  const key = queryKeys.subscriptionCleanupJob(job.subscription_id, job.id)
-  const previous = qc.getQueryData<CleanupJob>(key)
-  qc.setQueryData(key, job)
-  if (isCleanupJobActive(job) || (previous && !isCleanupJobActive(previous))) return
-
-  // reset 而非仅 invalidate：服务重启或回读失败时也不能继续展示已删正文。
-  void qc.resetQueries({
-    predicate: ({ queryKey: [scope, id] }) =>
-      (scope === "subscriptions" && id === job.subscription_id) ||
-      scope === "inbox" || scope === "inbox-blocked" ||
-      scope === "sessions" || scope === "session-shortcuts" || scope === "execution-sessions" || scope === "missions" ||
-      (typeof scope === "string" && (scope === "usage" || scope.startsWith("usage-"))),
-  })
-  qc.setQueryData<number>(queryKeys.subscriptionCleanupVersion(job.subscription_id), (version = 0) => version + 1)
-  void qc.invalidateQueries({ queryKey: queryKeys.subscriptions, exact: true })
-}
-
-export function useSubscriptionCleanupPreview(subscriptionId: string, enabled: boolean) {
-  const qc = useQueryClient()
-  return useQuery({
-    queryKey: queryKeys.subscriptionCleanupPreview(subscriptionId),
-    queryFn: async () => {
-      const preview = await api.get<SubscriptionCleanupPreview>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/cleanup`,
-      )
-      if (preview.latest_job) recordCleanupJob(qc, preview.latest_job)
-      return preview
-    },
-    enabled,
-    staleTime: 0,
-    retry: false,
-    networkMode: "always",
-    refetchOnWindowFocus: false,
-  })
-}
-
-export function useSubscriptionCleanupJob(subscriptionId: string, job: CleanupJob | undefined) {
-  const qc = useQueryClient()
-  return useQuery({
-    queryKey: queryKeys.subscriptionCleanupJob(subscriptionId, job?.id ?? ""),
-    queryFn: async () => {
-      const result = await api.get<CleanupJob>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/cleanup/${encodeURIComponent(job!.id)}`,
-      )
-      recordCleanupJob(qc, result)
-      return result
-    },
-    initialData: job,
-    enabled: !!job && isCleanupJobActive(job),
-    retry: false,
-    networkMode: "always",
-    refetchOnWindowFocus: false,
-    refetchIntervalInBackground: true,
-    refetchInterval: (query) => !query.state.data || isCleanupJobActive(query.state.data) ? 2_000 : false,
-  })
-}
-
-export function useStartSubscriptionCleanup(subscriptionId: string) {
-  const qc = useQueryClient()
-  const requestKey = queryKeys.subscriptionCleanupRequest(subscriptionId)
-  type PendingRequest = { input: SubscriptionCleanupInput; previousJobId?: string }
-  const request = useQuery<PendingRequest | null>({
-    queryKey: requestKey,
-    queryFn: () => null,
-    initialData: null,
-    enabled: false,
-    gcTime: Infinity,
-  })
-  const mutation = useMutation({
-    mutationFn: (input: SubscriptionCleanupInput) => {
-      // 不确定的提交保留完整请求快照和前一任务 ID，恢复时区分旧结果与本次任务。
-      if (qc.getQueryData<PendingRequest | null>(requestKey)?.input.request_id !== input.request_id) {
-        qc.setQueryData<PendingRequest>(requestKey, {
-          input,
-          previousJobId: qc.getQueryData<SubscriptionCleanupPreview>(queryKeys.subscriptionCleanupPreview(subscriptionId))?.latest_job?.id,
-        })
-      }
-      return api.post<CleanupJob>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/cleanup`, input,
-      )
-    },
-    // 不允许默认 mutation 重试或离线排队在用户不知情时再次 POST。
-    retry: false,
-    networkMode: "always",
-    onSuccess: (job) => {
-      recordCleanupJob(qc, job)
-      qc.setQueryData(queryKeys.subscriptionCleanupRequest(subscriptionId), null)
-      qc.setQueryData<SubscriptionCleanupPreview>(queryKeys.subscriptionCleanupPreview(subscriptionId),
-        (preview) => preview ? { ...preview, latest_job: job } : preview)
-    },
-    onError: (error) => {
-      if (error instanceof ApiError && error.details?.code === "cleanup_preview_expired") {
-        qc.setQueryData(requestKey, null)
-        void qc.invalidateQueries({ queryKey: queryKeys.subscriptionCleanupPreview(subscriptionId), exact: true })
-      }
-    },
-  })
-  return {
-    ...mutation,
-    request: request.data?.input,
-    previousJobId: request.data?.previousJobId,
-    clearRequest: () => qc.setQueryData(requestKey, null),
-  }
 }
 
 export function useSyncSubscriptionMessages(id: string) {
@@ -490,20 +284,36 @@ export function fetchOlderMessages(id: string, before: string) {
   )
 }
 
+/** 和 Stand 直接对话的轮次不算对话里的处理：时间线、动态、计数都不含它，只在和 Stand 的对话里看 */
+function withoutStandChat<T extends InboxRow>(items: T[]) {
+  return items.some((item) => item.chat_session) ? items.filter((item) => !item.chat_session) : items
+}
+
 export function useInbox(opts?: { includeSystem?: boolean }) {
   const includeSystem = !!opts?.includeSystem
   return useQuery({
     queryKey: includeSystem ? [...queryKeys.inbox, "include-system"] : queryKeys.inbox,
     queryFn: () =>
-      api.get<InboxItem[]>(
-        includeSystem ? "/api/inbox?include_system=1" : "/api/inbox",
+      api.get<InboxRow[]>(
+        includeSystem ? "/api/inbox?include_system=1" : "/api/inbox?view=activity",
       ),
+    select: withoutStandChat<InboxRow>,
     refetchInterval: 15_000,
   })
 }
 
+/** 预览和详情分开缓存。轮次更改后，等新版详情加载完成才能再次操作。 */
+export function useInboxDetail(row: InboxRow) {
+  return useQuery({
+    queryKey: [...queryKeys.inboxItem(row.id), row.revision, row.updated_at, row.status, row.plan_id],
+    queryFn: () => api.get<InboxItem>(`/api/inbox/${encodeURIComponent(row.id)}`),
+    gcTime: 15_000,
+    retry: false,
+  })
+}
+
 // Subscription-scoped inbox query for views that only render one subscription
-// (timeline, inspector). The key stays under the ["inbox"] prefix, so the
+// (timeline). The key stays under the ["inbox"] prefix, so the
 // existing global inv.inbox() prefix invalidation still refreshes it, while the
 // request and payload are limited to this subscription's items.
 export function useSubscriptionInbox(subscriptionId: string | undefined) {
@@ -514,6 +324,7 @@ export function useSubscriptionInbox(subscriptionId: string | undefined) {
         `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}`,
       ),
     enabled: !!subscriptionId,
+    select: withoutStandChat<InboxItem>,
     refetchInterval: 15_000,
   })
 }
@@ -527,53 +338,11 @@ export function useBlockedInbox() {
   })
 }
 
-
-
-export function useSessions() {
-  return useQuery({
-    queryKey: queryKeys.sessions,
-    queryFn: () => api.get<SessionsMap>("/api/sessions"),
-  })
-}
-
 export function useExecutionSessions() {
   return useQuery({
     queryKey: queryKeys.executionSessions,
     queryFn: () => api.get<ExecutionSessionInfo[]>("/api/execution-sessions"),
     refetchInterval: 15_000,
-  })
-}
-
-export function useResetExecutionSession() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (key: string) =>
-      api.post<{ status: string }>(
-        `/api/execution-sessions/${encodeURIComponent(key)}/new-session`,
-      ),
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: queryKeys.executionSessions }),
-  })
-}
-
-export function useExecutionCommand(execKey: string) {
-  const inv = useInvalidate()
-  return useMutation({
-    mutationFn: (body: { content: string; subscription_id: string; mode?: "continue" | "fork"; name?: string }) =>
-      api.post<{ status: string; item_id: string }>(
-        `/api/execution-sessions/${encodeURIComponent(execKey)}/command`,
-        body,
-      ),
-    onSuccess: () => inv.inbox(),
-  })
-}
-
-export function useNewExecutionCommand() {
-  const inv = useInvalidate()
-  return useMutation({
-    mutationFn: (body: { content: string; subscription_id: string; agent: string; name: string }) =>
-      api.post<{ status: string; item_id: string }>("/api/execution-sessions", body),
-    onSuccess: () => inv.inbox(),
   })
 }
 
@@ -869,18 +638,6 @@ export function useCreateSubscription() {
   })
 }
 
-export function useForkSubscription(sourceId: string | undefined) {
-  const inv = useInvalidate()
-  return useMutation({
-    mutationFn: (target: SubscriptionForkTarget) =>
-      api.post<Subscription>(
-        `/api/subscriptions/${encodeURIComponent(sourceId!)}/fork`,
-        target,
-      ),
-    onSuccess: () => inv.subscriptions(),
-  })
-}
-
 /**
  * 局部更新订阅：先读当前订阅，再合并 patch 后整体 PUT，
  * 避免局部 UI 保存覆盖未展示的 source / execution / prompt_profile 等字段
@@ -907,31 +664,6 @@ export function useUpdateSubscription() {
     },
     onSuccess: (subscription) => {
       qc.setQueryData(queryKeys.subscription(subscription.id), subscription)
-      qc.invalidateQueries({ queryKey: queryKeys.subscriptionPromptPreview(subscription.id) })
-      inv.subscriptions()
-    },
-  })
-}
-
-/** Narrow Prompt update shared with the CLI editor. It only mutates the
- * subscription Prompt profile, so a long-running Markdown edit cannot
- * overwrite unrelated subscription settings saved in the meantime. */
-export function useUpdateSubscriptionPromptProfile() {
-  const qc = useQueryClient()
-  const inv = useInvalidate()
-  return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: PromptProfilePatch }) =>
-      api.patch<PromptProfile>(
-        `/api/subscriptions/${encodeURIComponent(id)}/prompt-profile`,
-        patch,
-      ),
-    onSuccess: (profile, variables) => {
-      qc.setQueryData<Subscription>(
-        queryKeys.subscription(variables.id),
-        (current) => current ? { ...current, prompt_profile: profile } : current,
-      )
-      qc.invalidateQueries({ queryKey: queryKeys.subscriptionPromptPreview(variables.id) })
-      qc.invalidateQueries({ queryKey: ["prompt-preview"] })
       inv.subscriptions()
     },
   })
@@ -948,38 +680,25 @@ export function useDeleteSubscription() {
   })
 }
 
-export function useNewSession(subscriptionId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: () =>
-      api.post<{ status: string; session_id: string; work_dir: string; agent_type?: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/new-session`,
-      ),
-    onSuccess: () =>
-      qc.invalidateQueries({
-        queryKey: queryKeys.subscription(subscriptionId),
-      }),
-  })
+export interface ConsoleTarget {
+  cc_id: string
+  stand_id: string
+  binding_version: string
+  task_id?: string
 }
 
-export function useOpenCodexProject() {
-  return useMutation({
-    mutationFn: (path: string) =>
-      api.post<{ status: string; path: string }>("/api/codex/projects/open", { path }),
-  })
-}
-
-/** 直发：绕过 proxy 走 DWS 发送层（⌘+Enter） */
 export interface ConsoleMessageInput {
+  target?: ConsoleTarget
   content: string
   images?: File[]
 }
 
-function consoleMessageBody(input: string | ConsoleMessageInput) {
+export function consoleMessageBody(input: string | ConsoleMessageInput) {
   const message = typeof input === "string" ? { content: input } : input
-  if (!message.images?.length) return { content: message.content }
+  if (!message.images?.length) return { content: message.content, ...(message.target && { target: message.target }) }
   const form = new FormData()
   form.append("content", message.content)
+  if (message.target) form.append("target", JSON.stringify(message.target))
   for (const image of message.images) form.append("images", image, image.name)
   return form
 }
@@ -1052,6 +771,7 @@ export function usePendingAgentTurns(subscriptionId: string) {
     filters: { mutationKey: ["start-agent-turn", subscriptionId], status: "pending" },
     select: (mutation) => ({
       content: typeof mutation.state.variables === "string" ? mutation.state.variables : (mutation.state.variables as ConsoleMessageInput).content,
+      target: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).target,
       images: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).images,
       submittedAt: mutation.state.submittedAt,
       existingIds: (mutation.state.context as { existingIds: string[] } | undefined)?.existingIds,
@@ -1063,6 +783,7 @@ function useInboxAction<TBody = void>(
   path: (id: string) => string,
 ) {
   const inv = useInvalidate()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: ({
       id,
@@ -1072,8 +793,9 @@ function useInboxAction<TBody = void>(
       subscriptionId?: string
       body?: TBody
     }) => api.post<{ status: string }>(path(id), body),
-    onSuccess: (_data, vars) => {
+    onSettled: (_data, _error, vars) => {
       inv.inbox()
+      qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
       if (vars.subscriptionId) inv.messages(vars.subscriptionId)
     },
   })
@@ -1158,32 +880,42 @@ export function useDismissAll() {
   })
 }
 
-/** 批量重试确定失败的 Action Plan；unknown/sending 会被逐条拒绝。 */
-export function useBatchRetryActionPlans() {
+function useBatchInbox<T extends BatchRetryResponse | BatchDismissResponse>(path: string, aggregate: (pages: T[]) => T) {
   const inv = useInvalidate()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (ids: string[]) =>
-      api.post<BatchRetryResponse>("/api/inbox/batch-retry", { ids }),
-    onSuccess: () => {
+    mutationFn: async (ids: string[]) => {
+      const pages: T[] = []
+      // 每次请求最多 500 个不同的 ID。遇到通信错误立即停止，不重放。
+      const unique = [...new Set(ids)]
+      for (let index = 0; index < unique.length; index += 500) {
+        const page = await api.post<T>(path, {
+          ids: unique.slice(index, index + 500),
+        })
+        pages.push(page)
+      }
+      return aggregate(pages)
+    },
+    retry: false,
+    onSettled: () => {
       inv.inbox()
       qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
     },
   })
 }
 
-/** 批量忽略 draft/failed 条目；其余状态会被逐条拒绝。 */
+export function useBatchRetryActionPlans() {
+  return useBatchInbox<BatchRetryResponse>("/api/inbox/batch-retry", pages => ({
+    retried: pages.reduce((sum, page) => sum + page.retried, 0),
+    results: pages.flatMap(page => page.results),
+  }))
+}
+
 export function useBatchDismissItems() {
-  const inv = useInvalidate()
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (ids: string[]) =>
-      api.post<BatchDismissResponse>("/api/inbox/batch-dismiss", { ids }),
-    onSuccess: () => {
-      inv.inbox()
-      qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
-    },
-  })
+  return useBatchInbox<BatchDismissResponse>("/api/inbox/batch-dismiss", pages => ({
+    dismissed: pages.reduce((sum, page) => sum + page.dismissed, 0),
+    results: pages.flatMap(page => page.results),
+  }))
 }
 
 export function useDismissSubscription() {
@@ -1225,12 +957,6 @@ export function useDaemonControl() {
 
 // ---------- AGENTS.md + Memory ----------
 
-export interface MemoryFileInfo {
-  name: string
-  size: number
-  modified: string
-}
-
 export interface MemoryInitResult {
   subscription_id: string
   status: "completed" | "partial"
@@ -1242,106 +968,11 @@ export interface MemoryInitResult {
   dream_enabled: boolean
 }
 
-export interface DreamResult {
-  subscription_id: string
-  date: string
-  dates?: string[]
-  status: "committed" | "no_op" | "dry_run" | "rejected" | "blocked_capability" | "failed"
-  dry_run: boolean
-  after_message_seq: number
-  through_message_seq: number
-  message_count: number
-  files: string[]
-  diff: string
-  report: string
-  error_summary?: string
-}
-
 export interface DreamSummary {
   date: string
   report?: string
   diff?: string
   modified?: string
-}
-
-export function useAgentsMd(subscriptionId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.agentsMd(subscriptionId ?? ""),
-    queryFn: () =>
-      api.get<{ content: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId!)}/agents-md`,
-      ),
-    enabled: !!subscriptionId,
-  })
-}
-
-export function useSaveAgentsMd(subscriptionId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (content: string) =>
-      api.put<{ status: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/agents-md`,
-        { content },
-      ),
-    onSuccess: () =>
-      qc.invalidateQueries({
-        queryKey: queryKeys.agentsMd(subscriptionId),
-      }),
-  })
-}
-
-export function useMemoryFiles(subscriptionId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.memoryFiles(subscriptionId ?? ""),
-    queryFn: () =>
-      api.get<MemoryFileInfo[]>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId!)}/memory`,
-      ),
-    enabled: !!subscriptionId,
-  })
-}
-
-export function useMemoryFile(
-  subscriptionId: string | undefined,
-  name: string | undefined,
-) {
-  return useQuery({
-    queryKey: queryKeys.memoryFile(subscriptionId ?? "", name ?? ""),
-    queryFn: () =>
-      api.get<{ name: string; content: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId!)}/memory/${encodeURIComponent(name!)}`,
-      ),
-    enabled: !!subscriptionId && !!name,
-  })
-}
-
-export function useSaveMemoryFile(subscriptionId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ name, content }: { name: string; content: string }) =>
-      api.put<{ status: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/memory/${encodeURIComponent(name)}`,
-        { content },
-      ),
-    onSuccess: () =>
-      qc.invalidateQueries({
-        queryKey: queryKeys.memoryFiles(subscriptionId),
-      }),
-  })
-}
-
-export function useDeleteMemoryFile(subscriptionId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (name: string) =>
-      api.delete<{ status: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/memory/${encodeURIComponent(name)}`,
-      ),
-    onSuccess: () =>
-      qc.invalidateQueries({
-        queryKey: queryKeys.memoryFiles(subscriptionId),
-      }),
-  })
 }
 
 export function initSubscriptionMemory(
@@ -1357,7 +988,7 @@ export function initSubscriptionMemory(
 export function useInitMemory(subscriptionId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: { since?: string; enable_dream?: boolean }) =>
+    mutationFn: (body: { since?: string; enable_dream?: boolean; async?: boolean }) =>
       initSubscriptionMemory(subscriptionId, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.agentsMd(subscriptionId) })
@@ -1366,61 +997,4 @@ export function useInitMemory(subscriptionId: string) {
       qc.invalidateQueries({ queryKey: queryKeys.config })
     },
   })
-}
-
-export function useRunDream(subscriptionId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (body: { date?: string; dry_run?: boolean }) =>
-      api.post<DreamResult>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId)}/dream`,
-        body,
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.memoryFiles(subscriptionId) })
-      qc.invalidateQueries({ queryKey: queryKeys.dreams(subscriptionId) })
-    },
-  })
-}
-
-export function useDreams(subscriptionId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.dreams(subscriptionId ?? ""),
-    queryFn: () =>
-      api.get<DreamSummary[]>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId!)}/dreams`,
-      ),
-    enabled: !!subscriptionId,
-  })
-}
-
-export function useDream(subscriptionId: string | undefined, date: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.dream(subscriptionId ?? "", date ?? ""),
-    queryFn: () =>
-      api.get<{ date: string; report: string; diff: string }>(
-        `/api/subscriptions/${encodeURIComponent(subscriptionId!)}/dreams/${encodeURIComponent(date!)}`,
-      ),
-    enabled: !!subscriptionId && !!date,
-  })
-}
-
-export interface SessionShortcut {
-  key: string
-  name: string
-  role: string
-  source: string
-  agent_type: string
-  session_id: string
-  work_dir: string
-  state_dir: string
-  status: string
-  blocked_reason: string
-  resume_command?: string
-}
-export function useSessionShortcuts() {
-  return useQuery({ queryKey: queryKeys.sessionShortcuts, queryFn: () => api.get<SessionShortcut[]>("/api/session-shortcuts"), refetchInterval: 15_000 })
-}
-export function useOpenSessionTerminal() {
-  return useMutation({ mutationFn: (row: Pick<SessionShortcut, "key" | "session_id">) => api.post("/api/session-shortcuts/open", row) })
 }

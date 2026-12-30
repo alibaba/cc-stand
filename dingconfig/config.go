@@ -28,10 +28,6 @@ const (
 	ExecutionPolicyAuto     = "auto"
 	ExecutionPolicyDisabled = "disabled"
 
-	FirstMatchCreateAndProcess = "create_and_process"
-	FirstMatchCreatePassive    = "create_passive"
-	FirstMatchCreateOnly       = "create_only"
-
 	ReplyModeFull       = "full"
 	ReplyModeResultOnly = "result_only"
 
@@ -69,6 +65,7 @@ func DefaultReplyDisclaimerText() string {
 type Config struct {
 	DefaultProxyAgent     string                    `yaml:"default_proxy_agent,omitempty" json:"default_proxy_agent"`
 	DefaultExecutionAgent string                    `yaml:"default_execution_agent,omitempty" json:"default_execution_agent"`
+	DefaultRouterAgent    string                    `yaml:"default_router_agent,omitempty" json:"default_router_agent"`
 	GlobalExecutionRules  string                    `yaml:"global_execution_rules,omitempty" json:"global_execution_rules"`
 	GlobalReplyRules      string                    `yaml:"global_reply_rules,omitempty" json:"global_reply_rules"`
 	PromptProfile         PromptProfileConfig       `yaml:"prompt_profile,omitempty" json:"prompt_profile"`
@@ -126,6 +123,8 @@ func (c *Config) Clone() *Config {
 	out := *c
 	out.Runtime.AutoSubscribeTypes = append([]string(nil), c.Runtime.AutoSubscribeTypes...)
 	out.Runtime.SessionRotate.Enabled = cloneBool(c.Runtime.SessionRotate.Enabled)
+	out.Runtime.DefaultSubscriptions.Direct = c.Runtime.DefaultSubscriptions.Direct.Clone()
+	out.Runtime.DefaultSubscriptions.GroupMentions = c.Runtime.DefaultSubscriptions.GroupMentions.Clone()
 	out.Agents = make(map[string]AgentConfig, len(c.Agents))
 	for name, agent := range c.Agents {
 		agent.Options = cloneStringAnyMap(agent.Options)
@@ -371,46 +370,6 @@ type RuntimeConfig struct {
 type DefaultSubscriptionsConfig struct {
 	Direct        DefaultSubscriptionRule `yaml:"direct" json:"direct"`
 	GroupMentions DefaultSubscriptionRule `yaml:"group_mentions" json:"group_mentions"`
-}
-
-type DefaultSubscriptionRule struct {
-	Enabled    bool   `yaml:"enabled" json:"enabled"`
-	FirstMatch string `yaml:"first_match" json:"first_match"`
-	SendPolicy string `yaml:"send_policy" json:"send_policy"`
-	// ReplyRules 只在默认发现创建订阅时快照进新订阅的 reply_rules，之后不回写。
-	ReplyRules string `yaml:"reply_rules,omitempty" json:"reply_rules"`
-
-	enabledSet bool
-}
-
-func (r *DefaultSubscriptionRule) UnmarshalYAML(value *yaml.Node) error {
-	type rawRule struct {
-		Enabled    bool   `yaml:"enabled"`
-		FirstMatch string `yaml:"first_match"`
-		SendPolicy string `yaml:"send_policy"`
-		ReplyRules string `yaml:"reply_rules"`
-	}
-	var raw rawRule
-	if err := value.Decode(&raw); err != nil {
-		return err
-	}
-	r.Enabled = raw.Enabled
-	r.FirstMatch = raw.FirstMatch
-	r.SendPolicy = raw.SendPolicy
-	r.ReplyRules = raw.ReplyRules
-	r.enabledSet = yamlHasKey(value, "enabled")
-	return nil
-}
-
-func (r *DefaultSubscriptionRule) UnmarshalJSON(data []byte) error {
-	type rawRule DefaultSubscriptionRule
-	var raw rawRule
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	*r = DefaultSubscriptionRule(raw)
-	r.enabledSet = jsonHasKey(data, "enabled")
-	return nil
 }
 
 // SessionRotateConfig 控制 proxy session 因累积上下文过大而自动轮转的行为。
@@ -758,6 +717,9 @@ func (r RuntimeConfig) ScheduleEnabledExplicit() bool {
 }
 
 type AgentConfig struct {
+	APIProtocol    string         `yaml:"api_protocol,omitempty" json:"api_protocol,omitempty"`
+	BaseURL        string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	APIKey         RouterAPIKey   `yaml:"api_key,omitempty" json:"api_key,omitempty"`
 	Type           string         `yaml:"type" json:"type"`
 	WorkDir        string         `yaml:"work_dir" json:"work_dir"`
 	PermissionMode string         `yaml:"permission_mode" json:"permission_mode"`
@@ -834,6 +796,14 @@ type SubscriptionConfig struct {
 	CreatedBy                  string `yaml:"created_by,omitempty" json:"created_by,omitempty"`
 	DefaultSubscriptionKind    string `yaml:"default_subscription_kind,omitempty" json:"default_subscription_kind,omitempty"`
 	allowExtendedSendSet       bool
+
+	// CCID 只在运行时出现：这份配置是按某条 CC 叠加出来的（见 bridge/cc_engine.go），
+	// 不落盘、不出接口。
+	CCID string `yaml:"-" json:"-"`
+	// Lane 只在运行时出现：这份配置属于对话上的哪条处理通道（见 bridge/lane.go）。
+	// 空是对话自己的通道（接管 CC 也在这条上）；叠加 CC 各有一条。同一通道上的轮次串行，
+	// 不同通道并行。不落盘、不出接口。
+	Lane string `yaml:"-" json:"-"`
 }
 
 func (s *SubscriptionConfig) UnmarshalYAML(value *yaml.Node) error {
@@ -1050,7 +1020,7 @@ func Ensure(path string) (*Config, error) {
 
 func DefaultConfig() *Config {
 	dataDir := DefaultDataDir()
-	return &Config{
+	cfg := &Config{
 		PromptProfile: PromptProfileConfig{
 			Role: PromptRoleGeneral,
 			Risk: PromptRiskBalanced,
@@ -1100,6 +1070,8 @@ func DefaultConfig() *Config {
 			ExecutionDone: true, Failed: true, AgentNotify: true,
 		},
 	}
+	cfg.initSemanticMatcher()
+	return cfg
 }
 
 // SetDefaultAgentType changes the agent type inherited by subscriptions that
@@ -1113,21 +1085,6 @@ func (c *Config) SetDefaultAgentType(agentType string) {
 		agent := c.Agents[name]
 		agent.Type = agentType
 		c.Agents[name] = agent
-	}
-}
-
-func DefaultDefaultSubscriptionsConfig() DefaultSubscriptionsConfig {
-	return DefaultSubscriptionsConfig{
-		Direct:        defaultDefaultSubscriptionRule(),
-		GroupMentions: defaultDefaultSubscriptionRule(),
-	}
-}
-
-func defaultDefaultSubscriptionRule() DefaultSubscriptionRule {
-	return DefaultSubscriptionRule{
-		Enabled:    true,
-		FirstMatch: FirstMatchCreateAndProcess,
-		SendPolicy: SendPolicyApproval,
 	}
 }
 
@@ -1185,6 +1142,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Agents == nil {
 		c.Agents = map[string]AgentConfig{}
 	}
+	c.initSemanticMatcher()
 	if c.Platforms == nil {
 		c.Platforms = map[string]PlatformConfig{}
 	}
@@ -1248,49 +1206,24 @@ func (r *RuntimeConfig) applyDefaultSubscriptionsDefaults() {
 		r.DefaultSubscriptions = disabledDefaultSubscriptionsConfig()
 		return
 	}
-	r.DefaultSubscriptions.Direct.applyDefaults()
-	r.DefaultSubscriptions.GroupMentions.applyDefaults()
-}
-
-func (r *DefaultSubscriptionRule) applyDefaults() {
-	if !r.enabledSet {
-		r.Enabled = true
-	}
-	r.FirstMatch = normalizeDefaultSubscriptionFirstMatch(r.FirstMatch)
-	if r.FirstMatch == "" {
-		r.FirstMatch = FirstMatchCreateAndProcess
-	}
-	if r.SendPolicy == "" {
-		r.SendPolicy = SendPolicyApproval
-	}
-	r.ReplyRules = strings.TrimSpace(r.ReplyRules)
+	r.DefaultSubscriptions.Direct.applyDefaults(DefaultSubscriptionKindDirect)
+	r.DefaultSubscriptions.GroupMentions.applyDefaults(DefaultSubscriptionKindGroupMentions)
 }
 
 func migrateLegacyDefaultSubscriptions(active bool, activeSet bool, types []string, triggerUnread bool, triggerUnreadSet bool) DefaultSubscriptionsConfig {
 	cfg := DefaultDefaultSubscriptionsConfig()
+	// 旧的 auto_subscribe_trigger_unread=false：建立但先不处理。
+	if triggerUnreadSet && !triggerUnread {
+		cfg.Direct.When.TriggerScope = TriggerScopeNone
+		cfg.GroupMentions.When.TriggerScope = TriggerScopeNone
+	}
 	if !activeSet || !active {
 		cfg.Direct.Enabled = false
 		cfg.GroupMentions.Enabled = false
-		firstMatch := FirstMatchCreateAndProcess
-		if triggerUnreadSet && !triggerUnread {
-			firstMatch = FirstMatchCreatePassive
-		}
-		cfg.Direct.FirstMatch = firstMatch
-		cfg.GroupMentions.FirstMatch = firstMatch
 		return cfg
 	}
-	direct := legacyAutoSubscribeTypeAllowed(types, "user")
-	group := legacyAutoSubscribeTypeAllowed(types, "group")
-	cfg.Direct.Enabled = direct
-	cfg.GroupMentions.Enabled = group
-	firstMatch := FirstMatchCreateAndProcess
-	if triggerUnreadSet && !triggerUnread {
-		firstMatch = FirstMatchCreatePassive
-	}
-	cfg.Direct.FirstMatch = firstMatch
-	cfg.GroupMentions.FirstMatch = firstMatch
-	cfg.Direct.SendPolicy = SendPolicyApproval
-	cfg.GroupMentions.SendPolicy = SendPolicyApproval
+	cfg.Direct.Enabled = legacyAutoSubscribeTypeAllowed(types, "user")
+	cfg.GroupMentions.Enabled = legacyAutoSubscribeTypeAllowed(types, "group")
 	return cfg
 }
 
@@ -1313,8 +1246,30 @@ func legacyAutoSubscribeTypeAllowed(types []string, sourceType string) bool {
 	return false
 }
 
+// initSemanticMatcher only initializes missing profiles. A custom matcher selection
+// does not remove the built-in option or grant it the proxy's working directory,
+// tools, credentials, prompts or CLI options.
+func (c *Config) initSemanticMatcher() {
+	if _, exists := c.Agents[SemanticMatcherProfile]; exists {
+		return
+	}
+	proxy := c.Agents[c.DefaultAgentName("proxy")]
+	if proxy.Type != "" && proxy.Type != APIOnly {
+		c.Agents[SemanticMatcherProfile] = AgentConfig{Type: proxy.Type, Model: proxy.Model}
+	}
+}
+
+// SemanticMatcherProfile names the independent model used for semantic matching.
+const SemanticMatcherProfile = "semantic_matcher"
+
 // DefaultAgentName returns the configured default profile without mutating subscriptions.
 func (c *Config) DefaultAgentName(role string) string {
+	if role == "router" {
+		if c.DefaultRouterAgent != "" {
+			return c.DefaultRouterAgent
+		}
+		return SemanticMatcherProfile
+	}
 	if role == "execution" {
 		if c.DefaultExecutionAgent != "" {
 			return c.DefaultExecutionAgent
@@ -1331,7 +1286,7 @@ func (c *Config) Validate() error {
 	if d := c.Runtime.UsageRetentionDays; d != 0 && (d < 30 || d > 36500) {
 		return fmt.Errorf("runtime.usage_retention_days 必须在 30 至 36500 天之间，0 使用默认 90 天")
 	}
-	for field, name := range map[string]string{"default_proxy_agent": c.DefaultProxyAgent, "default_execution_agent": c.DefaultExecutionAgent} {
+	for field, name := range map[string]string{"default_router_agent": c.DefaultRouterAgent, "default_proxy_agent": c.DefaultProxyAgent, "default_execution_agent": c.DefaultExecutionAgent} {
 		if name != "" {
 			if _, ok := c.Agents[name]; !ok {
 				return fmt.Errorf("%s: agent profile %q not found", field, name)
@@ -1457,6 +1412,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("a2a backend_agent %q not found in agents", c.A2A.BackendAgent)
 		}
 	}
+	if err := c.validateAPIRouters(); err != nil {
+		return err
+	}
 	return c.validateProxyRoleAgents()
 }
 
@@ -1540,29 +1498,6 @@ func validatePromptProfile(name string, profile PromptProfileConfig) error {
 		return fmt.Errorf("%s.source exceeds %d bytes", name, PromptSourceMaxBytes)
 	}
 	return nil
-}
-
-func validateDefaultSubscriptionRule(name string, rule DefaultSubscriptionRule) error {
-	switch normalizeDefaultSubscriptionFirstMatch(rule.FirstMatch) {
-	case FirstMatchCreateAndProcess, FirstMatchCreatePassive:
-		// valid
-	default:
-		return fmt.Errorf("%s.first_match must be create_and_process or create_passive", name)
-	}
-	switch rule.SendPolicy {
-	case SendPolicyApproval, SendPolicyAuto, SendPolicyAlways:
-		// valid
-	default:
-		return fmt.Errorf("%s.send_policy must be approval, auto, or always", name)
-	}
-	return nil
-}
-
-func normalizeDefaultSubscriptionFirstMatch(firstMatch string) string {
-	if firstMatch == FirstMatchCreateOnly {
-		return FirstMatchCreatePassive
-	}
-	return firstMatch
 }
 
 func (s SubscriptionConfig) IsEnabled() bool {

@@ -10,6 +10,29 @@
 
 ## Unreleased
 
+### 处理入口改为事件收件箱；Stand 对话不再依赖「我自己」对话
+
+所有会开出新轮次的外部触发（对话消息、控制台指令、和 Stand 说话、手动与定时的主动发起）现在先写入
+`state.db` 的事件收件箱，再由派发器交给处理链。设计见 `docs/event-pipeline-design.md`。
+
+可见的变化：
+
+- **和 Stand 的对话是独立的**：没有连接钉钉（没有「我自己」对话）时也能和 Stand 对话；不同 Stand 的对话、
+  和各个钉钉对话之间不再互相排队；新会话不再读到「我自己」单聊的画像和风格。轮次的 `subscription_id`
+  为 `standchat_<stand id>`。升级前的 Stand 对话记录仍在对话页里。
+- **叠加 CC 不再等对话自己的轮次**：每条叠加 CC 各自排队，和对话自己的处理并行；整体并发仍受
+  `runtime.max_concurrent_sessions` 约束。
+- **已接收、还没处理的消息不再因重启丢失**：消息在聚合窗或等待触发的上下文里时进程退出，下次启动会
+  重新交给对话处理（6 小时内接收的）。
+
+⚠️ **升级前请先停服并备份完整数据目录**。状态库会依次迁移到第 14 版，包含第 10 版新增的 `events` 表。
+旧版无法直接打开升级后的 `state.db`。回退时需一起恢复升级前的数据、二进制和 Web 资源，
+详见[部署指南](docs/user-guide/deployment.md#升级到语义匹配-schema-14)。
+
+对 Agent 适配器的影响：叠加 CC 会话的 `CC_STAND_PROXY_SUBSCRIPTION_ID` 带通道后缀
+（`<对话 id>~cc:<CC id>`），绑定文件为 `tool-context.<CC id>.json`；`cc-stand` 命令原样带回即可，
+不需要解析。对话自己的会话不变。
+
 ### ⚠️ Antigravity 迁移至官方 `agy acp`，不再支持仅提供 `agy -p` 的旧版 CLI
 
 Antigravity 适配器现在通过 `agy acp` 在标准输入输出上运行 ACP v1，移除旧的 `agy -p` + `--conversation` 调用方式。升级前请先确认本机 CLI 支持 `agy acp`（执行 `agy acp --help` 检查）；旧版仅支持 `agy -p` 的 CLI 升级后将无法运行，且出错时不会回退到打印模式。升级后旧托管会话首次运行会建立新的模型上下文，订阅历史、记忆与业务执行记录保持不变。

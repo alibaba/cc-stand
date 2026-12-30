@@ -47,3 +47,13 @@
 事务。已有 DWS CommandContext/WaitDelay 和会话执行名额取消继续沿用。同步文件系统调用和不支持
 context 的 adapter 工厂/Close 无法被 context 强行中断；不能把请求期限宣传为全系统硬实时上限。
 既有 Dream/归档定时维护顺序未调整，不在本次空闲 session 回收隔离范围。
+
+## 对话归档读写隔离
+
+[消息归档](message-archive-design.md)中的正文只按页交给调用者。时间线、Dream、按 ID 定位和联合历史读取
+均先获得本页的键与原始字节，再关闭 SQL 游标、结束读事务，最后解析平台消息。等待只读池时不持有
+Store 锁。请求被取消时不能把已读的一部分作为完整历史交付。
+
+实时交付需要的绑定 ID 和小型进度记录沿用 Store 的串行写连接，避免两条只读连接都在服务历史请求时
+阻塞已提交事件。这个路径不读历史正文。消息页版本用原子计数复核，避免释放读连接后再次排队等写者。
+`TestIMArchiveReadPoolSaturationCannotBlockAdmission` 占满只读池，验证取消、实时提交和派发。

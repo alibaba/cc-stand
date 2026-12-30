@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <defs>
+    <mask id="hole" maskUnits="userSpaceOnUse" x="-4" y="-4" width="48" height="48">
+      <rect x="-4" y="-4" width="48" height="48" fill="white"/>
+      <circle cx="20" cy="19.5" r="9" fill="black"/>
+    </mask>
+  </defs>
+  <g transform="translate(1.8 0.6)">
+    <g mask="url(#hole)">
+      <g transform="translate(-2.2 2.2)" fill="#7fb3a3">
+        <path d="M31.49 9.86 A15 15 0 1 0 31.49 29.14 A3 3 0 0 0 26.89 25.29 A9 9 0 1 1 26.89 13.71 A3 3 0 0 0 31.49 9.86 Z"/>
+        <path d="M14 29.9 L5.9 33.6 L9.1 24.6 Z"/>
+      </g>
+      <g transform="translate(-1.2 1.2)" fill="#d9a25f">
+        <path d="M31.49 9.86 A15 15 0 1 0 31.49 29.14 A3 3 0 0 0 26.89 25.29 A9 9 0 1 1 26.89 13.71 A3 3 0 0 0 31.49 9.86 Z"/>
+        <path d="M14 29.9 L5.9 33.6 L9.1 24.6 Z"/>
+      </g>
+    </g>
+    <g stroke="#1f3b3a" fill="none" stroke-width="2.6" stroke-linejoin="round">
+      <path d="M31.49 9.86 A15 15 0 1 0 31.49 29.14 A3 3 0 0 0 26.89 25.29 A9 9 0 1 1 26.89 13.71 A3 3 0 0 0 31.49 9.86 Z"/>
+      <path d="M14 29.9 L5.9 33.6 L9.1 24.6 Z"/>
+    </g>
+    <g fill="#fbfaf6">
+      <path d="M31.49 9.86 A15 15 0 1 0 31.49 29.14 A3 3 0 0 0 26.89 25.29 A9 9 0 1 1 26.89 13.71 A3 3 0 0 0 31.49 9.86 Z"/>
+      <path d="M14 29.9 L5.9 33.6 L9.1 24.6 Z"/>
+    </g>
+    <g fill="#1f3b3a">
+      <circle cx="17.5" cy="19.6" r="1.35"/>
+      <circle cx="22.5" cy="19.6" r="1.35"/>
+    </g>
+  </g>
+</svg>

@@ -51,15 +51,6 @@ const dateTimeFmt = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
 })
 
-const fullFmt = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-})
-
 /** 当天显示 HH:mm，跨天显示 MM-dd HH:mm */
 export function formatTime(value?: string | number): string {
   const ms = toMillis(value)
@@ -71,12 +62,6 @@ export function formatTime(value?: string | number): string {
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate()
   return sameDay ? timeFmt.format(d) : dateTimeFmt.format(d)
-}
-
-export function formatFullTime(value?: string | number): string {
-  const ms = toMillis(value)
-  if (!ms) return ""
-  return fullFmt.format(new Date(ms))
 }
 
 /** 事件流时间：HH:mm:ss */

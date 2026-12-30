@@ -2,12 +2,12 @@ package bridge
 
 import (
 	"bytes"
-	platformapi "github.com/alibaba/cc-stand/platform"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformapi "github.com/alibaba/cc-stand/platform"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2000,7 +2000,7 @@ func TestProxyModelReplayStalePlanAndExecutionResult(t *testing.T) {
 	cfg := &dingconfig.Config{
 		Runtime: dingconfig.RuntimeConfig{DataDir: dataDir, ListenInterval: time.Second},
 		Agents: map[string]dingconfig.AgentConfig{
-			"subscription_proxy": {Type: "codex", Model: proxyModelReplayModel, PermissionMode: "bypassPermissions", Options: map[string]any{"backend": "exec", "reasoning_effort": "low"}},
+			"subscription_proxy": {Type: "codex", Model: firstNonEmpty(strings.TrimSpace(os.Getenv("CC_STAND_MODEL_REPLAY_MODEL")), proxyModelReplayModel), PermissionMode: "bypassPermissions", Options: map[string]any{"backend": "exec", "reasoning_effort": "low"}},
 			"execution":          {Type: "codex", PermissionMode: "bypassPermissions"},
 		},
 		Platforms: map[string]dingconfig.PlatformConfig{"dingtalkdws": {Type: "dingtalkdws"}}, Subscriptions: []dingconfig.SubscriptionConfig{sub},
@@ -2080,7 +2080,7 @@ func TestProxyModelReplayStalePlanAndExecutionResult(t *testing.T) {
 	firstReplyAction(t, result.ActionPlan)
 	assertReplayToolTraceComplete(t, result.Events)
 	if !replayHasStaleToolResult(result.Events) {
-		t.Fatalf("stale tool result was not durably paired: %#v", result.Events)
+		t.Fatal("expected a paired superseded tool result with redacted content")
 	}
 	counts := replayDWSCommandCounts(t, callsPath)
 	assertReplayDWSCounts(t, counts, map[string]int{})
@@ -2928,13 +2928,39 @@ func TestReplayInvocationSliceCannotUseHistoricalTerminalBeforeDelayedResult(t *
 	}
 }
 
+// The recorder separately verifies the HTTP stale_turn. The durable audit
+// deliberately erases provider text, so check the paired control record.
 func replayHasStaleToolResult(events []EventRecord) bool {
-	for _, event := range events {
-		if event.Type == agentruntime.EventToolResult && strings.Contains(strings.ToLower(event.Content+"\n"+event.ToolResult+"\n"+event.Error), "stale_turn") {
+	uses := map[string]bool{}
+	for _, ev := range events {
+		if ev.Role != "proxy" || ev.ToolCallID == "" {
+			continue
+		}
+		if ev.Type == agentruntime.EventToolUse {
+			uses[ev.ToolCallID] = true
+		}
+		if ev.Type == agentruntime.EventToolResult && uses[ev.ToolCallID] && ev.Control == turnControlSuperseded && ev.ToolStatus == toolStatusSuperseded && ev.Content == "" && ev.ToolResult == "" && ev.Error == "" {
 			return true
 		}
 	}
 	return false
+}
+
+func TestReplaySupersededAuditRequiresPairedRedactedControl(t *testing.T) {
+	use := EventRecord{Role: "proxy", Type: agentruntime.EventToolUse, ToolCallID: "call"}
+	rec := supersededToolResultRecord("proxy", agentruntime.Event{Type: agentruntime.EventToolResult, ToolCallID: "call", ToolResult: "stale_turn"})
+	if !replayHasStaleToolResult([]EventRecord{use, rec}) {
+		t.Fatal("missing valid control")
+	}
+	for _, change := range []func(*EventRecord){
+		func(e *EventRecord) { e.ToolCallID = "other" }, func(e *EventRecord) { e.Control = "" }, func(e *EventRecord) { e.ToolStatus = "failed" }, func(e *EventRecord) { e.ToolResult = "stale_turn" },
+	} {
+		bad := rec
+		change(&bad)
+		if replayHasStaleToolResult([]EventRecord{use, bad}) {
+			t.Fatal("accepted unpaired, unredacted or untyped control")
+		}
+	}
 }
 
 func assertReplayTurnFacts(t *testing.T, item *InboxItem, status InboxStatus, revision int64, historyCount, messageCount int) {

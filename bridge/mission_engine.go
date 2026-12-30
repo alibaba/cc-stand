@@ -15,8 +15,9 @@ func (e *Engine) lockMissionTurnCapability(subscriptionID, itemID, capability st
 	if strings.TrimSpace(capability) == "" {
 		return func() {}, false, "", false
 	}
+	rtKey := e.proxyRuntimeKey(subscriptionID, itemID)
 	e.mu.Lock()
-	runtime := e.runtimes[sessionKey(subscriptionID, "proxy")]
+	runtime := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if runtime == nil {
 		return func() {}, false, "", false
@@ -38,8 +39,9 @@ type missionActor struct {
 // Called after the Store commit lock is released; the inverse lock order would
 // deadlock with a message lease (runtime -> Store). Manual writes cannot grant it.
 func (e *Engine) rememberFinalPlanForReport(subID, itemID, capability, planHash string) {
+	rtKey := e.proxyRuntimeKey(subID, itemID)
 	e.mu.Lock()
-	rt := e.runtimes[sessionKey(subID, "proxy")]
+	rt := e.runtimes[rtKey]
 	e.mu.Unlock()
 	if rt == nil || capability == "" {
 		return
@@ -100,6 +102,11 @@ func (e *Engine) leaseMissionActor(subID, capability string, owner bool) (missio
 		e.pollMu.RUnlock()
 		return missionActor{}, nil, err
 	}
+	// 检查异常只向本人报告，不能借用订阅的协调权限把任务交给其他执行者。
+	if e.store.Item(turn.ItemID).scriptAlert() {
+		e.pollMu.RUnlock()
+		return missionActor{}, nil, errors.New("turn_context_forbidden")
+	}
 	unlock, globalAuthority, finalPlanHash, ok := e.lockMissionTurnCapability(subID, turn.ItemID, capability)
 	if !ok {
 		e.pollMu.RUnlock()
@@ -117,11 +124,13 @@ func (e *Engine) missionRecordAccess(r *MissionRecord, subID string, owner bool)
 }
 
 func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req MissionRecordRequest, capability string, owner bool) (any, error) {
+	// Agent 带来的是 Proxy 会话的绑定值（处理键）：用它定位活动轮次，之后按对话记账。
 	turn, release, err := e.leaseMissionActor(req.ProxySubscriptionID, capability, owner)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 	switch operation {
 	case "start":
 		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
@@ -216,6 +225,13 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 			return err
 		}
 		defer release()
+		if !owner && e.store.ItemSnapshot(turn.ItemID).continuationInternalOnly() {
+			return errContinuationInternal
+		}
+		if strings.HasPrefix(req.InReplyTo, continuationIDPrefix) {
+			return errContinuationDenied
+		}
+		req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
 		source, sourceOK := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
 		target, targetOK := e.subscriptionWithConfigLockHeld(req.To)
 		if !sourceOK || !source.IsEnabled() || !targetOK || !target.IsEnabled() {
@@ -305,8 +321,8 @@ func (e *Engine) subscriptionMessageAuthorized(ctx context.Context, m *Subscript
 
 // Called with the config read lease held, including at the action claim.
 func (e *Engine) subscriptionMessagePolicy(item *InboxItem) error {
-	if item.MissionLink != nil || item.LegacyMissionRetired {
-		return errors.New("旧版事项已停止，请新建请求")
+	if item.Continuation != nil {
+		return e.checkContinuationRound(item)
 	}
 	m := item.SubscriptionMessage
 	if m == nil {
@@ -338,7 +354,7 @@ func (e *Engine) activateSubscriptionMessage(itemID string) {
 	if e.skipProactiveProcessingForTest {
 		return
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return
 	}
@@ -364,6 +380,9 @@ func (e *Engine) missionTurnContext(subID string, item *InboxItem) MissionTurnCo
 
 func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionConfig, item *InboxItem) MissionTurnContext {
 	result := MissionTurnContext{}
+	if item.scriptAlert() {
+		return result
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	page, err := e.store.MissionRecords(ctx, sub.ID, "", false, 0, 8)
@@ -372,8 +391,14 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 		return result
 	}
 	records := page.Records
-	if item != nil && item.SubscriptionMessage != nil && item.SubscriptionMessage.MissionID != "" {
-		current, err := e.store.MissionRecord(ctx, item.SubscriptionMessage.MissionID)
+	var currentID string
+	if item != nil && item.Continuation != nil {
+		currentID = item.Continuation.MissionID
+	} else if item != nil && item.SubscriptionMessage != nil {
+		currentID = item.SubscriptionMessage.MissionID
+	}
+	if currentID != "" {
+		current, err := e.store.MissionRecord(ctx, currentID)
 		if err == nil {
 			records = append([]MissionRecord{*current}, records...)
 		}

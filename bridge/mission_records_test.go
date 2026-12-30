@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -315,223 +314,34 @@ func TestMissionRecordStaleTurnAndMigrationRollback(t *testing.T) {
 	}
 }
 
-func TestLegacyMissionRetirementPreservesUncertainAndSentFacts(t *testing.T) {
-	dir := t.TempDir()
+func TestOnlyMissionRecordsPersistAcrossReopen(t *testing.T) {
+	e, a, b, _, origin := newMissionFlowTestEngine(t)
+	capA := installMissionTestTurn(t, e, a.ID, origin)
+	record := startRecord(t, e, a.ID, capA)
+	m := sendRecordMessage(t, e, a.ID, capA, b.ID, record.ID, "核对发布")
+	var obsolete int
+	if err := e.store.db.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('missions','mission_link_index')").Scan(&obsolete); err != nil || obsolete != 0 {
+		t.Fatalf("unexpected workflow storage: %d %v", obsolete, err)
+	}
+	if err := e.store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dir := e.store.dataDir
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
 	s, err := NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := missionStoreFixture("old-mission", MissionWorkClaimed)
-	a.Steps = []MissionStep{{ID: "historical-step", MissionID: a.Mission.ID, Status: MissionStepObserved, BlockingKind: "historical-blocker"}}
-	s.state.Missions[a.Mission.ID] = a
-	sub := dingconfig.SubscriptionConfig{ID: "target", Source: dingconfig.SourceConfig{Type: "user", Target: "B"}}
-	statuses := []ActionDeliveryStatus{ActionDeliveryPending, ActionDeliverySending, ActionDeliveryUnknown, ActionDeliverySent}
-	for n, status := range statuses {
-		item := newRoundItem(sub, nil, nil)
-		item.ID = fmt.Sprintf("legacy-%d", n)
-		item.MissionLink = &MissionLink{MissionID: a.Mission.ID, Kind: MissionLinkWork}
-		item.Status = StatusDraft
-		item.ReplyDraft = "历史正文"
-		item.ActionPlan = &ActionPlan{PlanID: "plan", Actions: []Action{{ActionID: "action", ActionRequest: ActionRequest{Type: ActionTypeReply, Content: "正文"}}}}
-		item.ActionAttempts = []ActionAttempt{{ActionID: "action", Status: status, RemoteMessageID: "receipt", ResourceID: "resource"}}
-		if status == ActionDeliverySent {
-			item.Status = StatusSent
-		}
-		if err := s.UpsertItem(item); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.SetSessionWithRuntimeMetadata("target:proxy", "old-session", "old-prompt", "codex", "cfg"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.db.Exec(`DELETE FROM meta WHERE key='mission_record_protocol';
-DROP TABLE mission_records;
-DROP INDEX internal_message_id;
-DROP INDEX internal_message_mission;
-UPDATE meta SET value='4' WHERE key='schema_version';`); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer s.Close()
-	archived, _ := s.MissionRecord(context.Background(), a.Mission.ID)
-	if archived.ArchivedAt == nil {
-		t.Fatal("legacy record not archived")
+	got, err := s.MissionRecord(context.Background(), record.ID)
+	if err != nil || len(got.Participants) != 2 || got.Goal != record.Goal {
+		t.Fatalf("current record lost: %v", err)
 	}
-	legacy := s.state.Missions[a.Mission.ID]
-	wantLegacy := *a
-	wantLegacy.RetiredAt = legacy.RetiredAt
-	gotJSON, _ := json.Marshal(legacy)
-	wantJSON, _ := json.Marshal(wantLegacy)
-	if !bytes.Equal(gotJSON, wantJSON) {
-		t.Fatal("retirement rewrote historical workflow facts")
-	}
-	if version, _, err := s.db.metaGet(metaSchemaVersion); err != nil || version != sqliteSchemaVersion {
-		t.Fatal("schema 4 did not migrate to the record schema", version, err)
-	}
-	if s.state.Sessions["target:proxy"] != "" {
-		t.Fatal("old provider session not rotated")
-	}
-	for n, want := range []ActionDeliveryStatus{ActionDeliverySkipped, ActionDeliveryUnknown, ActionDeliveryUnknown, ActionDeliverySent} {
-		item := s.ItemSnapshot(fmt.Sprintf("legacy-%d", n))
-		if item.ActionAttempts[0].Status != want || item.ActionAttempts[0].RemoteMessageID != "receipt" || item.ReplyDraft != "历史正文" {
-			t.Fatalf("migration lost facts: %#v", item)
-		}
-		if n == 0 && item.Status != StatusIgnored {
-			t.Fatal("unsent legacy draft not cleaned")
-		}
-		if (n == 1 || n == 2) && item.Status != StatusDraft {
-			t.Fatal("uncertainty hidden")
-		}
-		if n == 3 && item.Status != StatusSent {
-			t.Fatal("sent fact downgraded")
-		}
-	}
-	before := s.Snapshot()
-	if err := s.db.retireLegacyMissions(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.load(0); err != nil {
-		t.Fatal(err)
-	}
-	after := s.Snapshot()
-	// Startup is idempotent, including timestamps and unknown delivery facts.
-	if !reflect.DeepEqual(before, after) {
-		t.Fatal("repeat migration changed state")
-	}
-}
-
-func TestLegacyMissionRetirementRollsBackAsOneTransaction(t *testing.T) {
-	s, err := NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	a := missionStoreFixture("legacy-rollback", MissionWorkClaimed)
-	s.state.Missions[a.Mission.ID] = a
-	item := newRoundItem(dingconfig.SubscriptionConfig{ID: "target"}, nil, nil)
-	item.MissionLink = &MissionLink{MissionID: a.Mission.ID, Kind: MissionLinkWork}
-	item.Status = StatusDraft
-	s.state.Inbox[item.ID] = item
-	if err := s.SetSessionWithRuntimeMetadata("target:proxy", "old-session", "old-prompt", "codex", "cfg"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.db.Exec(`DELETE FROM meta WHERE key='mission_record_protocol';
-CREATE TRIGGER reject_retirement BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'injected retirement failure'); END;`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.db.retireLegacyMissions(); err == nil {
-		t.Fatal("expected migration failure")
-	}
-	var records, markers, retired int
-	if err := s.db.db.QueryRow(`SELECT (SELECT count(*) FROM mission_records),
- (SELECT count(*) FROM meta WHERE key='mission_record_protocol'),
- (SELECT count(*) FROM missions WHERE json_extract(data,'$.retired_at') IS NOT NULL)`).Scan(&records, &markers, &retired); err != nil {
-		t.Fatal(err)
-	}
-	if records != 0 || markers != 0 || retired != 0 {
-		t.Fatal("failed retirement published partial records or completion marker")
-	}
-	if _, err := s.db.db.Exec("DROP TRIGGER reject_retirement"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.load(0); err != nil {
-		t.Fatal(err)
-	}
-	if i := s.ItemSnapshot(item.ID); !i.LegacyMissionRetired || i.Status != StatusIgnored || s.state.Sessions["target:proxy"] != "" {
-		t.Fatal("retry did not finish retirement and session rotation")
-	}
-}
-
-func TestLegacyMissionRecoveryRejectsMixedInternalMessages(t *testing.T) {
-	e, _, target, _, _ := newMissionFlowTestEngine(t)
-	var ids []string
-	for _, tc := range []struct {
-		name    string
-		retired bool
-		linked  bool
-	}{
-		{"retired", true, false},
-		{"linked", false, true},
-		{"both", true, true},
-	} {
-		for _, status := range []InboxStatus{StatusQueued, StatusProcessing} {
-			item := newRoundItem(target, nil, nil)
-			item.ID = tc.name + "-" + string(status)
-			item.Status = status
-			item.LegacyMissionRetired = tc.retired
-			if tc.linked {
-				item.MissionLink = &MissionLink{MissionID: "legacy-record", Kind: MissionLinkWork}
-			}
-			// A mixed historical record must never take the new-message replay path,
-			// even if it already carries the retirement marker and no execution result.
-			item.SubscriptionMessage = &SubscriptionMessage{ID: item.ID, From: "source", To: target.ID, Content: "historical request"}
-			if err := e.store.UpsertItem(item); err != nil {
-				t.Fatal(err)
-			}
-			ids = append(ids, item.ID)
-		}
-	}
-	e.RecoverStaleRounds(context.Background())
-	for _, id := range ids {
-		item := e.store.ItemSnapshot(id)
-		if !item.LegacyMissionRetired || item.Status != StatusIgnored || !item.UserInterrupted {
-			t.Errorf("%s recovered as %s, retired=%v interrupted=%v", id, item.Status, item.LegacyMissionRetired, item.UserInterrupted)
-		}
-	}
-	before := e.store.Snapshot()
-	e.RecoverStaleRounds(context.Background())
-	if !reflect.DeepEqual(before, e.store.Snapshot()) {
-		t.Fatal("repeat recovery changed retired records")
-	}
-	if err := e.store.load(0); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, e.store.Snapshot()) {
-		t.Fatal("reload lost the durable retirement")
-	}
-}
-
-func TestLegacyMissionRecoveryPreservesUnknownActions(t *testing.T) {
-	e, _, target, _, _ := newMissionFlowTestEngine(t)
-	item := newRoundItem(target, nil, nil)
-	item.Status = StatusProcessing
-	item.LegacyMissionRetired = true
-	item.SubscriptionMessage = &SubscriptionMessage{ID: "mixed-message", From: "source", To: target.ID}
-	item.ActionPlan = &ActionPlan{PlanID: "legacy-plan", Actions: []Action{
-		{ActionID: "uncertain", ActionRequest: ActionRequest{Type: ActionTypeReply, Content: "historical reply"}},
-		{ActionID: "pending", ActionRequest: ActionRequest{Type: ActionTypeReply, Content: "unsent follow-up"}},
-	}}
-	item.ActionAttempts = []ActionAttempt{
-		{ActionID: "uncertain", Type: ActionTypeReply, Status: ActionDeliverySending, RemoteMessageID: "historical-receipt"},
-		{ActionID: "pending", Type: ActionTypeReply, Status: ActionDeliveryPending},
-	}
-	if err := e.store.UpsertItem(item); err != nil {
-		t.Fatal(err)
-	}
-	e.RecoverStaleRounds(context.Background())
-	recovered := e.store.ItemSnapshot(item.ID)
-	if recovered.Status != StatusDraft || !recovered.UserInterrupted ||
-		recovered.ActionAttempts[0].Status != ActionDeliveryUnknown || !recovered.ActionAttempts[0].DeliveryUncertain ||
-		recovered.ActionAttempts[0].RemoteMessageID != "historical-receipt" || recovered.ActionAttempts[1].Status != ActionDeliverySkipped {
-		t.Fatal("legacy recovery lost uncertainty or left a pending action")
-	}
-	if err := e.ExecuteActionPlan(context.Background(), item.ID); err == nil {
-		t.Fatal("legacy recovery allowed action replay")
-	}
-	before := e.store.Snapshot()
-	e.RecoverStaleRounds(context.Background())
-	if !reflect.DeepEqual(before, e.store.Snapshot()) {
-		t.Fatal("repeat recovery changed unknown delivery facts")
+	items, _, err := s.subscriptionMessages(context.Background(), record.ID, "", 0, 2)
+	if err != nil || len(items) != 1 || items[0].ID != m.ID {
+		t.Fatalf("current message lost: %v", err)
 	}
 }
 

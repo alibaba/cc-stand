@@ -1,9 +1,5 @@
 import { create } from "zustand"
-import type { SendPolicyFilter, StatusFilter } from "@/lib/labels"
-import {
-  getStoredInspectorOpen,
-  setStoredInspectorOpen,
-} from "@/lib/inspector-storage"
+import type { SendPolicyFilter } from "@/lib/labels"
 import { getNotificationEnabledRaw } from "@/lib/notifications"
 import {
   applyTheme,
@@ -14,10 +10,7 @@ import {
 
 // 仅存放本地 UI 状态；服务端数据一律走 TanStack Query。
 interface AppState {
-  statusFilter: StatusFilter
-  setStatusFilter: (filter: StatusFilter) => void
-
-  // 发送策略筛选（订阅级第二维度，与 statusFilter AND 组合）
+  // 发送策略筛选
   sendPolicyFilter: SendPolicyFilter
   setSendPolicyFilter: (filter: SendPolicyFilter) => void
 
@@ -27,12 +20,6 @@ interface AppState {
 
   focusedInboxId: string | null
   setFocusedInboxId: (id: string | null) => void
-
-  selectedEventIndex: number | null
-  setSelectedEventIndex: (index: number | null) => void
-
-  inspectorOpen: boolean
-  setInspectorOpen: (open: boolean) => void
 
   sidebarOpen: boolean
   setSidebarOpen: (open: boolean) => void
@@ -46,12 +33,13 @@ interface AppState {
   // 主题偏好：light / dark / system。system 跟随 OS。
   theme: Theme
   setTheme: (theme: Theme) => void
+
+  // 页面里的提示要求打开全局设置的某一类（如钉钉连接）；打开后清空
+  settingsRequest: "connectors" | null
+  requestSettings: (section: "connectors" | null) => void
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  statusFilter: "all",
-  setStatusFilter: (statusFilter) => set({ statusFilter }),
-
   sendPolicyFilter: "all",
   setSendPolicyFilter: (sendPolicyFilter) => set({ sendPolicyFilter }),
 
@@ -60,15 +48,6 @@ export const useAppStore = create<AppState>((set) => ({
 
   focusedInboxId: null,
   setFocusedInboxId: (focusedInboxId) => set({ focusedInboxId }),
-
-  selectedEventIndex: null,
-  setSelectedEventIndex: (selectedEventIndex) => set({ selectedEventIndex }),
-
-  inspectorOpen: getStoredInspectorOpen(),
-  setInspectorOpen: (inspectorOpen) => {
-    setStoredInspectorOpen(inspectorOpen)
-    set({ inspectorOpen })
-  },
 
   sidebarOpen: false,
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
@@ -86,4 +65,7 @@ export const useAppStore = create<AppState>((set) => ({
     applyTheme(theme)
     set({ theme })
   },
+
+  settingsRequest: null,
+  requestSettings: (settingsRequest) => set({ settingsRequest }),
 }))

@@ -1,6 +1,6 @@
 import { scenarios } from "./scenarios"
 import routineText from "./routine-reply.script.json"
-import { createRound, createSubscription, demoEvent, demoItem, demoNow, createReplyPlan, markDemoSent } from "./data"
+import { addDemoConversation, createRound, createSubscription, demoEvent, demoItem, demoNow, createReplyPlan, markDemoSent } from "./data"
 import type { DemoScript, DemoScriptText, DemoState } from "./types"
 
 const routineMutations: Record<string, (state: DemoState) => void> = {
@@ -9,20 +9,17 @@ const routineMutations: Record<string, (state: DemoState) => void> = {
 
     const subscription = createSubscription("sub-zhou", "周杨")
     subscription.source = { type: "user", target: "周杨", target_open_id: "demo-open-zhou", conversation_id: "cid-zhou", profile: "" }
-    subscription.default_subscription_kind = "direct"
-    subscription.session_work_dir = "~/GitProjects/product-demo"
-    state.subscriptions.push(subscription)
-    state.messages[subscription.id] = { messages: [], pending: [], has_more: false }
-    state.memory[subscription.id] = {}
-    state.dreams[subscription.id] = []
+    // 自动建立的私聊：接管 CC 照「新私聊」的默认规则，交给这个对话自己的 Stand。
+    addDemoConversation(state, subscription)
   },
   requireApproval(state) {
-    const subscription = state.subscriptions.find((entry) => entry.id === "sub-zhou")!
-    subscription.send_policy = "approval"
+    // 外发方式写在接管 CC 的边界里。
+    const rule = state.cc.find((entry) => entry.id === "cc-sub-zhou")!
+    rule.boundary = { ...rule.boundary, send_policy: "approval" }
   },
   receiveMessage(state) {
     const subscription = state.subscriptions.find((entry) => entry.id === "sub-zhou")!
-    const round = createRound(subscription, "round-routine-reply", "周杨", "林岚，新版登录页今天能进入评审吗？麻烦确认一下。", 0)
+    const round = createRound(state, subscription, "round-routine-reply", "周杨", "林岚，新版登录页今天能进入评审吗？麻烦确认一下。", 0)
     round.message.conversation_id = "cid-zhou"
     state.inbox.push(round)
     state.messages[subscription.id] = { messages: [round.message], pending: [round], has_more: false }

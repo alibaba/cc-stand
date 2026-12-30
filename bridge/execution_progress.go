@@ -144,7 +144,7 @@ func (e *Engine) RecordExternalExecuteProgress(request ExternalExecuteProgressRe
 		}
 		return ExternalExecuteProgressResult{Status: "finished", CurrentSequence: current}, nil
 	}
-	sub, ok := e.subscription(origin.SubscriptionID)
+	sub, ok := e.subscriptionForItem(origin)
 	if !ok {
 		return ExternalExecuteProgressResult{}, fmt.Errorf("subscription %q not found", origin.SubscriptionID)
 	}

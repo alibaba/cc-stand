@@ -18,7 +18,6 @@ export type ReplyMode = "full" | "result_only"
 
 export type ReactionScope = "triggered" | "mentions"
 
-export type FirstMatch = "create_and_process" | "create_passive"
 
 export type InboxStatus =
   | "queued"
@@ -38,16 +37,10 @@ export interface SubscriptionSource {
   profile?: string
 }
 
-export interface SubscriptionForkTarget {
-  type: SourceType
-  target: string
-  target_open_id?: string
-  conversation_id?: string
-  profile?: string
-  name: string
-}
-
 export interface AgentConfig {
+  api_protocol?: "openai" | "anthropic" | "jev"
+  base_url?: string
+  api_key?: string
   type: string
   work_dir: string
   permission_mode: string
@@ -112,52 +105,6 @@ export interface Subscription {
   ingest_issue?: SubscriptionIngestIssue
 }
 
-export type SubscriptionCleanupCategory =
-  | "messages"
-  | "processing"
-  | "memory"
-  | "attachments"
-  | "agent_sessions"
-  | "backups"
-
-export interface CleanupJob {
-  id: string
-  subscription_id: string
-  categories: string[]
-  status: "queued" | "running" | "completed" | "partial" | "failed"
-  requires_restart: boolean
-  results?: Array<{
-    category: string
-    status: "completed" | "partial" | "skipped" | "failed"
-    message: string
-  }>
-  warnings?: string[]
-  error?: string
-}
-
-export interface SubscriptionCleanupPreview {
-  subscription_id: string
-  preview_token: string
-  categories: Array<{
-    id: SubscriptionCleanupCategory
-    label: string
-    description: string
-  }>
-  requires_restart: boolean
-  restart_available: boolean
-  warnings: string[]
-  blockers: string[]
-  latest_job?: CleanupJob
-}
-
-export interface SubscriptionCleanupInput {
-  categories: SubscriptionCleanupCategory[]
-  confirmed: true
-  allow_restart: boolean
-  preview_token: string
-  request_id: string
-}
-
 export type SubscriptionIngestIssueKind = "cross_org_unauthorized" | (string & {})
 
 export interface SubscriptionIngestIssue {
@@ -200,18 +147,6 @@ export interface ReactionEmojiOptions {
   emojis: string[]
 }
 
-export interface DefaultSubscriptionRule {
-  enabled: boolean
-  first_match: FirstMatch
-  send_policy: SendPolicy
-  reply_rules?: string
-}
-
-export interface DefaultSubscriptionsConfig {
-  direct: DefaultSubscriptionRule
-  group_mentions: DefaultSubscriptionRule
-}
-
 export interface NotificationsConfig {
   enabled: boolean
   reply_sent: boolean
@@ -235,11 +170,11 @@ export interface A2AConfig {
 export interface Config {
   default_proxy_agent?: string
   default_execution_agent?: string
+  default_router_agent?: string
   global_execution_rules?: string
   global_reply_rules?: string
   prompt_profile?: PromptProfile
   runtime: Record<string, unknown> & {
-    default_subscriptions?: DefaultSubscriptionsConfig
     allow_cross_subscription_coordination?: boolean
   }
   agents: Record<string, AgentConfig>
@@ -291,8 +226,16 @@ export interface Decision {
   send_policy_override?: "" | SendPolicy
 }
 
+export interface TokenCounts {
+  input_tokens: number | null
+  output_tokens: number | null
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
+  reasoning_tokens: number | null
+}
+
 export interface AgentEvent {
-  token_usage?: import("./usage").TokenCounts
+  token_usage?: TokenCounts
   at: string
   role: "proxy" | "execution" | string
   type: string
@@ -475,15 +418,41 @@ export interface ActionAttempt {
 
 // InboxItem 是一个处理轮次（round）：聚合窗内的一批消息共享一次
 // proxy 决策和至多一次 execution。message 为首条消息（兼容旧数据）。
+export interface KnowledgeRead {
+  path: string
+  /** 没有表示当时没能记下版本，回看不了 */
+  commit_sha?: string
+  version_at: string
+  partial?: boolean
+}
+
 export interface InboxItem {
   /** 后端验证的 Agent App 临时对话出站记录；不属于 YAML 订阅。 */
   talk_id?: string
   subscription_message?: SubscriptionInternalMessage
-  legacy_mission_retired?: boolean
+  continuation?: { id: string; kind: "delegate" | "result" | "wake"; return_id?: string }
   id: string
   revision: number
   subscription_id: string
   subscription: string
+  /** 这一轮由哪个 Stand 按哪条 CC 处理 */
+  stand_id?: string
+  /** 这一轮查过的资料和当时的版本，只给本人看 */
+  knowledge_reads?: KnowledgeRead[]
+  /** 这一轮提的资料修改建议 */
+  knowledge_proposals?: string[]
+  cc_id?: string
+  cc_stacked?: boolean
+  /** 定时 CC 的原计划时刻，追问和执行回传沿用同一时刻。 */
+  timer_due_at?: string
+  script_result?: string
+  /** 业务命中的可选外部摘要，不参与权限判断。 */
+  script_message?: string
+  /** 脚本正常命中的原始事件。检查异常的提醒没有该 ID，只向本人展示。 */
+  script_hit_event_id?: number
+  console_target_task_id?: string
+  /** 和 Stand 直接对话的轮次：属于哪一次对话。这类轮次只在和 Stand 的对话里显示 */
+  chat_session?: string
   status: InboxStatus
   created_at: string
   updated_at: string
@@ -521,7 +490,25 @@ export interface InboxItem {
   exec_results?: ExecResultEvent[]
   action_plan?: ActionPlan
   action_attempts?: ActionAttempt[]
+  action_plan_history?: Array<{ plan: ActionPlan; replaced_at: string }>
 }
+
+/** 全局动态的只读投影。preview 和 message.content 是摘要，不能用于编辑或批准。 */
+export type InboxRow = Pick<InboxItem,
+  "id" | "revision" | "subscription_id" | "subscription" | "status" | "created_at" | "updated_at" |
+  "sent_at" | "stand_id" | "cc_id" | "timer_due_at" | "triggered_message_ids" | "send_policy"> & {
+  message: Pick<DingMessage, "id" | "sender" | "content">
+  preview?: string
+  script?: boolean
+  no_reply?: boolean
+  plan_id?: string
+  action_count?: number
+  delivery_state?: BlockedInboxEntry["delivery_state"]
+  can_dismiss?: boolean
+  internal_continuation?: boolean
+} & Pick<InboxItem,
+  // 对话时间线、旧版 server 和 demo 返回完整轮次，同一套筛选也适用。
+  "chat_session" | "script_result" | "decision" | "continuation" | "reply_draft" | "action_plan" | "action_attempts">
 
 /** 阻塞汇总条目：failed 或 attempt 处于 unknown/sending/不可确认的轮次。 */
 export interface BlockedInboxEntry {
@@ -556,6 +543,8 @@ export interface SubscriptionMessages {
   pending: InboxItem[]
   has_more?: boolean
   next_before?: string
+  next_cursor?: string
+  archive?: { count: number; payload_bytes: number; warning: boolean }
   sync_error?: DWSAvailabilityIssue
 }
 
@@ -943,8 +932,6 @@ export interface ExecutionSessionInfo {
   last_event_at?: string
 }
 
-export type SessionsMap = Record<string, string>
-
 export interface BrowserNotification {
   title: string
   body?: string
@@ -986,6 +973,8 @@ export interface MissionRecord {
 }
 export interface SubscriptionInternalMessage {
   id: string
+  from_stand_id?: string
+  to_stand_id?: string
   from: string
   to: string
   content: string

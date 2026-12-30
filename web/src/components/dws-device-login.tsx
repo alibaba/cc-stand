@@ -19,9 +19,10 @@ interface DwsDeviceLoginProps {
   autoStart?: boolean
   label?: string
   onSuccess?: () => void
+  compact?: boolean
 }
 
-export function DwsDeviceLogin({ autoStart = false, label = "登录 DWS", onSuccess }: DwsDeviceLoginProps) {
+export function DwsDeviceLogin({ autoStart = false, label = "登录 DWS", onSuccess, compact = false }: DwsDeviceLoginProps) {
   const qc = useQueryClient()
   const [open, setOpen] = React.useState(false)
   const [state, setState] = React.useState<DeviceLoginState | null>(null)
@@ -81,14 +82,15 @@ export function DwsDeviceLogin({ autoStart = false, label = "登录 DWS", onSucc
 
   if (!open) {
     return (
-      <div className="space-y-2">
+      <div className={compact ? "max-w-64 space-y-2" : "space-y-2"}>
         <Button
-          variant="secondary"
-          size="sm"
+          variant={compact ? "ghost" : "secondary"}
+          size={compact ? "default" : "sm"}
+          className={compact ? "font-normal" : undefined}
           loading={start.isPending}
           onClick={() => start.mutate()}
         >
-          <QrCode className="h-3 w-3" aria-hidden />
+          {!compact && <QrCode className="h-3 w-3" aria-hidden />}
           {start.isError ? "重新发起登录" : label}
         </Button>
         {start.isError && (
@@ -117,7 +119,7 @@ export function DwsDeviceLogin({ autoStart = false, label = "登录 DWS", onSucc
 
   const url = state?.verification_uri_complete
   return (
-    <div className="mt-3 w-64 rounded-lg border border-border bg-surface-muted p-4">
+    <div className={cn("mt-3 w-64 rounded-lg border border-border bg-surface-muted p-4", compact && "max-w-full")}>
       {(state?.status === "starting" || (!url && state?.status === "pending")) && (
         <div className="flex items-center gap-2 text-sm text-text-muted">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden />

@@ -180,6 +180,11 @@ CC_STAND_BUILD_PACKAGES := \
 	./agent/runtime \
 	./agent/traecli \
 	./bridge \
+	./bridge/checkpoint \
+	./bridge/dispatch \
+	./bridge/eventinbox \
+	./bridge/heartbeat \
+	./bridge/tree \
 	./cmd/cc-stand \
 	./cmd/cc-stand/tui \
 	./dingconfig \

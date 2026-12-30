@@ -78,7 +78,7 @@ export function DwsIdentityRepair({ status, onSaved }: {
         <Button size="sm" type="submit" loading={override.isPending}>直接保存</Button>
       </form>
       <form className="flex flex-wrap gap-2" onKeyDown={(event) => { if (event.key === "Enter" && isIMEComposing(event)) event.preventDefault() }} onSubmit={(event) => { event.preventDefault(); save(false) }}>
-        <Input aria-label="工号" placeholder="工号(如 356259 或 WB12345)" className="min-w-0 flex-1" value={userId} onChange={(event) => setUserId(event.target.value)} />
+        <Input aria-label="工号" placeholder="工号(如 340282 或 WB12345)" className="min-w-0 flex-1" value={userId} onChange={(event) => setUserId(event.target.value)} />
         <Button size="sm" type="submit" loading={override.isPending}>反推并保存</Button>
       </form>
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}

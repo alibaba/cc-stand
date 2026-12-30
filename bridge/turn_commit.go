@@ -100,7 +100,7 @@ func (e *Engine) commitIgnoredTurn(ctx context.Context, itemID string, commit Tu
 	if item == nil {
 		return ActionPlanResult{}, fmt.Errorf("inbox item %q not found", itemID)
 	}
-	sub, ok := e.subscription(item.SubscriptionID)
+	sub, ok := e.subscriptionForItem(item)
 	if !ok {
 		return ActionPlanResult{}, fmt.Errorf("subscription %q not found", item.SubscriptionID)
 	}

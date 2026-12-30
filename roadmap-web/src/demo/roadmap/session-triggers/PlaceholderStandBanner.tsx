@@ -1,0 +1,102 @@
+import { useId, useState } from "react"
+import { ChevronRight } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { StandAvatar, StandCharacterPicker, type StandCharacter } from "@/components/stand-avatar"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { nextStandCharacter, type Stand } from "./stands"
+import { useConversationStand, usePatchStand, useSaveStandConfig, useStands } from "./api"
+
+// 占位 Stand 的页面顶部：它是这个对话「默认 Stand 的位置」。
+// 起名字 → 转为正式 Stand（记忆保留）；绑定已有 Stand → 默认位置换人，占位隐藏、记忆保留，选回它即可恢复。
+export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig }: {
+  stand: Stand
+  /** 在 cc-stand 面板里：紧凑展示，点身份打开它的配置 */
+  compact?: boolean
+  onOpenConfig?: () => void
+}) {
+  const id = useId()
+  const stands = useStands()
+  const patchStand = usePatchStand()
+  const defaults = useConversationStand(stand.conversationId ?? "")?.config
+  const saveConfig = useSaveStandConfig()
+  const [mode, setMode] = useState<"idle" | "name" | "bind">("idle")
+  // 起名时默认沿用它现在的形象
+  const [form, setForm] = useState<{ name: string; character: StandCharacter }>(() => ({ name: "", character: stand.character ?? nextStandCharacter(stands) }))
+  const candidates = stands.filter(item => !item.placeholder)
+  // 关掉「启用」后仍留在面板上，显示为已停用
+  const disabled = defaults?.enabled === false
+  const boundId = defaults?.standId && defaults.standId !== stand.id ? defaults.standId : undefined
+  const bound = stands.find(item => item.id === boundId)
+
+  return (
+    <section aria-label="本对话的 Stand" className={compact ? "space-y-3 rounded-lg bg-surface-muted/50 p-3" : "mb-7 space-y-4 rounded-xl bg-surface-muted/50 p-4"}>
+      <div className="flex flex-wrap items-center gap-3">
+        {compact ? (
+          <button type="button" onClick={onOpenConfig} aria-label={`配置${stand.name}`}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left hover:opacity-80">
+            <StandAvatar name={stand.name} character={stand.character} placeholder className="size-10" />
+            <span className="min-w-0 flex-1">
+              <span className={cn("block truncate text-sm font-medium", disabled && "text-text-muted")}>{stand.name}</span>
+              {bound ? <span className="block truncate text-xs text-text-muted">已交给 {bound.name}</span>
+                : disabled && <span className="block truncate text-xs text-text-muted">已停用</span>}
+            </span>
+            <ChevronRight className="size-3.5 shrink-0 text-text-muted/70" aria-hidden />
+          </button>
+        ) : <>
+          <StandAvatar name={stand.name} character={stand.character} placeholder className="size-12" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">{stand.name}<span className="ml-2 text-xs font-normal text-text-muted">还没有名字</span></p>
+            {bound && <p className="mt-0.5 text-xs text-text-muted">已交给 {bound.name}</p>}
+          </div>
+        </>}
+        {mode === "idle" && (compact ? (
+          // 面板里不常用，用文字链接，不占最显眼的位置
+          <div className="flex w-full gap-4 pl-[3.125rem] text-xs">
+            <button type="button" className="text-primary hover:underline" onClick={() => setMode("name")}>起名字</button>
+            <button type="button" className="text-text-secondary hover:text-primary hover:underline" onClick={() => setMode("bind")}>绑定已有 Stand</button>
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setMode("name")}>起名字</Button>
+            <Button variant="ghost" size="sm" onClick={() => setMode("bind")}>绑定已有 Stand</Button>
+          </div>
+        ))}
+      </div>
+      {mode === "name" && (
+        <form aria-label="给它起名字" className="max-w-md space-y-4" onSubmit={(event) => {
+          event.preventDefault()
+          if (!form.name.trim()) return
+          patchStand({ standId: stand.id, name: form.name.trim(), character: form.character })
+          setMode("idle")
+        }}>
+          <label className="block space-y-1 text-sm">
+            <span>名称</span>
+            <Input value={form.name} maxLength={40} required placeholder="例如：评审对接 Stand" onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          </label>
+          <StandCharacterPicker name={`${id}-character`} value={form.character} onChange={(character) => setForm({ ...form, character })} />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setMode("idle")}>取消</Button>
+            <Button size="sm" type="submit" disabled={!form.name.trim()}>起名字</Button>
+          </div>
+        </form>
+      )}
+      {mode === "bind" && stand.conversationId && (
+        <div role="radiogroup" aria-label="绑定已有 Stand" className="max-w-md space-y-0.5">
+          {candidates.map(candidate => (
+            <label key={candidate.id} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-surface-muted">
+              <StandAvatar name={candidate.name} character={candidate.character} className="size-8" />
+              <span className="min-w-0 flex-1 truncate text-sm">{candidate.name}</span>
+              <input type="radio" name={`${id}-bind`} className="size-4 accent-primary" checked={boundId === candidate.id}
+                onChange={() => {
+                  saveConfig({ subscriptionId: stand.conversationId!, config: { ...defaults, standId: candidate.id } })
+                  setMode("idle")
+                }} />
+            </label>
+          ))}
+          <div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => setMode("idle")}>取消</Button></div>
+        </div>
+      )}
+    </section>
+  )
+}

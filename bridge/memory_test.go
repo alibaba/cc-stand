@@ -1546,10 +1546,10 @@ func TestLoadMessagesAfterSequenceFailsClosedWhenAllNewerMessagesAreMissing(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.saveMsgFile("sub_gap", &messageFile{
-		NextSequence:    3,
-		MessageSequence: map[string]uint64{},
-	}); err != nil {
+	if err := store.SetSyncCursor("sub_gap", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.db.Exec("UPDATE message_streams SET seq_hi=3 WHERE stream_id=(SELECT stream_id FROM message_bindings WHERE subscription_id='sub_gap')"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1565,14 +1565,10 @@ func TestLoadMessagesAfterSequenceFailsClosedBeforeFirstRetainedNewerMessage(t *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.saveMsgFile("sub_gap", &messageFile{
-		NextSequence: 3,
-		MessageSequence: map[string]uint64{
-			"m1": 1,
-			"m3": 3,
-		},
-		Messages: []platformapi.Message{{ID: "m1"}, {ID: "m3"}},
-	}); err != nil {
+	if _, err := store.PersistMessages("sub_gap", []platformapi.Message{{ID: "m1"}, {ID: "m2"}, {ID: "m3"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.db.Exec("DELETE FROM messages WHERE message_id='m2'"); err != nil {
 		t.Fatal(err)
 	}
 
