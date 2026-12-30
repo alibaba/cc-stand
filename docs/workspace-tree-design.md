@@ -157,7 +157,7 @@ Stand 改名、移动不影响它的对话（引用的是 id，工作子目录�
 | `state.db` | `cc` 中的事件订阅，包括每个对话的接管 CC 和各 Stand 的对话 CC；处理记录中的 `stand_id`、`cc_id`、`chat_session` 等归属证据 | 对话表；可丢失会话中的业务状态 |
 | `cc_sessions` | 一条 CC 的缓存会话（`cc:<id>:proxy`）及最近活跃时间 | CC 定义、长期记忆、待审批结果 |
 | `stand_chats` | 每个 Stand 的对话当前所在的会话（会话 id、开始时间） | 对话里的轮次（在处理记录里）、Agent 会话、Stand 的记忆 |
-| Stand 文件夹 | `.stand/stand.yaml`（id、Agent、形象，对话 Stand 还有所属对话和是否已起名）、规则、记忆、工作子目录和资料 | 对话的消息和路由身份、发送策略、跨 Stand 的共享会话 |
+| Stand 文件夹 | `.stand/stand.yaml`（id、Agent、形象，对话 Stand 还有所属对话和是否已起名）、`.stand/knowledge.yaml`（本人指定给它查的资料，见[知识库设计](knowledge-base-design.md)）、规则、记忆、工作子目录和资料 | 对话的消息和路由身份、发送策略、跨 Stand 的共享会话 |
 
 处理记录中的 Stand 和 CC 是发生时的归属。后续改派不能回写历史，否则动态里就看不出何时、由谁处理过。这次改动之前由旧订阅路径产生的记录没有 Stand 和 CC，不事后补写。
 

@@ -133,6 +133,8 @@ type InboxItem = {
   events?: AgentEvent[]
   action_plan?: ActionPlan
   action_attempts?: ActionAttempt[]
+  knowledge_reads?: KnowledgeRead[]  // 本轮通过知识工具查阅的资料与版本，审批草稿时供本人核对，不随回复外发
+  knowledge_proposals?: string[]     // 本轮提交的资料修改建议 id（被同轮后续建议替代的除外）
   console_origin?: boolean // 控制台发起的轮次：直接输出只在控制台显示
   stand_id?: string        // 处理这一轮的 Stand
   cc_id?: string           // 这一轮所属的 CC
@@ -143,6 +145,13 @@ type InboxItem = {
   console_context?: string[]      // 点名时冻结的只读引用
   console_target_task_id?: string // 点名时选定、可以引导的在办轮次
   chat_session?: string    // 只有 Stand 对话的轮次有：所属会话，见 GET /api/stands/{id}/chat
+}
+
+type KnowledgeRead = {
+  path: string
+  commit_sha?: string // 为空表示当时未能记下版本，无法按版本回看
+  version_at: string
+  partial?: boolean   // 文档过长时只读了一部分
 }
 
 type InboxStatus =
@@ -531,7 +540,104 @@ Response:
 {"path":"资料/登录失败.md","reveal":false}
 ```
 
+### GET `/api/knowledge/snapshot?path=&commit_sha=`
+
+取一份资料在 Stand 查阅时的内容。`path` 是当时的路径，文档后来改名、删除了也能看。`exists` 是这个路径现在还有没有文档，`current` 是内容现在还是不是这样。没有这一版返回 404。
+
+```json
+{"path":"资料/值班.md","commit_sha":"4f0c…","content":"本周值班：小王","exists":true,"current":false}
+```
+
+### GET `/api/knowledge/proposals?item_id=`
+
+列出 Stand 提的资料修改建议，新的在前。不带 `item_id` 时只列待批准的；带上时列那一轮提的全部。`status` 为 `pending`、`applied` 或 `rejected`，`create` 为 `true` 表示新建文档。
+
+```json
+{"proposals":[{"id":"20261228-103000-1a2b3c4d","path":"资料/值班.md","reason":"补上请假时找谁","stand_id":"root","item_id":"…","created_at":"2026-12-28T10:30:00+08:00","status":"pending"}]}
+```
+
+`GET /api/knowledge/proposals/{id}` 在一条建议上另带 `content`（改完之后的全文）和 `diff`（相对 Stand 读到的那一版）。
+
+### POST `/api/knowledge/proposals/{id}/decision`
+
+批准或拒绝一条建议。只给本人用。批准时和正文现在的内容合并，写入并记成一版；和后来的修改合不上、文档已改名或删除、新建的位置已有不同的内容时返回 409，正文不变，建议仍待批准。已经处理过的建议返回原来的结果。
+
+```json
+{"decision":"approve"}
+```
+
+Response 是这条建议，批准时附带版本回执。
+
+### GET、PUT `/api/knowledge/shared`
+
+所有对话可用的资料：每个 Stand 都能查，包括没起名的和以后新建的。`auto_send` 表示有不经批准就发送的对话。`PUT` 整个换掉名单，只给本人用，校验规则和给单个 Stand 指定时相同。应用内删除文档时一并取消，撤销删除时恢复。
+
+```json
+{"refs":[{"path":"公开","folder":true}],"auto_send":false}
+```
+
+### GET `/api/knowledge/origin?path=`、GET `/api/knowledge/recent-changes`
+
+`origin` 说明一份文档从哪来：`created` 是第一版，`updated` 是最近一次改内容的那一版，字段和历史里的版本相同；没记过版本或不记版本的文件两个都是 `null`。`recent-changes` 按文档现在的路径给出最近改动里最后改内容的那一版。
+
+采纳修改建议的版本带 `proposal`，其中 `stand_name`（全局 Stand 没有）、`conversation` 和 `subscription_id`（和 Stand 直接说话时没有 `conversation`）、`reason` 说明是谁、在哪、为什么改。历史接口里的版本同样带这个字段。
+
+```json
+{"created":{"commit_sha":"4f0c…","committed_at":"2026-12-28T10:00:00+08:00","author":"owner","summary":"新建"},"updated":{"commit_sha":"9a1b…","committed_at":"2026-12-28T10:30:00+08:00","author":"stand","summary":"采纳建议：补上请假时找谁","proposal":{"id":"…","stand_name":"客服","conversation":"产品群","subscription_id":"…","reason":"补上请假时找谁"}}}
+```
+
+### GET、PUT `/api/stands/{id}/knowledge`
+
+一个 Stand 能查的资料。`docs` 是现在能查的全部文档，含它自己目录底下的；`refs` 是本人指定的文档和文件夹，`missing` 表示现在找不到；`shared` 是所有对话可用的；`auto_send` 表示它有不经批准就发送的对话，指定资料时应提醒本人。
+
+```json
+{"docs":["客服/话术.md","资料/退款规则.md"],"refs":[{"path":"资料","folder":true}],"shared":[],"auto_send":false}
+```
+
+`PUT` 整个换掉指定的名单，只给本人用，响应同上。新加的路径不存在返回 404，是运行态文件或不是 Markdown 返回 400；名单里原有的即使现在找不到也可以保留。
+
+```json
+{"paths":["资料"]}
+```
+
+### GET、POST `/api/knowledge/doc-cc`、PUT、DELETE `/api/knowledge/doc-cc/{id}`
+
+管理单篇知识文档的变化触发 CC（`source.kind` 为 `"document"`，`source.ref` 为规范化后的文档相对路径）。写操作仅限本人（`knowledge.doc_cc.write`）；`/api/cc/{id}` 的 `PUT`/`DELETE` 拒绝修改或删除 `document` 来源。
+
+- `GET /api/knowledge/doc-cc?path=&stand_id=`：列出文档变化 CC 及其调度状态，返回 `{"cc": CCRule[], "statuses": TriggerStatus[]}`。
+- `POST /api/knowledge/doc-cc`：为单篇普通 Markdown 知识文档创建文档变化 CC。请求体：`{"path":"资料/发布规范.md","stand_id":"stand_…","folder?":"文档跟进/…","prompt?":"…","state?":"active","boundary?":{…}}`。路径为文件夹、符号链接、越界路径或运行态文件（`AGENTS.md`、`MEMORY.md`、`USER.md`、`memory/`、`skills/`、CC 工作子目录等）返回 400；版本功能不可用时返回 503。创建前对目标文档执行 `EnsureSnapshot` 建立 `when.plugin_params.baseline_commit` 基线；若目标文档尚未在该 Stand 的资料范围内，一并加入 `.stand/knowledge.yaml`；默认 `boundary` 保守（`allowed_actions: []`、`send_policy: "approval"`）。响应为创建的 `CCRule`。
+- `PUT /api/knowledge/doc-cc/{id}`：仅更新 `prompt`、`state`、`boundary`，不存在或不是 `document` 来源返回 404，响应为更新后的 `CCRule`。
+- `DELETE /api/knowledge/doc-cc/{id}`：删除文档变化 CC 并清理会话缓存，返回 `{"status":"ok"}`。
+
+应用内改名或移动文档、文件夹或 Stand（`POST /api/tree/rename`、`POST /api/tree/move`、`PATCH /api/stands/{id}`）时，后端同步更新受影响文档 CC 的 `source.ref`。触发命中的事件以 `source="document"` 提交，沿用该 CC 独立通道。
+
+### POST `/api/knowledge/distill-draft`
+
+本人修改回复草稿后，手动触发原 Stand 在控制台独立对话中核对改稿差异并起草知识修改建议（不点击不调用模型）。仅限本人（`knowledge.distill`）。
+
+Request:
+
+```json
+{"item_id":"…","note":"可选补充说明"}
+```
+
+后端沿 `action_plan.supersedes_plan_id` 链回溯 `action_plan_history`（跳过 `continue_turn` 与非改稿历史记录）比对被本人修改的 `reply` 动作。轮次不存在返回 404；轮次没有 `stand_id` 或草稿未被本人修改返回 400。不会改动原对话草稿，也不会对外发送消息。
+
+Response:
+
+```json
+{"status":"queued","stand_id":"stand_…","item_id":"…"}
+```
+
+### POST `/api/internal/knowledge/{list|search|read|propose}`
+
+Stand 在处理一轮时用的工具，由 `cc-stand knowledge` 调用。必须带正在进行的轮次凭证，否则返回 403；范围按这一轮所属的 Stand 现算。请求字段：`search` 用 `query`，`read` 用 `path` 和 `line`，`propose` 用 `path`、`content`（全文）、`reason`。响应是 `{"content":"…"}`，给 Agent 直接阅读。
+
+`propose` 修改已有的资料时，要求这一轮完整读过它，否则返回 409；不能新建在自己目录和指定的文件夹之外，否则返回 403。
+
 ### PUT `/api/tree/file?path=`
+
+带轮次凭证的 Stand 写知识文档返回 403，应改用修改建议；工作指南、记忆等不受影响。`POST /api/tree/nodes` 新建文档时相同。
 
 写入 Markdown 文件，对归版本管的知识文档记录版本并返回版本回执。`If-Match` 请求头可空；非空时按读取所得 ETag 做乐观并发检查。
 
@@ -851,13 +957,13 @@ Request: `CCRule`，例如：
 {"id":"cc-1","stand_id":"stand-1","folder":"评审请求","takeover":true,"state":"active","source":{"kind":"conversation","ref":"sub-1"}}
 ```
 
-Response: 写入后的 `CCRule`。字段、来源订阅或 Stand 非法返回 400；同一来源已有其他接管 CC 返回 409。写操作要求本人或具备全局权限的 Agent 控制权限。
+Response: 写入后的 `CCRule`。字段、来源订阅或 Stand 非法返回 400；同一来源已有其他接管 CC 返回 409。`source.kind` 为 `document` 时返回 400（请改用 `/api/knowledge/doc-cc`）。写操作要求本人或具备全局权限的 Agent 控制权限。
 
 把对话交给别的 Stand，是用对话那条接管 CC 的 `id` 整体替换它、改 `stand_id`；把 `stand_id` 改回对话自己的 Stand 就是解除绑定。因为每个对话已经有一条接管 CC，用新的 `id` 再建一条接管 CC 一定返回 409。把接管 CC 改成不接管（`takeover` 为 `false`）或改到别的来源时，原来的对话立刻得到一条新的接管 CC，规则同下面的删除。
 
 ### DELETE `/api/cc/{id}`
 
-删除一条 CC 及其缓存会话。不存在时返回 404；写操作权限与 PUT 相同。
+删除一条 CC 及其缓存会话。不存在时返回 404；`source.kind` 为 `chat` 返回 409，`document` 返回 400（请改用 `DELETE /api/knowledge/doc-cc/{id}`）；写操作权限与 PUT 相同（脚本 CC 另限本人）。
 
 删的是接管 CC 时，对话立刻得到一条新的接管 CC（新的 `id`，`created_by` 为 `system`）：交给对话自己的 Stand，`when`、`prompt`、`boundary` 照这类对话的默认规则（不看默认规则的 `stand_id`）；「我自己」对话是 `when.trigger_scope` 为 `all`、`boundary.send_policy` 为 `auto`。会先后广播被删的和新建的两条 `cc_changed`。
 
@@ -1363,6 +1469,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `proxy_decision` | `InboxItem` | Subscription Proxy 已给出决策 |
 | `agent_event` | `InboxItem` | proxy 或 execution session 产生事件 |
 | `reply_draft_ready` | `InboxItem` | 草稿已生成 |
+| `knowledge_proposals_changed` | `{ item_id }` | 资料修改建议新增或已处理 |
 | `reply_sent` | `InboxItem` | 回复已发送 |
 | `inbox_failed` | `InboxItem` | 处理失败 |
 | `inbox_ignored` | `InboxItem` | 已忽略 |
@@ -1390,6 +1497,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-29 | 新增文档变化触发 CC（#38）与改稿沉淀入口：`GET`/`POST /api/knowledge/doc-cc`、`PUT`/`DELETE /api/knowledge/doc-cc/{id}`（`CCSource.kind="document"`，`/api/cc` 拒绝写入/修改 `document` 来源，应用内改名/移动同步更新 `source.ref`，事件来源 `document`）；新增 `POST /api/knowledge/distill-draft`（本人改稿后手动触发原 Stand 在控制台对话起草知识修改建议） |
+| 2026-12-28 | 新增资料查阅与修改建议：`/api/internal/knowledge/*`、`/api/knowledge/snapshot`、`/api/knowledge/proposals`、`/api/knowledge/shared`、`/api/knowledge/origin`、`/api/knowledge/recent-changes`、`/api/stands/{id}/knowledge`；`InboxItem` 新增 `knowledge_reads`、`knowledge_proposals`；新增 `knowledge_proposals_changed` 事件；Stand 不能再直接写知识文档 |
 | 2026-12-28 | `POST /api/plugins/{id}/actions/{action}` 在轮次里以当前轮次的 CC 和 Stand 为准；发送策略为 `approval` 时拒绝对外写入 |
 | 2026-12-25 | 新增 `GET /api/plugins/watches`；插件的 `triggers[]` 新增 `command`、`timeout_sec`；日历新增 `after_event`、待办新增 `overdue` 触发器；插件触发的轮次归触发它的 CC（`cc_id`、`stand_id`、`cc_stacked`），消息 id 以 `plugin-event-` 开头 |
 | 2026-12-23 | 对话 CC 支持语义匹配与点名：`GET /api/cc` 新增 `binding_version`、`active_task`、`routing` 和聚合进度，`when` 新增 `semantic_trigger`；新增 `POST /api/cc/{id}/retry-route`；`POST /api/subscriptions/{id}/agent` 新增 `target`、`context_message_ids`；新增 `cc_trigger_pending`、`cc_routing` 事件 |
