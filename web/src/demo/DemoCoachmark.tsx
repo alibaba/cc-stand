@@ -1,4 +1,7 @@
 import * as React from "react"
+import { concepts } from "./concepts"
+import { standTargets, syncStandScene } from "./conceptStand"
+import { todoTitle } from "./eventTodos"
 import { X } from "lucide-react"
 import { ccPanel, ccTargets, demoPlayer, editorTargets, showConversationCc } from "./controller"
 
@@ -65,6 +68,19 @@ function positionTip(box: DOMRect, card: HTMLElement) {
 const bubble = 'article[aria-label="Agent 处理气泡"]'
 const round = 'article[aria-label="Stand 处理气泡"]'
 const targets: Record<string, string> = {
+  ...standTargets,
+  semanticTrigger: `${ccPanel} textarea[aria-label="触发描述"]`,
+  routing: '[role="tabpanel"][aria-label="动态"] section[aria-label="最近"]',
+  briefNotice: '[data-message-id="msg-brief-correction"]',
+  briefTimer: `${ccPanel} input[type="datetime-local"]`,
+  briefNext: `${ccPanel} [aria-live="polite"]`,
+  briefReport: '[data-inbox-id="brief-report"] :is(article[aria-label="Stand 处理气泡"], article[aria-label="Agent 对你说"])',
+  briefActivity: '[role="tabpanel"][aria-label="动态"] [aria-label="最近"] li',
+  todoTrigger: '[aria-labelledby="plugins-installed"] fieldset',
+  todoPlan: '[aria-label="整组行动方案"]',
+  todoOpen: `li:has(> button[aria-label="标记「${todoTitle}」为已完成"])`,
+  todoCompleted: `li:has(> button[aria-label="标记「${todoTitle}」为未完成"])`,
+  todoEvent: '[aria-labelledby="activity-title"] [aria-label="最近"] li > details',
   subscription: 'aside [data-subscription-id="sub-zhou"]',
   incoming: "[data-message-id]",
   agentButton: 'main button[aria-label="交给 Stand"]',
@@ -79,9 +95,9 @@ const targets: Record<string, string> = {
   edit: `${bubble} textarea[aria-label="草稿"]`,
   mine: '[aria-label="对话时间线"] li > .items-end > .bg-primary-soft',
   plan: `${bubble}, ${round}, [aria-label="整组行动方案"]`,
-  // 接管 CC 的编辑器：触发器（什么消息、谁发的）、要求、边界里的外发。
-  condition: `${ccPanel} [role="radiogroup"][aria-label="什么消息"]`,
-  sender: `${ccPanel} [role="radiogroup"][aria-label="谁发的"]`,
+  // 接管 CC 的编辑器：触发器（规则条件、发送人）、要求、边界里的外发。
+  condition: `${ccPanel} [role="radiogroup"][aria-label="规则条件"]`,
+  sender: `${ccPanel} [role="radiogroup"][aria-label="发送人"]`,
   requirement: `${ccPanel} textarea[aria-label="要求"]`,
   outbound: `${ccPanel} [role="radiogroup"][aria-label="外发"]`,
   // CC 页顶部：这个对话交给了谁。
@@ -93,6 +109,7 @@ const visible = (element: Element) => element.getClientRects().length > 0
 
 function findTarget(focus: string) {
   const found = Array.from(document.querySelectorAll(targets[focus])).filter(visible)
+  if (focus === "todoEvent") return found.find(node => node.querySelector("summary")?.textContent?.includes("插件触发"))
   // 「发送」没有单独的标签，按按钮文字找。
   return (focus === "send" ? found.filter(button => button.textContent === "发送") : found).at(-1)
 }
@@ -133,8 +150,9 @@ function revealTarget(target: Element, alignEnd: boolean) {
   panel.scrollTop += offset
 }
 
-export function DemoCoachmark() {
-  const { script, stepIndex, exploring } = React.useSyncExternalStore(demoPlayer.subscribe, demoPlayer.getSnapshot)
+export function DemoCoachmark({ en }: { en: boolean }) {
+  const { script, stepIndex, exploring, intro } = React.useSyncExternalStore(demoPlayer.subscribe, demoPlayer.getSnapshot)
+  const scene = concepts.find(entry => entry.script === script)
   const card = React.useRef<HTMLElement>(null)
   const [rect, setRect] = React.useState<DOMRect | null>(null)
   const step = script.steps[stepIndex]
@@ -152,6 +170,7 @@ export function DemoCoachmark() {
 
   React.useEffect(() => {
     if (exploring) return
+    setRect(null)
     let target: Element | null = null
     let frame = 0
     const measure = () => {
@@ -176,13 +195,41 @@ export function DemoCoachmark() {
     const controlResize = controls ? new ResizeObserver(reserveSpace) : null
     if (controls) controlResize?.observe(controls)
     const resize = new ResizeObserver(measure)
+    let ready = false
     let ccReady = !ccTargets.has(step.focus ?? "")
     let editorOpened = false
     let editor: HTMLTextAreaElement | undefined
     let composer: HTMLTextAreaElement | null = null
+    const todo = step.focus === "todoCreate" || step.focus === "todoDone"
     const update = () => {
-      // 每一步只摆好一次「CC」页，之后不再反复打开：窄屏下它是浮层，点播放栏会把它收起。
-      if (!ccReady) ccReady = showConversationCc(editorTargets.has(step.focus!))
+      if (scene && !ready) {
+        if (!syncStandScene(step.focus)) return
+        if (step.focus === "routing") {
+          const tab = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="按类型筛选"] button'))
+            .find(button => button.textContent === "语义匹配")
+          if (!tab) return
+          if (tab.getAttribute("aria-pressed") !== "true") tab.click()
+        }
+        if (step.focus === "todoEvent") {
+          const details = findTarget(step.focus) as HTMLDetailsElement | undefined
+          if (!details) return
+          details.open = true
+        }
+        if (step.focus === "todoCompleted") {
+          const tab = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="待办筛选"] [role=tab]'))
+            .find(button => button.textContent?.includes("已完成"))
+          if (!tab) return
+          if (tab.getAttribute("aria-selected") !== "true") tab.click()
+        }
+        ready = true
+      }
+      // 每步只展开一次，读者可以自行关闭。
+      if (!ccReady) {
+        if (script.id === "semantic-cc") {
+          ccReady = !!document.querySelector(`${ccPanel} form`)
+          if (!ccReady) document.querySelector<HTMLButtonElement>('button[data-rule-focus="cc-photo-rights"]')?.click()
+        } else ccReady = showConversationCc(editorTargets.has(step.focus!))
+      }
       if (step.focus === "subscription") {
         document.querySelector<HTMLButtonElement>('button[aria-controls="workbench-subscriptions"][aria-expanded="false"]')?.click()
       }
@@ -202,7 +249,12 @@ export function DemoCoachmark() {
         composer = findComposer()
         if (composer) fillText(composer, step.compose)
       }
-      const next = currentTarget(step.route, step.focus)
+      // 待办回执收在「处理过程」里，先展开才能定位到对应动作。
+      if (todo) {
+        const process = Array.from(document.querySelectorAll(targets[step.focus!])).at(-1)?.closest("details")
+        if (process && !process.open) process.open = true
+      }
+      const next = scene && step.focus ? findTarget(step.focus) ?? null : currentTarget(step.route, step.focus)
       if (target !== next) {
         resize.disconnect()
         target = next
@@ -216,7 +268,12 @@ export function DemoCoachmark() {
     // 窄屏下对话侧栏是挂在 body 上的浮层，不在 main 里。
     const observer = new MutationObserver(update)
     observer.observe(document.body, { childList: true, subtree: true })
-    const timer = setTimeout(update, 300)
+    if (scene) update()
+    const timer = setTimeout(() => {
+      update()
+      // 新消息会把时间线滚到底部，再对准第一条待办动作。
+      if ((todo || scene) && target) revealTarget(target, step.focus === "plan")
+    }, 300)
     window.addEventListener("resize", update)
     window.addEventListener("scroll", measure, true)
     return () => {
@@ -234,15 +291,21 @@ export function DemoCoachmark() {
       window.removeEventListener("resize", update)
       window.removeEventListener("scroll", measure, true)
     }
-  }, [step, stepIndex, exploring])
+  }, [step, stepIndex, exploring, scene, intro])
 
   React.useEffect(() => {
     if (exploring) return
     const onPointerDown = (event: PointerEvent) => {
       if (document.querySelector(".demo-script-dialog")) return
       const path = event.composedPath()
-      const inDemoControl = path.some((node) => node instanceof Element && node.closest(".demo-director, .demo-coachmark, [role='dialog']"))
-      if (inDemoControl) return
+      if (path.some(node => node instanceof Element && node.closest(".demo-director, .demo-coachmark"))) return
+      demoPlayer.pause()
+      if (path.some(node => node instanceof Element && node.closest("[role='dialog']"))) return
+      if (script.id === "registration" && step.compose && event.target === findComposer()) return
+      if (script.id === "registration" && step.focus === "plan") {
+        demoPlayer.explore()
+        return
+      }
       const target = currentTarget(step.route, step.focus)
       if (target && path.includes(target)) return
       demoPlayer.explore()
@@ -251,12 +314,17 @@ export function DemoCoachmark() {
       if (!step.compose && step.focus !== "reply" && step.focus !== "send") return
       const button = step.focus && findTarget(step.focus)
       if (!button || !event.composedPath().includes(button)) return
+      if (script.id === "registration" && step.compose && findComposer()?.value !== step.compose) {
+        demoPlayer.explore()
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       demoPlayer.next()
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !document.querySelector('[role="dialog"]')) demoPlayer.explore()
+      if (script.id === "registration" && step.compose && event.key === "Enter" && event.defaultPrevented && event.target === findComposer()) demoPlayer.explore()
     }
     document.addEventListener("click", onClick, true)
     document.addEventListener("keydown", onKey)
@@ -272,13 +340,13 @@ export function DemoCoachmark() {
   return (
     <>
       <style>{styles}</style>
-      <div className="demo-focus-outline" style={{ left: rect.left - 4, top: rect.top - 4, width: rect.width + 8, height: rect.height + 8 }} />
-      <aside ref={card} data-compose={step.compose ? "" : undefined} className="demo-coachmark" aria-label="场景引导">
+      <div data-concept={scene?.script.id} className="demo-focus-outline" style={{ left: rect.left - 4, top: rect.top - 4, width: rect.width + 8, height: rect.height + 8 }} />
+      <aside data-concept={scene?.script.id} ref={card} data-compose={step.compose ? "" : undefined} className="demo-coachmark" aria-label={en ? "Scene hint" : "场景引导"}>
         <div className="flex items-start gap-3">
           <div aria-live="polite" className="text-sm leading-6 text-slate-800">
-            {step.caption}
+            {intro && scene ? (en ? scene.hintEn : scene.hint) : en && scene ? scene.stepsEn[stepIndex].caption : step.caption}
           </div>
-          <button type="button" aria-label="退出引导" title="退出引导" onClick={() => demoPlayer.explore()}
+          <button type="button" aria-label={en ? "Dismiss hint" : "退出引导"} title={en ? "Dismiss hint" : "退出引导"} onClick={() => demoPlayer.explore()}
             className="-mr-1 grid size-6 shrink-0 place-items-center rounded-md text-slate-500 hover:bg-slate-100"><X size={16} /></button>
         </div>
       </aside>

@@ -116,7 +116,7 @@ test("Docs SPA opens linked headings and resolves standalone Markdown under the 
   }
 })
 
-test("Pages publishes one readable article at each canonical URL and preserves the offline edition", (t) => {
+test("Pages serves readable articles at canonical URLs and keeps old bookmarks working", (t) => {
   const root = mkdtempSync(resolve(tmpdir(), "cc-stand-pages-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const output = resolve(root, "docs.html")
@@ -126,7 +126,19 @@ test("Pages publishes one readable article at each canonical URL and preserves t
   assert.equal(offline.match(/<article>/g).length, 8)
   assert.doesNotMatch(offline, /cc-stand-docs-theme/)
   execFileSync(process.execPath, [renderer, output, "--pages"])
-  assert.ok(readFileSync(output, "utf8") === offline, "--pages changed the offline edition")
+  const entry = new JSDOM(readFileSync(output, "utf8")).window.document
+  assert.equal(entry.querySelector("article"), null)
+  assert.equal(entry.querySelector("a").getAttribute("href"), "./docs/")
+  const go = new Function("location", entry.querySelector("script").textContent)
+  for (const [hash, target] of [["#configuration--deepseek-harness", "configuration/?lang=en#deepseek-harness"],
+    ["#README", "?lang=en"], ["#getting-started", "getting-started/?lang=en"]]) {
+    let to
+    go({ hash, search: "?lang=en", replace(value) { to = value } })
+    assert.equal(to, "./docs/" + target)
+  }
+  const index = new JSDOM(readFileSync(resolve(root, "docs/index.html"), "utf8"))
+  assert.equal(index.window.document.querySelector("#root").dataset.guide, "README")
+  assert.equal(index.window.document.querySelector('script[type="module"]').getAttribute("src"), "./reader.js")
 
   const pages = JSON.parse(readFileSync(resolve(import.meta.dirname, "docs-pages.json"), "utf8"))
   const urls = pages.map(({ slug }) => `https://alibaba.github.io/cc-stand/docs/${slug}/`)
@@ -138,9 +150,11 @@ test("Pages publishes one readable article at each canonical URL and preserves t
     t.after(() => window.close())
     const { document } = window
     documents.set(urls[index], document)
-    assert.equal(document.documentElement.dataset.theme, "dark")
+    assert.equal(document.documentElement.dataset.theme, "light")
     assert.equal(document.querySelector("details[open]"), null, "long navigation must start collapsed without JS")
-    assert.equal(window.getComputedStyle(document.querySelector(".tools")).display, "none")
+    assert.equal(document.querySelector("#root").dataset.guide, slug)
+    assert.equal(document.querySelector('script[type="module"]').src, new URL("../reader.js", urls[index]).href)
+    assert.equal(document.querySelector('link[rel="stylesheet"]').href, new URL("../reader.css", urls[index]).href)
     assert.equal(window.getComputedStyle(document.querySelector(".doc.active")).display, "block")
     const heading = readFileSync(resolve(repoRoot, source), "utf8").split("\n", 1)[0].replace(/^# /, "")
     assert.equal(document.querySelectorAll("article").length, 1)
@@ -150,7 +164,7 @@ test("Pages publishes one readable article at each canonical URL and preserves t
     assert.equal(document.querySelector('link[rel="canonical"]').href, urls[index])
     assert.ok(description.trim())
     assert.equal(document.querySelector('meta[name="description"]').content, description)
-    assert.equal(document.querySelector('[aria-current="page"]').textContent, navTitle)
+    assert.equal(document.querySelector('.doc-nav[aria-current="page"]').textContent, navTitle)
     assert.deepEqual([...document.querySelectorAll(".doc-nav")].map(link => link.href), urls)
     assert.equal(document.querySelector('a[rel="prev"]')?.href, urls[index - 1])
     assert.equal(document.querySelector('a[rel="next"]')?.href, urls[index + 1])
@@ -163,7 +177,7 @@ test("Pages publishes one readable article at each canonical URL and preserves t
   })
 
   for (const document of documents.values()) {
-    for (const link of document.querySelectorAll("article a, .toc a")) {
+    for (const link of document.querySelectorAll("article a:not(.task-demo), .toc a")) {
       const url = new URL(link.href)
       if (url.origin !== document.location.origin) continue
       const anchor = decodeURIComponent(url.hash.slice(1))
@@ -175,50 +189,33 @@ test("Pages publishes one readable article at each canonical URL and preserves t
   }
 })
 
-test("mobile readers can open navigation and copy code from a standalone guide", async (t) => {
-  const root = mkdtempSync(resolve(tmpdir(), "cc-stand-mobile-"))
+test("translated guides share article and demo targets with the primary guide", t => {
+  const root = mkdtempSync(resolve(tmpdir(), "cc-stand-languages-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   execFileSync(process.execPath, [renderer, resolve(root, "docs.html"), "--pages"])
-  let copied
-  const { window } = new JSDOM(readFileSync(resolve(root, "docs/getting-started/index.html"), "utf8"), {
-    url: "https://example.org/cc-stand/docs/getting-started/",
-    runScripts: "dangerously",
-    beforeParse(window) {
-      window.localStorage.setItem("cc-stand-docs-theme", "light")
-      window.matchMedia = () => ({ matches: true, addEventListener() {} })
-      window.isSecureContext = true
-      window.navigator.clipboard = { writeText: async (text) => { copied = text } }
-    },
-  })
-  t.after(() => window.close())
-  const { document } = window
-  assert.equal(document.documentElement.dataset.theme, "light")
-  assert.equal(window.getComputedStyle(document.querySelector(".tools")).display, "flex")
-  const theme = document.querySelector("#theme")
-  assert.equal(theme.getAttribute("aria-label"), "切换为暗色")
-  theme.click()
-  assert.equal(window.localStorage.getItem("cc-stand-docs-theme"), "dark")
-  assert.equal(document.documentElement.dataset.theme, "dark")
-  assert.equal(theme.getAttribute("aria-label"), "切换为亮色")
-  window.localStorage.setItem("cc-stand-docs-theme", "light")
-  window.dispatchEvent(new window.StorageEvent("storage", { key: "cc-stand-docs-theme" }))
-  assert.equal(document.documentElement.dataset.theme, "light")
-  assert.equal(document.querySelector('meta[name="theme-color"]').content, "#ffffff")
-  for (const selector of [".sidebar", ".toc"]) {
-    const panel = document.querySelector(selector)
-    assert.equal(panel.open, false)
-    panel.querySelector("summary").click()
-    assert.equal(panel.open, true)
+  const pages = JSON.parse(readFileSync(resolve(import.meta.dirname, "docs-pages.json"), "utf8"))
+  const anchors = new Map()
+  for (const { slug, demo } of pages) {
+    const html = readFileSync(resolve(root, "docs", slug, "index.html"), "utf8")
+    const { document } = new JSDOM(html).window
+    const english = readFileSync(resolve(import.meta.dirname, "docs-en", slug + ".md"), "utf8")
+    const ids = [...english.matchAll(/ \{#([^}]+)\}$/gm)].map(hit => hit[1])
+    anchors.set(slug, ids)
+    for (const id of ids) assert.ok(document.getElementById(id), slug + "#" + id)
+    assert.equal(ids.length, new Set(ids).size, slug)
+    if (demo) {
+      assert.ok(ids.includes(demo.anchor), slug)
+      const link = document.getElementById(demo.anchor).nextElementSibling
+      assert.equal(link.getAttribute("href"), "../../help.html?doc=" + demo.example)
+    }
   }
-  assert.equal(document.querySelector(".brand").href, "https://example.org/cc-stand/")
-  assert.deepEqual([...document.querySelectorAll(".tools a")].map(link => link.href), [
-    "https://example.org/cc-stand/help.html?doc=README#search-input",
-    "https://example.org/cc-stand/help.html?doc=routine-reply#demo",
-  ])
-  document.querySelector("[data-copy-prompt]").click()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(copied, "npx cc-stand")
-  assert.equal(document.querySelector("#copy-status").textContent, "已复制")
+  for (const { slug } of pages) {
+    const markdown = readFileSync(resolve(import.meta.dirname, "docs-en", slug + ".md"), "utf8")
+    for (const [, target, id] of markdown.matchAll(/\]\(\.\/([\w-]+)\.md(?:#([^)]+))?\)/g)) {
+      assert.ok(anchors.has(target), slug + " -> " + target)
+      if (id) assert.ok(anchors.get(target).includes(id), slug + " -> " + target + "#" + id)
+    }
+  }
 })
 
 test("handoff guide documents both CLI flows and migration", () => {

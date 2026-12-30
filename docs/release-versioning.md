@@ -164,9 +164,10 @@ Pages 从 `site/` 原样复制 Google Search Console 验证文件。请保留此
 Google 和 Bing 使用同一份 [sitemap.xml](https://alibaba.github.io/cc-stand/sitemap.xml)，其中包含首页、文档、演示和已生成的发布页。
 
 在 [文档清单](../web/scripts/docs-pages.json) 登记每篇 [Markdown 指南](user-guide/README.md) 的路径、栏目、短标题和摘要。
-Pages 构建用 `node web/scripts/render-docs.mjs build/release-pages/docs.html --pages` 同时输出原版单文件文档和
-`docs/<slug>/index.html`。新增或删除清单条目会同步更新站点地图，并在部署后通知 IndexNow。
-保留已发布的 slug，避免外部链接失效。单文件离线版沿用标记为 `legacy` 的原有章节和锚点。
+Pages 用 `pnpm demo:build` 生成在线阅读器和交互演示，`node web/scripts/render-docs.mjs build/release-pages/docs.html --pages` 生成
+`docs/` 目录和每篇指南的静态正文。两者合并发布，文章地址为 `docs/<slug>/`，原有 `docs.html#slug--标题` 书签仍能定位到对应章节。
+新增或删除清单条目会同步更新站点地图，并在部署后通知 IndexNow。保留已发布的 slug，避免外部链接失效。
+不加 `--pages` 时单独生成离线文件，保留标有 `legacy` 的章节和锚点。
 
 仓库的 Actions secret `CC_STAND_INDEXNOW_KEY` 仅用于 IndexNow。首次部署时，Pages 将验证文件放在
 `/cc-stand/` 下，并在部署成功后提交站点地图中的页面。后续构建对比 `page-digests.json`，只通知有变化的页面。

@@ -112,12 +112,18 @@ jobs:
             cp docs/user-guide/*.md build/release-pages/docs/user-guide/
             node web/scripts/render-docs.mjs build/release-pages/docs.html --pages
           fi
-          cp web/dist-demo/cc-stand-demo.html build/release-pages/help.html
+          cp -R web/dist-demo/pages/. build/release-pages/
 
-      - name: Export public GitHub contributors
+      - name: Export public GitHub repository data
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Keep only daily totals from all pages of current stars.
+          set -eo pipefail
+          gh api --paginate -H 'Accept: application/vnd.github.star+json' 'repos/alibaba/cc-stand/stargazers?per_page=100' \
+            --jq '.[].starred_at[:10]' | jq -Rn '[inputs] | group_by(.) | map({date: .[0], count: length})' > "$RUNNER_TEMP/stars.json"
+          gh api graphql -f query='{repository(owner:"alibaba", name:"cc-stand"){stargazerCount latestRelease {tagName releaseAssets(first:40){nodes{name downloadUrl}}}}}' \
+            --jq '.data.repository' | jq --slurpfile stars "$RUNNER_TEMP/stars.json" '.starHistory = $stars[0]' > build/release-pages/repository.json
           # Include co-authors credited in the initial public release.
           query=$(cat <<'GRAPHQL'
             query($endCursor: String) {

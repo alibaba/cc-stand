@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
+import { todoEvent } from "./conceptEvents"
+import { scenarios } from "./scenarios"
+import { applyDemoScript } from "./store"
 import { emitDemoSnapshot, fetchResponse, openEventStream } from "./transport"
 
 afterEach(() => {
@@ -142,4 +145,93 @@ it("no longer answers the endpoints of deleted pages and controls", async () => 
   }
   expect((await send("DELETE", "/api/subscriptions/sub-product")).status).toBe(404)
   expect(warn).toHaveBeenCalledTimes(9)
+})
+
+it.each([
+  ["registration", 0, ["reply"]],
+  ["agent-handoff", 1, ["reply"]],
+  ["personal-todo", 1, ["todo_create", "reply"]],
+] as const)("手动交给 Stand 时沿用 %s 的拟稿步骤，只记录实际交代", async (id, step, actions) => {
+  const script = scenarios.find(scene => scene.id === id)!
+  const state = applyDemoScript(script, step)
+  const path = "/api/subscriptions/sub-" + id
+  const initial = structuredClone(state.messages["sub-" + id].messages)
+  const content = "细节先留在这里，给我看过再发。"
+  const result = await (await send("POST", path + "/agent", { content })).json()
+  expect(state.inbox).toHaveLength(1)
+  expect(result).toMatchObject({ status: "draft", instructions: [{ content, owner_authored: true }] })
+  expect(state.inbox[0].action_plan?.actions.map(action => action.type)).toEqual(actions)
+  expect((await get(path + "/messages")).messages).toEqual(initial)
+  expect(state.todoDemo?.tasks ?? []).toEqual([])
+})
+
+it("单独交代和追加要求都不生成普通消息或直发气泡", async () => {
+  const state = applyDemoScript(scenarios.find(scene => scene.id === "agent-handoff")!, 6)
+  const post = (content: string) => send("POST", "/api/subscriptions/sub-agent-handoff/agent", { content })
+  const before = structuredClone(state.messages["sub-agent-handoff"].messages)
+  const first = await (await post("先留在草稿")).json()
+  const next = await (await post("补充交稿日期")).json()
+  expect(next).toMatchObject({
+    id: first.id, message: { id: "", content: "" }, messages: [], triggered_message_ids: [],
+    instructions: [{ content: "先留在草稿" }, { content: "补充交稿日期" }],
+  })
+  expect(state.inbox).toHaveLength(2)
+  expect(state.messages["sub-agent-handoff"].messages).toEqual(before)
+})
+
+it("手动直发只回显一次，跳过本对话排队中的自动回复", async () => {
+  const state = applyDemoScript(scenarios.find(scene => scene.id === "agent-handoff")!, 8)
+  const pending = state.inbox.at(-1)!
+  const other = { ...pending, id: "other", subscription_id: "sub-direct" }
+  const privateTurn = { ...pending, id: "instruction", console_origin: true }
+  state.inbox.push(other, privateTurn)
+  const path = "/api/subscriptions/sub-agent-handoff"
+  const history = state.messages["sub-agent-handoff"].messages
+  const count = history.length
+  const content = "收到，周五见。"
+  const result = await (await send("POST", path + "/send", { content })).json()
+  expect(result).toMatchObject({
+    direct: true, status: "sent", reply_draft: content, triggered_message_ids: [],
+    message: { content, is_self: true, conversation_id: "cid-sub-agent-handoff" },
+  })
+  expect(result.action_plan).toBeUndefined()
+  expect(state.inbox.filter(entry => entry.direct)).toHaveLength(1)
+  expect(history).toHaveLength(count + 1)
+  expect(history.at(-1)).toEqual(result.message)
+  expect(pending.status).toBe("ignored")
+  expect(other.status).toBe("queued")
+  expect(privateTurn.status).toBe("queued")
+})
+
+const personalTodo = scenarios.find(script => script.id === "personal-todo")!
+const tasksURL = "/api/plugins/todos"
+
+it.each([
+  { script: todoEvent, focus: "todoPlan" },
+  { script: personalTodo, focus: "todoCreate" },
+])("$script.id 仅在批准后写入待办，手动勾选更新原记录", async ({ script, focus }) => {
+  const step = script.steps.findIndex(frame => frame.focus === focus)
+  const draft = () => applyDemoScript(script, step).inbox.at(-1)!
+  const ignored = draft()
+  expect((await send("POST", `/api/inbox/${ignored.id}/ignore`)).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toEqual([])
+
+  const approved = draft()
+  expect((await send("POST", `/api/inbox/${approved.id}/approve`)).ok).toBe(true)
+  const id = approved.action_attempts![0].resource_id
+  expect(id).toBeTruthy()
+  const task = { id, title: approved.action_plan!.actions[0].title, done: false }
+  expect((await get(tasksURL)).tasks).toMatchObject([task])
+  expect((await send("POST", `${tasksURL}/${id}/done`, { done: true })).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toMatchObject([{ ...task, done: true }])
+  expect((await get(tasksURL + "?done=false")).tasks).toEqual([])
+})
+
+it.each(["ignore", "approve"])("一人群确认完成待办（%s）只影响原任务", async action => {
+  const step = personalTodo.steps.findIndex(frame => frame.focus === "todoDone")
+  const turn = applyDemoScript(personalTodo, step).inbox.at(-1)!
+  const [task] = (await get(tasksURL)).tasks
+  expect(task).toMatchObject({ id: turn.action_plan!.actions[0].target!.task_id, done: false })
+  expect((await send("POST", `/api/inbox/${turn.id}/${action}`)).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toEqual([{ ...task, done: action === "approve" }])
 })

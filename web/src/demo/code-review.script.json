@@ -1,76 +1,78 @@
 {
   "id": "code-review",
-  "name": "自动代码初审",
-  "subtitle": "空白页会让整份 PDF 导入失败吗？",
-  "goal": "按仓库规则找出一处边界问题。",
-  "trigger": "周杨邀请你评审 PDF 批量导入功能。",
-  "outcome": "周杨回复会改成跳过空页，并补充测试。变更仍待复审。",
-  "conversation": "代码评审助手",
-  "sender": "代码评审助手",
-  "rules": "使用已授权的代码评审 Skill。批量导入需容忍空白页，只做初审，不自动合并。",
+  "name": "代码初审 · 漏掉的第 4 页",
+  "subtitle": "空白页之后的内容还能导入吗？",
+  "goal": "根据单聊里提供的代码片段，找出提前返回的问题，给作者一条可验证的建议。",
+  "trigger": "周杨把 paper-import #42 的变更片段发给林岚。",
+  "outcome": "周杨收到单聊里的初审建议，准备修改并补测试。仓库里的评审状态没有变化。",
+  "conversation": "周杨",
+  "sender": "周杨",
+  "rules": "只读对话里贴出的代码。导入 PDF 时跳过空白页，继续处理后续页面。指出具体行，给出一个测试用例，先交给我确认。",
   "steps": [
     {
-      "title": "收到评审邀请",
+      "title": "收到代码片段",
       "route": "/subscriptions/sub-code-review",
-      "plot": "周杨邀请你评审 PDF 批量导入功能。",
-      "operation": "从代码助手单聊查看仓库和变更编号。",
-      "caption": "先确认要评审的仓库和变更。",
+      "plot": "周杨在单聊里贴出了处理空白页的循环，并说明了文件和行号。",
+      "operation": "查看 paper-import #42 的片段。此次初审只使用对话里已有的内容。",
+      "caption": "留意 parse.ts 第 38 行的 return。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "周杨邀请你评审 paper-import #42：支持批量导入 PDF。",
-      "decision": "收到评审请求，正在读取变更。"
+      "incoming": "帮忙看看 paper-import #42 的 PDF 导入逻辑，改动在 parse.ts：\n37  for (const page of pages) {\n38    if (!page.text.trim()) return\n39    importPage(page)\n40  }",
+      "decision": "先把循环中的退出条件与导入要求对照。"
     },
     {
-      "title": "读取仓库规则",
+      "title": "核对初审范围",
       "route": "/subscriptions/sub-code-review?side=cc&rule=cc-sub-code-review",
-      "plot": "已接入的评审工具读取该仓库的导入约定。",
-      "operation": "点右上角的「CC」，再点顶部这个对话的 Stand，查看「要求」，核对本次评审范围。",
-      "caption": "允许跳过空白页，但要继续导入其余页面。",
+      "plot": "林岚在这条单聊的 CC 里写明了导入约定和初审范围。",
+      "operation": "从「CC」打开顶部的 Stand，查看「要求」。在「边界」只允许回复，外发选「请求批准」。",
+      "caption": "空白页可以跳过，后面的页面仍要导入。",
       "focus": "requirement",
       "mutation": "showFrame",
-      "decision": "已加载批量导入的容错规则。"
+      "decision": "按这条 CC 的要求检查空白页之后的处理。"
     },
     {
-      "title": "检查代码差异",
+      "title": "追踪第 4 页",
       "route": "/subscriptions/sub-code-review",
-      "plot": "解析器遇到空白页就从整个函数返回，循环随之结束。",
-      "operation": "看第 38 行，判断第 4 页还能否被处理。",
-      "caption": "第 3 页为空时，后面的内容也会丢失。",
+      "plot": "假设 PDF 共 4 页，第 3 页为空。第 38 行的 return 会退出整个函数，第 4 页不会进入循环。",
+      "operation": "对照第 38 行，沿着第 3 页为空时的执行路径读一遍。",
+      "caption": "return 退出整个函数，第 4 页也丢了。",
       "focus": "agent",
       "mutation": "showFrame",
-      "decision": "parse.ts 第 38 行遇到空白页就会提前返回。"
+      "decision": "第 3 页为空时，第 4 页没有机会执行 importPage。"
     },
     {
-      "title": "拟定行内评论",
+      "title": "给周杨起草初审意见",
       "route": "/subscriptions/sub-code-review",
-      "plot": "Stand 把问题定位到具体代码行，并给出可复现的输入。",
-      "operation": "核对评论措辞和测试建议。",
-      "caption": "建议用一个中间有空白页的四页文件做回归测试。",
-      "focus": "agent",
+      "plot": "草稿标出问题行、修改建议和一个能复现问题的输入。",
+      "operation": "核对预期导入的页码。点正文可以修改，确认后点「发送」。",
+      "caption": "把出错条件和预期页码一起写进回复。",
+      "focus": "plan",
       "mutation": "showFrame",
-      "decision": "拟在第 38 行询问后续页面是否仍会被导入。"
+      "draft": "parse.ts 第 38 行的 return 会提前结束导入，建议改成 continue。可以补个 4 页的用例：第 3 页留空，预期导入第 1、2、4 页。",
+      "decision": "continue 只跳过当前页。测试用例能验证空白页之后的内容是否保留。"
     },
     {
-      "title": "发布初审意见",
+      "title": "确认发回单聊",
       "route": "/subscriptions/sub-code-review",
-      "plot": "评审工具按授权把评论写到变更行旁。",
-      "operation": "核对评论位置，查看作者收到的提醒。",
-      "caption": "评审工具发布了评论，没有点通过。",
-      "focus": "agent",
+      "plot": "林岚确认了初审意见，周杨在原对话里收到回复。",
+      "operation": "核对「已发送」和收件人。这个动作只发送聊天消息。",
+      "caption": "意见已发给周杨，代码和评审状态都没变。",
+      "focus": "receipt",
       "mutation": "showFrame",
-      "decision": "行内评论已发布，等待作者处理。"
+      "approve": true,
+      "decision": "只向周杨发送了确认过的建议。"
     },
     {
-      "title": "查看作者反馈",
+      "title": "等待修改和复审",
       "route": "/subscriptions/sub-code-review",
-      "plot": "周杨回复会改成跳过空页，并补充测试。变更仍待复审。",
-      "operation": "检查评审回执和变更状态。",
-      "caption": "作者修改后，你仍可进行最终评审。",
+      "plot": "周杨确认了问题，准备修改。还没有新提交或测试结果。",
+      "operation": "查看作者反馈，复审时再核实修改和测试是否通过。",
+      "caption": "作者确认了问题，修改仍待复审。",
       "focus": "incoming",
       "mutation": "showFrame",
-      "incoming": "#42 周杨回复：确实会漏掉后续页面，我改成 continue，再补一条用例。",
+      "incoming": "确实会漏掉第 4 页。我把 return 改成 continue，再补这个用例。",
       "done": true,
-      "decision": "作者已确认问题，等待新提交。"
+      "decision": "周杨已确认问题，等待新的变更片段。"
     }
   ]
 }

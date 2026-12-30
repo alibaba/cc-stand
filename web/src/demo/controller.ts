@@ -36,11 +36,17 @@ export const demoPlayer = new DemoPlayer(demoScripts, (script, stepIndex) => {
     progressTimer = setTimeout(() => {
       round.events = [
         ...(round.events ?? []).map((event) => ({ ...event, done: true })),
-        demoEvent("text", "已确认今天 16:00 评审，正在起草回复…", { role: "proxy", done: false }),
+        demoEvent("text", "明天 16:00 起在东门取件，正在核对取件凭证…", { role: "proxy", done: false }),
       ]
       emitDemoSnapshot()
     }, 1100)
   }
-  window.location.hash = `#${script.steps[stepIndex].route}`
+  // 官网随滚动换帧，不给浏览器的返回栈逐帧添加记录。
+  const hash = `#${script.steps[stepIndex].route}`
+  if (window.parent !== window && new URLSearchParams(location.search).get("playlist") === "external") {
+    if (location.hash !== hash) location.replace(hash)
+  } else {
+    window.location.hash = hash
+  }
   setTimeout(emitDemoSnapshot, 40)
 })

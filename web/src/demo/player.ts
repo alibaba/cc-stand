@@ -7,6 +7,7 @@ export interface DemoPlayerSnapshot {
   stepIndex: number
   playing: boolean
   exploring: boolean
+  intro: boolean
   speed: number
 }
 
@@ -19,7 +20,7 @@ export class DemoPlayer {
 
   constructor(scripts: DemoScript[], private present: Presenter) {
     if (!scripts.length) throw new Error("Demo player requires at least one script")
-    this.snapshot = { script: scripts[0], stepIndex: 0, playing: false, exploring: false, speed: 1 }
+    this.snapshot = { script: scripts[0], stepIndex: 0, playing: false, exploring: false, intro: false, speed: 1 }
   }
 
   getSnapshot = () => this.snapshot
@@ -53,8 +54,8 @@ export class DemoPlayer {
 
   play() {
     if (this.snapshot.playing) return
-    if (this.snapshot.stepIndex >= this.snapshot.script.steps.length - 1) {
-      this.snapshot = { ...this.snapshot, stepIndex: 0 }
+    if (this.snapshot.intro || this.snapshot.stepIndex >= this.snapshot.script.steps.length - 1) {
+      this.snapshot = { ...this.snapshot, stepIndex: 0, intro: false }
       this.present(this.snapshot.script, 0)
     }
     this.snapshot = { ...this.snapshot, playing: true, exploring: false }
@@ -70,15 +71,15 @@ export class DemoPlayer {
     this.emit()
   }
 
-  goTo(stepIndex: number) {
+  goTo(stepIndex: number, intro = false) {
     this.pause()
     const next = Math.max(0, Math.min(stepIndex, this.snapshot.script.steps.length - 1))
-    this.snapshot = { ...this.snapshot, stepIndex: next, exploring: false }
+    this.snapshot = { ...this.snapshot, stepIndex: next, exploring: false, intro }
     this.present(this.snapshot.script, next)
     this.emit()
   }
 
-  next() { this.goTo(this.snapshot.stepIndex + 1) }
+  next() { this.goTo(this.snapshot.intro ? 0 : this.snapshot.stepIndex + 1) }
   previous() { this.goTo(this.snapshot.stepIndex - 1) }
   reset() { this.goTo(0) }
   jump() { this.present(this.snapshot.script, this.snapshot.stepIndex) }
@@ -96,8 +97,8 @@ export class DemoPlayer {
     this.emit()
   }
 
-  selectScript(script: DemoScript, stepIndex = 0) {
+  selectScript(script: DemoScript, stepIndex = 0, intro = false) {
     this.snapshot = { ...this.snapshot, script }
-    this.goTo(stepIndex)
+    this.goTo(stepIndex, intro)
   }
 }
