@@ -234,6 +234,12 @@ stateDiagram-v2
   - 第三方带界面插件采用 `kind: html`（对齐 MCP Apps SEP-1865），挂载在 `/plugins/app/<id>`，运行于不带 `allow-same-origin` 的 `sandbox="allow-scripts allow-forms"` iframe，静态资源经 `/api/plugin-assets/<id>/<path>` 下发严格 `Content-Security-Policy`（`connect-src 'none'`），通过 `postMessage` 由宿主核权后代调动作接口。
   - 页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
 
+#### 工作区页面插件
+
+「工作区」使用 `workspace` 注册为内置页面，默认未安装。客户端按路由加载页面。导航和直接访问 `/workspace` 都检查插件的安装、启用和运行状态。插件本身没有触发器、动作或额外授权，窗格里的 Stand、对话与知识库复用原有视图及权限检查。
+
+浏览器以工作区、标签、分屏树三层保存布局。每个叶子引用一个窗格，窗格只记录资源类型、标识和显示名称。渲染时将分屏树换算成矩形，按窗格 ID 复用已挂载的编辑器。调整布局与跨标签移动保留输入，更换资源时重新建立编辑上下文。停用或卸载保留本机布局，正文和消息草稿不写入布局。操作示例见[工作区插件](user-guide/plugins.md#工作区插件)。
+
 ### 2. 触发器扩展与 CC 对接
 
 插件触发器统一复用 CC 模型（[bridge/cc.go](../bridge/cc.go)），不另建第二套触发与外发流程：

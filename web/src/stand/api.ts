@@ -275,13 +275,17 @@ export function usePatchStand() {
 
 const noPlugins: PluginEntry[] = []
 /** 插件列表（官方内置 + 本地已装 + 社区 Gallery），支持按 stars 或 updated 排序 */
-export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+export function usePluginCatalog(sortBy: "stars" | "updated" = "stars") {
   const path = sortBy === "updated" ? "/api/plugins?sort=updated" : "/api/plugins"
   return useQuery({
     queryKey: [...standKeys.plugins, sortBy] as const,
     queryFn: () => api.get<{ plugins: PluginEntry[] }>(path),
     staleTime: 10_000,
-  }).data?.plugins ?? noPlugins
+  })
+}
+
+export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+  return usePluginCatalog(sortBy).data?.plugins ?? noPlugins
 }
 
 export function usePluginRecipe(pluginId: string | null, enabled: boolean) {
