@@ -14,6 +14,7 @@ export function setDemoTransportCase(id: string) {
 }
 
 const clone = <T,>(value: T): T => structuredClone(value)
+const demoRepo = { repo_slug: "alibaba/cc-stand", repo_url: "https://github.com/alibaba/cc-stand" }
 const json = (body: BodyInit | null | undefined) => {
   if (!body) return {}
   if (typeof body === "string") {
@@ -208,6 +209,9 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
 
   if (method === "GET" && pathname === "/api/status") return response({ app: "cc-stand", pid: 8420, version: "4.0.0", commit: "demo-script", build_time: demoNow(), data_dir: "~/Demo/cc-stand", server_addr: "demo.local", config_path: "~/Demo/cc-stand.yaml", registered_agents: ["qwen", "codex"], agent_plugins: [{ type: "qwen", display_name: "Qwen" }, { type: "codex", display_name: "Codex" }], platform_plugins: [{ type: "dingtalkdws", display_name: "钉钉 DWS" }], platform_instances: [{ name: "dingtalkdws", type: "dingtalkdws", display_name: "钉钉 DWS", directory: true }] })
   if (method === "GET" && pathname === "/api/self") return response(demoSelf)
+  if (method === "GET" && pathname === "/api/star-prompt") return response({ ...demoRepo, eligible: false, mode: "web", completed: false, never_ask: false })
+  if (method === "POST" && pathname === "/api/star-prompt/star") return response({ ok: true, starred: true, mode: "gh", repo_url: demoRepo.repo_url })
+  if (method === "POST" && pathname === "/api/star-prompt/dismiss") return response({ ok: true })
   if (method === "GET" && pathname === "/api/version/check") return response({ current_version: "4.0.0", latest_version: "4.0.0", manifest_url: "demo://manifest", has_update: false, runtime_owner: "standalone", web_source: "embedded" })
   if (method === "GET" && pathname === "/api/config") return response(state.config, 200, { ETag: '"demo-config"' })
   if (method === "PUT" && pathname === "/api/config") { Object.assign(state.config, body); return response(state.config, 200, { ETag: '"demo-config-next"' }) }

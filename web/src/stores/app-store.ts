@@ -24,7 +24,7 @@ interface AppState {
   sidebarOpen: boolean
   setSidebarOpen: (open: boolean) => void
 
-  sseConnected: boolean
+  sseConnected: boolean | null // null: 等待首次连接，尚未断线
   setSseConnected: (connected: boolean) => void
 
   notificationsEnabled: boolean
@@ -52,7 +52,7 @@ export const useAppStore = create<AppState>((set) => ({
   sidebarOpen: false,
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
 
-  sseConnected: true,
+  sseConnected: null,
   setSseConnected: (sseConnected) => set({ sseConnected }),
 
   notificationsEnabled: getNotificationEnabledRaw(),

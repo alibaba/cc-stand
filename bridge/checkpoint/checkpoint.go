@@ -58,6 +58,9 @@ const (
 	OpKnowledgeShare         Operation = "knowledge.share"                 // 让所有对话都能查到某些资料
 	OpKnowledgeDocCCWrite    Operation = "knowledge.doc_cc.write"          // 配置、修改或删除文档变化 CC
 	OpKnowledgeDistill       Operation = "knowledge.distill"               // 手动触发从改稿更新知识
+	OpStarPromptRead         Operation = "star_prompt.read"                // 查询本机 GitHub Star 状态
+	OpStarPromptStar         Operation = "star_prompt.star"                // 本人确认用 gh 点亮 Star
+	OpStarPromptDismiss      Operation = "star_prompt.dismiss"             // 关闭或推迟提示
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -111,6 +114,9 @@ var policies = map[Operation]Policy{
 	OpKnowledgeShare:         OwnerOnly,
 	OpKnowledgeDocCCWrite:    OwnerOnly,
 	OpKnowledgeDistill:       OwnerOnly,
+	OpStarPromptRead:         OwnerOnly,
+	OpStarPromptStar:         OwnerOnly,
+	OpStarPromptDismiss:      OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,

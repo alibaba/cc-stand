@@ -9,6 +9,7 @@ import { applyResolvedTheme, applyTheme, resolveTheme } from "@/lib/theme"
 import { GlobalTools, type GlobalToolSelection } from "@/components/layout/global-tool-toggle"
 import { Header, NavRail } from "@/components/layout/header"
 import { StandLauncher } from "@/stand/StandLauncher"
+import { StarPromptCard } from "@/components/star-prompt-card"
 import { useNavLayout } from "@/stand/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CopyableError } from "@/components/ui/copyable-error"
@@ -45,7 +46,7 @@ export function RootLayout() {
       <div className={rail ? "flex h-dvh min-h-0 overflow-hidden" : "flex h-dvh min-h-0 flex-col overflow-hidden"}>
         {rail ? <NavRail /> : <Header />}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {!sseConnected && (
+        {sseConnected === false && (
           <CopyableError
             copyText="事件流连接已断开，正在自动重连；期间状态可能不是最新。"
             className="h-8 shrink-0 border-b border-border bg-warning-soft text-xs text-warning"
@@ -61,6 +62,7 @@ export function RootLayout() {
         </main>
         </div>
         <GlobalTools active={globalTool} onChange={setGlobalTool} />
+        <StarPromptCard />
         <StandLauncher />
       </div>
       <Toaster position="bottom-right" richColors closeButton />

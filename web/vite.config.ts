@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 import path from "node:path"
 
+const apiTarget = "http://localhost:8420"
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -13,8 +15,10 @@ export default defineConfig({
   server: {
     port: Number(process.env.PORT) || 5173,
     proxy: {
+      // Keep Host aligned with the browser's Origin for owner confirmation.
+      "/api/star-prompt": { target: apiTarget, changeOrigin: false },
       "/api": {
-        target: "http://localhost:8420",
+        target: apiTarget,
         changeOrigin: true,
       },
     },
