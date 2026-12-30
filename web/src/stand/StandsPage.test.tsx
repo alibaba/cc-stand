@@ -89,6 +89,7 @@ function backend({ cc = rules, items = inbox, standInfos = stands }: { cc?: CCRu
     if (url.pathname === "/api/cc") return { cc: state.cc }
     if (url.pathname === "/api/subscriptions") return subscriptions
     if (url.pathname === "/api/inbox") return items
+    if (url.pathname.startsWith("/api/inbox/")) return items.find(item => item.id === decodeURIComponent(url.pathname.slice(11)))
     if (url.pathname === "/api/missions") return { records: [] }
     if (url.pathname === "/api/execution-sessions") return []
     if (url.pathname === "/api/prompt-profiles") return promptProfiles
@@ -644,14 +645,16 @@ describe("Stand overview tab", () => {
 
     const pending = within(await screen.findByRole("region", { name: "待你处理" }))
     expect(pending.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
-    expect(pending.getByRole("button", { name: /周五前给结论/ })).toHaveTextContent("产品评审群 · 评审助手")
-    expect(pending.getByRole("button", { name: "发送" })).toBeInTheDocument()
+    expect(await pending.findByText("周五前给结论")).toBeInTheDocument()
+    expect(pending.getByText("产品评审群")).toBeVisible()
+    expect(pending.getByText("评审助手")).toBeVisible()
+    expect(pending.getByRole("button", { name: "批准发送" })).toBeInTheDocument()
     // 对话自己起草的那条不算它的
     expect(screen.queryByText("对话自己起草的")).not.toBeInTheDocument()
     const recent = within(screen.getByRole("region", { name: "最近" })).getAllByRole("listitem")
     expect(recent.map(row => row.textContent)).toEqual([expect.stringContaining("已同步给大家"), expect.stringContaining("消息 review-ignored"), expect.stringContaining("昨天的回复")])
 
-    await user.click(pending.getByRole("button", { name: /周五前给结论/ }))
+    await user.click(pending.getByRole("button", { name: "打开对话" }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/subscriptions/sub-1"))
   })
 })

@@ -49,6 +49,9 @@ export function UnifiedComposer({
   const inputId = React.useId()
   const [text, setText] = React.useState("")
   const [recipient, setRecipient] = React.useState<Recipient>()
+  const directLabel = subscription?.source?.type === "group" ? "直发群聊" :
+    subscription?.name && !subscription.owner_name ? "直发给" + subscription.name : "直发对方"
+  const agentLabel = recipient ? "交给 " + recipient.label : toAgent
   const [picking, setPicking] = React.useState(false)
   const textarea = React.useRef<HTMLTextAreaElement>(null)
   const mentionAt = React.useRef<number | null>(null)
@@ -166,7 +169,7 @@ export function UnifiedComposer({
 
   return (
     <div className={cn("shrink-0 bg-background px-4 pb-3 pt-2 sm:px-6", !agentOnly && "max-[1140px]:pb-16")}>
-      <div className="mx-auto max-w-conversation-input">
+      <div className="@container/compose mx-auto max-w-conversation-input">
         {pendingDirect && (
           <div
             role="status"
@@ -258,39 +261,40 @@ export function UnifiedComposer({
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
             {!agentOnly && !recipient && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
           </div>}
-          <div className="flex items-center justify-between gap-2 px-3 pb-2">
-            <div className="flex items-center gap-1">
-            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted"
+          <div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-2 @max-[330px]/compose:px-1">
+            <div className="flex min-w-0 items-center gap-0.5">
+            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8"
               aria-label="@Stand" aria-expanded={picking} disabled={frozen} title="选择关联 Stand"
               onClick={() => { mentionAt.current = null; setPicking(!picking) }}><AtSign className="h-4 w-4" aria-hidden /></Button>}
             <input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" aria-label="选择图片" disabled={frozen} onChange={(e) => { addImages(Array.from(e.target.files ?? [])); e.target.value = "" }} />
-            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
+            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
               <ImagePlus className="h-4 w-4" aria-hidden />
             </Button>
-            {!agentOnly && <Button
-              variant="ghost"
+            {!agentOnly && !recipient && <Button
+              variant="secondary"
               size="sm"
-              className="h-11 rounded-full px-3 text-text-muted active:bg-surface-muted"
+              className="h-9 min-w-0 rounded-full px-3 text-text-secondary active:bg-surface-muted @max-[330px]/compose:px-2"
               onClick={stageDirectSend}
               loading={direct.isPending}
               disabled={!hasInput || frozen || !!recipient || picking}
               aria-label="直发对方"
+              title={directLabel + " · ⌘/Ctrl+Enter · 1.5 秒内可撤销"}
             >
               <Send className="h-3.5 w-3.5" aria-hidden />
-              直发
+              <span className="max-w-28 truncate @max-[330px]/compose:max-w-16">{directLabel}</span>
             </Button>}
             </div>
             <Button
               size="sm"
-              className="h-11 rounded-full px-4 active:bg-primary/80"
+              className="ml-auto h-9 min-w-0 max-w-full rounded-full px-4 active:bg-primary/80 @max-[330px]/compose:px-2"
               onClick={submitToAgent}
               loading={agentTurn.isPending}
               disabled={!hasInput || frozen || picking}
-              aria-label={toAgent}
+              aria-label={agentLabel}
               title={agentOnly || recipient ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
             >
               {stand ? <Send className="h-3.5 w-3.5" aria-hidden /> : <Bot className="h-3.5 w-3.5" aria-hidden />}
-              {toAgent}
+              <span className="truncate">{agentLabel}</span>
             </Button>
           </div>
         </div>

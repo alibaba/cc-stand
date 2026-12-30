@@ -480,6 +480,23 @@ export interface InboxItem {
   action_attempts?: ActionAttempt[]
 }
 
+/** 全局动态的只读投影。preview 和 message.content 是摘要，不能用于编辑或批准。 */
+export type InboxRow = Pick<InboxItem,
+  "id" | "revision" | "subscription_id" | "subscription" | "status" | "created_at" | "updated_at" |
+  "sent_at" | "stand_id" | "cc_id" | "timer_due_at" | "triggered_message_ids" | "send_policy"> & {
+  message: Pick<DingMessage, "id" | "sender" | "content">
+  preview?: string
+  script?: boolean
+  no_reply?: boolean
+  plan_id?: string
+  action_count?: number
+  delivery_state?: BlockedInboxEntry["delivery_state"]
+  can_dismiss?: boolean
+  internal_continuation?: boolean
+} & Pick<InboxItem,
+  // 对话时间线、旧版 server 和 demo 返回完整轮次，同一套筛选也适用。
+  "chat_session" | "script_result" | "decision" | "continuation" | "reply_draft" | "action_plan" | "action_attempts">
+
 /** 阻塞汇总条目：failed 或 attempt 处于 unknown/sending/不可确认的轮次。 */
 export interface BlockedInboxEntry {
   id: string

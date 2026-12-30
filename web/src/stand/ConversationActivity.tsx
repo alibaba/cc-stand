@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { ArrowRightLeft, ChevronRight, Clock3, MessageSquare, Route, Target } from "lucide-react"
-import { useApproveItem, useIgnoreItem } from "@/api/queries"
 import { useRetryRoute } from "@/api/stands"
+import { useIgnoreItem } from "@/api/queries"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
 import { errorToast } from "@/lib/error-toast"
@@ -11,6 +11,9 @@ import { useAppStore } from "@/stores/app-store"
 import { activityKinds, activityStatusLabel, useConversationActivity, type ActivityEntry, type ActivityKind, type ContinuationActivity } from "./activity"
 import { ConversationMark } from "./CcStand"
 import { useCancelWake, useStands } from "./api"
+import { ReviewBadge } from "./ReviewBadge"
+import { entryState, needsReview } from "./review"
+import { ReviewDetail } from "./ReviewDetail"
 import { standChatId, type Stand } from "./stands"
 
 // 动态：Stand 做的一切。待你处理的置顶，其余按时间倒序；对话侧栏是单列，全局页的待你处理用卡片、可以直接处理。
@@ -20,15 +23,19 @@ const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSqu
 type OpenReply = (entry: { inboxId: string; subscriptionId: string }) => void
 type OpenMission = (entry: { missionId: string; subscriptionId: string }) => void
 
-export function ConversationActivity({ subscriptionId, initialKind, onOpenMission }: {
+export function ConversationActivity({ subscriptionId, initialKind, onOpenMission, onRevealReply }: {
   subscriptionId: string
   initialKind?: ActivityKind
   onOpenMission: (id: string) => void
+  onRevealReply?: () => void
 }) {
   const entries = useConversationActivity(subscriptionId)
   const focusRound = useAppStore((state) => state.setFocusedInboxId)
   return <ActivityList entries={entries} initialKind={initialKind} className="px-4 py-4 sm:px-5"
-    onOpenReply={entry => focusRound(entry.inboxId)} onOpenMission={entry => onOpenMission(entry.missionId)} />
+    onOpenReply={entry => {
+      focusRound(entry.inboxId)
+      onRevealReply?.()
+    }} onOpenMission={entry => onOpenMission(entry.missionId)} />
 }
 
 /** 动态列表：对话侧栏与全局「动态」页共用。conversationName 存在时注明来自哪个对话；pendingCards 时待你处理用卡片（singleColumn：窄处一列排）。 */
@@ -46,8 +53,9 @@ export function ActivityList({ entries, initialKind, onOpenReply, onOpenMission,
   // 只列有内容的类型；只有一种时不显示筛选
   const kinds = activityKinds.filter(option => entries.some(entry => entry.kind === option.value))
   const visible = entries.filter(entry => !kind || entry.kind === kind)
-  const pending = visible.filter(entry => entry.status === "pending")
-  const rest = visible.filter(entry => entry.status !== "pending")
+  const actionable = (entry: ActivityEntry) => entry.item ? needsReview(entry.item) : entry.status === "pending"
+  const pending = visible.filter(actionable)
+  const rest = visible.filter(entry => !actionable(entry))
   const rowProps = { onOpenReply, onOpenMission, conversationName }
 
   return (
@@ -213,7 +221,7 @@ function PluginEventSource({ content, className }: { content: string; className?
   )
 }
 
-function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
+export function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
   entry: ActivityEntry
   onOpenReply: OpenReply
   onOpenMission: OpenMission
@@ -263,8 +271,7 @@ function ActivityRow({ entry, onOpenReply, onOpenMission, conversationName }: {
           {entry.detail && <span className="block truncate text-xs text-text-secondary">{entry.detail}</span>}
           <span className="block truncate text-[11px] text-text-muted">{entryMeta(entry, stands, conversationName)}</span>
         </span>
-        {/* 待你处理已由分组表达，不再重复写状态 */}
-        {entry.status !== "pending" && (
+        {entry.item ? <ReviewBadge state={entryState(entry)} item={entry.item} /> : entry.status !== "pending" && (
           <span className={cn("shrink-0 text-xs", entry.status === "failed" ? "text-destructive" : "text-text-muted")}>{entry.outcome ?? activityStatusLabel[entry.status]}</span>
         )}
         <ChevronRight className="size-3.5 shrink-0 text-text-muted/70 group-hover:text-text-primary" aria-hidden />
@@ -281,11 +288,16 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
   conversationName?: (subscriptionId: string) => string
 }) {
   const stands = useEntryStands(entry)
-  const approve = useApproveItem()
-  const ignore = useIgnoreItem()
   const target = entry.target
   if ("continuation" in target) return <ContinuationRow continuation={target.continuation} title={entry.title} stands={stands} conversationName={conversationName} onOpenMission={onOpenMission} />
   const inboxId = "inboxId" in target ? target.inboxId : undefined
+  if (entry.item) {
+    return <li className="min-w-0 rounded-xl border border-border bg-surface p-3.5">
+      <ReviewDetail row={entry.item} name={conversationName?.(entry.subscriptionId) ?? entry.item.subscription}
+        stand={stands[0]?.name} trigger={entry.trigger}
+        onOpen={inboxId && entry.pluginEvent === undefined ? () => onOpenReply({ inboxId, subscriptionId: entry.subscriptionId }) : undefined} />
+    </li>
+  }
   return (
     <li className="flex flex-col gap-3 rounded-xl bg-surface-muted/50 p-3.5">
       <EntryLink entry={entry} onOpenReply={onOpenReply} onOpenMission={onOpenMission}
@@ -298,14 +310,7 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
         {entry.detail && <span className="text-xs text-text-secondary">{entry.detail}</span>}
       </EntryLink>
       {entry.pluginEvent !== undefined && <PluginEventSource content={entry.pluginEvent} />}
-      {inboxId && entry.kind === "reply" && (
-        <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="sm" disabled={ignore.isPending}
-            onClick={() => ignore.mutate({ id: inboxId, subscriptionId: entry.subscriptionId })}>无需回复</Button>
-          <Button size="sm" disabled={approve.isPending}
-            onClick={() => approve.mutate({ id: inboxId, subscriptionId: entry.subscriptionId, body: { plan_id: entry.planId } })}>发送</Button>
-        </div>
-      )}
+
     </li>
   )
 }

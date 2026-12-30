@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { formatTime } from "@/lib/time"
-import type { InboxItem } from "@/types/api"
+import { useInboxDetail } from "@/api/queries"
+import type { InboxItem, InboxRow } from "@/types/api"
 import { replyDraftAction } from "./DraftBubble"
 import { StandActivityCalendar, standActivityRangeLabel } from "./StandActivityCalendar"
 import { dayOffset, standRunCount, useStandActivityRange, useStandRuns } from "./stand-activity"
@@ -30,29 +31,17 @@ export function StandActivityTab({ standId }: { standId: string }) {
   )
 }
 
-function StandRuns({ runs: items }: { runs: InboxItem[] }) {
+function StandRuns({ runs: items }: { runs: InboxRow[] }) {
   if (!items.length) return <p className="py-2 text-sm text-text-muted">这段时间它没有运行</p>
 
   return (
     <ul aria-label="运行记录" className="divide-y divide-border/60">
       {items.map(item => {
-        const reply = replyDraftAction(item)?.content ?? item.reply_draft
         const trigger = item.message
         return (
           <RunRow key={item.id} title={item.subscription} subtitle={`${trigger.sender}：${trigger.content}`}
             result={resultLabel[item.status] ?? item.status} time={formatTime(item.sent_at ?? item.updated_at)}>
-            <div className="max-w-[85%] rounded-xl bg-surface-muted/70 px-3 py-2">
-              <span className="mb-0.5 block text-xs text-text-muted">{trigger.sender}</span>
-              {trigger.content}
-            </div>
-            {reply && (
-              <div className="ml-auto max-w-[85%] rounded-xl bg-primary-soft/60 px-3 py-2">
-                <span className="mb-0.5 block text-xs text-text-muted">{resultLabel[item.status]}</span>
-                {reply}
-              </div>
-            )}
-            {item.decision?.reasoning && <p className="text-xs text-text-muted">{item.decision.reasoning}</p>}
-            <ProcessFold item={item} />
+            <RunDetail row={item} />
           </RunRow>
         )
       })}
@@ -60,10 +49,33 @@ function StandRuns({ runs: items }: { runs: InboxItem[] }) {
   )
 }
 
+function RunDetail({ row }: { row: InboxRow }) {
+  const detail = useInboxDetail(row)
+  if (detail.isError) return <button type="button" onClick={() => void detail.refetch()}>读取失败，重新加载</button>
+  const item = detail.data
+  if (!item) return <p role="status">正在加载处理记录…</p>
+  const reply = replyDraftAction(item)?.content ?? item.reply_draft
+  return <>
+    <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-xl bg-surface-muted/70 px-3 py-2">
+      <span className="mb-0.5 block text-xs text-text-muted">{item.message.sender}</span>
+      {item.message.content}
+    </div>
+    {reply && (
+      <div className="ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-xl bg-primary-soft/60 px-3 py-2">
+        <span className="mb-0.5 block text-xs text-text-muted">{resultLabel[item.status]}</span>
+        {reply}
+      </div>
+    )}
+    {item.decision?.reasoning && <p className="text-xs text-text-muted">{item.decision.reasoning}</p>}
+    <ProcessFold item={item} />
+  </>
+}
+
 function RunRow({ title, subtitle, result, time, children }: { title: string; subtitle?: string; result: string; time: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
   return (
     <li>
-      <details className="group py-1">
+      <details className="group py-1" onToggle={event => setOpen(event.currentTarget.open)}>
         <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 rounded-md px-2 py-2 hover:bg-surface-muted/60 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium">{title}</span>
@@ -72,7 +84,7 @@ function RunRow({ title, subtitle, result, time, children }: { title: string; su
           <span className="text-xs text-text-muted">{result}</span>
           <span className="text-xs tabular-nums text-text-muted">{time}</span>
         </summary>
-        <div className="space-y-3 px-2 pb-3 pt-1 text-sm">{children}</div>
+        <div className="space-y-3 px-2 pb-3 pt-1 text-sm">{open && children}</div>
       </details>
     </li>
   )
