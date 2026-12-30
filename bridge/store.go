@@ -331,7 +331,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 								return err
 							}
 						}
-						if err := s.db.migrateSQLiteV7ToV8(); err != nil {
+						if err := s.db.migrateSQLiteV7ToV8(version == sqliteV7SchemaVersion); err != nil {
 							return err
 						}
 					}

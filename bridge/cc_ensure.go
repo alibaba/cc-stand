@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -273,8 +274,15 @@ func (e *Engine) newConversationCC(ws tree.View, sub dingconfig.SubscriptionConf
 	if err := normalizeCC(&rule); err != nil {
 		return CCRule{}, err
 	}
-	// 工作子目录要能用：那个 Stand 里同名的目录已经是另一个 Stand 时，换成带对话短 id 的名字。
-	if _, err := ws.Abs(rule.StandID, rule.Folder); errors.Is(err, tree.ErrInvalidPath) {
+	// 接手旧订阅时，对话名也可能与 Stand 里的文件（如 AGENTS.md）重名。
+	// 与已有 Stand 冲突时一样，用对话短 ID 区分，已有接管 CC 的目录保持不变。
+	dir, err := ws.Abs(rule.StandID, rule.Folder)
+	if err == nil && seed == ccSeedSubscription {
+		if info, statErr := os.Stat(dir); statErr == nil && info.Mode().IsRegular() {
+			err = tree.ErrInvalidPath
+		}
+	}
+	if errors.Is(err, tree.ErrInvalidPath) {
 		sum := sha256.Sum256([]byte(sub.ID))
 		rule.Folder += "-" + hex.EncodeToString(sum[:4])
 		if _, err := ws.Abs(rule.StandID, rule.Folder); err != nil {

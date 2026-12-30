@@ -247,11 +247,15 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
 	}
+	subs := s.configSnapshot().Subscriptions
 	if wsErr == nil {
 		s.SetWorkspace(ws)
 		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
 		// 照它原来的触发条件和发送策略建，行为不变。
-		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
+		engine.ensureConversationCCs(subs, ccSeedSubscription, true)
+	}
+	if err := engine.migrateSubscriptionMemory(subs); err != nil {
+		return nil, fmt.Errorf("迁移 3.x 订阅记忆失败，请保留数据目录，修复后重启：%w", err)
 	}
 	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
 	engine.SetPluginManager(s.plugins)
