@@ -52,9 +52,10 @@ func activityExcerpt(s string) string {
 	const limit = 120
 	n, cut := 0, 0
 	for index := range s {
-		if n == limit-1 {
+		switch n {
+		case limit - 1:
 			cut = index
-		} else if n == limit {
+		case limit:
 			return s[:cut] + "…"
 		}
 		n++
