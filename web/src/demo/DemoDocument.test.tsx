@@ -4,6 +4,8 @@ import docPages from "../../scripts/docs-pages.json"
 import { DemoDocument } from "./DemoDocument"
 import { demoScripts, routineReplyScript } from "./scripts"
 
+const publicNpx = "npx --registry=https://registry.npmjs.org/ cc-stand@4"
+const globalInstall = "npm install -g cc-stand@4 --registry=https://registry.npmjs.org/\ncc-stand"
 const sourceBuild = [
   "git clone --branch v4.0.0 --single-branch https://github.com/alibaba/cc-stand.git",
   "cd cc-stand",
@@ -144,6 +146,8 @@ describe("交互演示文档", () => {
 
   it("英文文章不丢失章节、语言和站点前缀", () => {
     openDocs("/cc-stand/docs/getting-started/?lang=en#添加第一个对话", "getting-started")
+    expect(screen.getByText(publicNpx, { selector: "pre" })).toBeInTheDocument()
+    expect(screen.getByText(/^npm install -g/).textContent).toBe(globalInstall)
     const target = screen.getByRole("heading", { name: "Add the first chat" })
     expect(target.id).toBe("添加第一个对话")
     expect(vi.mocked(target.scrollIntoView).mock.contexts).toContain(target)
@@ -194,12 +198,18 @@ describe("交互演示文档", () => {
     fireEvent.click(screen.getByRole("button", { name: "切换为暗色" }))
     expect(screen.getByRole("banner").parentElement?.dataset.docsTheme).toBe("dark")
     expect(localStorage.getItem("cc-stand-theme")).toBe("system")
-    const command = screen.getByText("npx cc-stand", { selector: "pre" })
+    const command = screen.getByText(publicNpx, { selector: "pre" })
     expect(command.closest(".docs-code")?.querySelector("button")).toHaveAccessibleName("复制内容")
     if (id === "getting-started") {
       expect(screen.getByText(/^git clone /).textContent).toBe(sourceBuild)
-      expect(screen.getByText(/^npm install -g/).textContent).toBe("npm install -g cc-stand\ncc-stand")
+      expect(screen.getByText(/^npm install -g/).textContent).toBe(globalInstall)
     }
+  })
+
+  it.each(["zh-CN", "en"])("%s 钉钉排障指令沿用公网 npm 的 4.x 版本", lang => {
+    openDocs(`/cc-stand/docs/dws-diagnostics/?lang=${lang}`, "dws-diagnostics")
+    expect(screen.getByText(/^npx /, { selector: "pre" }).textContent)
+      .toBe(`${publicNpx} doctor --json\n${publicNpx} dws status --json`)
   })
 
   it("从文档直接播放其他演示，退出后仍能阅读原文", () => {

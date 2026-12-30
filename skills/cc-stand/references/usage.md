@@ -1,38 +1,18 @@
 # 使用说明
 
-## 产品模型
+## 4.0 的工作方式
 
-cc-stand 不是公共群 bot，而是辅助个人账号的钉钉消息工作流：
+从[工作台操作](workbench.md)查看首次练习、动态审核、全部忽略、拉取消息、定时 CC、知识库、记忆和插件用法。首次引导中的角色与风险偏好决定 Prompt 起点。决定是否批准外发时，检查具体 CC 的动作权限和外发策略。
 
 ```text
 钉钉单聊 / 群聊
-  -> 订阅与 trigger 过滤
-  -> subscription proxy 判断 ignore / reply / execute / action
-  -> execution Agent 只处理工程任务并返回结果
-  -> Bridge 校验并持久化 Action Plan
-  -> 当前订阅 send_policy 决定整组审批或执行
+  → 对话和 CC 匹配，可能命中多个 Stand
+  → 消息处理 Agent 决定忽略、起草回复或交办任务
+  → 任务执行 Agent 返回结果
+  → bridge 校验行动方案和权限，依照发送策略等待批准或执行
 ```
 
-对方看到的是用户个人账号发出的回复。WebUI 是控制面，不是另一个钉钉客户端；execution Agent 不能直接发送聊天消息、贴表情、撤回或写待办。
-
-## 首次使用与 WebUI
-
-第一次打开 WebUI：
-
-1. 在首页选择工作角色与风险偏好。建议先用“通用 + 适当”。
-2. 在设置页确认 DWS profile 与 daemon 正常。
-3. 添加一个真实需要处理的单聊或群聊；先保持 `send_policy: approval`。
-4. 群聊设置 @、关键词或其他明确 trigger，避免处理所有噪声。
-5. 选择 proxy 与 execution Agent，用低风险消息验证摄取、执行、草稿和审批。
-
-角色可选通用、运营、HR、研发、需求交接；风险可选放行、适当、保守。它们只载入 Prompt 起始 Markdown，不能覆盖付款、合同签署等固定最终提交边界，也不替代 `send_policy`。需求交接角色只载入 Proxy 层骨架，Execution 层仍须单独粘贴执行规则。
-
-主要区域：
-
-- Dashboard / Inbox：活动轮次、草稿、Action Plan、失败与阻塞项；
-- Subscriptions：创建、Fork、启停、触发、Agent、回复与执行规则；
-- Runtime：Proxy/Execution session、事件和执行结果；
-- Settings：daemon、DWS profile、Agent、默认订阅、Prompt 工作台、全局规则、更新和诊断。
+对外动作使用登录用户的身份。任务执行 Agent 禁止直接操作 DWS 发送、表情、撤回或待办。独立 Stand 对话、对话内的「交给 Stand」和对外的「直发」有不同影响，操作前先核对目标。
 
 ## TUI
 
@@ -55,14 +35,14 @@ TUI 与 CLI 都是运行中 server 的客户端，不应另起第二个写引擎
 
 ## 订阅、默认订阅与 Fork
 
-手工创建：
+在 WebUI 中从「对话 → ＋」添加。命令行先搜索并核对目标组织，使用返回的 ID 代替下列占位符。单聊请明确指定已确认的 DWS profile。
 
 ```bash
 cc-stand search person <query> --json
 cc-stand search group <query> --json
 cc-stand search top --limit 20 --json
 
-cc-stand subs add --type user --target <userId> --target-open-id <openId> \
+cc-stand subs add --type user --profile <profile> --target <userId> --target-open-id <openId> \
   --name <name> --send-policy approval
 cc-stand subs add --type group --target <openConversationId> \
   --name <name> --send-policy approval
@@ -126,7 +106,7 @@ execution session 查询
 
 ```bash
 cc-stand subs fork <source-id> --target <openConversationId> --name <群名>
-cc-stand subs fork <source-id> --type user --target <userId> \
+cc-stand subs fork <source-id> --type user --profile <profile> --target <userId> \
   --target-open-id <openId> --name <联系人名>
 ```
 
@@ -262,30 +242,17 @@ cc-stand subs proactive <subscription_id> <instruction...>
 
 它把去掉前缀后的内容作为当前订阅的一次 proactive round，不路由到全局助手，仍使用当前 Proxy、Execution 与 `send_policy`。对方发送、空 prompt、订阅禁用或大小写不同都不触发该控制语义。
 
-## 跨订阅协作 / Mission
+## Stand 接力与跨订阅协作
 
-订阅间统一通过 `cc-stand subs message --to <订阅ID> --stdin` 内部沟通；简单通知和单次问答
-不需要 Mission，持续事项添加 `--mission <Mission ID>`。普通订阅的主动协作需要有效
-`allow_cross_subscription_coordination`；开启全局管理即具备主动协调资格，目标只需启用。
-所有已启用接收方均可用 `--in-reply-to <原消息ID>` 回传，或在已参与的 Mission 内
-向发起方反馈，即使自身开关关闭；这不授予继续向第三方交办的权限。
-
-`subs proactive`、`subs send` 和控制台直接指令接口仅供本人操作，Agent 不调用这些入口。
-当前 `mission start` 只建记录，实际联系仍需 `subs message`；当前没有 `--temporary` 或新的
-`mission report` 命令。用户只需自然语言提出事项，不需要了解 Mission 命令。
-
-边界：
-
-- 开关只授权协调，目标外发仍受目标 `allow_extended_send`、`send_policy` 和免责声明约束；
-- 未订阅联系人不会自动创建，匹配不唯一会停下来；
-- `sending` / `unknown` 不自动重发；
-- 从 Web 控制台发起时，补充问题和结果留在原控制请求，不自动发到该订阅聊天；
-- Agent 使用 `mission list` / `show <id>` 查看记录和往来；发起方用 `update <id> --stdin` 维护
-  摘要，用 `archive <id>` 归档。参与者通过内部消息回传；更新记录本身不触发执行。
+- **委托或唤醒**。`cc-stand continuation targets` 查看可选目标。`send` 交给独立 Stand 或具体 CC，`wake` 让来源在指定时间醒来一次。可用稳定的 `--request-id` 防止重复交办。内部接收回执只表示接收，原发起方按原 CC 的权限和策略决定外发。
+- **身份**。本人在回环地址操作时，服务端与 CLI 需设置同一个至少 32 字符的 `CC_STAND_OWNER_CONTROL_TOKEN`，发起时用 `--from-cc` 或 `--from-stand` 指明来源。不要将凭据写进命令行或配置。Proxy 由当前轮次绑定，不能传这两个来源参数。受托 Proxy 用 `continuation reply --in-reply-to` 向原委托回传。Execution 只向 Proxy 返回结果。
+- **内部消息**。使用 `cc-stand subs message --to <订阅ID> --stdin`。主动跨订阅交办需有 `allow_cross_subscription_coordination` 或全局管理资格。已启用的接收方可以用 `--in-reply-to` 向来源反馈，不能据此交办给第三方。
+- **持续事项**。Mission 记录目标和进度。`mission start` 只建记录，实际交办需另发内部消息或接力。通过 `--mission` 关联事项。用 `mission list` 或 `show` 查看，发起方用 `update` 维护进度，`archive` 归档。归档不撤回消息。
+- **外发边界**。跨订阅开关不能绕过目标权限和发送策略。`subs proactive`、`subs send` 和直接指令接口只供本人操作。不要从模糊联系人推断目标。结果不明先核实。
 
 ## Schedule、Memory 与 Dream
 
-原生 schedule 管理主动任务：
+先区分对话里的定时 CC、接力的一次唤醒与独立的 schedule。管理定时 CC 时使用对话内的 CC 面板。以下命令只针对原生 schedule，运行、修改或恢复任务前核对外发影响。
 
 ```bash
 cc-stand schedule list
@@ -303,11 +270,11 @@ cc-stand schedule status
 
 主动轮次外发仍需要目标订阅允许扩展发送，并服从自己的 `send_policy`。
 
-初始化订阅记忆：
+优先使用对话内的「初始化记忆」。以下维护命令会直接打开本地存储，仅在原服务已停止且具备备份时使用。时间等参数放在订阅 ID 之前。`--enable-dream` 还会修改自动记忆设置，需要用户明确选择。
 
 ```bash
-cc-stand init-memory <subscription_id> --since "2026-06-08 00:00:00"
-cc-stand init-memory <subscription_id> --since "2026-06-08 00:00:00" --enable-dream
+cc-stand init-memory --since "2026-06-08 00:00:00" <subscription_id>
+cc-stand init-memory --since "2026-06-08 00:00:00" --enable-dream <subscription_id>
 ```
 
 历史回填会分段落盘并持久化断点。结果为 partial 时，保持相同 `--since` 再次运行即可续拉；不要删除 checkpoint 或重头导入。
@@ -315,8 +282,8 @@ cc-stand init-memory <subscription_id> --since "2026-06-08 00:00:00" --enable-dr
 手工 Dream：
 
 ```bash
-cc-stand dream <subscription_id> --dry-run
-cc-stand dream <subscription_id> --date YYYY-MM-DD
+cc-stand dream --dry-run <subscription_id>
+cc-stand dream --date YYYY-MM-DD <subscription_id>
 cc-stand dream --all --dry-run
 ```
 
@@ -333,24 +300,23 @@ cc-stand dream --all --dry-run
 
 ## Headless 命令地图
 
-普通 operator 常用：
+以下为命令索引，按需选用。涉及配置和日志时只提取脱敏摘要。
 
 ```bash
 cc-stand status --json
 cc-stand doctor --json
 cc-stand daemon status --json
 cc-stand dws status --json
-cc-stand inbox list
-cc-stand config show
+cc-stand inbox list --open --metadata-only
+cc-stand config path
 cc-stand prompt show
 cc-stand prompt preview
 cc-stand subs list
 cc-stand schedule status
-cc-stand poll
 cc-stand logs --lines 200
 ```
 
-`reply`、`act`、`recall`、`todo`、`react`、`react-text`、`unreact`、`execute`、`progress`、`mission`、`history`、`rich`、`notify` 和 `a2a` 主要供 Proxy/Execution harness 使用。不要把内部工具命令当作普通用户直发捷径。
+`cc-stand poll` 会主动触发轮询，可能真实外发，不用作只读检查。`timer` 与 `knowledge` 是当前轮次工具。`reply`、`act`、`recall`、`todo`、`react`、`react-text`、`unreact`、`execute`、`progress`、`mission`、`history`、`rich`、`notify` 和 `a2a` 主要供 Proxy/Execution harness 使用。不要把内部工具命令当作普通用户直发捷径。
 
 ## Headless 排障约定
 
@@ -359,7 +325,7 @@ cc-stand logs --lines 200
 `cc-stand doctor` 会比对 CLI 与运行中 server 的构建戳，并给出三种结论：
 
 ```text
-build: ok (cli v2.5.3 (2e2f43484abc) / server v2.5.3 (2e2f43484abc))
+build: ok (cli v4.0.0 (…) / server v4.0.0 (…))
 build: MISMATCH (…) — CLI 与 server 构建不一致；协议性错误（428/412/409）可能由此引起
 build: unknown (…) — 缺少版本戳（构建时未注入 version/commit），无法核对
 ```
@@ -376,9 +342,9 @@ build: unknown (…) — 缺少版本戳（构建时未注入 version/commit）�
 能走窄接口就不要整份 PUT：
 
 ```bash
-cc-stand subs edit <id> -send-policy auto -trigger-scope others -trigger-keyword 帮忙
-cc-stand subs edit <id> -skip-if-owner-replied false
-cc-stand subs edit <id> -skip-pre-round-if-owner-replied false
+cc-stand subs edit <id> -send-policy approval -trigger-scope others -trigger-keyword 帮忙
+cc-stand subs edit <id> -skip-if-owner-replied true
+cc-stand subs edit <id> -skip-pre-round-if-owner-replied inherit
 ```
 
 `cc-stand config edit` 是 WebUI 之外唯一的整份配置路径（加 `agents:` 条目等无 flag
@@ -420,7 +386,7 @@ action、Action Plan 的投递状态与远端消息 ID，以及每条消息的 `
 只看待处理条目（与 Web 控制台 badge 同口径）：
 
 ```bash
-cc-stand inbox list -open
+cc-stand inbox list -open -metadata-only
 ```
 
 `pending_reply` 是「Agent 对你说」，不是等你清理的待办，因此不计入 `-open`；
@@ -435,7 +401,7 @@ cc-stand inbox list -open
 两者用 `origin_item_id` 显式互链，`inbox show` 会把关联轮次一并列出：
 
 ```bash
-cc-stand inbox show <sub>-<round>-<seq>
+cc-stand inbox show <sub>-<round>-<seq> -metadata-only
 # related rounds:
 #   derived:  <sub>-exec-<hash>  ignored  decision=ignore
 ```

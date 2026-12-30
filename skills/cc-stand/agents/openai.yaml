@@ -1,4 +1,4 @@
 interface:
   display_name: "cc-stand"
-  short_description: "安装、配置、使用并排查 cc-stand 个人数字替身工作台。"
-  default_prompt: "使用 $cc-stand 安装、配置、使用或排查 cc-stand，并按当前 WebUI、CLI 与 DWS 能力完成验证。"
+  short_description: "安装或升级 cc-stand 4.0，管理钉钉对话、CC 和待审核草稿"
+  default_prompt: "请用 $cc-stand 检查我的安装和配置，保留已有数据，指导我用 4.0 生成一条待审核草稿，不要发给对方。"

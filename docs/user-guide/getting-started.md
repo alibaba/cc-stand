@@ -15,7 +15,7 @@
 首次使用可以通过 npm 启动，也可以从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载预编译程序或[自行构建](./getting-started.md#用-go-工具链从源码构建)。
 
 ```bash
-npx cc-stand
+npx --registry=https://registry.npmjs.org/ cc-stand@4
 ```
 
 首次运行按提示下载对应平台的程序。默认同时启动控制台和后台服务（Daemon）。保持终端运行，浏览器未自动打开时访问[本机控制台](http://127.0.0.1:8420)。
@@ -25,7 +25,7 @@ npx cc-stand
 首次只想试一个单聊，可改用这条命令，先打开控制台。
 
 ```bash
-npx cc-stand server --addr 127.0.0.1:8420 --open
+npx --registry=https://registry.npmjs.org/ cc-stand@4 server --addr 127.0.0.1:8420 --open
 ```
 
 点左侧对话列表上方的「新对话的默认规则」，分别打开「新私聊」和「新群聊」，关闭「自动建立对话」并各自保存。这只影响新对话。已有对话仍按各自的 CC 处理，可在列表里暂停不参与练习的对话。
@@ -84,10 +84,10 @@ npx cc-stand server --addr 127.0.0.1:8420 --open
 
 ## 其他安装方式
 
-全局安装后，可直接运行 `cc-stand`。
+本页的 npm 和 npx 命令从公网 npm 获取最新的 4.x 版本，保留本机默认镜像设置。全局安装后可直接运行 `cc-stand`。
 
 ```bash
-npm install -g cc-stand
+npm install -g cc-stand@4 --registry=https://registry.npmjs.org/
 cc-stand
 ```
 
