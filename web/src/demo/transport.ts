@@ -1,5 +1,6 @@
 import type { CCDefault, CCDefaultKind, CCRule, TreeEntry } from "@/api/stands"
 import type { InboxItem, Subscription } from "@/types/api"
+import { canDismiss, reviewState } from "@/stand/review"
 import { demoEvent, demoMessage, demoNow, demoSelf, demoTakeover, markDemoSent } from "./data"
 import { getDemoState } from "./store"
 import type { DemoState } from "./types"
@@ -185,6 +186,22 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     return response(state.inbox.filter((entry) => !subscriptionId || entry.subscription_id === subscriptionId))
   }
   if (method === "GET" && pathname === "/api/inbox/blocked") return response([])
+  if (method === "POST" && pathname === "/api/poll-once") return response({ new_messages: 0 })
+  if (method === "POST" && (pathname === "/api/inbox/batch-dismiss" || pathname === "/api/inbox/batch-retry")) {
+    const dismiss = pathname.endsWith("batch-dismiss")
+    const ids = Array.isArray(body.ids) ? [...new Set<string>(body.ids)] : []
+    const results = ids.map(id => {
+      const item = state.inbox.find(entry => entry.id === id)
+      if (!item || !canDismiss(item) || (!dismiss && (!item.action_plan || reviewState(item) !== "failed"))) {
+        return { id, ok: false, reason: "此演示轮次不支持该操作" }
+      }
+      if (dismiss) item.status = "ignored"
+      else markDemoSent(item)
+      item.updated_at = demoNow()
+      return { id, ok: true }
+    })
+    return response({ [dismiss ? "dismissed" : "retried"]: results.filter(result => result.ok).length, results })
+  }
   if (method === "GET" && pathname === "/api/execution-sessions") return response(state.executionSessions)
   if (method === "GET" && pathname === "/api/daemon/status") return response(state.daemon)
   if (method === "POST" && pathname === "/api/daemon/start") { state.daemon = { running: true, pid: 8420 }; return response({ status: "ok" }) }
@@ -200,7 +217,7 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/dws/active-profiles") return response([{ profile: "", organization: "示例科技", account: demoSelf.name, primary: true, current: true }])
   if (method === "GET" && pathname === "/api/missions") {
     const subscriptionId = url.searchParams.get("subscription_id")
-    return response({ records: state.missions.filter((entry) => entry.participants.includes(subscriptionId || "")) })
+    return response({ records: state.missions.filter((entry) => !subscriptionId || entry.participants.includes(subscriptionId)) })
   }
   if (method === "GET" && pathname === "/api/plugins") return response({ plugins: [] })
   if (method === "GET" && pathname === "/api/stands") return response({ stands: standViews(state) })
@@ -313,6 +330,14 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (method === "GET" && action === "messages" && activeDesignCase === "loading-skeleton") return new Promise<Response>(() => {})
     if (method === "GET" && action === "messages" && activeDesignCase === "history-error") return response({ error: "演示：历史消息加载失败，请重试。" }, 500)
     if (method === "GET" && action === "messages") return response({ ...state.messages[subscriptionId], pending: state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["queued", "processing", "draft"].includes(entry.status)) })
+    if (method === "POST" && action === "messages/sync") return response({ subscription_id: subscriptionId, new_messages: 0 })
+    if (method === "POST" && action === "init-memory") {
+      const result = { subscription_id: subscriptionId, status: "completed", message_count: state.messages[subscriptionId]?.messages.length ?? 0 }
+      if (!body.async) return response(result)
+      const source = activeSource
+      setTimeout(() => source?.emit("memory_init_complete", result), 500)
+      return response({ subscription_id: subscriptionId, status: "started" })
+    }
     if (method === "POST" && action === "agent") {
       const entry = createTurn(state, subscription, body.content || "空消息")
       state.inbox.push(entry)
@@ -407,6 +432,13 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     const action = match[2]
     if (method === "GET" && !action) return response(entry)
     if (method === "POST" && action === "approve") markDemoSent(entry)
+    if (method === "POST" && (action === "action-plan/retry" || action === "action-plan/reconcile")) {
+      if (reviewState(entry) !== (action === "action-plan/retry" ? "failed" : "unknown")) {
+        return response({ error: "演示轮次状态已变化" }, 409)
+      }
+      entry.action_attempts?.forEach(step => { step.delivery_uncertain = false })
+      markDemoSent(entry)
+    }
     if (method === "POST" && action === "reply") { entry.reply_draft = body.content; markDemoSent(entry) }
     if (method === "POST" && action === "action-plan/reply") {
       const reply = entry.action_plan?.actions.find((item) => item.action_id === body.action_id)

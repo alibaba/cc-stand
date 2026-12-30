@@ -17,6 +17,8 @@
 
 ## 设计
 
+从对话工具栏初始化只回填历史。HTTP 请求省略 `enable_dream` 时，沿用该订阅当前值，不执行配置写入，异步完成也不能把启动时的值写回去。显式传入 true 或 false 的旧设置入口继续申请变更。异步响应 `started` 仅表示已启动，结果以完成、部分完成或失败事件为准。
+
 ### 单轮超时 + 有界重试（platform/dingtalkdws）
 
 `multiPassFetch` 改为分页回调驱动（`HistoryPageHandler`），每轮 fetcher

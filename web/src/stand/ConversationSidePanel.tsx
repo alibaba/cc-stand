@@ -9,11 +9,12 @@ import { cn } from "@/lib/utils"
 // 「CC」是交给 Stand 做什么，「动态」是 Stand 在这个对话里做了什么、在做什么、在等你什么；点对话区不收起，切换对话时收起。
 // 顶部只有一个返回按钮：在编辑或详情里回到列表，在列表里回到对话（收起侧栏）。
 
-export type ConversationSideTab = "delegation" | "missions"
+export type ConversationSideTab = "delegation" | "missions" | "settings"
 
 const tabs: { id: ConversationSideTab; label: string }[] = [
   { id: "delegation", label: "CC" },
   { id: "missions", label: "动态" },
+  { id: "settings", label: "订阅配置" },
 ]
 
 const widePanelQuery = "(min-width: 64rem)"
@@ -24,7 +25,7 @@ function subscribeToPanelWidth(onChange: () => void) {
   return () => media?.removeEventListener("change", onChange)
 }
 
-function isWidePanel() {
+export function isWidePanel() {
   return window.matchMedia?.(widePanelQuery).matches ?? true
 }
 

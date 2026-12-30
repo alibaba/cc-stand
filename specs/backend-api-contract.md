@@ -414,6 +414,18 @@ type SubscriptionMessages = {
 - 群聊使用 DWS group message list。
 - `pending` 只包含当前订阅下非 `sent`、非 `ignored` 的处理项。
 
+### POST `/api/subscriptions/{id}/messages/sync`
+
+立即拉取该订阅的历史消息到本地缓存，返回 `{ subscription_id, new_messages }`。
+不执行新消息轮询，不唤醒 Agent。全局检查新消息使用 `POST /api/poll-once`。
+
+### POST `/api/subscriptions/{id}/init-memory`
+
+请求字段均可选。用 `since` 指定回溯起点（RFC3339）。传 `async: true` 时返回
+`{ status: "started", subscription_id }`，后台任务完成或失败后通过事件通知。
+只有显式传入布尔值 `enable_dream` 时，初始化成功后才写回该订阅的记忆巩固设置。
+省略或传 `null` 保留原值，不回写配置。
+
 ### POST `/api/subscriptions/{id}/proactive`
 
 显式发起一条允许对外发送的主动消息或任务，仍然经过 Subscription Proxy、
@@ -1028,6 +1040,14 @@ Response:
 
 Response: `InboxItem[]`
 
+可选 `view=activity` 返回动态列表摘要，沿用订阅和 Talk 可见性限制，排除独立 Stand 聊天。
+每项含轮次 ID、订阅、状态、时间、`revision`、`message`（ID、发送人、原文预览）和
+`can_dismiss`，以及按需提供的 `stand_id`、`cc_id`、`triggered_message_ids`、
+`send_policy`、`timer_due_at`、`script`、`preview`、`no_reply`、`internal_continuation`、
+`plan_id`、`action_count`、`delivery_state`（`uncertain`、`sending`、`failed`）。
+原文及结果预览各最多 120 个字符。列表不携带完整行动方案或工具轨迹。
+审批前按 ID 读取详情并核对版本、状态和计划 ID，不能用截断预览提交回复。
+
 ### GET `/api/inbox/{id}`
 
 读取单个执行流条目。
@@ -1195,7 +1215,8 @@ plan 已提交时不会创建 Execution run；正常路径 interrupt 当前 turn
 
 ### POST `/api/inbox/dismiss-all`
 
-批量将所有非终态 inbox item 标记为 ignored（一键已读）。
+将符合忽略条件的草稿和明确失败项标记为 `ignored`，保留原记录。
+带筛选条件的「全部忽略」使用 `batch-dismiss`，按确认时的 ID 集合提交。
 
 Response:
 
@@ -1254,8 +1275,9 @@ Response:
 
 ### POST `/api/inbox/batch-dismiss`
 
-按 ID 批量忽略条目。只接受 `draft` / `failed` 且未绑定 Mission 的条目；
-其余逐条拒绝并在 `results` 中给出原因。`ids` 必填、去重、最多 500 个。
+按 ID 批量忽略条目。只接受结果明确的 `draft` / `failed` 条目。
+独立 Stand 聊天、发送或撤回途中、投递结果不明的条目会被拒绝。写入前再次校验，
+逐条在 `results` 中返回结果和失败原因。`ids` 必填、去重、最多 500 个。
 
 Request:
 
