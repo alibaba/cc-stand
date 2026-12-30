@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { errorToast } from "@/lib/error-toast"
 import { cn } from "@/lib/utils"
+import { ProposalSource, standOf } from "./KnowledgeOrigin"
 import { whenLabel } from "./knowledge"
 import { baseName, changedToast } from "./paths"
 
@@ -54,12 +55,13 @@ export function KnowledgeHistoryDialog({ path, current, onRestored, onClose }: {
                         <button type="button" aria-pressed={item.commit_sha === selected} onClick={() => setPicked(item.commit_sha)}
                           className="block w-full cursor-pointer rounded-md px-2 py-1.5 text-left hover:bg-surface-muted aria-pressed:bg-surface-muted">
                           <span className="block text-sm">{whenLabel(item.committed_at)}</span>
-                          <span className="block truncate text-xs text-text-muted">{authorLabels[item.author] ?? item.author} · {item.summary}</span>
+                          <span className="block truncate text-xs text-text-muted">{item.proposal ? `${standOf(item.proposal)} · 本人批准` : `${authorLabels[item.author] ?? item.author} · ${item.summary}`}</span>
                         </button>
                       </li>
                     ))}
                   </ul>
                   <div className="flex min-h-0 min-w-0 flex-col gap-3">
+                    {versions.find((item) => item.commit_sha === selected)?.proposal && <ProposalSource proposal={versions.find((item) => item.commit_sha === selected)!.proposal!} />}
                     {version.isLoading ? <p className="text-sm text-text-muted">读取中…</p>
                       : version.error ? <p role="alert" className="text-sm text-destructive">读取失败：{reasonOf(version.error)}</p>
                         : version.data && <VersionBody key={version.data.commit_sha} diff={version.data.diff} content={version.data.content} />}
@@ -78,15 +80,16 @@ export function KnowledgeHistoryDialog({ path, current, onRestored, onClose }: {
   )
 }
 
-function VersionBody({ diff, content }: { diff: string; content: string }) {
-  const [full, setFull] = useState(false)
+/** 一版的改动，可以切到全文 */
+export function VersionBody({ diff, content, startFull = false }: { diff: string; content: string; startFull?: boolean }) {
+  const [full, setFull] = useState(startFull)
   // 只留正文的增减：去掉第一个 @@ 和它之前的文件头，中间的 @@ 表示跳过了没变的内容
   const lines = diff.split("\n").filter((line) => line && !line.startsWith("\\"))
   const hunk = lines.findIndex((line) => line.startsWith("@@"))
   const body = hunk < 0 ? [] : lines.slice(hunk + 1)
   return <>
     <div className="flex items-center justify-between gap-2">
-      <h3 className="text-xs font-semibold">{full ? "这一版的全文" : "这一版的改动"}</h3>
+      <h3 className="text-xs font-semibold">{full ? "全文" : "改动"}</h3>
       <button type="button" onClick={() => setFull((value) => !value)} className="cursor-pointer text-xs text-text-muted hover:text-primary">{full ? "看改动" : "看全文"}</button>
     </div>
     <div className="min-h-0 max-h-[50vh] overflow-auto rounded-md border border-border p-3 font-mono text-xs leading-5">

@@ -25,6 +25,7 @@ func (s *Server) reloadCCs() {
 		s.engine.reloadCCs()
 	}
 	s.refreshPluginTriggers()
+	s.refreshDocumentTriggers()
 }
 
 func (s *Server) workspaceOrError() (tree.Workspace, error) {
@@ -131,6 +132,9 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 		}
+		if err := s.rejectDirectKnowledgeWrite(r, path); err != nil {
+			return nil, err
+		}
 		var etag string
 		record, err := s.versions.Track(path, "保存", s.changeActor(r), func() (_ string, err error) {
 			etag, err = workspace.WriteFile(path, []byte(body.Content), r.Header.Get("If-Match"))
@@ -141,6 +145,7 @@ func (s *Server) handleTreeFile(w http.ResponseWriter, r *http.Request) (any, er
 		}
 		w.Header().Set("ETag", etag)
 		s.reloadCCs()
+		s.wakeDocumentTriggers()
 		s.Broadcast("tree_changed", map[string]any{"paths": []string{path}})
 		return struct {
 			Path string `json:"path"`
@@ -188,6 +193,9 @@ func (s *Server) handleTreeCreateNode(r *http.Request) (any, error) {
 		}
 		result, path = entry, entry.Path
 	case string(tree.KindFile):
+		if err := s.rejectDirectKnowledgeWrite(r, pathpkg.Join(body.Parent, body.Name)); err != nil {
+			return nil, err
+		}
 		entry, err := workspace.CreateFile(body.Parent, body.Name)
 		if err != nil {
 			return nil, treeAPIError(err)
@@ -238,6 +246,7 @@ func (s *Server) handleTreeMove(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	s.renameDocCCPaths(treePath(body.Path), entry.Path)
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, body.NewParent, entry.Path}})
 	return struct {
@@ -264,9 +273,10 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
 	}
+	origPath := treeItemPath(workspace, body.Path)
+	from := treePath(origPath)
 	var entry tree.Entry
-	record, err := s.versions.Track(treeItemPath(workspace, body.Path), "改名或移动", s.changeActor(r), func() (_ string, err error) {
-		from := treePath(treeItemPath(workspace, body.Path))
+	record, err := s.versions.Track(origPath, "改名或移动", s.changeActor(r), func() (_ string, err error) {
 		err = s.relocate(workspace, from, treePath(pathpkg.Dir(from)+"/"+body.NewName), func() (err error) {
 			entry, err = workspace.Rename(body.Path, body.NewName)
 			return err
@@ -279,6 +289,7 @@ func (s *Server) handleTreeRename(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, treeAPIError(err)
 	}
+	s.renameDocCCPaths(from, entry.Path)
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": []string{body.Path, entry.Path}})
 	return struct {
@@ -302,6 +313,16 @@ func (s *Server) relocate(workspace tree.Workspace, from, to string, move, undo 
 		s.Broadcast("cc_changed", map[string]any{"id": id})
 	}
 	return err
+}
+
+// renameDocCCPaths 在文档或目录改名、移动成功后，把指向它的文档变化 CC 同步更新到新路径。
+func (s *Server) renameDocCCPaths(from, to string) {
+	if s.engine == nil || s.engine.store == nil || from == "" || to == "" || from == to {
+		return
+	}
+	if n, err := s.engine.store.RenameDocCCPaths(from, to); err == nil && n > 0 {
+		s.Broadcast("cc_changed", map[string]any{"path": to})
+	}
 }
 
 func treeAPIError(err error) error {

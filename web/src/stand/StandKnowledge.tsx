@@ -1,8 +1,6 @@
 import { useState, type FormEvent } from "react"
 import { Link, useSearch } from "@tanstack/react-router"
 import { BookOpen, Brain, Folder, Pencil, Plus, UserRound } from "lucide-react"
-import Markdown from "react-markdown"
-import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
 import { ApiError } from "@/api/client"
 import { useSaveTreeFile, useTreeDir, useTreeFile } from "@/api/stands"
@@ -10,8 +8,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { FullscreenRuleEditor } from "@/components/fullscreen-rule-editor"
 import { errorToast } from "@/lib/error-toast"
+import { KnowledgeMarkdown } from "./KnowledgeMarkdown"
 import { defaultStandInstructions, standFilePath, standInstructionsFile, standMemoryFile, userProfileFile, type Stand } from "./stands"
 import { useAllCcRules } from "./api"
+import { StandDocuments } from "./StandDocuments"
 
 // Stand 的知识就是它目录里的文件：工作指南（AGENTS.md）你写；长期记忆（MEMORY.md）和 memory/ 是它自己记的；
 // 关于你（USER.md）所有 Stand 共用，在根目录
@@ -126,6 +126,7 @@ export function StandKnowledge({ stand }: { stand: Stand }) {
         <ul className="space-y-0.5">
           {pinnedFiles.map(({ path: file }) => <li key={file}>{fileButton(file)}</li>)}
         </ul>
+        <StandDocuments stand={stand} />
         {folders.map((folder) => {
           const entries = files.filter((file) => file.startsWith(folder.path))
           return (
@@ -205,14 +206,10 @@ export function StandKnowledge({ stand }: { stand: Stand }) {
         ) : readFailed ? (
           <p role="alert" className="text-sm text-destructive">读取失败：{file.error instanceof Error ? file.error.message : String(file.error)}</p>
         ) : content.trim() ? (
-          <div className="prose prose-sm break-words text-text-secondary dark:prose-invert">
-            <Markdown remarkPlugins={[remarkGfm]} components={{
-              // 只有标题、下面没写的段落：显示「还没写」，点了进编辑
-              a: ({ href, children }) => href === "#edit"
-                ? <button type="button" onClick={edit} className="text-text-muted no-underline hover:text-primary">{children}</button>
-                : <a href={href}>{children}</a>,
-            }}>{viewingMemory ? content : markEmptySections(content)}</Markdown>
-          </div>
+          <KnowledgeMarkdown
+            content={viewingMemory ? content : markEmptySections(content)}
+            onEditLink={viewingMemory ? undefined : edit}
+          />
         ) : <p className="text-sm text-text-muted">还没写</p>}
       </section>
     </div>

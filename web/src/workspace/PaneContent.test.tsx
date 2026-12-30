@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { ApiError, api } from "@/api/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { useKnowledgeDrafts } from "@/stand/stands"
 import { PaneContent } from "./PaneContent"
 import { ResourcePicker } from "./ResourcePicker"
 import { WorkspacePage } from "./WorkspacePage"
@@ -35,6 +36,10 @@ beforeEach(() => {
     if (path.endsWith("/messages")) return { messages: [], has_more: false }
     if (path.startsWith("/api/inbox")) return []
     if (path === "/api/cc") return { cc: [] }
+    if (path === "/api/knowledge/proposals") return { proposals: [] }
+    if (path === "/api/knowledge/doc-cc") return { cc: [], statuses: [] }
+    if (path === "/api/knowledge/shared") return { refs: [], auto_send: false }
+    if (path === "/api/knowledge/origin") return { created: null, updated: null }
     if (path === "/api/tree/recent") return { files: [] }
     if (path === "/api/tree/file") return { path: searchParams.get("path"), content: "原文", etag: "v1" }
     if (path === "/api/tree") return { entries: searchParams.get("path") === "资料"
@@ -45,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useKnowledgeDrafts.setState({ drafts: {} })
   localStorage.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -64,6 +70,12 @@ async function replace(name: RegExp) {
   fireEvent.contextMenu(button("关闭窗格").closest("header")!)
   fireEvent.click(screen.getByRole("menuitem", { name: "更换内容" }))
   fireEvent.click(await screen.findByRole("option", { name }))
+}
+
+async function editDocument() {
+  await screen.findByText("原文")
+  fireEvent.click(button("编辑"))
+  return screen.getByRole("textbox")
 }
 
 function attach() {
@@ -156,8 +168,7 @@ it("从文档返回上级可取消，保存冲突后重试离开也不能覆盖�
   const put = vi.spyOn(api, "putWithMeta").mockRejectedValueOnce(new ApiError(409, "已修改"))
     .mockResolvedValue({ body: { path: documentFile.id, etag: "v2" }, etag: "v2" })
   workspace(documentFile)
-  fireEvent.doubleClick(await screen.findByText("原文"))
-  const editor = screen.getByRole("textbox")
+  const editor = await editDocument()
   fireEvent.change(editor, { target: { value: "新增段落" } })
   fireEvent.click(button("资料"))
   fireEvent.click(within(screen.getByRole("dialog")).getByText("取消"))
@@ -207,21 +218,23 @@ it("两个窗格新建同一路径时，保存并离开只写入第一份，保�
   await waitFor(() => expect(put).toHaveBeenLastCalledWith(expect.any(String), { content: "第二份" }, { "If-Match": "v1" }))
 })
 
-it("更换未保存的文档可放弃修改", async () => {
+it("更换文档时放弃窗格修改，保留知识库页面上同一文档的草稿", async () => {
   const put = vi.spyOn(api, "putWithMeta").mockRejectedValue(new Error("不应写入"))
+  const draft = { content: "知识库草稿", base: { content: "原文", etag: "v1" } }
+  useKnowledgeDrafts.getState().keep(documentFile.id, draft)
   workspace(documentFile)
-  fireEvent.doubleClick(await screen.findByText("原文"))
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "改动" } })
+  fireEvent.change(await editDocument(), { target: { value: "改动" } })
+  expect(useKnowledgeDrafts.getState().drafts[documentFile.id]).toEqual(draft)
   await replace(/^乙 .*对话$/)
   fireEvent.click(button("放弃修改"))
   expect(await screen.findByRole("textbox", { name: "交给 Stand 或直发" })).toHaveValue("")
+  expect(useKnowledgeDrafts.getState().drafts[documentFile.id]).toEqual(draft)
   expect(put).not.toHaveBeenCalled()
 })
 
 it("关闭包含未保存文档的标签可取消，改回原文后直接离开", async () => {
   workspace(documentFile)
-  fireEvent.doubleClick(await screen.findByText("原文"))
-  const editor = screen.getByRole("textbox")
+  const editor = await editDocument()
   fireEvent.change(editor, { target: { value: "有改动" } })
   fireEvent.click(button("新建标签"))
   fireEvent.click(button("关闭标签 工作台"))
@@ -278,8 +291,7 @@ it("仅剩可撤销的消息草稿时离开仍有提醒，取消后可恢复输�
 it("离开工作区前检查隐藏标签的文档，取消后可继续编辑，保存成功才导航", async () => {
   const put = vi.spyOn(api, "putWithMeta").mockResolvedValue({ body: { path: documentFile.id, etag: "v2" }, etag: "v2" })
   const history = workspace(documentFile)
-  fireEvent.doubleClick(await screen.findByText("原文"))
-  const editor = screen.getByRole("textbox")
+  const editor = await editDocument()
   fireEvent.change(editor, { target: { value: "修改过的方案" } })
   fireEvent.click(button("新建标签"))
   expect(screen.queryByRole("dialog")).toBeNull()

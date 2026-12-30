@@ -134,16 +134,31 @@
     outline-offset: 1px;
   }
 
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  :root {
+    --scrollbar-thumb: color-mix(in srgb, var(--color-text-muted) 82%, var(--color-background));
+    --scrollbar-track: transparent;
   }
-  ::-webkit-scrollbar-thumb {
-    background: var(--color-border-strong);
-    border-radius: 4px;
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
-  ::-webkit-scrollbar-track {
-    background: transparent;
+
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
   }
 
   .agent-border,
@@ -233,4 +248,34 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+@layer components {
+  /* 知识库文档阅读画布：正文保持 48rem 舒适行宽，宽表格 / Mermaid 图 / 代码块可延展到 64rem，左边缘严格对齐 */
+  .kb-doc-canvas > :not(.md-wide-block):not([data-doc-body]),
+  .kb-doc-canvas [data-doc-body] > :not(.md-wide-block),
+  .kb-doc-canvas[data-doc-body] > :not(.md-wide-block) {
+    max-width: min(100%, 48rem);
+  }
+
+  .kb-doc-canvas > .md-wide-block,
+  .kb-doc-canvas [data-doc-body] > .md-wide-block,
+  .kb-doc-canvas[data-doc-body] > .md-wide-block,
+  [data-doc-body] > .md-wide-block {
+    max-width: min(100%, 64rem);
+  }
+
+  /* 只读代码块语法高亮 token（复用全局深浅色 CSS 变量，切换主题零 JS 重渲染） */
+  .tok-keyword { color: var(--color-decision); }
+  .tok-string { color: var(--color-success); }
+  .tok-number { color: var(--color-warning); }
+  .tok-type { color: var(--color-primary); }
+  .tok-fn { color: var(--color-primary); }
+  .tok-prop { color: var(--color-warning); }
+  .tok-comment { color: var(--color-text-muted); font-style: italic; }
+  .tok-meta { color: var(--color-text-muted); }
+  .tok-operator { color: var(--color-text-secondary); }
+  .tok-regexp { color: var(--color-destructive); }
+  .tok-deleted { color: var(--color-destructive); }
+  .tok-inserted { color: var(--color-success); }
 }

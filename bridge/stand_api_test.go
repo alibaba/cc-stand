@@ -135,6 +135,16 @@ func (f *apiFakeWorkspace) UpdateStand(standID string, patch tree.StandPatch) (t
 	return tree.Stand{}, tree.ErrNotFound
 }
 
+func (f *apiFakeWorkspace) Knowledge(string) ([]string, error) { return nil, nil }
+
+func (f *apiFakeWorkspace) SetKnowledge(_ string, paths []string) ([]string, error) {
+	return paths, nil
+}
+
+func (f *apiFakeWorkspace) SharedKnowledge() ([]string, error) { return nil, nil }
+
+func (f *apiFakeWorkspace) SetSharedKnowledge(paths []string) ([]string, error) { return paths, nil }
+
 func (f *apiFakeWorkspace) EnsureConversationStand(conversationID, name string) (tree.Stand, bool, error) {
 	for _, stand := range f.stands {
 		if stand.ConversationID == conversationID {

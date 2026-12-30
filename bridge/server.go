@@ -42,7 +42,8 @@ type Server struct {
 	historyPages       historyPageCache
 	engine             *Engine
 	plugins            *PluginManager
-	triggers           atomic.Pointer[triggerScheduler] // 只在 daemon 运行期间有
+	triggers           atomic.Pointer[triggerScheduler]    // 只在 daemon 运行期间有
+	docTriggers        atomic.Pointer[docTriggerScheduler] // 只在 daemon 运行期间有
 	config             *dingconfig.Config
 	configPath         string
 	configSaver        func(*dingconfig.Config) error
@@ -237,6 +238,8 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		s.workspace = ws
 		if s.versions, err = tree.NewVersions(cfg.Runtime.DataDir); err != nil {
 			slog.Warn("knowledge versions unavailable", "error", err)
+		} else {
+			engine.SetVersions(s.versions)
 		}
 	}
 	if err := s.migrateSubscriptionIDs(); err != nil {
@@ -247,11 +250,15 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 		slog.Error("execution migration failed", "error", err)
 		return nil, fmt.Errorf("migrate execution session keys: %w", err)
 	}
+	subs := s.configSnapshot().Subscriptions
 	if wsErr == nil {
 		s.SetWorkspace(ws)
 		// 每个对话都要有自己的 Stand 和一条接管 CC；这次改动之前就有的对话在这里接手，
 		// 照它原来的触发条件和发送策略建，行为不变。
-		engine.ensureConversationCCs(s.configSnapshot().Subscriptions, ccSeedSubscription, true)
+		engine.ensureConversationCCs(subs, ccSeedSubscription, true)
+	}
+	if err := engine.migrateSubscriptionMemory(subs); err != nil {
+		return nil, fmt.Errorf("迁移 3.x 订阅记忆失败，请保留数据目录，修复后重启：%w", err)
 	}
 	s.plugins = NewPluginManager(cfg.Runtime.DataDir, engine.Store())
 	engine.SetPluginManager(s.plugins)
@@ -785,6 +792,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/missions/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/mission/", s.json(s.handleMissionRecords))
 	mux.HandleFunc("/api/internal/subscription-message", s.json(s.handleSubscriptionMessage))
+	mux.HandleFunc("/api/internal/knowledge/", s.json(s.handleKnowledgeTurn))
 	mux.HandleFunc("/api/internal/continuation/", s.json(s.handleContinuationCommand))
 	mux.HandleFunc("/api/internal/timer/", s.json(s.handleTimerCommand))
 	mux.HandleFunc("/api/continuations", s.json(s.handleContinuationActivity))
@@ -4993,10 +5001,11 @@ func (s *Server) launchDaemonLocked(dataDir string) (err error) {
 	reactionLifecycle := s.engine.startTriggerReactionLifecycle(ctx)
 	stopHeartbeat := s.engine.startHeartbeat(ctx)
 	waitTriggers := s.startPluginTriggers(ctx)
+	waitDocTriggers := s.startDocumentTriggers(ctx)
 
 	go func() {
 		defer close(done)
-		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitTriggers(); stopHeartbeat() })
+		s.runInProcessDaemon(ctx, daemonGen, reactionLifecycle, func() { waitDocTriggers(); waitTriggers(); stopHeartbeat() })
 	}()
 	return nil
 }
