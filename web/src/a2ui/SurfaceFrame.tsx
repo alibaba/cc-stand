@@ -18,7 +18,7 @@ export const SurfaceDock = forwardRef<HTMLDivElement, DockProps>(function Surfac
   const [tray, setTray] = useState<HTMLDivElement | null>(null)
   return <>
     <DockContext.Provider value={tray}>
-      <div {...props} ref={ref} />
+      <div {...props} ref={ref} data-surface-log="" />
     </DockContext.Provider>
     {beforeTray}
     <div className={cn("min-w-0 shrink-0", floating ? "px-3" : compact
@@ -130,7 +130,10 @@ export function SurfaceFrame({ label, heading, children, container, inviteTitle 
     setMinimized(false)
     requestAnimationFrame(() => {
       minimizeButton.current?.focus({ preventScroll: true })
-      node.current?.scrollIntoView?.({ block: "start" })
+      // 只滚动当前窗格的消息列表，保持对话标题和输入区原位。
+      const card = node.current
+      const log = card?.closest<HTMLElement>("[data-surface-log]")
+      if (card && log) log.scrollTop += card.getBoundingClientRect().top - log.getBoundingClientRect().top - 8
     })
   }
 

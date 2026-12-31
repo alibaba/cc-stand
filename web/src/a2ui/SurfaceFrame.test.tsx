@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, it } from "vitest"
 import { SurfaceDock, SurfaceFrame } from "./SurfaceFrame"
 
@@ -110,4 +110,16 @@ it("独立打开的卡片只能全屏，Esc 退回原位", () => {
   mode("牌桌", "fullscreen")
   fireEvent.keyDown(document, { key: "Escape" })
   mode("牌桌", "inline")
+})
+
+it("长对话恢复时只在消息列表内定位原卡", async () => {
+  render(conversation("排期"))
+  const log = screen.getByRole("log")
+  log.scrollTop = 1000
+  log.getBoundingClientRect = () => new DOMRect(0, 128, 760, 500)
+  card("排期").getBoundingClientRect = () => new DOMRect(0, 640, 760, 300)
+  click("排期", "最小化")
+  fireEvent.click(trayButton("恢复 排期"))
+  await waitFor(() => expect(log.scrollTop).toBe(1504))
+  expect(document.documentElement.scrollTop).toBe(0)
 })
