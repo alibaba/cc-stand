@@ -35,24 +35,62 @@ const (
 	AgentSentNo      AgentSentState = "no"
 )
 
+// SenderKind tells whether a service proved who is behind a message. The zero
+// value means that the adapter has nothing to add to Message.IsBot.
+type SenderKind string
+
+const (
+	// SenderPerson: the service names a person, whatever app the message came through.
+	SenderPerson SenderKind = "person"
+	// SenderUnverified: the message came through an app and the account behind it
+	// could not be looked up yet, or a mail names the owner's address and nothing
+	// shows that he sent it. It is shown as a person and never answered automatically.
+	SenderUnverified SenderKind = "unverified"
+)
+
+type MessageReaction struct {
+	Emoji string
+	Users []string
+	Count int
+}
 type Message struct {
-	Platform            string         `json:"platform,omitempty"`
-	ID                  string         `json:"id"`
-	OpenMessageID       string         `json:"open_message_id"`
-	ConversationID      string         `json:"conversation_id"`
-	Sender              string         `json:"sender"`
-	SenderUserID        string         `json:"sender_user_id"`
-	SenderOpenID        string         `json:"sender_open_id"`
-	IsSelf              bool           `json:"is_self,omitempty"`
-	AgentSent           AgentSentState `json:"agent_sent,omitempty"`
-	Content             string         `json:"content"`
-	QuotedMessage       *QuotedMessage `json:"quoted_message,omitempty"`
-	Attachments         []Attachment   `json:"attachments,omitempty"`
-	RichRefs            []RichRef      `json:"rich_refs,omitempty"`
-	CreateTime          string         `json:"create_time"`
-	CreateTimeUnixMilli int64          `json:"create_time_unix_milli"`
-	Profile             string         `json:"profile,omitempty"`
-	Raw                 map[string]any `json:"raw,omitempty"`
+	ClientMessageID     string            `json:"-"` // Slack client_msg_id, for matching an echo before its receipt.
+	EditedAt            int64             `json:"edited_at,omitempty"`
+	Deleted             bool              `json:"deleted,omitempty"`
+	Inactive            bool              `json:"inactive,omitempty"`
+	Timezone            string            `json:"timezone,omitempty"`
+	ReplyCount          int               `json:"replyCount,omitempty"`
+	Reactions           []MessageReaction `json:"reactions,omitempty"`
+	ViaBot              bool              `json:"viaBot,omitempty"`
+	BotName             string            `json:"botName,omitempty"`
+	BotAvatar           string            `json:"botAvatar,omitempty"`
+	IsBot               bool              `json:"isBot,omitempty"`
+	SenderKind          SenderKind        `json:"sender_kind,omitempty"`
+	Avatar              string            `json:"avatar,omitempty"`
+	Card                *MessageCard      `json:"card,omitempty"`
+	System              bool              `json:"system,omitempty"`
+	MentionIDs          []string          `json:"-"` // Authoritative Slack IDs, independent of display text.
+	MentionNames        map[string]string `json:"mention_names,omitempty"`
+	ThreadRootID        string            `json:"thread_root_id,omitempty"`
+	Platform            string            `json:"platform,omitempty"`
+	ID                  string            `json:"id"`
+	OpenMessageID       string            `json:"open_message_id"`
+	ConversationID      string            `json:"conversation_id"`
+	Sender              string            `json:"sender"`
+	SenderUserID        string            `json:"sender_user_id"`
+	SenderOpenID        string            `json:"sender_open_id"`
+	MentionsMe          bool              `json:"mentions_me,omitempty"`
+	ThreadID            string            `json:"thread_id,omitempty"`
+	IsSelf              bool              `json:"is_self,omitempty"`
+	AgentSent           AgentSentState    `json:"agent_sent,omitempty"`
+	Content             string            `json:"content"`
+	QuotedMessage       *QuotedMessage    `json:"quoted_message,omitempty"`
+	Attachments         []Attachment      `json:"attachments,omitempty"`
+	RichRefs            []RichRef         `json:"rich_refs,omitempty"`
+	CreateTime          string            `json:"create_time"`
+	CreateTimeUnixMilli int64             `json:"create_time_unix_milli"`
+	Profile             string            `json:"profile,omitempty"`
+	Raw                 map[string]any    `json:"raw,omitempty"`
 }
 
 type QuotedMessage struct {
@@ -63,6 +101,7 @@ type QuotedMessage struct {
 }
 
 type SendReceipt struct {
+	FileID         string `json:"file_id,omitempty"`
 	OpenTaskID     string `json:"open_task_id,omitempty"`
 	UUID           string `json:"uuid,omitempty"`
 	ConversationID string `json:"conversation_id,omitempty"`
@@ -105,14 +144,29 @@ type RichSearchResult struct {
 	Owner     string `json:"owner,omitempty"`
 }
 
+type VideoInfo struct {
+	Duration    int    `json:"duration,omitempty"`
+	Poster      bool   `json:"poster,omitempty"`
+	Playable    bool   `json:"playable,omitempty"`
+	Finder      bool   `json:"finder,omitempty"`
+	Nickname    string `json:"nickname,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 type Attachment struct {
-	Kind       string `json:"kind"`
-	Type       string `json:"type"`
-	ResourceID string `json:"resource_id"`
-	LocalPath  string `json:"local_path,omitempty"`
-	FileName   string `json:"file_name,omitempty"`
-	MimeType   string `json:"mime_type,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Transcript string     `json:"transcript,omitempty"`
+	Video      *VideoInfo `json:"video,omitempty"`
+	Size       int64      `json:"size,omitempty"`
+	Kind       string     `json:"kind"`
+	Type       string     `json:"type"`
+	ResourceID string     `json:"resource_id"`
+	LocalPath  string     `json:"local_path,omitempty"`
+	FileName   string     `json:"file_name,omitempty"`
+	MimeType   string     `json:"mime_type,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	// PosterID is a second resource of the same message: a video's cover image.
+	PosterID   string `json:"poster_id,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
 }
 
 type Contact struct {
@@ -154,11 +208,13 @@ type ConversationMessages struct {
 }
 
 type SelfInfo struct {
-	Nick   string `json:"nick"`
-	Name   string `json:"name"`
-	UserID string `json:"userId"`
-	OpenID string `json:"openId"`
-	Source string `json:"source,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Nick      string `json:"nick"`
+	Name      string `json:"name"`
+	UserID    string `json:"userId"`
+	OpenID    string `json:"openId"`
+	Source    string `json:"source,omitempty"`
 }
 
 type TodoCreateInput struct {

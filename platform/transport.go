@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/alibaba/cc-stand/internal/owner"
 )
 
 var ErrUnsupported = errors.New("platform capability not supported")
@@ -27,16 +29,63 @@ type Transport interface {
 }
 
 type ReadRequest struct {
+	Probe       bool // One incremental chat page, no lookback or thread fan-out.
+	ColdStart   bool // Bound the initial page count even with a nonzero lower time bound.
+	ThreadOnly  bool // Read the requested conversation thread without advancing the chat watermark.
+	Buffered    bool // Consume the immutable directory-sync batch, never used for pre-send refreshes.
+	Threads     []string
+	ThreadRoots map[string]string
+	// ThreadFrom is independent of From. An unvisited thread needs its full history.
+	ThreadFrom  map[string]time.Time
+	MissingRoot bool // ThreadOnly: fetch the root separately if the list omits it.
+	// Recheck also returns messages at or before From, so that edits, deletions
+	// and reactions on stored messages are seen. The newest page is returned
+	// whatever its age, and older pages until From and RecheckFrom are covered.
+	Recheck     bool
+	RecheckFrom time.Time
+	PageSize    int
+	// ThreadLimit bounds the threads visited by this read. Zero keeps the
+	// default of the adapter and a negative value visits none.
+	ThreadLimit int
+	// ThreadHints are visited first. ThreadSeen tells when each thread was last read.
+	ThreadHints   []string
+	ThreadSeen    map[string]time.Time
 	Source        Source
 	From, Through time.Time
 }
 type ReadPage struct {
 	Messages []Message
+	// Discovery and attempts are durable even if pagination fails. Only the
+	// final successful page of a thread proves coverage for that thread.
+	DiscoveredThreads    []string
+	ThreadID             string
+	ThreadCoveredThrough time.Time
 	// CoveredThrough proves a complete prefix, not merely the newest message.
 	// Zero keeps the last durable checkpoint while still storing messages.
 	CoveredThrough time.Time
+	// Listed is set when the service listed every message of an interval.
+	Listed *Listing
 }
-type ReadResult struct{ Complete bool }
+
+// Listing proves coverage after From, up to and including Through. A stored
+// message inside it that IDs does not name no longer exists. Thread is empty
+// for the conversation itself, whose list omits replies.
+type Listing struct {
+	Thread        string
+	From, Through time.Time
+	IDs           []string
+}
+type ReadResult struct {
+	Complete bool
+	// LocalBuffer indicates only the currently retained push queue was drained.
+	LocalBuffer, HoldAutomation bool
+	// Start: nothing older than what is stored now exists at the service.
+	Start bool
+	// Skipped is the oldest message of a read that stopped before it was back at
+	// From. Cursor is where HistoryPager goes on below the oldest one read.
+	Skipped time.Time
+	Cursor  string
+}
 
 type Outbound struct {
 	Source         Source
@@ -44,11 +93,15 @@ type Outbound struct {
 	Text           string
 	Mentions       []string
 	Quote          bool
+	Thread         bool
 	AITag          bool
 	DisclosureText string
 	OperationID    string
-	MediaType      string
+	MediaType      string // "file", "image" or "video"
 	FilePath       string
+	PosterPath     string // JPEG cover of a video, when the client could make one
+	DurationMS     int64
+	Note           string // text that goes out with the file, see Attachments.WithText
 }
 
 type DeliveryState string
@@ -64,9 +117,22 @@ type Delivery struct {
 	State     DeliveryState
 	Receipt   SendReceipt
 	MessageID string
-	// Detail is a sanitized diagnostic, not raw protocol output.
+	// Detail is a sanitized diagnostic, not raw protocol output. A rejected
+	// attachment shows it to the owner as the reason.
 	Detail string
+	// Said is how to say Detail in the owner's language. Without it Detail stands
+	// as it is, the service's own words.
+	Said owner.Said
 }
+
+// Why is the reason of a delivery for the owner.
+func (d Delivery) Why() owner.Said {
+	if d.Said.Text == d.Detail {
+		return d.Said
+	}
+	return owner.Plain(d.Detail)
+}
+
 type ReceiptReader interface {
 	ObserveDelivery(context.Context, SendReceipt) (Delivery, error)
 }

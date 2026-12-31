@@ -188,11 +188,19 @@ CC_STAND_BUILD_PACKAGES := \
 	./cmd/cc-stand \
 	./cmd/cc-stand/tui \
 	./dingconfig \
+	./platform/linkedin \
+	./platform/wechatcli \
+	./platform/wechatcli/imagefile \
+	./platform/wechatcli/videofile \
 	./internal/bundledws \
+	./internal/childproc \
+	./internal/cliio \
 	./internal/cliresolve \
 	./internal/distribution \
 	./internal/issue \
 	./internal/oneshotcli \
+	./internal/owner \
+	./internal/privatefile \
 	./internal/procgroup \
 	./internal/semver \
 	./internal/textutil \
@@ -204,6 +212,8 @@ ifneq ($(GO_TEST_PACKAGE_PARALLELISM),1)
 # Start the longest suite first so the other worker can run the adapters alongside it.
 CC_STAND_TEST_PACKAGES := $(filter ./bridge,$(CC_STAND_TEST_PACKAGES)) $(filter-out ./bridge,$(CC_STAND_TEST_PACKAGES))
 endif
+
+CC_STAND_TEST_PACKAGES += ./internal/hookdiag ./internal/unipiletest ./internal/wxresident
 
 pre-test: test-boundary-ci test-public-boundary test-release-placeholders test-build-ci test-vet-ci test-web-ci
 

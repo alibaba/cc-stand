@@ -30,6 +30,13 @@ print_indented() {
 	sed 's/^/  /' "$1" >&2
 }
 
+# The optional connectors share one runtime inventory across both checks.
+add_optional_packages() {
+	printf '%s\n' platform/linkedin platform/wechatcli \
+		platform/wechatcli/imagefile platform/wechatcli/videofile >>"$1"
+	LC_ALL=C sort -o "$1" "$1"
+}
+
 check_runtime_dependencies() {
 	expected="$TMP_ROOT/runtime-expected"
 	module_err="$TMP_ROOT/runtime-module-error"
@@ -62,16 +69,21 @@ cmd/cc-stand
 cmd/cc-stand/tui
 dingconfig
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
 EOF
+	add_optional_packages "$expected"
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
 		fail "cannot resolve the main Go module; run 'go list -m' and fix the reported error"
@@ -158,16 +170,22 @@ deploy
 dingconfig
 internal/acptest
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
 EOF
+	printf '%s\n' internal/hookdiag internal/unipiletest internal/wxresident >>"$expected"
+	add_optional_packages "$expected"
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
 		fail "cannot resolve the main Go module while checking the repository package surface"
@@ -244,6 +262,8 @@ agent/runtime
 agent/traecli
 platform/dingtalkdws
 EOF
+	printf '%s\n' platform/linkedin platform/wechatcli >>"$expected"
+	LC_ALL=C sort -o "$expected" "$expected"
 
 	git ls-files --cached --others --exclude-standard -- agent platform >"$tracked"
 	: >"$existing"
