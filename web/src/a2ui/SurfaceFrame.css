@@ -1,0 +1,17 @@
+/* 只有独占整张卡片的应用随视口伸缩。混排表单中的应用保持自己声明的高度。 */
+.surface-viewport {
+  container-type: size;
+}
+
+.surface-viewport a2ui-mcp-app[data-a2ui-id="root"] {
+  height: 100cqh !important;
+}
+
+.surface-viewport a2ui-mcp-app[data-a2ui-id="root"] > iframe {
+  flex: none !important;
+  min-height: 100%;
+  max-height: 220%;
+  width: calc(100% / var(--app-scale, 1)) !important;
+  transform-origin: top left;
+  transform: scale(var(--app-scale, 1));
+}

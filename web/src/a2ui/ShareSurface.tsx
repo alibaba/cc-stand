@@ -28,7 +28,7 @@ export function ShareSurface({ instanceID, initiallyOpen = false }: { instanceID
   const [open, setOpen] = useState(initiallyOpen)
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild>
-      <Button size="sm" variant="ghost" className="-mt-1 -mr-1 shrink-0 text-text-secondary">
+      <Button size="sm" variant="ghost" className="shrink-0 text-text-secondary">
         <Share2 size={14} aria-hidden />分享
       </Button>
     </DialogTrigger>

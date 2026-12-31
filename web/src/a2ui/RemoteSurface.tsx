@@ -4,6 +4,7 @@ import { ArrowUpRight, Copy, Ellipsis, LogOut, Radio } from "lucide-react"
 import { copyToClipboard } from "@/lib/clipboard"
 import { Button } from "@/components/ui/button"
 import { floatingPanelClass } from "@/components/ui/styles"
+import { SurfaceFrame } from "./SurfaceFrame"
 import { ReceiptActions } from "./ReceiptActions"
 import { useSurfaceAction } from "./action"
 import type { SurfaceSnapshot } from "./form"
@@ -138,15 +139,13 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
   })
   const editor = data?.participant && [invite.origin, data.guest_id, data.participant].join(":")
 
-  return <section ref={container} aria-label={"外部共享 " + invite.host}
-    className="my-2 min-w-0 space-y-3 whitespace-normal [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-3 text-text-primary shadow-sm sm:p-4">
-    <header className="flex items-center gap-2 text-xs text-text-muted">
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-soft px-2 py-1 font-medium text-primary">
-        <Radio className="size-3.5" aria-hidden />外部共享
-      </span>
-      <span className="min-w-0 flex-1">{invite.host}</span>
-      <InviteMenu invite={invite} inline={inline} leave={data !== null && !paused ? () => setPaused(true) : undefined} />
-    </header>
+  return <SurfaceFrame container={container} label={"外部共享 " + invite.host} heading={<>
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-soft px-2 py-1 font-medium text-primary">
+      <Radio className="size-3.5" aria-hidden />外部共享
+    </span>
+    <span className="min-w-0 flex-1 truncate text-xs text-text-muted" title={invite.host}>{invite.host}</span>
+    <InviteMenu invite={invite} inline={inline} leave={data !== null && !paused ? () => setPaused(true) : undefined} />
+  </>}>
     {data === null ? <p role="status" className="py-2 text-sm text-text-muted">邀请已失效，请向分享人索取新链接。</p>
       : paused ? <Button variant="secondary" size="sm" onClick={() => setPaused(false)}>重新加入</Button>
       : <>
@@ -165,5 +164,5 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
           </p>}
         </fieldset> : !isError && <p className="py-2 text-xs text-text-muted">正在连接共享界面…</p>}
       </>}
-  </section>
+  </SurfaceFrame>
 }

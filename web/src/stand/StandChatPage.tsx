@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useParams } from "@tanstack/react-router"
 import { Sparkles, Square, SquarePen } from "lucide-react"
 import { useInterruptItem } from "@/api/queries"
+import { SurfaceDock } from "@/a2ui/SurfaceFrame"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Sidebar } from "@/components/sidebar/sidebar"
 import { Button } from "@/components/ui/button"
@@ -74,17 +75,15 @@ export function StandChat({ stand, compact = false }: { stand: Stand; compact?: 
           pending={newChat.isPending} onCancel={() => setConfirmNew(false)} confirm="新建对话"
           onConfirm={() => newChat.mutate(stand.id, { onSettled: () => setConfirmNew(false), onError: error => errorToast("新建对话失败，" + error.message) })} />}
       </header>
-      <div ref={log} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
+      <SurfaceDock ref={log} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
         <div className={compact ? "mx-auto max-w-conversation-input py-2" : "mx-auto max-w-conversation-input py-6"}>
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
             : <StandChatLog stand={stand} {...chatLog} compact={compact}
               empty={chat.isLoading ? "读取中…" : "还没有说过话。它在自己的目录和工作指南下回答。"} />}
         </div>
-      </div>
+      </SurfaceDock>
       {/* 和订阅对话同一个输入框：图片、粘贴截图、Enter 发送、回复中再发会并进这一轮 */}
-      <div className={compact ? "" : "pb-16"}>
-        <UnifiedComposer stand={stand} activeItem={running} compact={compact} />
-      </div>
+      <UnifiedComposer stand={stand} activeItem={running} compact={compact} />
     </section>
   )
 }

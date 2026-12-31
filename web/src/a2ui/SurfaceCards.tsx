@@ -5,6 +5,7 @@ import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { useSurfaceAction } from "./action"
 import { mcpApps, mcpOrigin } from "./mcp"
+import { SurfaceFrame } from "./SurfaceFrame"
 import { ShareSurface } from "./ShareSurface"
 import type { SurfaceSnapshot } from "./form"
 
@@ -34,21 +35,20 @@ function SurfaceCard({ snapshot, paused }: { snapshot: Snapshot; paused: boolean
     <Button size="sm" variant="ghost" onClick={() => void refresh()}>重试</Button>
   </div>
   return (
-    <section aria-label={summary} className="my-2 min-w-0 space-y-3 rounded-xl border border-border bg-surface p-3.5 shadow-sm [overflow-wrap:anywhere]">
-      <header className="flex items-start gap-2 text-sm font-medium text-text-primary">
-        <PanelsTopLeft aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
-        <span className="min-w-0 flex-1 whitespace-pre-wrap">{summary}</span>
-        {mcpOrigin(mcpApps(snapshot.messages))
-          ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
-          : !paused && <ShareSurface instanceID={instance_id} />}
-      </header>
+    <SurfaceFrame label={summary} heading={<>
+      <PanelsTopLeft aria-hidden className="mr-1 size-4 shrink-0 text-primary" />
+      <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
+      {mcpOrigin(mcpApps(snapshot.messages))
+        ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
+        : !paused && <ShareSurface instanceID={instance_id} />}
+    </>}>
       {warning}
       <fieldset disabled={paused} className="min-w-0">
         <Suspense fallback={<p className="text-xs text-text-muted">正在载入界面…</p>}>
           <SurfaceContent snapshot={snapshot} onMessage={send} />
         </Suspense>
       </fieldset>
-    </section>
+    </SurfaceFrame>
   )
 }
 

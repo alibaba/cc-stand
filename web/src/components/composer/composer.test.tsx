@@ -250,6 +250,17 @@ it("切走对话清空点名，独立 Stand 不提供选人", () => {
   expect(screen.queryByRole("button", { name: "@Stand" })).not.toBeInTheDocument()
 })
 
+it("独立 Stand 与联系人使用相同的输入区尺寸和底部留白", () => {
+  const { container, rerender } = render(view())
+  const dimensions = () => {
+    const box = screen.getByRole("textbox")
+    return [container.firstElementChild?.className, box.getAttribute("rows"), box.className]
+  }
+  const chat = dimensions()
+  rerender(<UnifiedComposer stand={{ id: "s1", name: "助手" }} activeItem={null} />)
+  expect(dimensions()).toEqual(chat)
+})
+
 it("和 Stand 对话时只有发送：没有 @ 和直发，话发给这个 Stand", () => {
   render(<UnifiedComposer stand={{ id: "s1", name: "评审助手" }} activeItem={null} />)
   const box = screen.getByRole("textbox", { name: "发送" })
