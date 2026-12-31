@@ -62,15 +62,22 @@ cmd/cc-stand
 cmd/cc-stand/tui
 dingconfig
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
+platform/gmail
+platform/larkcli
+platform/slackcli
 EOF
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
@@ -158,15 +165,24 @@ deploy
 dingconfig
 internal/acptest
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
+platform/gmail
+platform/gmail/gmailtest
+platform/larkcli
+platform/pluginrpc
+platform/slackcli
 EOF
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
@@ -213,7 +229,7 @@ EOF
 		pass "repository contains only the reviewed Go packages on linux, darwin, and windows"
 	else
 		printf '%s\n' \
-			"  The boundary includes the cc-stand runtime packages plus deploy and internal/acptest." \
+			"  The boundary includes the cc-stand runtime packages plus test helpers and platform/pluginrpc." \
 			"  Delete hidden legacy packages or explicitly review any intended package addition." >&2
 	fi
 }
@@ -243,6 +259,10 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 platform/dingtalkdws
+platform/gmail
+platform/larkcli
+platform/pluginrpc
+platform/slackcli
 EOF
 
 	git ls-files --cached --others --exclude-standard -- agent platform >"$tracked"

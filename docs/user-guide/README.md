@@ -37,7 +37,7 @@ Pi 的安装、RPC 会话、权限边界和终端恢复见 [Pi](pi.md)。
 ## 内容边界
 
 - cc-stand 的产品入口是 `cmd/cc-stand`。
-- 当前内置消息平台是 DWS，扩展平台通过根 `platform` 契约接入。
+- 默认消息平台是钉钉 DWS，另可[配置 Slack、飞书和 Gmail](./plugins.md)。
 - 当前入口直接编译的 Agent 共十五类：`antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`kimi`、`openclaw`、`opencode`、`pi`、`qoder`、`qoderclicn`、`qwen`、`qwenwork` 和 `traecli`；
   十五者当前都可配置为 subscription proxy 或 execution，但 transport、续接和可选能力不同。
   DeepSeek Harness 的安装、凭据和 preview 限制见[配置](configuration.md#deepseek-harness)。

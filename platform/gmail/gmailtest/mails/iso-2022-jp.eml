@@ -1,0 +1,15 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@tokyo.example header.s=s1;
+ spf=pass smtp.mailfrom=x@tokyo.example;
+ dmarc=pass (p=NONE) header.from=tokyo.example
+From: =?UTF-8?B?5L2Q6Jek?= <sato@tokyo.example>
+To: alex@team.example
+Subject: =?UTF-8?B?5pyo5puc5pel44Gu5Lu2?=
+Message-ID: <iso-2022-jp@tokyo.example>
+Date: Mon, 07 Dec 2026 09:09:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=iso-2022-jp
+Content-Transfer-Encoding: base64
+
+GyRCJCpAJE9DJEskSiRDJEYkKiRqJF4kOSEjGyhCChskQkxaTUtGfCROQkckQTlnJG8kOyRyPjVD
+TiQ3JF4kNyQ/ISMbKEIKCi0tIAobJEI6NEYjGyhCIBskQjdyGyhCChskQkVsNX5KfEF3GyhC

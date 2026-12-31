@@ -1,0 +1,181 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@north.example header.s=s1;
+ spf=pass smtp.mailfrom=x@north.example;
+ dmarc=pass (p=NONE) header.from=north.example
+From: Finance <finance@north.example>
+To: alex@team.example
+Subject: Numbers for 16 quarters
+Message-ID: <wide@north.example>
+Date: Mon, 07 Dec 2026 09:11:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>All quarters side by side:</p><table style=3D"border-collapse:collapse;f=
+ont:12px Arial"><tr><th style=3D"border:1px solid #cbd5e1;background:#e2e8f=
+0;padding:4px 10px;white-space:nowrap">Quarter 1</th><th style=3D"border:1p=
+x solid #cbd5e1;background:#e2e8f0;padding:4px 10px;white-space:nowrap">Qua=
+rter 2</th><th style=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding=
+:4px 10px;white-space:nowrap">Quarter 3</th><th style=3D"border:1px solid #=
+cbd5e1;background:#e2e8f0;padding:4px 10px;white-space:nowrap">Quarter 4</t=
+h><th style=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 10px=
+;white-space:nowrap">Quarter 5</th><th style=3D"border:1px solid #cbd5e1;ba=
+ckground:#e2e8f0;padding:4px 10px;white-space:nowrap">Quarter 6</th><th sty=
+le=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 10px;white-sp=
+ace:nowrap">Quarter 7</th><th style=3D"border:1px solid #cbd5e1;background:=
+#e2e8f0;padding:4px 10px;white-space:nowrap">Quarter 8</th><th style=3D"bor=
+der:1px solid #cbd5e1;background:#e2e8f0;padding:4px 10px;white-space:nowra=
+p">Quarter 9</th><th style=3D"border:1px solid #cbd5e1;background:#e2e8f0;p=
+adding:4px 10px;white-space:nowrap">Quarter 10</th><th style=3D"border:1px =
+solid #cbd5e1;background:#e2e8f0;padding:4px 10px;white-space:nowrap">Quart=
+er 11</th><th style=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding:=
+4px 10px;white-space:nowrap">Quarter 12</th><th style=3D"border:1px solid #=
+cbd5e1;background:#e2e8f0;padding:4px 10px;white-space:nowrap">Quarter 13</=
+th><th style=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 10p=
+x;white-space:nowrap">Quarter 14</th><th style=3D"border:1px solid #cbd5e1;=
+background:#e2e8f0;padding:4px 10px;white-space:nowrap">Quarter 15</th><th =
+style=3D"border:1px solid #cbd5e1;background:#e2e8f0;padding:4px 10px;white=
+-space:nowrap">Quarter 16</th></tr><tr><td style=3D"border:1px solid #cbd5e=
+1;padding:4px 10px" align=3D"right">0.00</td><td style=3D"border:1px solid =
+#cbd5e1;padding:4px 10px" align=3D"right">91.00</td><td style=3D"border:1px=
+ solid #cbd5e1;padding:4px 10px" align=3D"right">182.00</td><td style=3D"bo=
+rder:1px solid #cbd5e1;padding:4px 10px" align=3D"right">273.00</td><td sty=
+le=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">364.00</td=
+><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">45=
+5.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"r=
+ight">546.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" al=
+ign=3D"right">637.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px =
+10px" align=3D"right">728.00</td><td style=3D"border:1px solid #cbd5e1;padd=
+ing:4px 10px" align=3D"right">819.00</td><td style=3D"border:1px solid #cbd=
+5e1;padding:4px 10px" align=3D"right">910.00</td><td style=3D"border:1px so=
+lid #cbd5e1;padding:4px 10px" align=3D"right">4.00</td><td style=3D"border:=
+1px solid #cbd5e1;padding:4px 10px" align=3D"right">95.00</td><td style=3D"=
+border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">186.00</td><td s=
+tyle=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">277.00</=
+td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">=
+368.00</td></tr><tr><td style=3D"border:1px solid #cbd5e1;padding:4px 10px"=
+ align=3D"right">37.00</td><td style=3D"border:1px solid #cbd5e1;padding:4p=
+x 10px" align=3D"right">128.00</td><td style=3D"border:1px solid #cbd5e1;pa=
+dding:4px 10px" align=3D"right">219.00</td><td style=3D"border:1px solid #c=
+bd5e1;padding:4px 10px" align=3D"right">310.00</td><td style=3D"border:1px =
+solid #cbd5e1;padding:4px 10px" align=3D"right">401.00</td><td style=3D"bor=
+der:1px solid #cbd5e1;padding:4px 10px" align=3D"right">492.00</td><td styl=
+e=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">583.00</td>=
+<td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">674=
+.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"ri=
+ght">765.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" ali=
+gn=3D"right">856.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 1=
+0px" align=3D"right">947.00</td><td style=3D"border:1px solid #cbd5e1;paddi=
+ng:4px 10px" align=3D"right">41.00</td><td style=3D"border:1px solid #cbd5e=
+1;padding:4px 10px" align=3D"right">132.00</td><td style=3D"border:1px soli=
+d #cbd5e1;padding:4px 10px" align=3D"right">223.00</td><td style=3D"border:=
+1px solid #cbd5e1;padding:4px 10px" align=3D"right">314.00</td><td style=3D=
+"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">405.00</td></tr=
+><tr><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right=
+">74.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=
+=3D"right">165.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10p=
+x" align=3D"right">256.00</td><td style=3D"border:1px solid #cbd5e1;padding=
+:4px 10px" align=3D"right">347.00</td><td style=3D"border:1px solid #cbd5e1=
+;padding:4px 10px" align=3D"right">438.00</td><td style=3D"border:1px solid=
+ #cbd5e1;padding:4px 10px" align=3D"right">529.00</td><td style=3D"border:1=
+px solid #cbd5e1;padding:4px 10px" align=3D"right">620.00</td><td style=3D"=
+border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">711.00</td><td s=
+tyle=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">802.00</=
+td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">=
+893.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D=
+"right">984.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" =
+align=3D"right">78.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px=
+ 10px" align=3D"right">169.00</td><td style=3D"border:1px solid #cbd5e1;pad=
+ding:4px 10px" align=3D"right">260.00</td><td style=3D"border:1px solid #cb=
+d5e1;padding:4px 10px" align=3D"right">351.00</td><td style=3D"border:1px s=
+olid #cbd5e1;padding:4px 10px" align=3D"right">442.00</td></tr><tr><td styl=
+e=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">111.00</td>=
+<td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">202=
+.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"ri=
+ght">293.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" ali=
+gn=3D"right">384.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 1=
+0px" align=3D"right">475.00</td><td style=3D"border:1px solid #cbd5e1;paddi=
+ng:4px 10px" align=3D"right">566.00</td><td style=3D"border:1px solid #cbd5=
+e1;padding:4px 10px" align=3D"right">657.00</td><td style=3D"border:1px sol=
+id #cbd5e1;padding:4px 10px" align=3D"right">748.00</td><td style=3D"border=
+:1px solid #cbd5e1;padding:4px 10px" align=3D"right">839.00</td><td style=
+=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">930.00</td><=
+td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">24.0=
+0</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"righ=
+t">115.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=
+=3D"right">206.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10p=
+x" align=3D"right">297.00</td><td style=3D"border:1px solid #cbd5e1;padding=
+:4px 10px" align=3D"right">388.00</td><td style=3D"border:1px solid #cbd5e1=
+;padding:4px 10px" align=3D"right">479.00</td></tr><tr><td style=3D"border:=
+1px solid #cbd5e1;padding:4px 10px" align=3D"right">148.00</td><td style=3D=
+"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">239.00</td><td =
+style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">330.00<=
+/td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right"=
+>421.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=
+=3D"right">512.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10p=
+x" align=3D"right">603.00</td><td style=3D"border:1px solid #cbd5e1;padding=
+:4px 10px" align=3D"right">694.00</td><td style=3D"border:1px solid #cbd5e1=
+;padding:4px 10px" align=3D"right">785.00</td><td style=3D"border:1px solid=
+ #cbd5e1;padding:4px 10px" align=3D"right">876.00</td><td style=3D"border:1=
+px solid #cbd5e1;padding:4px 10px" align=3D"right">967.00</td><td style=3D"=
+border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">61.00</td><td st=
+yle=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">152.00</t=
+d><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">2=
+43.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"=
+right">334.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" a=
+lign=3D"right">425.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px=
+ 10px" align=3D"right">516.00</td></tr><tr><td style=3D"border:1px solid #c=
+bd5e1;padding:4px 10px" align=3D"right">185.00</td><td style=3D"border:1px =
+solid #cbd5e1;padding:4px 10px" align=3D"right">276.00</td><td style=3D"bor=
+der:1px solid #cbd5e1;padding:4px 10px" align=3D"right">367.00</td><td styl=
+e=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">458.00</td>=
+<td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">549=
+.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"ri=
+ght">640.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" ali=
+gn=3D"right">731.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 1=
+0px" align=3D"right">822.00</td><td style=3D"border:1px solid #cbd5e1;paddi=
+ng:4px 10px" align=3D"right">913.00</td><td style=3D"border:1px solid #cbd5=
+e1;padding:4px 10px" align=3D"right">7.00</td><td style=3D"border:1px solid=
+ #cbd5e1;padding:4px 10px" align=3D"right">98.00</td><td style=3D"border:1p=
+x solid #cbd5e1;padding:4px 10px" align=3D"right">189.00</td><td style=3D"b=
+order:1px solid #cbd5e1;padding:4px 10px" align=3D"right">280.00</td><td st=
+yle=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">371.00</t=
+d><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">4=
+62.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"=
+right">553.00</td></tr><tr><td style=3D"border:1px solid #cbd5e1;padding:4p=
+x 10px" align=3D"right">222.00</td><td style=3D"border:1px solid #cbd5e1;pa=
+dding:4px 10px" align=3D"right">313.00</td><td style=3D"border:1px solid #c=
+bd5e1;padding:4px 10px" align=3D"right">404.00</td><td style=3D"border:1px =
+solid #cbd5e1;padding:4px 10px" align=3D"right">495.00</td><td style=3D"bor=
+der:1px solid #cbd5e1;padding:4px 10px" align=3D"right">586.00</td><td styl=
+e=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">677.00</td>=
+<td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">768=
+.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"ri=
+ght">859.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" ali=
+gn=3D"right">950.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 1=
+0px" align=3D"right">44.00</td><td style=3D"border:1px solid #cbd5e1;paddin=
+g:4px 10px" align=3D"right">135.00</td><td style=3D"border:1px solid #cbd5e=
+1;padding:4px 10px" align=3D"right">226.00</td><td style=3D"border:1px soli=
+d #cbd5e1;padding:4px 10px" align=3D"right">317.00</td><td style=3D"border:=
+1px solid #cbd5e1;padding:4px 10px" align=3D"right">408.00</td><td style=3D=
+"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">499.00</td><td =
+style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">590.00<=
+/td></tr><tr><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=
+=3D"right">259.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10p=
+x" align=3D"right">350.00</td><td style=3D"border:1px solid #cbd5e1;padding=
+:4px 10px" align=3D"right">441.00</td><td style=3D"border:1px solid #cbd5e1=
+;padding:4px 10px" align=3D"right">532.00</td><td style=3D"border:1px solid=
+ #cbd5e1;padding:4px 10px" align=3D"right">623.00</td><td style=3D"border:1=
+px solid #cbd5e1;padding:4px 10px" align=3D"right">714.00</td><td style=3D"=
+border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">805.00</td><td s=
+tyle=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">896.00</=
+td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D"right">=
+987.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" align=3D=
+"right">81.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px 10px" a=
+lign=3D"right">172.00</td><td style=3D"border:1px solid #cbd5e1;padding:4px=
+ 10px" align=3D"right">263.00</td><td style=3D"border:1px solid #cbd5e1;pad=
+ding:4px 10px" align=3D"right">354.00</td><td style=3D"border:1px solid #cb=
+d5e1;padding:4px 10px" align=3D"right">445.00</td><td style=3D"border:1px s=
+olid #cbd5e1;padding:4px 10px" align=3D"right">536.00</td><td style=3D"bord=
+er:1px solid #cbd5e1;padding:4px 10px" align=3D"right">627.00</td></tr></ta=
+ble><p>Regards</p>
