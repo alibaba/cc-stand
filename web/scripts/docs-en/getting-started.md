@@ -15,7 +15,7 @@ If cc-stand 4.0 is already running, open the console. **When upgrading from 3.x,
 For a new installation, start with npm, download a binary from [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest), or [build from source](./getting-started.md#用-go-工具链从源码构建).
 
 ```bash
-npx cc-stand
+npx --registry=https://registry.npmjs.org/ cc-stand@4
 ```
 
 Accept the platform download on first launch. This command starts both the console and the background service (Daemon). Keep the terminal open. If the browser doesn’t open automatically, visit the [local console](http://127.0.0.1:8420).
@@ -25,7 +25,7 @@ Accept the platform download on first launch. This command starts both the conso
 For a trial limited to one chat, use this command instead to start the console alone.
 
 ```bash
-npx cc-stand server --addr 127.0.0.1:8420 --open
+npx --registry=https://registry.npmjs.org/ cc-stand@4 server --addr 127.0.0.1:8420 --open
 ```
 
 Above the chat list, open **新对话的默认规则** (Defaults for new chats). In both **新私聊** (New direct chats) and **新群聊** (New group chats), turn off **自动建立对话** (Automatically add chats) and save each change. Existing chats keep their own CC rules. Pause any unrelated chats in the list.
@@ -84,10 +84,10 @@ Select the copy icon beside a message’s timestamp to copy its text. **复制�
 
 ## Other installation options {#其他安装方式}
 
-Install globally to run the `cc-stand` command directly.
+The npm and npx commands in this guide use the public npm registry for the latest 4.x release. They leave your default registry unchanged. Install globally to run `cc-stand` directly.
 
 ```bash
-npm install -g cc-stand
+npm install -g cc-stand@4 --registry=https://registry.npmjs.org/
 cc-stand
 ```
 

@@ -9,8 +9,8 @@ Open the group, find the latest mention, then select **CC → Activity (动态)*
 Open **Global settings → Services and connections (全局设置 → 服务与连接)**. Check that Daemon is running and expand **DingTalk DWS (钉钉DWS)** to verify the account and organization. For more detail, keep the console open and run these commands in a separate terminal.
 
 ```sh
-npx cc-stand doctor --json
-npx cc-stand dws status --json
+npx --registry=https://registry.npmjs.org/ cc-stand@4 doctor --json
+npx --registry=https://registry.npmjs.org/ cc-stand@4 dws status --json
 ```
 
 The first checks the service and its dependencies. The second checks DWS as used by the running service. Running `dws auth status` separately may use a different account or data directory. Keep the full output private.

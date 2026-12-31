@@ -7,8 +7,8 @@
 打开「全局设置 → 服务与连接」，查看 Daemon 是否「运行中」，展开「钉钉DWS」核对账号和组织。需要进一步诊断时，保持控制台打开，在另一个终端运行以下命令。
 
 ```bash
-npx cc-stand doctor --json
-npx cc-stand dws status --json
+npx --registry=https://registry.npmjs.org/ cc-stand@4 doctor --json
+npx --registry=https://registry.npmjs.org/ cc-stand@4 dws status --json
 ```
 
 第一条检查服务和依赖，第二条查询运行中的服务实际使用的 DWS。单独执行 `dws auth status` 时，终端可能使用另一个账号或数据目录。完整输出仅在本机查看。
