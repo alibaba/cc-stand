@@ -2,11 +2,11 @@
 
 Ask your Stand, “Make a dinner poll with Friday and Saturday as options. Show me my choice after I submit.” Fill in the card in the chat or continue in the floating window. If a component can’t load, you can still read the author’s summary.
 
-## Docking and full screen {#停靠与全屏}
+## Minimize and full screen {#最小化与全屏}
 
-Use the pin at the top right of a card to keep it above the conversation while you scroll or type. Drag the divider to resize it, or double-click to reset its height. Each conversation pane holds one pinned card. Pin a different card to replace it, or unpin to return to the original message.
+Select the minus icon on a card to minimize it above the message input. Multiple cards share one row. Select a title to restore the card in its original message, or use the full screen button to open it directly.
 
-Choose **全屏** (Full screen) to expand a card. Press Esc or select **退出全屏** (Exit full screen) to return to the previous view. Switching views preserves drafts and the running app. Reloading the page restores only what the app saved.
+Exiting full screen returns to the previous view. Switching views preserves drafts and the running app. Reloading the page restores only what the app saved.
 
 ## Drafts and responses {#填写后能找回什么}
 

@@ -283,7 +283,7 @@ export function StandLauncher() {
           </>}
         </div>
         <DialogDescription className="sr-only">与 {currentName} 对话。</DialogDescription>
-        <SurfaceDock ref={log} role="log" aria-label={`与${currentName}的对话`} className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+        <SurfaceDock ref={log} floating role="log" aria-label={`与${currentName}的对话`} className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
             : current && <StandChatLog stand={current} {...chatLog} compact
               empty={chat.isLoading ? "读取中…" : current.global ? "不知道交给谁时，先告诉我。我来接手、分派或汇总。" : `和${spaced(currentName)}说点什么。它在自己的目录和工作指南下回答。`} />}

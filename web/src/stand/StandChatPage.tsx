@@ -75,7 +75,7 @@ export function StandChat({ stand, compact = false }: { stand: Stand; compact?: 
           pending={newChat.isPending} onCancel={() => setConfirmNew(false)} confirm="新建对话"
           onConfirm={() => newChat.mutate(stand.id, { onSettled: () => setConfirmNew(false), onError: error => errorToast("新建对话失败，" + error.message) })} />}
       </header>
-      <SurfaceDock ref={log} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
+      <SurfaceDock ref={log} compact={compact} role="log" aria-label="对话记录" className="min-h-0 flex-1 overflow-y-auto px-4">
         <div className={compact ? "mx-auto max-w-conversation-input py-2" : "mx-auto max-w-conversation-input py-6"}>
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
             : <StandChatLog stand={stand} {...chatLog} compact={compact}

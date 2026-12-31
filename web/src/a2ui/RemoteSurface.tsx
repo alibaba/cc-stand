@@ -139,7 +139,8 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
   })
   const editor = data?.participant && [invite.origin, data.guest_id, data.participant].join(":")
 
-  return <SurfaceFrame container={container} label={"外部共享 " + invite.host} heading={<>
+  return <SurfaceFrame container={container} label={"外部共享 " + invite.host}
+    inviteTitle={data?.summary || invite.host} heading={<>
     <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-soft px-2 py-1 font-medium text-primary">
       <Radio className="size-3.5" aria-hidden />外部共享
     </span>

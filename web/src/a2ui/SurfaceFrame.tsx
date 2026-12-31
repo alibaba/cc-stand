@@ -1,48 +1,32 @@
 import {
-  createContext, forwardRef, useContext, useEffect, useId, useLayoutEffect, useRef, useState,
-  type CSSProperties, type ComponentPropsWithoutRef, type Dispatch, type ReactNode, type RefObject, type SetStateAction,
+  createContext, forwardRef, useContext, useLayoutEffect, useRef, useState,
+  type ComponentPropsWithoutRef, type ReactNode, type RefObject,
 } from "react"
-import { Maximize, Minimize, Pin, PinOff } from "lucide-react"
+import { createPortal } from "react-dom"
+import { ChevronUp, Maximize, Minimize, Minus, PanelsTopLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DialogPortalContainer } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import "./SurfaceFrame.css"
 
-type Dock = { active?: string; select: Dispatch<SetStateAction<string | undefined>> }
-const defaultDockPercent = 60
-const DockContext = createContext<Dock | null>(null)
+const DockContext = createContext<HTMLDivElement | null>(null)
 
-// 定位容器在消息滚动区外。只给原卡片换位置，重新挂载 iframe 会重启应用。
-export const SurfaceDock = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<"div">>(function SurfaceDock(props, ref) {
-  const [active, select] = useState<string>()
-  const [height, setHeight] = useState(defaultDockPercent)
-  const area = useRef<HTMLDivElement>(null)
-  const resize = (value: number) => setHeight(Math.max(25, Math.min(75, Math.round(value))))
-  return <DockContext.Provider value={{ active, select }}>
-    <div ref={area} className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-      style={{ "--dock-height": height + "%" } as CSSProperties}>
-      {active && <div className="flex h-[var(--dock-height)] shrink-0 items-end">
-        <div role="separator" tabIndex={0} aria-label="调整停靠高度" aria-orientation="horizontal"
-          aria-valuemin={25} aria-valuemax={75} aria-valuenow={height}
-          className="group relative z-20 flex h-3 w-full translate-y-1/2 cursor-row-resize touch-none items-center justify-center focus-visible:outline-primary"
-          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={e => {
-            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-            const bounds = area.current!.getBoundingClientRect()
-            resize(100 * (e.clientY - bounds.top) / bounds.height)
-          }}
-          onDoubleClick={() => setHeight(defaultDockPercent)}
-          onKeyDown={e => {
-            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return
-            e.preventDefault()
-            resize(height + (e.key === "ArrowUp" ? -5 : 5))
-          }}>
-          <span className="h-1 w-10 rounded-full bg-border-strong group-hover:bg-primary group-active:bg-primary" />
-        </div>
-      </div>}
+type DockProps = ComponentPropsWithoutRef<"div"> & { beforeTray?: ReactNode; compact?: boolean; floating?: boolean }
+
+// 只将恢复入口放到输入框上方。应用留在原消息，避免移动 iframe 导致重新载入。
+export const SurfaceDock = forwardRef<HTMLDivElement, DockProps>(function SurfaceDock({ beforeTray, compact, floating, ...props }, ref) {
+  const [tray, setTray] = useState<HTMLDivElement | null>(null)
+  return <>
+    <DockContext.Provider value={tray}>
       <div {...props} ref={ref} />
+    </DockContext.Provider>
+    {beforeTray}
+    <div className={cn("min-w-0 shrink-0", floating ? "px-3" : compact
+      ? "pl-2 pr-[var(--composer-inset-right,0.5rem)]" : "px-4 sm:px-6")}>
+      <div ref={setTray} role="group" aria-label="已最小化的界面"
+        className={cn("mx-auto flex max-w-conversation-input gap-2 overflow-x-auto py-0.5 empty:hidden", floating && "mb-1")} />
     </div>
-  </DockContext.Provider>
+  </>
 })
 
 function useFullscreen(node: RefObject<HTMLElement>) {
@@ -89,7 +73,7 @@ function useFullscreen(node: RefObject<HTMLElement>) {
   return { full, enter, exit }
 }
 
-// 独占一张卡的应用可以指定内容高度。停靠区不足时等比缩放，避免裁掉底部操作。
+// 独占一张卡的应用在全屏时等比缩放，避免裁掉底部操作。
 function useFitApp(node: RefObject<HTMLElement>, expanded: boolean) {
   useLayoutEffect(() => {
     if (!expanded || typeof ResizeObserver === "undefined") return
@@ -117,51 +101,73 @@ function useFitApp(node: RefObject<HTMLElement>, expanded: boolean) {
   }, [node, expanded])
 }
 
-export function SurfaceFrame({ label, heading, children, container }: {
+export function SurfaceFrame({ label, heading, children, container, inviteTitle }: {
   label: string
   heading: ReactNode
   children: ReactNode
   container?: RefObject<HTMLElement>
+  inviteTitle?: string
 }) {
   const local = useRef<HTMLElement>(null)
   const node = container ?? local
-  const dock = useContext(DockContext)
-  const id = useId()
-  const pinned = dock?.active === id
-  const select = dock?.select
-  useEffect(() => {
-    if (pinned) return () => select?.(current => current === id ? undefined : current)
-  }, [pinned, select, id])
+  const tray = useContext(DockContext)
+  const trayLabel = inviteTitle || label
+  const [minimized, setMinimized] = useState(false)
   const { full, enter, exit } = useFullscreen(node)
-  const mode = full ? "fullscreen" : pinned ? "docked" : "inline"
-  useFitApp(node, mode !== "inline")
-  const pinLabel = pinned ? "取消停靠" : "停靠到对话顶部"
+  const mode = full ? "fullscreen" : minimized ? "minimized" : "inline"
+  useFitApp(node, full)
   const fullLabel = full ? "退出全屏" : "全屏"
-  const PinIcon = pinned ? PinOff : Pin
   const FullIcon = full ? Minimize : Maximize
+  const minimizeButton = useRef<HTMLButtonElement>(null)
+  const restoreButton = useRef<HTMLButtonElement>(null)
+
+  function minimize() {
+    if (full) exit()
+    setMinimized(true)
+    requestAnimationFrame(() => restoreButton.current?.focus())
+  }
+  function restore() {
+    setMinimized(false)
+    requestAnimationFrame(() => {
+      minimizeButton.current?.focus({ preventScroll: true })
+      node.current?.scrollIntoView?.({ block: "start" })
+    })
+  }
+
   return <DialogPortalContainer.Provider value={full ? node.current : null}>
-    <section ref={node} aria-label={label} data-surface-mode={mode}
+    <section ref={node} aria-label={label} data-surface-mode={mode} hidden={mode === "minimized"}
       className={cn("min-w-0 whitespace-normal bg-surface text-text-primary [overflow-wrap:anywhere]",
-        mode === "inline" ? "my-2 rounded-xl border border-border p-3 shadow-sm" : "m-0! flex flex-col",
-        mode === "docked" && "absolute inset-x-0 top-0 z-10 h-[var(--dock-height)] border-b border-border px-3 pb-2",
-        full && "fixed inset-0 z-[90] size-full max-h-none max-w-none border-0 px-3 pb-3")}>
-      <header className={cn("flex shrink-0 items-center gap-1 text-sm font-medium", mode === "inline" ? "mb-2" : "py-1")}>
+        full ? "fixed inset-0 z-[90] m-0! flex size-full max-h-none max-w-none flex-col border-0 px-3 pb-3"
+          : "my-2 rounded-xl border border-border p-3 shadow-sm")}>
+      <header className={cn("flex shrink-0 items-center gap-1 text-sm font-medium", full ? "py-1" : "mb-2")}>
         {heading}
-        {dock && <Button size="icon" variant="ghost" title={pinLabel} aria-label={pinLabel}
-          className={cn("shrink-0", pinned && "bg-primary-soft text-primary")}
-          onClick={() => {
-            if (full) exit()
-            dock.select(pinned ? undefined : id)
-            if (pinned) requestAnimationFrame(() => node.current?.scrollIntoView?.({ block: "nearest" }))
-          }}><PinIcon className="size-4" aria-hidden /></Button>}
-        <Button size="icon" variant="ghost" title={fullLabel} aria-label={fullLabel}
-          className="shrink-0" onClick={full ? exit : enter}>
-          <FullIcon className="size-4" aria-hidden />
-        </Button>
+        <div className="flex shrink-0 items-center">
+          {tray && <Button ref={minimizeButton} size="icon" variant="ghost" title="最小化到输入框上方" aria-label="最小化"
+            className="size-7" onClick={minimize}><Minus className="size-4" aria-hidden /></Button>}
+          <Button size="icon" variant="ghost" title={fullLabel} aria-label={fullLabel}
+            className="size-7" onClick={full ? exit : enter}>
+            <FullIcon className="size-4" aria-hidden />
+          </Button>
+        </div>
       </header>
-      <div className={cn("min-w-0 space-y-3", mode !== "inline" && "surface-viewport min-h-0 flex-1 overflow-auto overscroll-contain")}>
+      <div className={cn("min-w-0 space-y-3", full && "surface-viewport min-h-0 flex-1 overflow-auto overscroll-contain")}>
         {children}
       </div>
     </section>
+    {inviteTitle && mode === "minimized" && <button type="button" onClick={restore}
+      className="inline max-w-full cursor-pointer truncate align-bottom font-medium text-primary hover:underline">
+      {inviteTitle}
+    </button>}
+    {tray && minimized && createPortal(
+      <div className="flex max-w-full shrink-0 items-center rounded-xl border border-border bg-surface text-text-secondary">
+        <Button ref={restoreButton} variant="ghost" aria-label={"恢复 " + trayLabel} title={trayLabel}
+          className="h-8 min-w-0 gap-2 rounded-l-xl px-2.5 text-xs" onClick={restore}>
+          <PanelsTopLeft className="size-3.5 shrink-0 text-primary" aria-hidden />
+          <span className="max-w-52 truncate text-text-primary">{trayLabel}</span>
+          <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+        </Button>
+        <Button size="icon" variant="ghost" aria-label={"全屏 " + trayLabel} title="全屏"
+          className="shrink-0 rounded-r-xl" onClick={enter}><Maximize className="size-3.5" aria-hidden /></Button>
+      </div>, tray)}
   </DialogPortalContainer.Provider>
 }
