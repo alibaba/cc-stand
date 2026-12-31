@@ -5,6 +5,8 @@
 
 .surface-viewport a2ui-mcp-app[data-a2ui-id="root"] {
   height: 100cqh !important;
+  /* 子应用聚焦控件时，禁止浏览器按缩放前的坐标滚动外框。 */
+  overflow: clip !important;
 }
 
 .surface-viewport a2ui-mcp-app[data-a2ui-id="root"] > iframe {
