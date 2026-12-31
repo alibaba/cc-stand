@@ -36,6 +36,35 @@ JSON
 
 `surfaceId` 是作者为卡片取的名字。创建回执中的 `instance_id` 标识本次创建，`version` 是当前版本。`--submit-actions` 指定哪些按钮结束填写，要求 `sendDataModel: true`。进度或可反复操作的卡片省略该选项。
 
+## 内嵌 HTML 应用
+
+试试让 Stand「做一个可以点击加分的 HTML 计分器，直接放进对话」。也可在终端发布下面的卡片。点击 +1 只改变沙箱中的数字，刷新后从 0 开始，不会发消息给 Stand。
+
+```sh
+cc-stand ui emit --stand-id "$stand_id" --summary '计分器' --stdin <<'JSON'
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "score",
+    "catalogId": "cc-stand",
+    "components": [
+      {
+        "id": "root",
+        "component": "McpApp",
+        "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
+        "title": "Score",
+        "htmlContent": "<!doctype html><meta charset=utf-8><style>button{font:24px system-ui;padding:12px 24px}</style><button>+1</button> <output>0</output><script>const out=document.querySelector('output');document.querySelector('button').onclick=()=>out.value=Number(out.value)+1</script>"
+      }
+    ]
+  }
+}
+JSON
+```
+
+- 应用可以与原生控件放在同一个 Column 里。需要续填时，用 `data.paths` 将应用字段与原生输入框绑定，并用表单的提交按钮交卷。参见 [McpApp 的数据同步协议](https://a2ui.org/guides/mcp-apps-in-a2ui/)。
+- 沙箱允许脚本运行，不能读取控制台、Cookie 或本地存储，也不授予工具权限。若要访问外部服务，在组件的 `csp.connectDomains` 和 `csp.resourceDomains` 中按需填入同一来源，如 `["http://127.0.0.1:14321"]`。核对地址后点「运行应用」。这里的回环地址指打开控制台的电脑。
+- 只有自包含应用可分享。受邀人确认后才会运行，能查看完整 HTML 和脚本，请勿放入密钥或私人数据。分享时只能绑定可见的输入字段，修改应用前先撤销邀请。
+
 ## 更新原卡
 
 用 `cc-stand ui list --stand-id "$stand_id"` 找到卡片，将回执中的实例 ID 和当前版本赋给 `id`、`version`。以下命令更新摘要和按钮文字。

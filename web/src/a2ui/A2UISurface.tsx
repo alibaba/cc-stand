@@ -1,8 +1,9 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from "react"
-import { A2uiSurface as Renderer } from "@a2ui/react"
+import { A2uiSurface as Renderer, type ReactCatalogComponent } from "@a2ui/react"
 import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { catalogs } from "./catalog"
+import { McpAppGate } from "./McpAppGate"
 import { describeForm, watchDraft, type DraftState, type Form, type SurfaceSnapshot } from "./form"
 import { DraftBar, FormRecord } from "./FormRecord"
 
@@ -37,11 +38,13 @@ function mergeModel(previous: unknown, current: unknown, next: unknown, conflict
 }
 
 function createProcessor(send: Props["onMessage"], report: (message: string) => void, pendingCalls: Set<string>) {
-  const processor = new MessageProcessor(catalogs, undefined, {
+  const processor = new MessageProcessor<ReactCatalogComponent>(catalogs, undefined, {
     version: "1.0",
     validationConfig: { allowMissingRoot: false, allowDanglingReferences: false, allowOrphanComponents: true },
     unifiedOutbound: true,
     outboundListener: async message => {
+      // HTML 的 ui/message 不能代替用户在原生卡片上发起操作。
+      if ("action" in message && message.action.name === "a2ui.mcpAppMessage") return
       if ("error" in message) {
         report("界面内容不受支持")
         return
@@ -219,17 +222,19 @@ export function SurfaceContent({ snapshot, participant, onMessage }: {
   onMessage: Props["onMessage"]
 }) {
   const { messages, instance_id, version, submit_actions, submission } = snapshot
-  if (!submit_actions?.length) return <A2UISurface instanceID={participant ?? instance_id} messages={messages} onMessage={onMessage} />
-  if (participant === "") return <>
-    <p role="status" className="text-xs text-text-muted">当前只能查看表单，请允许浏览器使用本地存储后刷新。</p>
-    <fieldset disabled className="min-w-0"><A2UISurface messages={messages} onMessage={async () => {}} /></fieldset>
-  </>
   const key = "cc-stand:a2ui:draft:" + (participant ? participant + ":" : "") + instance_id
   if (submission) return <SurfaceBoundary fallback={<p role="status">已提交，暂时无法显示回答。</p>}>
     <FormRecord snapshot={snapshot} submission={submission} draftKey={key} />
   </SurfaceBoundary>
-  return <A2UISurface key={key} instanceID={key} messages={messages}
-    form={{ key, version, submitActions: submit_actions, guest: !!participant }} onMessage={onMessage} />
+  const readOnly = !!submit_actions?.length && participant === ""
+  const form = submit_actions?.length && !readOnly
+    ? { key, version, submitActions: submit_actions, guest: !!participant } : undefined
+  return <McpAppGate snapshot={snapshot} guest={participant !== undefined} session={form?.key ?? participant ?? instance_id}>
+    {session => readOnly ? <>
+      <p role="status" className="text-xs text-text-muted">当前只能查看表单，请允许浏览器使用本地存储后刷新。</p>
+      <fieldset disabled className="min-w-0"><A2UISurface messages={messages} onMessage={async () => {}} /></fieldset>
+    </> : <A2UISurface key={form?.key} instanceID={session} messages={messages} form={form} onMessage={onMessage} />}
+  </McpAppGate>
 }
 
 export function A2UISurface({ messages, onMessage, summary, instanceID, form }: Props) {

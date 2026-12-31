@@ -29,7 +29,7 @@ func TestUICommandDispatch(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv(serverAddrEnv, server.Listener.Addr().String())
-	for arg, want := range map[string]string{"--help": "ui <操作>", "catalog": "createSurface", "terminal": "terminal preflight"} {
+	for arg, want := range map[string]string{"--help": "ui <操作>", "catalog": "McpApp", "terminal": "terminal preflight"} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestUICommandDispatch$")
 		cmd.Env = append(os.Environ(), "CC_STAND_TEST_UI_COMMAND="+arg)
 		output, err := cmd.CombinedOutput()

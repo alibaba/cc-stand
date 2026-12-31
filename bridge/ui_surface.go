@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 // UISurface 是一张界面的当前快照。Messages 的首条是压实后的 createSurface，
 // 其后只有仍待交付的函数消息。恢复界面时不需要重放历史点击和增量操作。
 type UISurface struct {
+	mcpChanged     bool              // 仅用于本次更新事务，持久化前复核邀请。
 	InstanceID     string            `json:"instance_id"`
 	SurfaceID      string            `json:"surface_id"`
 	StandID        string            `json:"stand_id"`
@@ -153,7 +155,7 @@ func mergeUIComponents(create uiObject, changes any) error {
 		}
 	}
 	create["components"] = components
-	return nil
+	return validateUIMCP(create, nil)
 }
 
 // path 为 JSON Pointer。这里保存模型的值，不解析 @path、@call 等视图表达式。
@@ -246,9 +248,11 @@ func (u *UISurface) apply(kind string, body uiObject, raw json.RawMessage) error
 	}
 	switch kind {
 	case "updateComponents":
+		apps := uiMCPApps(create)
 		if err := mergeUIComponents(create, body["components"]); err != nil {
 			return err
 		}
+		u.mcpChanged = !reflect.DeepEqual(apps, uiMCPApps(create))
 	case "updateDataModel":
 		path := uiString(body, "path")
 		var parts []string

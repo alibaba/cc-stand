@@ -174,3 +174,10 @@ it("分享停用后不显示邀请地址或复制入口，已有邀请仍可撤�
   expect(screen.queryByRole("button", { name: "复制邀请" })).toBeNull()
   expect(screen.getByRole("button", { name: "撤销邀请" })).toBeEnabled()
 })
+
+it("分享内嵌应用时提示 HTML 和脚本会一并公开", async () => {
+  const messages = [{ version: "1.0", createSurface: { components: [{ id: "root", component: "McpApp" }] } }]
+  vi.spyOn(api, "get").mockResolvedValue({ ...draft, preview: { ...preview, messages } })
+  renderShare()
+  expect(await screen.findByText("受邀人可查看这张卡片中的 HTML 和脚本。")).toBeVisible()
+})

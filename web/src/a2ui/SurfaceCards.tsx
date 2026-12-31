@@ -4,6 +4,7 @@ import { PanelsTopLeft } from "lucide-react"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { useSurfaceAction } from "./action"
+import { mcpApps, mcpOrigin } from "./mcp"
 import { ShareSurface } from "./ShareSurface"
 import type { SurfaceSnapshot } from "./form"
 
@@ -37,7 +38,9 @@ function SurfaceCard({ snapshot, paused }: { snapshot: Snapshot; paused: boolean
       <header className="flex items-start gap-2 text-sm font-medium text-text-primary">
         <PanelsTopLeft aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
         <span className="min-w-0 flex-1 whitespace-pre-wrap">{summary}</span>
-        {!paused && <ShareSurface instanceID={instance_id} />}
+        {mcpOrigin(mcpApps(snapshot.messages))
+          ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
+          : !paused && <ShareSurface instanceID={instance_id} />}
       </header>
       {warning}
       <fieldset disabled={paused} className="min-w-0">

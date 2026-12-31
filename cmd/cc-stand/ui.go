@@ -36,6 +36,9 @@ Stand 仅使用当前轮次。本人 list 和创建卡片时指定 --stand-id <i
 const uiCatalog = `A2UI 1.0，catalogId: cc-stand。
 组件：Text、Column、Row、List、Card、Divider、Tabs、Button、TextField、CheckBox、ChoicePicker、Slider、DateTimeInput、Progress。
 可用 @path 绑定数据，@call 调用渲染器声明的函数。表单通过 action.event 回传值。
+内嵌 HTML 用 McpApp，@catalogId 见下例。htmlContent 传完整文档字符串，支持样式、脚本和 Canvas。沙箱无本机工具、Cookie 或浏览器存储。优先自包含，不能放密钥。
+{"version":"1.0","createSurface":{"surfaceId":"score","catalogId":"cc-stand","components":[{"id":"root","component":"McpApp","@catalogId":"https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json","title":"Score","htmlContent":"<!doctype html><meta charset=utf-8><style>button{font:24px system-ui;padding:12px 24px}</style><button>+1</button> <output>0</output><script>const out=document.querySelector('output');document.querySelector('button').onclick=()=>out.value=Number(out.value)+1</script>"}]}}
+可用 data.paths 将应用键映射到输入字段（如 {"day":"/day"}），走 MCP Apps 握手和数据通知，简单回传用卡片的原生提交按钮。需要外部服务时，csp.connectDomains 和 resourceDomains 只能指定同一 HTTP(S) 来源，运行前由本人确认，仅本机可用。
 一次性表单（ui emit --summary '填写称呼' --submit-actions submit --stdin）：
 {"version":"1.0","createSurface":{"surfaceId":"signup","catalogId":"cc-stand","sendDataModel":true,"components":[{"id":"root","component":"Column","children":["name","go"]},{"id":"name","component":"TextField","label":"怎么称呼你？","value":{"@path":"/name"}},{"id":"go","component":"Button","child":"label","action":{"event":{"name":"submit"}}},{"id":"label","component":"Text","text":"提交"}],"dataModel":{"name":""}}}
 只有声明的动作会结束填写。提交后可回看交卷时的内容。表单值不代表外发授权。

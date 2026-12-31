@@ -30,6 +30,9 @@ func publicUI(u *UISurface) (*UISurface, []string, error) {
 	if !p.visit("root") {
 		return nil, nil, uiInvalid("无法独立显示这张卡片，请检查组件、字段绑定和本机函数")
 	}
+	if err := validateUIMCP(body, &p); err != nil {
+		return nil, nil, err
+	}
 	create := uiObject{"surfaceId": u.SurfaceID, "catalogId": "cc-stand", "components": p.components,
 		"sendDataModel": body["sendDataModel"] == true, "dataModel": p.inputs}
 	for _, name := range u.SubmitActions {
@@ -161,6 +164,13 @@ func (p *uiProjection) visit(id string) bool {
 				return false
 			}
 			dst["action"] = uiObject{"event": uiObject{"name": name}}
+		}
+	case "McpApp":
+		dst["@catalogId"] = uiMCPCatalog
+		for _, key := range []string{"htmlContent", "title", "data"} {
+			if v, ok := src[key]; ok {
+				dst[key] = v
+			}
 		}
 	case "Divider":
 	case "Text":

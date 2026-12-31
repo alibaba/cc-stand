@@ -812,6 +812,12 @@ Response:
 
 请求为 `{operation_id, message, ...}`。`message` 是一条 A2UI 1.0 消息。创建须带 `summary`，可指定 `submit_actions`。本人指定 `stand_id` 或 `subscription_id`，轮次由服务端确定目标。更新和删除必须携带 `instance_id` 和读取时的正整数 `version`。组件按 ID 替换，模型按 JSON Pointer 更新。`surfaceId` 是发布方逻辑名，删除后同名重建会分配新实例。
 
+#### McpApp 沙箱组件
+
+在 `cc-stand` 组件树中为 `McpApp` 指定 `@catalogId=https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json`，或在纯应用界面使用该根目录。传入非空字符串 `htmlContent`，可选 `title` 和 `data.paths`（应用键到独立 JSON Pointer 的映射）。组件不能调用宿主工具或函数。应用通过官方双层 iframe 沙箱运行，控制台与嵌入式服务均需提供 `/a2ui-sandbox/sandbox.html` 和相对路径下的 `sandbox.js`。
+
+本机应用的 `csp.connectDomains`、`csp.resourceDomains` 只能声明同一个 HTTP(S) 来源，须经本人确认运行。邀请仅支持无需外部来源的应用。公开视图包含 HTML、标题和已公开输入字段的绑定，不允许借应用公开额外模型路径。邀请生效期间不能替换应用声明。来客确认运行后才能加载，提交回看只显示答卷。沙箱内的临时变量不会写入数据库。
+
 ### POST `/api/ui/action`
 
 本人传 `{instance_id, version, operation_id, message, data_model?}`。按钮动作须匹配声明的来源组件与动作名。表单的结束动作须带 `data_model`，交卷不会改写公共模型或版本。渲染器函数和回执通过 `functionCallId` 配对。轮次不能代替本人点击。

@@ -133,6 +133,9 @@ func checkUIInvitation(tx *sql.Tx, u *UISurface, action *uiAction) error {
 	if err != nil || invite == nil {
 		return err
 	}
+	if u.mcpChanged {
+		return httpError{status: 409, msg: "更换应用前请先撤销分享"}
+	}
 	if _, err = invite.view(u); err != nil {
 		return httpError{status: 409, msg: "修改超出已确认的公开范围，请先撤销分享"}
 	}

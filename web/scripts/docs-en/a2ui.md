@@ -36,6 +36,35 @@ JSON
 
 You choose the card’s `surfaceId`. The receipt gives you the unique `instance_id` for this card and its current `version`. Use `--submit-actions` to specify which actions finish a form. This requires `sendDataModel: true`. Omit the flag for progress displays or cards that allow repeated actions.
 
+## Embed an HTML app {#内嵌-html-应用}
+
+Ask a Stand to put a clickable HTML counter in the conversation, or publish this example. Clicking +1 changes only the number inside the sandbox. Reloading resets it to zero.
+
+```sh
+cc-stand ui emit --stand-id "$stand_id" --summary 'Score' --stdin <<'JSON'
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "score",
+    "catalogId": "cc-stand",
+    "components": [
+      {
+        "id": "root",
+        "component": "McpApp",
+        "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
+        "title": "Score",
+        "htmlContent": "<!doctype html><meta charset=utf-8><style>button{font:24px system-ui;padding:12px 24px}</style><button>+1</button> <output>0</output><script>const out=document.querySelector('output');document.querySelector('button').onclick=()=>out.value=Number(out.value)+1</script>"
+      }
+    ]
+  }
+}
+JSON
+```
+
+- Combine an app with native controls in a Column. To resume a draft, bind an app key to a native input with `data.paths` and submit using the form button. See [McpApp data binding](https://a2ui.org/guides/mcp-apps-in-a2ui/).
+- Scripts run without access to the console, cookies, browser storage, or host tools. For a service, use the same explicit origin in `csp.connectDomains` and `csp.resourceDomains` as needed, for example `["http://127.0.0.1:14321"]`. Check the address before choosing **运行应用** (Run app). Loopback refers to the computer displaying the console.
+- Only self-contained apps can be shared. Guests confirm before running and can read the entire HTML and scripts. Keep secrets and private data out. Bind only visible inputs and revoke the invitation before replacing the app.
+
 ## Update a card {#更新原卡}
 
 Run `cc-stand ui list --stand-id "$stand_id"` and set `id` and `version` to the card’s instance ID and current version. This example updates the summary and button label.

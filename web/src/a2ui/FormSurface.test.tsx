@@ -274,3 +274,17 @@ it("提交遇到版本冲突时不重发，展示新默认值和可对照的旧�
   expect(screen.getByLabelText("备注")).toHaveValue("新默认值")
   expect(post).toHaveBeenCalledTimes(1)
 })
+
+it("外联应用在卡头说明只能本机运行，不提供失效的分享按钮", async () => {
+  const origin = "https://app.example.org"
+  const app = {
+    id: "root", component: "McpApp", "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
+    htmlContent: "<p>图表</p>", csp: { resourceDomains: [origin] },
+  }
+  const snapshot = { ...form, submit_actions: [], messages: messages({}, [app]) }
+  vi.spyOn(api, "get").mockResolvedValue({ surfaces: [snapshot] })
+  render(<QueryClientProvider client={new QueryClient()}><FormLog /></QueryClientProvider>)
+  expect(await screen.findByText(origin)).toBeVisible()
+  expect(screen.getByText("仅本机")).toBeVisible()
+  expect(screen.queryByRole("button", { name: "分享" })).toBeNull()
+})

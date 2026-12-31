@@ -7,12 +7,14 @@ import { CopyableError } from "@/components/ui/copyable-error"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/input"
 import { copyToClipboard } from "@/lib/clipboard"
+import type { SurfaceSnapshot } from "./form"
+import { mcpApps } from "./mcp"
 
 type Share = {
   enabled: boolean
   version: number
   public_paths: string[]
-  preview?: { summary: string }
+  preview?: Pick<SurfaceSnapshot, "summary" | "messages">
   guest_id?: string
   url?: string
   draft_url?: string
@@ -107,6 +109,8 @@ function SharePanel({ instanceID, close }: { instanceID: string; close: () => vo
       <p ref={address} className="mt-1 break-all font-mono text-xs leading-5 text-primary"
         style={{ minHeight: link ? undefined : revoked?.addressHeight }}>{link}</p>
     </div> : preview && <p className="font-medium">{preview.summary}</p>}
+    {mcpApps(preview?.messages).length > 0 &&
+      <p className="text-xs text-text-secondary">受邀人可查看这张卡片中的 HTML 和脚本。</p>}
     {enabled ? <DialogDescription className="text-xs leading-5">{hint}</DialogDescription> :
       <details className="text-xs leading-5 text-text-secondary">
         <summary className="cursor-pointer">
