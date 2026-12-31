@@ -6,7 +6,9 @@ Ask your Stand, “Make a dinner poll with Friday and Saturday as options. Show 
 
 Select the minus icon on a card to minimize it above the message input. Multiple cards share one row. Select a title to restore the card in its original message, or use the full screen button to open it directly.
 
-Exiting full screen returns to the previous view. Switching views preserves drafts and the running app. Reloading the page restores only what the app saved.
+In full screen, a standalone app fills the window. The toolbar in the upper right hides automatically. Hover over or tap the short line to show it again. Select the minus icon to minimize the card, or exit full screen to return to the previous view.
+
+Switching views preserves drafts and the running app. Reloading the page restores only what the app saved.
 
 ## Drafts and responses {#填写后能找回什么}
 

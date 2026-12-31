@@ -101,9 +101,50 @@ function useFitApp(node: RefObject<HTMLElement>, expanded: boolean) {
   }, [node, expanded])
 }
 
-export function SurfaceFrame({ label, heading, children, container, inviteTitle }: {
+function SurfaceTools({ full, children }: { full: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(true)
+  const tools = useRef<HTMLDivElement>(null)
+  const timer = useRef<number>()
+
+  // 指针直接进入跨域 iframe 时可能收不到离开事件，停止操作后也要让出页面。
+  function hideLater(delay = 2000) {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      if (!tools.current?.querySelector(':focus-visible, [role="menu"]')) setOpen(false)
+    }, delay)
+  }
+
+  useLayoutEffect(() => {
+    if (!full) return
+    setOpen(true)
+    hideLater()
+    return () => window.clearTimeout(timer.current)
+  }, [full])
+
+  return <div ref={tools} className={full ? "surface-tools" : "contents"}
+    onPointerMove={e => {
+      if (full && e.pointerType === "mouse") {
+        if (!open) setOpen(true)
+        hideLater()
+      }
+    }}
+    onPointerLeave={e => { if (full && e.pointerType === "mouse") hideLater(400) }}
+    onBlur={e => {
+      if (full && !e.currentTarget.contains(e.relatedTarget)) hideLater(400)
+    }}>
+    {full && <button type="button" aria-label="显示全屏工具栏" aria-expanded={open}
+      className={open ? "sr-only" : "surface-handle"} tabIndex={open ? -1 : 0}
+      onClick={() => { setOpen(true); hideLater() }} />}
+    <div className={cn("flex items-center", full ? "surface-actions" : "gap-1")} hidden={full && !open}>
+      {children}
+    </div>
+  </div>
+}
+
+export function SurfaceFrame({ label, heading, actions, children, container, inviteTitle }: {
   label: string
   heading: ReactNode
+  actions?: ReactNode
   children: ReactNode
   container?: RefObject<HTMLElement>
   inviteTitle?: string
@@ -140,18 +181,21 @@ export function SurfaceFrame({ label, heading, children, container, inviteTitle 
   return <DialogPortalContainer.Provider value={full ? node.current : null}>
     <section ref={node} aria-label={label} data-surface-mode={mode} hidden={mode === "minimized"}
       className={cn("min-w-0 whitespace-normal bg-surface text-text-primary [overflow-wrap:anywhere]",
-        full ? "fixed inset-0 z-[90] m-0! flex size-full max-h-none max-w-none flex-col border-0 px-3 pb-3"
+        full ? "fixed inset-0 z-[90] m-0! flex size-full max-h-none max-w-none flex-col border-0 p-0"
           : "my-2 rounded-xl border border-border p-3 shadow-sm")}>
-      <header className={cn("flex shrink-0 items-center gap-1 text-sm font-medium", full ? "py-1" : "mb-2")}>
-        {heading}
-        <div className="flex shrink-0 items-center">
-          {tray && <Button ref={minimizeButton} size="icon" variant="ghost" title="最小化到输入框上方" aria-label="最小化"
-            className="size-7" onClick={minimize}><Minus className="size-4" aria-hidden /></Button>}
-          <Button size="icon" variant="ghost" title={fullLabel} aria-label={fullLabel}
-            className="size-7" onClick={full ? exit : enter}>
-            <FullIcon className="size-4" aria-hidden />
-          </Button>
-        </div>
+      <header className={cn("flex shrink-0 items-center gap-1 text-sm font-medium", !full && "mb-2")}>
+        <div className={cn("flex min-w-0 flex-1 items-center gap-1", full && "surface-heading")}>{heading}</div>
+        <SurfaceTools full={full}>
+          {actions}
+          <div className="flex shrink-0 items-center">
+            {tray && <Button ref={minimizeButton} size="icon" variant="ghost" title="最小化到输入框上方" aria-label="最小化"
+              className="size-7" onClick={minimize}><Minus className="size-4" aria-hidden /></Button>}
+            <Button size="icon" variant="ghost" title={fullLabel} aria-label={fullLabel}
+              className="size-7" onClick={full ? exit : enter}>
+              <FullIcon className="size-4" aria-hidden />
+            </Button>
+          </div>
+        </SurfaceTools>
       </header>
       <div className={cn("min-w-0 space-y-3", full && "surface-viewport min-h-0 flex-1 overflow-auto overscroll-contain")}>
         {children}

@@ -38,10 +38,9 @@ function SurfaceCard({ snapshot, paused }: { snapshot: Snapshot; paused: boolean
     <SurfaceFrame label={summary} heading={<>
       <PanelsTopLeft aria-hidden className="mr-1 size-4 shrink-0 text-primary" />
       <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
-      {mcpOrigin(mcpApps(snapshot.messages))
-        ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
-        : !paused && <ShareSurface instanceID={instance_id} />}
-    </>}>
+    </>} actions={mcpOrigin(mcpApps(snapshot.messages))
+      ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
+      : !paused && <ShareSurface instanceID={instance_id} />}>
       {warning}
       <fieldset disabled={paused} className="min-w-0">
         <Suspense fallback={<p className="text-xs text-text-muted">正在载入界面…</p>}>

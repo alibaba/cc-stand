@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, expect, it } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
 import { SurfaceDock, SurfaceFrame } from "./SurfaceFrame"
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 function conversation(...labels: string[]) {
   return <SurfaceDock role="log">
@@ -76,6 +79,30 @@ it("最小化和全屏切换保留表单与 iframe，Esc 和退出按钮都回�
   check("minimized")
   fireEvent.click(trayButton("恢复 牌桌"))
   check("inline")
+})
+
+it("全屏工具栏自动收起后可以重新展开，分享和最小化仍可用", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const share = vi.fn()
+  render(<SurfaceDock role="log">
+    <SurfaceFrame label="牌桌" heading={<span>牌桌</span>} actions={<button onClick={share}>分享</button>}>
+      <p>入座</p>
+    </SurfaceFrame>
+  </SurfaceDock>)
+  click("牌桌", "全屏")
+  const handle = () => screen.getByLabelText("显示全屏工具栏")
+  expect(handle()).toHaveAttribute("aria-expanded", "true")
+  act(() => { vi.advanceTimersByTime(3000) })
+  expect(handle()).toHaveAttribute("aria-expanded", "false")
+  expect(screen.queryByRole("button", { name: "分享" })).toBeNull()
+  click("牌桌", "显示全屏工具栏")
+  expect(handle()).toHaveAttribute("aria-expanded", "true")
+  expect(screen.getByRole("button", { name: "退出全屏" })).toBeVisible()
+  click("牌桌", "分享")
+  expect(share).toHaveBeenCalledOnce()
+  click("牌桌", "最小化")
+  mode("牌桌", "minimized")
+  expect(trayButton("恢复 牌桌")).toBeVisible()
 })
 
 it("不同对话的最小化列表相互独立", () => {

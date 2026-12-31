@@ -145,8 +145,7 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
       <Radio className="size-3.5" aria-hidden />外部共享
     </span>
     <span className="min-w-0 flex-1 truncate text-xs text-text-muted" title={invite.host}>{invite.host}</span>
-    <InviteMenu invite={invite} inline={inline} leave={data !== null && !paused ? () => setPaused(true) : undefined} />
-  </>}>
+  </>} actions={<InviteMenu invite={invite} inline={inline} leave={data !== null && !paused ? () => setPaused(true) : undefined} />}>
     {data === null ? <p role="status" className="py-2 text-sm text-text-muted">邀请已失效，请向分享人索取新链接。</p>
       : paused ? <Button variant="secondary" size="sm" onClick={() => setPaused(false)}>重新加入</Button>
       : <>
@@ -154,7 +153,7 @@ export function RemoteSurface({ invite, inline = false }: { invite: URL; inline?
           <span>暂时无法连接分享人的设备，请检查网络。</span>
           <Button variant="secondary" size="sm" onClick={() => void refetch()}>重试</Button>
         </div>}
-        {data ? <fieldset disabled={isError} className="min-w-0 space-y-2">
+        {data ? <fieldset disabled={isError} className="surface-guest min-w-0 space-y-2">
           {data.summary && <legend className="mb-2 break-words text-sm font-medium">{data.submission?.summary || data.summary}</legend>}
           <Suspense fallback={<p className="text-xs text-text-muted">正在载入界面…</p>}>
             <SurfaceContent snapshot={data} participant={editor ?? ""} onMessage={send} />
