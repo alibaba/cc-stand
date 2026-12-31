@@ -118,10 +118,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Keep only daily totals from all pages of current stars.
           set -eo pipefail
-          gh api --paginate -H 'Accept: application/vnd.github.star+json' 'repos/alibaba/cc-stand/stargazers?per_page=100' \
-            --jq '.[].starred_at[:10]' | jq -Rn '[inputs] | group_by(.) | map({date: .[0], count: length})' > "$RUNNER_TEMP/stars.json"
+          # GitHub can deny the Actions app access to individual stargazers.
+          # Discard partial pages on failure. The site can still show the public total.
+          if ! gh api --paginate -H 'Accept: application/vnd.github.star+json' 'repos/alibaba/cc-stand/stargazers?per_page=100' \
+            --jq '.[].starred_at[:10]' | jq -Rn '[inputs] | group_by(.) | map({date: .[0], count: length})' > "$RUNNER_TEMP/stars.json"; then
+            echo "::warning::Daily star history unavailable. Showing the repository star count only."
+            printf '[]\n' > "$RUNNER_TEMP/stars.json"
+          fi
           gh api graphql -f query='{repository(owner:"alibaba", name:"cc-stand"){stargazerCount latestRelease {tagName releaseAssets(first:40){nodes{name downloadUrl}}}}}' \
             --jq '.data.repository' | jq --slurpfile stars "$RUNNER_TEMP/stars.json" '.starHistory = $stars[0]' > build/release-pages/repository.json
           # Include co-authors credited in the initial public release.

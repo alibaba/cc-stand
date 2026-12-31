@@ -169,6 +169,7 @@ git push origin "refs/tags/$tag"
 2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
 3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
 4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从官网来源分支构建官网、文档和演示，复用已发布稳定版的文件与清单。官网来源分支由仓库变量 `PAGES_SOURCE_BRANCH` 指定，未设置时为默认分支。大版本开发与过渡期间，将其设为当前维护分支（如 `release/3.x`），官网就只展示已发布版本的内容；来源分支上相关路径的推送也会触发官网构建。新的大版本合入 `main` 并发布后，删除该变量或改回 `main`。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+   - GitHub 限制读取 Star 用户列表时，Pages 丢弃不完整的每日统计并输出警告，官网仍显示 Star 总数和趋势链接。无需增加令牌权限。读取发布信息、贡献者或校验发布包失败仍会中止构建。
 
 ### 官网搜索收录
 
