@@ -12,13 +12,30 @@ import (
 
 func TestSubscriptionCleanupRestartPreservesRuntimePathsAndDaemonState(t *testing.T) {
 	for _, resume := range []bool{false, true} {
-		args := subscriptionCleanupRestartArgs("/synthetic/config file.yaml", "/synthetic/data dir", "127.0.0.1:18420", resume)
+		args := subscriptionCleanupRestartArgs("/synthetic/config file.yaml", "/synthetic/data dir", "127.0.0.1:18420", "", "", resume)
 		expected := []string{"server", "--config", "/synthetic/config file.yaml", "--data-dir", "/synthetic/data dir", "--addr", "127.0.0.1:18420"}
 		if resume {
 			expected = append(expected, "--start-daemon")
 		}
 		if !slices.Equal(args, expected) {
 			t.Fatalf("resume=%v args=%q", resume, args)
+		}
+	}
+}
+
+func TestSubscriptionCleanupRestartPreservesShareListener(t *testing.T) {
+	for _, publicURL := range []string{"", "https://forms.example.org"} {
+		addr := "192.168.1.20:8431"
+		if publicURL != "" {
+			addr = "127.0.0.1:8431"
+		}
+		args := subscriptionCleanupRestartArgs("config", "data", "127.0.0.1:18420", addr, publicURL, false)
+		want := []string{"--share-addr", addr}
+		if publicURL != "" {
+			want = append(want, "--share-url", publicURL)
+		}
+		if !slices.Equal(args[7:], want) {
+			t.Fatalf("未保留分享配置：%q", args)
 		}
 	}
 }

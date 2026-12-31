@@ -264,6 +264,10 @@ func (s *Server) handleUIAction(_ http.ResponseWriter, r *http.Request) (any, er
 	if err := decodeStrictInternalJSON(r, &req); err != nil {
 		return nil, uiInvalid("无效的界面请求")
 	}
+	return s.applyUIAction(req, nil, "owner")
+}
+
+func (s *Server) applyUIAction(req UIActionRequest, invite *uiInvitation, participant string) (any, error) {
 	if strings.TrimSpace(req.OperationID) == "" || req.Version < 1 {
 		return nil, uiInvalid("操作需要 operation_id 和 version")
 	}
@@ -274,7 +278,10 @@ func (s *Server) handleUIAction(_ http.ResponseWriter, r *http.Request) (any, er
 	actor := "owner"
 	var action uiAction
 	if len(u.SubmitActions) > 0 {
-		action.participant = "owner"
+		if participant == "" {
+			return nil, uiInvalid("提交表单需要本机参与者标识")
+		}
+		action.participant = participant
 	}
 	kind, body, err := parseUIMessage(req.Message, true)
 	if err != nil {
@@ -283,7 +290,30 @@ func (s *Server) handleUIAction(_ http.ResponseWriter, r *http.Request) (any, er
 	if target := uiString(body, "surfaceId"); target != "" && target != u.SurfaceID {
 		return nil, uiConflict()
 	}
-	create, err := u.createBody()
+	visible := u
+	if invite != nil {
+		if kind != "action" || invite.instanceID != req.InstanceID {
+			return nil, uiInvalid("邀请只允许操作原卡片")
+		}
+		visible, err = invite.view(u)
+		if err != nil {
+			return nil, err
+		}
+		if req.Version == u.Version {
+			if err := validatePublicUIInput(visible, req.DataModel); err != nil {
+				return nil, err
+			}
+		}
+		actor, action.guestID = "guest:"+invite.guestID, invite.guestID
+		// 来客只传操作选择和获准填写的值。事件中不包含卡片的内部上下文。
+		req.Message, err = json.Marshal(uiObject{"version": "1.0", "action": uiObject{
+			"surfaceId": u.SurfaceID, "name": uiString(body, "name"), "sourceComponentId": uiString(body, "sourceComponentId"),
+		}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	create, err := visible.createBody()
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +373,7 @@ func (s *Server) handleUIAction(_ http.ResponseWriter, r *http.Request) (any, er
 		if kind == "action" && len(req.DataModel) > 0 {
 			input.DataModel = req.DataModel
 			create["dataModel"] = req.DataModel
-			if action.participant == "" {
+			if invite == nil && action.participant == "" {
 				if err := u.setBody(create); err != nil {
 					return nil, err
 				}

@@ -19,7 +19,7 @@ export type SurfaceSnapshot = {
   submission?: Submission
 }
 
-export type Form = { key: string; version: number; submitActions: string[] }
+export type Form = { key: string; version: number; submitActions: string[]; guest: boolean }
 
 type Component = {
   id: string
@@ -146,11 +146,11 @@ export function watchDraft(form: Form, messages: Message[], model: DataModel, re
   const subscription = model.subscribe("/", () => {
     const changed = describeForm(messages, model).fields.filter(({ path, value }) =>
       path && JSON.stringify(value) !== JSON.stringify(defaults.get(path)))
-    const fields = changed.filter(field => !field.hidden)
+    const fields = changed.filter(field => !field.hidden && !JSON.stringify(field).includes("/cc-stand/a2ui/#"))
     try {
       if (fields.length) localStorage.setItem(key, JSON.stringify({ version, fields }))
       else localStorage.removeItem(key)
-      if (fields.length !== changed.length) report({ hint: "隐藏输入不会保存", canClear: true })
+      if (fields.length !== changed.length) report({ hint: "隐藏输入和含邀请链接的字段不会保存", canClear: true })
       else if (fields.length) report({ hint: "草稿已保存在此浏览器", canClear: true })
       else report({ hint: "已清除本地草稿" })
     } catch {

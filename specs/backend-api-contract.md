@@ -812,11 +812,33 @@ Response:
 
 请求为 `{operation_id, message, ...}`。`message` 是一条 A2UI 1.0 消息。创建须带 `summary`，可指定 `submit_actions`。本人指定 `stand_id` 或 `subscription_id`，轮次由服务端确定目标。更新和删除必须携带 `instance_id` 和读取时的正整数 `version`。组件按 ID 替换，模型按 JSON Pointer 更新。`surfaceId` 是发布方逻辑名，删除后同名重建会分配新实例。
 
+#### McpApp 沙箱组件
+
+在 `cc-stand` 组件树中为 `McpApp` 指定 `@catalogId=https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json`，或在纯应用界面使用该根目录。传入非空字符串 `htmlContent`，可选 `title` 和 `data.paths`（应用键到独立 JSON Pointer 的映射）。组件不能调用宿主工具或函数。应用通过官方双层 iframe 沙箱运行，控制台与嵌入式服务均需提供 `/a2ui-sandbox/sandbox.html` 和相对路径下的 `sandbox.js`。
+
+本机应用的 `csp.connectDomains`、`csp.resourceDomains` 只能声明同一个 HTTP(S) 来源，须经本人确认运行。邀请仅支持无需外部来源的应用。公开视图包含 HTML、标题和已公开输入字段的绑定，不允许借应用公开额外模型路径。邀请生效期间不能替换应用声明。来客确认运行后才能加载，提交回看只显示答卷。沙箱内的临时变量不会写入数据库。
+
 ### POST `/api/ui/action`
 
 本人传 `{instance_id, version, operation_id, message, data_model?}`。按钮动作须匹配声明的来源组件与动作名。表单的结束动作须带 `data_model`，交卷不会改写公共模型或版本。渲染器函数和回执通过 `functionCallId` 配对。轮次不能代替本人点击。
 
 写请求返回 `accepted`、`instance_id`、`surface_id` 和 `version`，交互另有受理事件标识。相同操作号用于同一请求重试。参数错误为 400，越权为 403，版本冲突或重复交卷为 409，目标失效为 410。成功表示已受理。详见[交互派发](../docs/event-pipeline-design.md#对话内的交互界面)。
+
+### 单卡邀请
+
+本人通过控制台的 `/api/ui/share?instance_id=<id>` 管理。GET 返回 `enabled`、`version`、`preview` 和 `public_paths`，已邀请时带 `guest_id`，服务开启时附 `url`。GET 加 `&draft=1` 时，若服务已开启且尚未分享，返回 `draft_url` 供展示。该地址只在当前进程内预留，确认前访客访问返回 410。
+
+POST 提交 `{version, public_paths}`，须与预览一致。确认后预留地址生效，以返回的 `url` 为准。重复确认复用原邀请。DELETE 撤销该邀请并清除预留地址，停用分享后也可撤销。
+
+独立监听器只注册以下路径。受邀客户端从 URL 片段读取邀请凭据，按 `Authorization: Bearer <token>` 传递。表单参与者按来源和 `guest_id` 在本机生成 32 位小写十六进制标识，通过 `X-CC-Participant` 传递。请求不带 Cookie，不跟随重定向。两个数据接口提供 OPTIONS 预检。
+
+| 方法与路径 | 契约 |
+| --- | --- |
+| GET `/cc-stand/a2ui/` | 安装与打开客户端的静态引导页 |
+| GET `/cc-stand/a2ui/surface` | 返回公开声明、摘要、版本及当前客户端的答卷。查询版本相同且无答卷时返回 `{"unchanged":true}` |
+| POST `/cc-stand/a2ui/action` | `{version,operation_id,message,data_model?}`，只接收本卡声明的动作，成功返回 `{"accepted":true}`。邀请决定目标 |
+
+撤销或失效返回 410。版本或重复交卷冲突返回 409。来客身份不具有控制台管理权限。
 
 ### GET `/api/plugins`
 

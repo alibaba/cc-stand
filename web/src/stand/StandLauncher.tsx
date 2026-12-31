@@ -3,6 +3,7 @@ import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
 import { Check, ChevronDown, Maximize2, SquarePen, X } from "lucide-react"
 import { CcStandMark } from "@/components/cc-stand-mark"
+import { SurfaceDock } from "@/a2ui/SurfaceFrame"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -282,11 +283,11 @@ export function StandLauncher() {
           </>}
         </div>
         <DialogDescription className="sr-only">与 {currentName} 对话。</DialogDescription>
-        <div ref={log} role="log" aria-label={`与${currentName}的对话`} className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+        <SurfaceDock ref={log} floating role="log" aria-label={`与${currentName}的对话`} className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
           {chat.isError ? <p role="alert" className="py-6 text-center text-sm text-destructive">读取失败：{chat.error.message}</p>
             : current && <StandChatLog stand={current} {...chatLog} compact
               empty={chat.isLoading ? "读取中…" : current.global ? "不知道交给谁时，先告诉我。我来接手、分派或汇总。" : `和${spaced(currentName)}说点什么。它在自己的目录和工作指南下回答。`} />}
-        </div>
+        </SurfaceDock>
         <form className="mx-3 mb-3 flex shrink-0 items-end gap-2 rounded-2xl bg-surface-muted/70 p-1.5"
           onSubmit={(event) => { event.preventDefault(); submit() }}>
           <textarea ref={input} rows={1} value={draft} onChange={(event) => setDraft(event.target.value)}

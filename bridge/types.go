@@ -140,7 +140,7 @@ type OwnerCommand struct {
 // InboxItem 是一个处理轮次（round）：5 秒滚动窗内的一批消息共享一次
 // proxy 决策和至多一次 execution。Message 保留首条消息以兼容旧数据。
 type InboxItem struct {
-	// UIActor 标识渲染器回传。本人点击只记录 UIInstanceID。
+	// UIActor 标识来客或渲染器回传。本人点击只记录 UIInstanceID。
 	UIActor             string                `json:"ui_actor,omitempty"`
 	UIInstanceID        string                `json:"ui_instance_id,omitempty"`
 	TalkReturnID        string                `json:"talk_return_id,omitempty"`

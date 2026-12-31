@@ -20,6 +20,29 @@ make build
 
 `make build` 会先构建 `web/dist`，再构建 `cmd/cc-stand`。
 
+## A2UI 分享端口
+
+本机使用交互卡片无需网络配置。发起邀请时，分享人须保持服务在线，参加者使用自己的 cc-stand。默认只启动控制台。分享服务单独监听，只提供安装引导、读卡和提交操作。
+
+### 使用已有网关
+
+给分享服务配置单独的内网域名。假设网关和 cc-stand 在同一台机器上，将 `forms.example.org` 换成参与者可以解析和访问的域名。
+
+```sh
+cc-stand server --addr 127.0.0.1:8420 --start-daemon \
+  --share-addr 127.0.0.1:8431 --share-url https://forms.example.org
+```
+
+将这个域名的 HTTPS 流量转到 `http://127.0.0.1:8431`。**只代理分享端口，勿代理控制台端口。** 保留 `/cc-stand/a2ui/` 路径、查询参数和 `Origin`、`Authorization`、`X-CC-Participant` 请求头，允许 GET、POST、OPTIONS。自有网关负责证书和允许访问的网络范围。`--share-url` 是生成链接使用的 HTTP(S) 源地址，可带端口，不含子路径、用户名或查询参数。
+
+### 局域网直连
+
+在可信网络内可将 `--share-addr` 设为本机的具体内网地址，例如 `192.168.1.20:8431`。不指定 `--share-url` 时使用这个地址生成 HTTP 链接。明文连接只适合非敏感内容。对方也能解析你的内网主机名时，可指定 `--share-url http://host.local:8431`。
+
+用接收端浏览器打开分享地址下的 `/cc-stand/a2ui/`，未带凭据时应提示链接不完整。访问同一地址的 `/api/status` 应返回 404。出现控制台页面或管理数据时，请先检查代理目标。
+
+停用分享时，去掉两个分享参数后按原方式重启。已收答卷和邀请保留。要让链接永久失效，请在[原卡撤销邀请](./a2ui.md#分享一张卡片)。更换域名后重新复制链接。
+
 ## macOS launchd
 
 支持的后台方式是用户级 LaunchAgent：

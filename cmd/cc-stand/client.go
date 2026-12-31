@@ -215,7 +215,7 @@ func doAPIRequestContext(ctx context.Context, client *http.Client, configPath, m
 	capability := currentTurnCapability()
 	ownerControlAllowed := isLoopbackControlURL(req.URL)
 	// 活动轮次期间，界面的本人读取和写入接受同样的控制凭据。
-	uiRead := method == http.MethodGet && req.URL.Path == "/api/ui/surfaces" &&
+	uiRead := method == http.MethodGet && (req.URL.Path == "/api/ui/surfaces" || req.URL.Path == "/api/ui/share") &&
 		!hasImplicitProxyContext() && os.Getenv(bridge.ExecIDEnv) == ""
 	if headers[bridge.HistoryExecCapabilityHeader] != "" {
 		if !ownerControlAllowed || capability != "" {

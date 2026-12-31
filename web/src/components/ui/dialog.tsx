@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 import { cn } from "@/lib/utils"
 
+export const DialogPortalContainer = React.createContext<HTMLElement | null>(null)
 const Dialog = DialogPrimitive.Root
 const DialogTrigger = DialogPrimitive.Trigger
 const DialogClose = DialogPrimitive.Close
@@ -13,7 +14,7 @@ const DialogContent = React.forwardRef<
     showClose?: boolean
   }
 >(({ className, children, showClose = true, onEscapeKeyDown, ...props }, ref) => (
-  <DialogPrimitive.Portal>
+  <DialogPrimitive.Portal container={React.useContext(DialogPortalContainer)}>
     <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60" />
     <DialogPrimitive.Content
       ref={ref}

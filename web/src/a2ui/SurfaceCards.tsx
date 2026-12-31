@@ -1,8 +1,12 @@
-import { lazy, Suspense, useRef, type ReactNode } from "react"
+import { lazy, Suspense, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { PanelsTopLeft } from "lucide-react"
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import { useSurfaceAction } from "./action"
+import { mcpApps, mcpOrigin } from "./mcp"
+import { SurfaceFrame } from "./SurfaceFrame"
+import { ShareSurface } from "./ShareSurface"
 import type { SurfaceSnapshot } from "./form"
 
 const SurfaceContent = lazy(() => import("./A2UISurface").then(mod => ({ default: mod.SurfaceContent })))
@@ -15,48 +19,35 @@ type Scope = { stand_id: string } | { subscription_id: string }
 
 function SurfaceCard({ snapshot, paused }: { snapshot: Snapshot; paused: boolean }) {
   const client = useQueryClient()
-  // 请求中断后，下一次同版、同按钮、同输入的手动重试复用原请求，连时间戳也保持不变。
-  const retry = useRef<{ input: string; body: unknown }>()
   const { instance_id, version } = snapshot
   const summary = snapshot.submission?.summary || snapshot.summary
   const refresh = () => client.invalidateQueries({ queryKey: ["ui-surfaces"] })
+  const send = useSurfaceAction(version, async body => {
+    if (paused) throw new Error("界面暂时无法刷新，操作已暂停。")
+    try {
+      await api.post("/api/ui/action", { instance_id, ...body })
+    } finally {
+      await refresh()
+    }
+  })
   const warning = paused && <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
     界面暂时无法刷新，操作已暂停。
     <Button size="sm" variant="ghost" onClick={() => void refresh()}>重试</Button>
   </div>
   return (
-    <section aria-label={summary} className="my-2 min-w-0 space-y-3 rounded-xl border border-border bg-surface p-3.5 shadow-sm [overflow-wrap:anywhere]">
-      <header className="flex items-start gap-2 text-sm font-medium text-text-primary">
-        <PanelsTopLeft aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
-        <span className="min-w-0 whitespace-pre-wrap">{summary}</span>
-      </header>
+    <SurfaceFrame label={summary} heading={<>
+      <PanelsTopLeft aria-hidden className="mr-1 size-4 shrink-0 text-primary" />
+      <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
+    </>} actions={mcpOrigin(mcpApps(snapshot.messages))
+      ? <span className="shrink-0 text-xs text-text-muted" title="连接外部服务的应用仅在本机运行">仅本机</span>
+      : !paused && <ShareSurface instanceID={instance_id} />}>
       {warning}
       <fieldset disabled={paused} className="min-w-0">
         <Suspense fallback={<p className="text-xs text-text-muted">正在载入界面…</p>}>
-          <SurfaceContent snapshot={snapshot} onMessage={async (message, data_model) => {
-            if (paused) throw new Error("界面暂时无法刷新，操作已暂停。")
-            const action = message.action as Record<string, unknown> | undefined
-            const input = action && JSON.stringify([version, { ...action, timestamp: undefined }, data_model])
-            const body = input && input === retry.current?.input ? retry.current.body : {
-              instance_id, version, message, data_model,
-              operation_id: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"),
-            }
-            if (action) retry.current = undefined
-            try {
-              await api.post("/api/ui/action", body)
-            } catch (error) {
-              if (error instanceof TypeError) {
-                if (input) retry.current = { input, body }
-                throw new Error("连接中断，请确认最新状态后重试")
-              }
-              throw error
-            } finally {
-              await refresh()
-            }
-          }} />
+          <SurfaceContent snapshot={snapshot} onMessage={send} />
         </Suspense>
       </fieldset>
-    </section>
+    </SurfaceFrame>
   )
 }
 

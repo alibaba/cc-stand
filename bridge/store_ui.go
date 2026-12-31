@@ -34,6 +34,11 @@ WHEN OLD.stand_id<>NEW.stand_id OR OLD.folder<>NEW.folder OR OLD.takeover<>NEW.t
  OR OLD.source_kind<>NEW.source_kind OR OLD.source_ref<>NEW.source_ref BEGIN
  DELETE FROM console_surfaces WHERE cc_id=OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS console_ui_invitations (
+ instance_id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, token TEXT NOT NULL UNIQUE, public_paths TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS delete_ui_invitation AFTER DELETE ON console_surfaces BEGIN
+ DELETE FROM console_ui_invitations WHERE instance_id=OLD.instance_id;
+END;
 CREATE INDEX IF NOT EXISTS idx_ui_operations_created ON console_ui_operations(created_at);`
 
 type uiReceipt struct {
@@ -108,6 +113,7 @@ func (s *Store) uiDeleteReceipt(caller string, req UIEmitRequest, surfaceID stri
 }
 
 type uiAction struct {
+	guestID     string
 	event       eventinbox.Event
 	participant string
 	submission  *UISubmission
@@ -133,6 +139,9 @@ func (s *Store) commitUI(surface *UISurface, caller, op string, version int, tur
 		return receipt, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkUIInvitation(tx, surface, action); err != nil {
+		return receipt, err
+	}
 	if action != nil && action.participant != "" {
 		var oldOp string
 		var result []byte

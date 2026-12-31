@@ -7,12 +7,16 @@ import {
   ChevronDown,
   ChevronRight,
   CircleSlash,
+  Copy,
   CornerDownRight,
   Loader2,
   RotateCcw,
 } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
+import { copyToClipboard } from "@/lib/clipboard"
+import { parseInvite, splitInvites } from "@/a2ui/invite"
+import { RemoteSurface } from "@/a2ui/RemoteSurface"
 import { useReprocessItem } from "@/api/queries"
 import { useAppendRequirement } from "@/stand/requirement"
 import type { DingAttachment, DingMessage, InboxItem, QuotedMessage } from "@/types/api"
@@ -46,8 +50,9 @@ export function TheirBubble({
   const images = imageAttachments(message.attachments)
   const body = stripImageMarkers(message.content)
   const content = body.trim()
+  const receivedInvite = !message.is_self && content.includes("/cc-stand/a2ui/#")
   return (
-    <div data-message-id={message.id} className="flex w-fit max-w-full flex-col items-start">
+    <div data-message-id={message.id} className={cn("flex max-w-full flex-col items-start", receivedInvite ? "w-full" : "w-fit")}>
       <div className="mb-0.5 flex items-center gap-2 px-1 text-[11px] text-text-subtle">
         {message.sender ? (
           <span className="font-medium text-text-muted">{message.sender}</span>
@@ -55,14 +60,37 @@ export function TheirBubble({
         {time ? <time>{time}</time> : null}
         <CopyButton text={body} className="-my-1" />
       </div>
-      <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-lg bg-surface-muted px-3 py-2 text-sm leading-relaxed text-text-primary">
+      <div className={cn("whitespace-pre-wrap break-words rounded-lg text-sm leading-relaxed text-text-primary",
+        receivedInvite ? "w-full max-w-2xl" : "max-w-[78%] bg-surface-muted px-3 py-2")}>
         {message.quoted_message ? <QuotedBlock quote={message.quoted_message} /> : null}
-        {content ? <div>{content}</div> : null}
+        {content ? <InvitationText text={content} received={receivedInvite} /> : null}
         <ImageAttachments images={images} />
       </div>
       {annotation}
     </div>
   )
+}
+
+// 仅接收消息可自动加入。自己的消息、代发回显和引用都不能占用对方的席位。
+function InvitationText({ text, received = false }: { text: string; received?: boolean }) {
+  const parts = splitInvites(text)
+  return <div>{parts.map((part, index) => {
+    if (index % 2 === 0) return part
+    const url = parseInvite(part)
+    if (!url) return part
+    if (received) return <RemoteSurface key={index + part} invite={url} inline />
+    return <span key={index} className="inline-flex max-w-full items-center gap-1 align-middle">
+      <a href={part} target="_blank" rel="noreferrer" title={part}
+        className="break-all font-medium text-primary underline underline-offset-2">
+        邀请链接 · {url.host}
+      </a>
+      <button type="button" aria-label="复制邀请链接" title="复制邀请链接"
+        className="shrink-0 cursor-pointer rounded p-1 text-text-muted hover:text-primary"
+        onClick={() => void copyToClipboard(part)}>
+        <Copy size={13} />
+      </button>
+    </span>
+  })}</div>
 }
 
 function imageAttachments(attachments?: DingAttachment[]): DingAttachment[] {
@@ -175,7 +203,7 @@ export function MyBubble({
         )}
       >
         {quotedMessage ? <QuotedBlock quote={quotedMessage} /> : null}
-        {displayContent ? <div>{displayContent}</div> : null}
+        {displayContent ? <InvitationText text={displayContent} /> : null}
         <ImageAttachments images={images} />
       </div>
       {annotation}

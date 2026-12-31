@@ -60,6 +60,7 @@ const (
 	OpKnowledgeDistill       Operation = "knowledge.distill"               // 手动触发从改稿更新知识
 	OpUIRead                 Operation = "ui.read"                         // 本人查看界面
 	OpUIEmit                 Operation = "ui.emit"                         // 本人发布界面
+	OpUIShare                Operation = "ui.share"                        // 本人管理界面邀请
 	OpUIAction               Operation = "ui.action"                       // 本人提交界面操作
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
@@ -116,6 +117,7 @@ var policies = map[Operation]Policy{
 	OpKnowledgeDistill:       OwnerOnly,
 	OpUIRead:                 OwnerOnly,
 	OpUIEmit:                 OwnerOnly,
+	OpUIShare:                OwnerOnly,
 	OpUIAction:               OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,

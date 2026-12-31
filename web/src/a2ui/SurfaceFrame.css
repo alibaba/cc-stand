@@ -1,0 +1,112 @@
+/* 只有独占整张卡片的应用随视口伸缩。混排表单中的应用保持自己声明的高度。 */
+.surface-viewport {
+  container-type: size;
+  padding: 0 12px 12px;
+}
+
+.surface-heading {
+  min-height: 48px;
+  padding: 8px 116px 8px 12px;
+}
+
+/* 等受邀方确认运行后再让应用铺满，授权前保留来源和提示。 */
+[data-surface-mode="fullscreen"]:has(a2ui-mcp-app[data-a2ui-id="root"]) {
+  .surface-heading, .surface-guest > legend, .surface-guest > [role="status"] {
+    display: none;
+  }
+
+  .surface-viewport {
+    padding: 0;
+  }
+
+  .surface-guest > fieldset {
+    margin: 0;
+  }
+}
+
+.surface-viewport a2ui-mcp-app[data-a2ui-id="root"] {
+  height: 100cqh !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  /* 子应用聚焦控件时，禁止浏览器按缩放前的坐标滚动外框。 */
+  overflow: clip !important;
+}
+
+.surface-viewport a2ui-mcp-app[data-a2ui-id="root"] > iframe {
+  border: 0 !important;
+  border-radius: 0 !important;
+  flex: none !important;
+  min-height: 100%;
+  max-height: 220%;
+  width: calc(100% / var(--app-scale, 1)) !important;
+  transform-origin: top left;
+  transform: scale(var(--app-scale, 1));
+}
+
+.surface-tools {
+  position: absolute;
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) auto auto;
+  z-index: 10;
+}
+
+.surface-handle {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 20px;
+  cursor: pointer;
+
+  &::after {
+    content: "";
+    width: 30px;
+    height: 3px;
+    border-radius: 2px;
+    background: rgb(148 148 154 / 80%);
+    box-shadow: 0 0 1px #0005, 0 0 1px #fff5;
+  }
+}
+
+.surface-actions {
+  margin: 8px;
+  padding: 3px 5px;
+  border: 1px solid #ffffff30;
+  border-radius: 999px;
+  background: rgb(44 44 48 / 84%);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 2px 10px #0002;
+
+  & button:not([role="menuitem"]) {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 50%;
+    color: white;
+
+    &:hover, &:focus-visible {
+      background: #ffffff26;
+    }
+  }
+
+  & .surface-share > span {
+    display: none;
+  }
+
+  & > span {
+    padding-inline: 6px;
+    color: white;
+  }
+}
+
+@media (pointer: coarse) {
+  .surface-handle {
+    height: 32px;
+  }
+  .surface-actions button:not([role="menuitem"]) {
+    width: 40px;
+    height: 40px;
+  }
+  .surface-heading {
+    min-height: 62px;
+    padding-right: 152px;
+  }
+}

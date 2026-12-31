@@ -58,7 +58,8 @@ export function FormRecord({ snapshot, submission, draftKey }: {
         <span role="status" className="inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-1 text-xs font-medium text-primary">
           <CheckCircle2 className="size-3.5" aria-hidden />已提交
         </span>
-        {action && <span className="font-medium" title={submission.action}>{action}</span>}
+        {action && !/^(已提交|提交|确认提交|确认|submit|confirm)$/i.test(action.trim()) &&
+          <span className="font-medium">{action}</span>}
         <time className="ml-auto text-xs text-text-muted" dateTime={submission.submitted_at}>
           {new Date(submission.submitted_at).toLocaleString("zh-CN", { hour12: false })}
         </time>

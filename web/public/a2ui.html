@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'">
+<title>共享邀请 · cc-stand</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f3f7f6;--fg:#152c34;--muted:#576975;--line:#dce5e5;--card:white;--accent:#206761}
+  @media(prefers-color-scheme:dark){:root{--bg:#101819;--fg:#edf6f4;--muted:#a3b9ba;--line:#324345;--card:#192628;--accent:#28786d}}
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--fg);font:15px/1.65 system-ui,sans-serif;display:grid;place-items:center;margin:0;min-height:100dvh;padding:16px}
+  main{width:min(100%,430px);min-width:0;padding:clamp(20px,5vw,32px);border:1px solid var(--line);border-radius:22px;background:var(--card);box-shadow:0 16px 48px #182b2910}
+  header,.origin{display:flex;align-items:center;gap:10px}
+  header{font-size:18px;font-weight:650}
+  header span{display:grid;place-items:center;background:var(--accent);color:white;border-radius:10px;width:36px;height:36px}
+  h1{font-size:23px;margin:26px 0 8px;line-height:1.4}
+  p{color:var(--muted);margin:8px 0 18px}
+  .origin{padding:10px 12px;background:var(--bg);border-radius:10px;margin-bottom:20px}
+  #host{font-size:13px;overflow-wrap:anywhere;flex:1}
+  a,button{font:inherit;font-weight:550;color:inherit;cursor:pointer}
+  a{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px;text-decoration:none}
+  #join{background:var(--accent);color:white;border-color:transparent}
+  button{border:0;background:none;font-size:13px;padding:4px}
+  #hint{font-size:13px;margin:18px 0 0}
+</style>
+</head>
+<body>
+<main>
+  <header><span aria-hidden="true">cc</span> cc-stand</header>
+  <noscript>请将完整邀请链接粘贴到 cc-stand 的对话输入框，点击「打开邀请」。</noscript>
+  <section id="invalid" hidden>
+    <h1>邀请链接不完整或格式有误</h1>
+    <p>请从原消息打开包含 # 后全部内容的链接，或向分享人索取新邀请。</p>
+  </section>
+  <section id="invite" hidden>
+    <h1>有人邀请你一起参与</h1>
+    <p>请用电脑上的 cc-stand 打开。首次使用请先下载并启动客户端，再回到这里。</p>
+    <div class="origin"><span id="host"></span><button id="copy">复制邀请</button></div>
+    <a id="join">已有客户端，打开邀请</a>
+    <a href="https://github.com/alibaba/cc-stand/releases/latest" target="_blank" rel="noopener noreferrer">下载 cc-stand</a>
+    <p id="hint" role="status">打不开？复制邀请，粘贴到 cc-stand 的对话输入框，点击「打开邀请」。无需发送。</p>
+  </section>
+</main>
+<script>
+  const get = id => document.getElementById(id)
+  function showInvite() {
+    const valid = /^https?:$/.test(location.protocol) && !location.username && !location.password && !location.search &&
+      location.pathname === "/cc-stand/a2ui/" && /^#[-\w]{32}$/.test(location.hash)
+    get("invite").hidden = !valid
+    get("invalid").hidden = valid
+    get("copy").textContent = "复制邀请"
+    get("host").textContent = location.host
+    if (valid) get("join").href = "cc-stand://a2ui/join#" + encodeURIComponent(location.href)
+    else get("join").removeAttribute("href")
+  }
+  get("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href)
+      get("copy").textContent = "已复制"
+    } catch {
+      window.prompt("请手动复制完整邀请链接", location.href)
+    }
+  }
+  addEventListener("hashchange", showInvite)
+  showInvite()
+</script>
+</body>
+</html>

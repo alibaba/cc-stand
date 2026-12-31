@@ -18,6 +18,7 @@ import { StandPicker, type Recipient } from "./stand-picker"
 import { ImagePreviews } from "./image-previews"
 import { useSendStandChat } from "@/stand/chat"
 import { usePaneEditor } from "@/workspace/editing"
+import { InvitePrompt } from "@/a2ui/InvitePrompt"
 
 const DIRECT_UNDO_MS = 1500
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
@@ -182,7 +183,7 @@ export function UnifiedComposer({
   }
 
   return (
-    <div className={cn("shrink-0 bg-background", compact ? "pl-2 pr-[var(--composer-inset-right,0.5rem)] pb-2 pt-1" : ["px-4 pb-3 pt-2 sm:px-6", !agentOnly && "max-[1140px]:pb-16"])}>
+    <div className={cn("shrink-0 bg-background", compact ? "pl-2 pr-[var(--composer-inset-right,0.5rem)] pb-2 pt-1" : ["px-4 pb-3 pt-2 sm:px-6", !agentOnlyProp && "max-[1140px]:pb-16"])}>
       <div className="@container/compose mx-auto max-w-conversation-input">
         {pendingDirect && !direct.isPending && (
           <div
@@ -271,23 +272,24 @@ export function UnifiedComposer({
             }
             className={cn("block rounded-2xl border-0 bg-transparent focus-visible:outline-none", compact ? "min-h-12 px-2 py-1.5" : "min-h-[76px] px-4 pb-2 pt-3")}
           />
+          <InvitePrompt text={text} />
           {images.length > 0 && <div className="px-4 pb-2">
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
             {!agentOnly && !recipient && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
           </div>}
-          <div className={cn("flex flex-wrap items-center justify-between gap-1", compact ? "px-1 pb-1 [&_button]:h-8 [&_button]:px-2 [&_button]:text-xs [&_button.w-11]:w-8" : "px-2 pb-2 @max-[330px]/compose:px-1")}>
+          <div className={cn("flex items-center justify-between gap-1", compact ? "flex-wrap px-1 pb-1 [&_button]:h-8 [&_button]:px-2 [&_button]:text-xs [&_button.w-11]:w-8" : "px-2 pb-2 @max-[330px]/compose:px-1")}>
             <div className={cn("flex min-w-0 items-center", compact ? "flex-wrap gap-x-0 gap-y-1" : "gap-0.5")}>
-            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8"
+            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[400px]/compose:w-8"
               aria-label="@Stand" aria-expanded={picking} disabled={frozen} title="选择关联 Stand"
               onClick={() => { mentionAt.current = null; setPicking(!picking) }}><AtSign className="h-4 w-4" aria-hidden /></Button>}
             <input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" aria-label="选择图片" disabled={frozen} onChange={(e) => { addImages(Array.from(e.target.files ?? [])); e.target.value = "" }} />
-            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
+            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[400px]/compose:w-8" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
               <ImagePlus className="h-4 w-4" aria-hidden />
             </Button>
             {!agentOnly && !recipient && <Button
               variant="secondary"
               size="sm"
-              className="h-9 min-w-0 rounded-full px-3 text-text-secondary active:bg-surface-muted @max-[330px]/compose:px-2"
+              className="h-9 min-w-0 rounded-full px-3 text-text-secondary active:bg-surface-muted @max-[400px]/compose:px-2"
               onClick={stageDirectSend}
               loading={direct.isPending}
               disabled={!hasInput || frozen || !!recipient || picking}
@@ -300,7 +302,7 @@ export function UnifiedComposer({
             </div>
             <Button
               size="sm"
-              className="ml-auto h-9 min-w-0 max-w-full rounded-full px-4 active:bg-primary/80 @max-[330px]/compose:px-2"
+              className="ml-auto h-9 min-w-0 max-w-full rounded-full px-4 active:bg-primary/80 @max-[400px]/compose:px-2"
               onClick={submitToAgent}
               loading={agentTurn.isPending}
               disabled={!hasInput || frozen || picking}

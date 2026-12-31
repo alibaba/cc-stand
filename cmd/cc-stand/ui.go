@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -21,6 +22,10 @@ const uiUsage = `用法：cc-stand ui <操作> [参数]
   list                              查询当前对话的所有界面
   get --instance-id <实例>           读取指定界面的当前状态
   emit --stdin                       发布一张卡片的 JSON、JSONL 或 JSON 数组，逐条返回回执
+  share --instance-id <实例>         本人查看来客预览、版本、公开路径和已有邀请
+  share --instance-id <实例> --version 1 --public-paths '["/days"]'
+                                     本人按预览确认分享，无公开字段时传 '[]'
+  unshare --instance-id <实例>       本人撤销邀请
   action --stdin                     本人提交一次操作，输入含 instance_id、version、operation_id 和 message 的 JSON，交卷时另带 data_model
 
 Stand 仅使用当前轮次。本人 list 和创建卡片时指定 --stand-id <id> 或 --subscription-id <id>。
@@ -31,6 +36,9 @@ Stand 仅使用当前轮次。本人 list 和创建卡片时指定 --stand-id <i
 const uiCatalog = `A2UI 1.0，catalogId: cc-stand。
 组件：Text、Column、Row、List、Card、Divider、Tabs、Button、TextField、CheckBox、ChoicePicker、Slider、DateTimeInput、Progress。
 可用 @path 绑定数据，@call 调用渲染器声明的函数。表单通过 action.event 回传值。
+内嵌 HTML 用 McpApp，@catalogId 见下例。htmlContent 传完整文档字符串，支持样式、脚本和 Canvas。沙箱无本机工具、Cookie 或浏览器存储。优先自包含，不能放密钥。
+{"version":"1.0","createSurface":{"surfaceId":"score","catalogId":"cc-stand","components":[{"id":"root","component":"McpApp","@catalogId":"https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json","title":"Score","htmlContent":"<!doctype html><meta charset=utf-8><style>button{font:24px system-ui;padding:12px 24px}</style><button>+1</button> <output>0</output><script>const out=document.querySelector('output');document.querySelector('button').onclick=()=>out.value=Number(out.value)+1</script>"}]}}
+可用 data.paths 将应用键映射到输入字段（如 {"day":"/day"}），走 MCP Apps 握手和数据通知，简单回传用卡片的原生提交按钮。需要外部服务时，csp.connectDomains 和 resourceDomains 只能指定同一 HTTP(S) 来源，运行前由本人确认，仅本机可用。
 一次性表单（ui emit --summary '填写称呼' --submit-actions submit --stdin）：
 {"version":"1.0","createSurface":{"surfaceId":"signup","catalogId":"cc-stand","sendDataModel":true,"components":[{"id":"root","component":"Column","children":["name","go"]},{"id":"name","component":"TextField","label":"怎么称呼你？","value":{"@path":"/name"}},{"id":"go","component":"Button","child":"label","action":{"event":{"name":"submit"}}},{"id":"label","component":"Text","text":"提交"}],"dataModel":{"name":""}}}
 只有声明的动作会结束填写。提交后可回看交卷时的内容。表单值不代表外发授权。
@@ -62,10 +70,12 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 		fs.StringVar(&req.StandID, "stand-id", "", "目标 Stand")
 		fs.StringVar(&req.SubscriptionID, "subscription-id", "", "目标订阅")
 	}
-	if op == "get" || op == "emit" {
+	share := op == "share" || op == "unshare"
+	if op == "get" || op == "emit" || share {
 		fs.StringVar(&req.InstanceID, "instance-id", "", "界面实例")
 	}
 	var stdin bool
+	var paths string
 	switch op {
 	case "emit":
 		fs.StringVar(&req.Summary, "summary", "", "界面的文字说明")
@@ -80,7 +90,10 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 		fs.BoolVar(&stdin, "stdin", false, "从标准输入读取消息")
 	case "action":
 		fs.BoolVar(&stdin, "stdin", false, "从标准输入读取操作")
-	case "get", "list":
+	case "share":
+		fs.IntVar(&req.Version, "version", 0, "预览版本")
+		fs.StringVar(&paths, "public-paths", "", "预览中的公开路径 JSON 数组")
+	case "get", "list", "unshare":
 	default:
 		return errors.New(uiUsage)
 	}
@@ -89,7 +102,7 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	} else if err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || op == "get" && req.InstanceID == "" || (op == "emit" || op == "action") && !stdin {
+	if fs.NArg() != 0 || (op == "get" || share) && req.InstanceID == "" || (op == "emit" || op == "action") && !stdin {
 		return errors.New(uiUsage)
 	}
 	if os.Getenv(bridge.ExecIDEnv) != "" {
@@ -97,7 +110,7 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	}
 	turn := hasImplicitProxyContext() || currentTurnCapability() != ""
 	target := req.StandID != "" || req.SubscriptionID != ""
-	if turn && (op == "action" || target) {
+	if turn && (op == "action" || share || target) {
 		return errors.New("轮次只能读取或发布当前对话的界面")
 	}
 	needsTarget := op == "list" || op == "emit" && req.InstanceID == ""
@@ -115,6 +128,23 @@ func runUI(args []string, in io.Reader, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	var data json.RawMessage
 	switch op {
+	case "share", "unshare":
+		method := http.MethodGet
+		var body any
+		if op == "unshare" {
+			method = http.MethodDelete
+		} else if req.Version != 0 || paths != "" {
+			var confirmed []string
+			if req.Version < 1 || json.Unmarshal([]byte(paths), &confirmed) != nil || confirmed == nil {
+				return errors.New("请按预览提供 --version 和 --public-paths JSON 数组")
+			}
+			method = http.MethodPost
+			body = map[string]any{"version": req.Version, "public_paths": confirmed}
+		}
+		if err := apiRequest(*config, method, "/api/ui/share?instance_id="+url.QueryEscape(req.InstanceID), body, &data); err != nil {
+			return err
+		}
+		return enc.Encode(data)
 	case "list", "get":
 		query := url.Values{}
 		for key, value := range map[string]string{"instance_id": req.InstanceID, "stand_id": req.StandID, "subscription_id": req.SubscriptionID} {

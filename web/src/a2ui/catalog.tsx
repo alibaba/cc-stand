@@ -1,4 +1,5 @@
 import { Fragment, useId, useState } from "react"
+import { A2uiMcpApp, MCP_CATALOG_ID } from "@a2ui/catalog-mcp"
 import { createComponentImplementation as define } from "@a2ui/react"
 import { Catalog, createFunctionImplementation, type FunctionApi, type ResolvedChildRef } from "@a2ui/web_core"
 import { CommonSchemas } from "@a2ui/web_core/v1_0"
@@ -134,5 +135,8 @@ const functions: FunctionApi[] = [
   { name: "askStand", returnType: "string", schema: z.object({ question: z.string() }) },
 ]
 
-export const catalogs = ["cc-stand", "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"]
+const localCatalogs = ["cc-stand", "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"]
   .map(id => new Catalog(id, "1.0", components, functions))
+
+// 只注册官方沙箱组件，不提供 MCP 客户端、工具或脚本可调用的函数。
+export const catalogs = [...localCatalogs, new Catalog(MCP_CATALOG_ID, "1.0", [A2uiMcpApp], [])]

@@ -1,9 +1,10 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from "react"
-import { A2uiSurface as Renderer } from "@a2ui/react"
+import { A2uiSurface as Renderer, type ReactCatalogComponent } from "@a2ui/react"
 import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core"
 import { CopyableError } from "@/components/ui/copyable-error"
 import { catalogs } from "./catalog"
-import { watchDraft, type DraftState, type Form, type SurfaceSnapshot } from "./form"
+import { McpAppGate } from "./McpAppGate"
+import { describeForm, watchDraft, type DraftState, type Form, type SurfaceSnapshot } from "./form"
 import { DraftBar, FormRecord } from "./FormRecord"
 
 type Message = Record<string, unknown>
@@ -37,11 +38,13 @@ function mergeModel(previous: unknown, current: unknown, next: unknown, conflict
 }
 
 function createProcessor(send: Props["onMessage"], report: (message: string) => void, pendingCalls: Set<string>) {
-  const processor = new MessageProcessor(catalogs, undefined, {
+  const processor = new MessageProcessor<ReactCatalogComponent>(catalogs, undefined, {
     version: "1.0",
     validationConfig: { allowMissingRoot: false, allowDanglingReferences: false, allowOrphanComponents: true },
     unifiedOutbound: true,
     outboundListener: async message => {
+      // HTML 的 ui/message 不能代替用户在原生卡片上发起操作。
+      if ("action" in message && message.action.name === "a2ui.mcpAppMessage") return
       if ("error" in message) {
         report("界面内容不受支持")
         return
@@ -98,6 +101,7 @@ class SurfaceBoundary extends Component<{ children: ReactNode; fallback: ReactNo
 
 type View = {
   surface?: ReturnType<Processor["getSurface"]>
+  canPreview?: boolean
   draft?: DraftState
   sending?: boolean
   accepted?: boolean
@@ -180,7 +184,13 @@ class SurfaceSession {
       // 表单换版只重置输入，不重建处理器，保留待答和已处理的函数调用。
       const reset = !!form && form.version !== live.draft?.version
       if (reset) live.draft?.unsubscribe()
-      applySnapshot(live, first, reset, () => this.update({ conflict: true }))
+      const actions = form?.guest ? describeForm(messages).actions : []
+      const submits = actions.filter(action => form?.submitActions.includes(action.name))
+      // 只突出唯一的提交按钮，保留题面指定的样式和多个选项的同等权重。
+      const primary = submits.length === 1 && !first.components?.some(c => c.variant === "primary") && submits[0]
+      const display = primary ? { ...first, components: first.components?.map(c =>
+        c.id === primary.id && !c.variant ? { ...c, variant: "primary" } : c) } : first
+      applySnapshot(live, display, reset, () => this.update({ conflict: true }))
       const surface = live.processor.getSurface(first.surfaceId)
       if (form && surface && reset) {
         live.draft = watchDraft(form, messages, surface.dataModel, draft => this.update({ draft }))
@@ -195,7 +205,7 @@ class SurfaceSession {
         live.processor.processMessages(message as ProcessableMessage)
       }
       const model = live.processor.getSurface(first.surfaceId)
-      this.update({ surface: model?.componentsModel.has("root") ? model : undefined })
+      this.update({ surface: model?.componentsModel.has("root") ? model : undefined, canPreview: actions.length > submits.length })
     } catch {
       live.processor.dispose()
       this.live = undefined
@@ -206,22 +216,29 @@ class SurfaceSession {
 
 const sessions = new Map<string, SurfaceSession>()
 
-export function SurfaceContent({ snapshot, onMessage }: {
+export function SurfaceContent({ snapshot, participant, onMessage }: {
+  participant?: string
   snapshot: SurfaceSnapshot
   onMessage: Props["onMessage"]
 }) {
   const { messages, instance_id, version, submit_actions, submission } = snapshot
-  if (!submit_actions?.length) return <A2UISurface instanceID={instance_id} messages={messages} onMessage={onMessage} />
-  const key = "cc-stand:a2ui:draft:" + instance_id
+  const key = "cc-stand:a2ui:draft:" + (participant ? participant + ":" : "") + instance_id
   if (submission) return <SurfaceBoundary fallback={<p role="status">已提交，暂时无法显示回答。</p>}>
     <FormRecord snapshot={snapshot} submission={submission} draftKey={key} />
   </SurfaceBoundary>
-  return <A2UISurface key={key} instanceID={key} messages={messages}
-    form={{ key, version, submitActions: submit_actions }} onMessage={onMessage} />
+  const readOnly = !!submit_actions?.length && participant === ""
+  const form = submit_actions?.length && !readOnly
+    ? { key, version, submitActions: submit_actions, guest: !!participant } : undefined
+  return <McpAppGate snapshot={snapshot} guest={participant !== undefined} session={form?.key ?? participant ?? instance_id}>
+    {session => readOnly ? <>
+      <p role="status" className="text-xs text-text-muted">当前只能查看表单，请允许浏览器使用本地存储后刷新。</p>
+      <fieldset disabled className="min-w-0"><A2UISurface messages={messages} onMessage={async () => {}} /></fieldset>
+    </> : <A2UISurface key={form?.key} instanceID={session} messages={messages} form={form} onMessage={onMessage} />}
+  </McpAppGate>
 }
 
 export function A2UISurface({ messages, onMessage, summary, instanceID, form }: Props) {
-  const [{ surface, conflict, sending, accepted, problem, draft }, setView] = useState<View>({})
+  const [{ surface, conflict, sending, accepted, problem, draft, canPreview }, setView] = useState<View>({})
   const current = useRef<SurfaceSession>()
   const submit = useRef(onMessage)
   submit.current = onMessage
@@ -242,7 +259,9 @@ export function A2UISurface({ messages, onMessage, summary, instanceID, form }: 
   if (!surface) return fallback
   return (
     <SurfaceBoundary key={surface.id} fallback={fallback}>
-      {form && <p className="mb-3 text-xs leading-5 text-text-muted">试算或提交会将全部字段（含预填值）交给 Stand。</p>}
+      {form && <p className="mb-3 text-xs leading-5 text-text-muted">{form.guest
+        ? canPreview ? "试算和提交都会将填写内容发给分享人。" : "提交后，分享人会收到你的回答。"
+        : "试算或提交会将全部字段（含预填值）交给 Stand。"}</p>}
       <fieldset className="min-w-0 text-sm text-text-primary" disabled={sending || conflict || accepted} aria-busy={sending}>
         <Renderer surface={surface} />
       </fieldset>
