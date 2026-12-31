@@ -38,11 +38,11 @@
       if (localStorage.getItem("cc-stand-docs-theme") === "dark") document.documentElement.dataset.theme = "dark"
     } catch { /* 禁用存储时仍可在本页切换。 */ }
   </script>
-  <link rel="stylesheet" href="./site.css?v=4.0.22">
+  <link rel="stylesheet" href="./site.css?v=4.0.23">
   <link rel="stylesheet" href="./community.css?v=4.0.17">
   <script src="./community.js?v=4.0.6" defer></script>
   <link rel="stylesheet" href="./story.css?v=9">
-  <script src="./site.js?v=4.0.17" defer></script>
+  <script src="./site.js?v=4.0.18" defer></script>
   <script src="./story.js?v=11" defer></script>
 </head>
 <body>
@@ -246,25 +246,59 @@
       </div>
     </section>
 
-    <section id="download" class="wrap block split" aria-labelledby="start-title">
+    <section id="download" class="wrap block" aria-labelledby="start-title">
       <div class="section-title">
         <h2 id="start-title" data-en="Download">下载</h2>
-        <span class="release"><span data-en="Stable">正式版</span> <a class="link" rel="external" id="version" href="https://github.com/alibaba/cc-stand/releases/latest">v3.1.0</a></span>
+        <span class="release"><span data-en="Stable">正式版</span> <a class="link" rel="external" id="version" href="https://github.com/alibaba/cc-stand/releases/latest">v4.0.0</a></span>
+        <a class="link" href="./docs/getting-started/" data-en="Getting started">查看入门指南</a>
       </div>
-      <ul class="platforms">
-        <li><strong>macOS</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-darwin-amd64.tar.gz" data-asset="darwin-amd64" aria-label="macOS Intel">Intel <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-darwin-arm64.tar.gz" data-asset="darwin-arm64" aria-label="macOS Apple Silicon">Apple Silicon <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
-        <li><strong>Windows</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-windows-amd64.zip" data-asset="windows-amd64" aria-label="Windows x64">x64 <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-windows-arm64.zip" data-asset="windows-arm64" aria-label="Windows ARM64">ARM64 <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
-        <li><strong>Linux</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-linux-amd64.tar.gz" data-asset="linux-amd64" aria-label="Linux x64">x64 <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v3.1.0/cc-stand-v3.1.0-linux-arm64.tar.gz" data-asset="linux-arm64" aria-label="Linux ARM64">ARM64 <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
-      </ul>
-      <div class="start-guide">
-        <h3 data-en="Run from the command line">命令行启动</h3>
-        <p data-en="With Node.js installed, run this command to start the stable release.">安装 Node.js 后，使用以下命令启动正式版。</p>
-        <div class="install-line"><code>npx cc-stand</code><button data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-en="Copy">复制</span></button></div>
-        <div class="section-links">
-          <a class="link" rel="external" href="https://www.npmjs.com/package/cc-stand">npm</a>
-          <a class="link" href="./docs/getting-started/" data-en="Getting started">查看入门指南</a>
-        </div>
+      <p class="upgrade-note" data-en="Upgrading from 3.x? Stop the service and back up your entire data directory before starting 4.0.">从 3.x 升级时，请先停止服务并备份完整数据目录，再启动 4.0。</p>
+      <div class="install-options">
+        <article class="start-guide" aria-labelledby="skill-title">
+          <h3 id="skill-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/></svg>Skill</h3>
+          <p data-en="Give Codex or Claude Code the setup guide. Install it in your project, then ask your agent to set up the WebUI.">在项目目录安装 Skill，再请 Codex 或 Claude Code 帮你配置 WebUI。</p>
+          <div class="install-line">
+            <code id="skill-command" dir="ltr">npx skills add <span>alibaba/cc-stand</span> <span>--skill cc-stand</span></code>
+            <button type="button" data-copy aria-describedby="skill-command"><svg aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite" data-en="Copy">复制</span></button>
+          </div>
+          <div class="section-links">
+            <a class="link" rel="external" href="https://skills.sh/alibaba/cc-stand/cc-stand">skills.sh</a>
+            <a class="link" rel="external" href="https://github.com/alibaba/cc-stand/tree/main/skills/cc-stand" data-en="Skill source">查看源文件</a>
+          </div>
+        </article>
+        <article class="start-guide" aria-labelledby="cli-title">
+          <h3 id="cli-title"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>CLI</h3>
+          <p data-en="With Node.js installed, run this in a terminal to start the console and background service on macOS, Windows or Linux.">安装 Node.js 后，在终端直接启动控制台和后台服务。支持 macOS、Windows 和 Linux。</p>
+          <div class="install-line">
+            <code id="cli-command" dir="ltr">npx cc-stand@4</code>
+            <button type="button" data-copy aria-describedby="cli-command"><svg aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite" data-en="Copy">复制</span></button>
+          </div>
+          <div class="section-links">
+            <a class="link" rel="external" href="https://www.npmjs.com/package/cc-stand">npm</a>
+            <a class="link" href="./docs/getting-started/#其他安装方式" data-en="Global install">全局安装</a>
+          </div>
+        </article>
+        <article class="start-guide" aria-labelledby="desktop-title">
+          <h3 id="desktop-title"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10"/></svg>Desktop</h3>
+          <p data-en="Use the macOS app on Apple Silicon or Intel. This build is not notarized by Apple and macOS may block it.">在 Mac 上使用独立窗口，支持 Apple Silicon 和 Intel。此版本未公证，macOS 可能阻止打开。</p>
+          <a class="desktop-download" href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg" download>
+            <span data-en="Download for macOS">下载 macOS 客户端</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          </a>
+          <div class="section-links">
+            <span>DMG · 4.0.0</span>
+            <a class="link" href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg.sha256" data-en="SHA-256 checksum">SHA-256 校验</a>
+          </div>
+        </article>
       </div>
+      <details class="binary-downloads">
+        <summary data-en="Download CLI binaries without Node.js">不使用 Node.js，直接下载 CLI</summary>
+        <ul class="platforms">
+          <li><strong>macOS</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-darwin-amd64.tar.gz" data-asset="darwin-amd64" aria-label="macOS Intel">Intel <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-darwin-arm64.tar.gz" data-asset="darwin-arm64" aria-label="macOS Apple Silicon">Apple Silicon <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
+          <li><strong>Windows</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-windows-amd64.zip" data-asset="windows-amd64" aria-label="Windows x64">x64 <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-windows-arm64.zip" data-asset="windows-arm64" aria-label="Windows ARM64">ARM64 <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
+          <li><strong>Linux</strong><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-linux-amd64.tar.gz" data-asset="linux-amd64" aria-label="Linux x64">x64 <svg aria-hidden="true"><use href="#i-download"/></svg></a><a href="https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-v4.0.0-linux-arm64.tar.gz" data-asset="linux-arm64" aria-label="Linux ARM64">ARM64 <svg aria-hidden="true"><use href="#i-download"/></svg></a></li>
+        </ul>
+      </details>
     </section>
 
     <section id="contributors" class="wrap block split" aria-labelledby="community">

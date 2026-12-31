@@ -471,28 +471,60 @@ test("首页下载入口定位到下载区，各平台架构与压缩包随本�
   }
 })
 
-test("复制命令只包含 README 里的启动命令，英文按钮给出成功反馈", async t => {
+const installCommands = [
+  "npx skills add alibaba/cc-stand --skill cc-stand",
+  "npx cc-stand@4",
+]
+const desktopDownload = repo + "/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg"
+
+test("Skill、CLI 和 Desktop 与双语入门文档和 README 保持一致", t => {
+  const { document } = openSite(t)
+  const download = document.querySelector("#download")
+  assert.deepEqual([...download.querySelectorAll("h3")].map(h => h.textContent.trim()), ["Skill", "CLI", "Desktop"])
+  assert.equal(download.querySelector("#version").textContent, "v4.0.0")
+  assert.ok(download.querySelector('a[href="https://skills.sh/alibaba/cc-stand/cc-stand"]'))
+  assert.equal(download.querySelector("a[download]").href, desktopDownload)
+  assert.ok(download.querySelector('a[href="' + desktopDownload + '.sha256"]'))
+  assert.match(download.textContent, /未公证/)
+  assert.equal(download.querySelectorAll("details [data-asset]").length, 6)
+  for (const link of download.querySelectorAll("[data-asset]")) {
+    assert.ok(link.href.startsWith(repo + "/releases/download/v4.0.0/cc-stand-v4.0.0-"))
+  }
+  for (const file of ["README.md", "README.en.md", "docs/user-guide/getting-started.md", "web/scripts/docs-en/getting-started.md"]) {
+    const source = readFileSync(resolve(site, "..", file), "utf8")
+    for (const entry of [...installCommands, desktopDownload]) {
+      assert.ok(source.includes(entry), file + " 缺少 " + entry)
+    }
+    assert.doesNotMatch(source, /@alibaba\/cc-stand/)
+    if (file.startsWith("README")) assert.match(source, /## Star History\s+<a [^]+<\/a>\s*$/)
+  }
+})
+
+test("两个复制按钮分别复制本行命令并独立反馈，切换语言不改变命令", async t => {
   const { document } = openSite(t, "?lang=en")
   const copied = []
   Object.defineProperty(document.defaultView.navigator, "clipboard", { value: { writeText: async text => copied.push(text) } })
-  const button = document.querySelector("#download [data-copy]")
-  button.click()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(copied, ["npx cc-stand"])
-  assert.equal(button.textContent, "Copied")
-  for (const readme of ["README.md", "README.en.md"]) {
-    const source = readFileSync(resolve(site, "..", readme), "utf8")
-    assert.ok(source.includes(copied[0]), readme + " 的安装步骤与官网不同")
-    assert.match(source, /## Star History\s+<a [^]+<\/a>\s*$/)
+  const buttons = [...document.querySelectorAll("#download [data-copy]")]
+  assert.equal(buttons.length, 2)
+  for (const [index, button] of buttons.entries()) {
+    assert.equal(button.textContent.trim(), "Copy")
+    assert.equal(document.getElementById(button.getAttribute("aria-describedby")).textContent, installCommands[index])
+    button.click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(button.textContent.trim(), "Copied")
   }
+  assert.deepEqual(copied, installCommands)
+  document.querySelector('#language a[hreflang="zh-CN"]').click()
+  assert.deepEqual([...document.querySelectorAll("#download code")].map(c => c.textContent), installCommands)
 })
 
 test("剪贴板不可用时只选中当前命令", t => {
   const { document } = openSite(t)
-  const button = document.querySelector("#download [data-copy]")
-  button.click()
-  assert.equal(document.defaultView.getSelection().toString(), "npx cc-stand")
-  assert.equal(button.textContent, "已选中")
+  for (const [index, button] of document.querySelectorAll("#download [data-copy]").entries()) {
+    button.click()
+    assert.equal(document.defaultView.getSelection().toString(), installCommands[index])
+    assert.equal(button.textContent.trim(), "已选中")
+  }
 })
 
 test("从顶栏或首屏进入生态时只切换画面，不向播放器发出逐幕跳转指令", t => {

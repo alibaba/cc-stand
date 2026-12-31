@@ -6,19 +6,37 @@
 
 - 准备个人钉钉账号。cc-stand 通过钉钉官方命令行工具 DWS 接入，安装和登录都可以在控制台完成。
 - 在本机安装并登录一个 Agent，例如 Codex 或 Claude Code。先在终端提一个简单问题，确认能正常回答。使用 Antigravity 时，先按[配置指南](./configuration.md#antigravity)检查 ACP 支持和登录状态。
-- 使用 npm 启动时，在 macOS、Linux 或 Windows 上安装带 npm 和 npx 的 [Node.js](https://nodejs.org/)。
+- 使用 Skill 或 CLI 时，在 macOS、Linux 或 Windows 上安装带 npm 和 npx 的 [Node.js](https://nodejs.org/)。
 
 ## 最快启动
 
 已在使用 cc-stand 4.0 时，直接打开控制台即可。**从 3.x 升级时，先停服并备份完整数据目录。** 旧版无法直接打开升级后的状态库，详见[升级与回滚指南](./deployment.md#更新与回滚)。
 
-首次使用可以通过 npm 启动，也可以从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载预编译程序或[自行构建](./getting-started.md#用-go-工具链从源码构建)。
+### Skill
+
+在准备使用 Agent 的项目里运行下方命令，安装 [cc-stand 操作指南](https://github.com/alibaba/cc-stand/tree/main/skills/cc-stand)。
 
 ```bash
-npx --registry=https://registry.npmjs.org/ cc-stand@4
+npx skills add alibaba/cc-stand --skill cc-stand
 ```
 
-首次运行按提示下载对应平台的程序。默认同时启动控制台和后台服务（Daemon）。保持终端运行，浏览器未自动打开时访问[本机控制台](http://127.0.0.1:8420)。
+安装器会选择检测到的 Agent。如需指定 Codex 和 Claude Code，在命令末尾加 `--agent codex claude-code`。安装完成后，在同一项目打开新对话，用 Codex 的 `$cc-stand` 或 Claude Code 的 `/cc-stand` 提问，例如「帮我在本机配置 WebUI，给我访问链接，先不要启动后台」。
+
+安装 Skill 只提供指南。若要更新已安装的指南，在项目里运行 `npx skills update cc-stand`。
+
+### CLI
+
+在终端中通过公网 npm 启动最新 4.x 版本。
+
+```bash
+npx cc-stand@4
+```
+
+若默认使用其他镜像，改用 `npx --registry=https://registry.npmjs.org/ cc-stand@4`。首次运行按提示下载对应平台的程序。默认同时启动控制台和后台服务（Daemon）。保持终端运行，浏览器未自动打开时访问[本机控制台](http://127.0.0.1:8420)。
+
+### Desktop
+
+[下载 macOS 通用版 4.0.0](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg)（[SHA-256](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg.sha256)）。Apple Silicon 和 Intel 使用同一个安装包。将 cc-stand 拖到「应用程序」后打开。此版本未通过 Apple 公证，如遇系统拦截，请使用 CLI。Windows 和 Linux 用户可选择上面的 CLI 或[独立程序](./getting-started.md#其他安装方式)。
 
 ### 先配置再启动（可选）
 
@@ -84,7 +102,7 @@ npx --registry=https://registry.npmjs.org/ cc-stand@4 server --addr 127.0.0.1:84
 
 ## 其他安装方式
 
-本页的 npm 和 npx 命令从公网 npm 获取最新的 4.x 版本，保留本机默认镜像设置。全局安装后可直接运行 `cc-stand`。
+下方命令只在本次安装时指定公网 npm，保留本机默认镜像设置。全局安装后可直接运行 `cc-stand`。
 
 ```bash
 npm install -g cc-stand@4 --registry=https://registry.npmjs.org/

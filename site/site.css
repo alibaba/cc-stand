@@ -235,11 +235,61 @@ h2 { font-size: clamp(28px, 2.6vw, 38px); }
   gap: clamp(26px, 2.6vw, 38px) clamp(44px, 7vw, 104px);
   align-items: start;
 }
-#download .section-title, #community { grid-column: 1 / -1; }
+#community { grid-column: 1 / -1; }
 #download .section-title { justify-content: flex-start; gap: 16px; }
+#download .section-title > .link { margin-left: auto; }
 .release { flex: none; font-size: 14px; color: var(--muted); }
 #version { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
-.platforms { list-style: none; padding: 0; }
+.upgrade-note { margin: 10px 0 28px; color: var(--soft); font-size: 15px; }
+.install-options {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1fr;
+  gap: clamp(16px, 2vw, 28px);
+}
+.start-guide {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  min-width: 0;
+  padding: clamp(18px, 1.8vw, 28px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.start-guide h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.start-guide h3 svg { color: var(--accent); width: 24px; height: 24px; }
+.start-guide p { margin-top: 10px; font-size: 15px; color: var(--soft); line-height: 1.75; }
+.start-guide .section-links { color: var(--soft); }
+.install-line, .desktop-download {
+  min-height: 84px;
+  margin: 20px 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.install-line code { font: 14px/1.55 var(--mono); overflow-wrap: anywhere; }
+.install-line code span { display: inline-block; max-width: 100%; }
+.install-line button { gap: 5px; min-height: 44px; flex: none; font-size: 14px; font-weight: 550; color: var(--accent); }
+.install-line button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.desktop-download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.desktop-download:hover { background: var(--accent); color: var(--bg); }
+.desktop-download svg { height: 20px; width: 20px; }
+.binary-downloads { margin-top: 22px; }
+.binary-downloads summary { width: fit-content; color: var(--accent); font-size: 15px; font-weight: 550; padding-block: 8px; }
+.platforms { list-style: none; padding: 0; max-width: 680px; margin-top: 12px; }
 .platforms li {
   display: grid;
   grid-template-columns: 1.25fr .85fr 1fr;
@@ -261,11 +311,6 @@ h2 { font-size: clamp(28px, 2.6vw, 38px); }
   white-space: nowrap;
 }
 .platforms svg { width: 16px; height: 21px; }
-.start-guide h3 { font-size: 20px; font-weight: 600; line-height: 1.4; }
-.start-guide p { margin-top: 10px; font-size: 15px; color: var(--soft); line-height: 1.75; }
-.install-line { border-radius: 10px; background: var(--accent-soft); padding: 10px 16px; margin: 18px 0 14px; }
-.install-line code { font: 16px var(--mono); }
-.install-line button { padding-block: 6px; font-size: 14px; font-weight: 550; color: var(--accent); }
 #contributors { padding-bottom: clamp(38px, 4vw, 60px); }
 #community { scroll-margin-top: clamp(24px, 2.6vw, 38px); }
 #blog { scroll-margin-top: clamp(92px, 8.6vw, 130px); }
@@ -321,6 +366,8 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
   .masthead nav { gap: 16px; font-size: 14px; }
 }
 @media (max-width: 1000px) {
+  .install-options { grid-template-columns: 1fr; }
+  .install-line, .desktop-download { min-height: 60px; margin: 14px 0 10px; padding: 8px 12px; }
   .feature, .support { grid-template-columns: minmax(0, 1fr); }
   .feature { gap: 20px; padding-top: 22px; }
   .intro { display: grid; grid-template-columns: 1fr auto; column-gap: 20px; align-items: center; }
@@ -420,6 +467,9 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
   .section-title { gap: 8px; }
 }
 @media (max-width: 440px) {
+  #download .section-title { gap: 8px 12px; }
+  .install-line { gap: 8px; }
+  .install-line button svg { display: none; }
   .resources .github { display: none; }
   .resources { gap: 6px; }
   .resources .pill { padding-inline: 8px; }

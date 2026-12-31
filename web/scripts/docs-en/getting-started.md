@@ -6,19 +6,37 @@ Draft a reply in a DingTalk chat with cc-stand 4.0. Set the limits on what Stand
 
 - A personal DingTalk account. Install the official DingTalk CLI (DWS) and sign in from the console.
 - A local agent such as Codex or Claude Code. Sign in and ask a simple question in the terminal to check that it works. For Antigravity, [check ACP support and sign in](./configuration.md#antigravity).
-- For npm on macOS, Linux or Windows, install [Node.js](https://nodejs.org/) with npm and npx.
+- For Skill or CLI on macOS, Linux or Windows, install [Node.js](https://nodejs.org/) with npm and npx.
 
 ## Start cc-stand {#最快启动}
 
 If cc-stand 4.0 is already running, open the console. **When upgrading from 3.x, stop the service and back up the entire data directory first.** Older versions cannot open the upgraded database. See the [upgrade and rollback guide](./deployment.md#更新与回滚).
 
-For a new installation, start with npm, download a binary from [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest), or [build from source](./getting-started.md#用-go-工具链从源码构建).
+### Skill
+
+From the project where you use your agent, install the [cc-stand instructions](https://github.com/alibaba/cc-stand/tree/main/skills/cc-stand).
 
 ```bash
-npx --registry=https://registry.npmjs.org/ cc-stand@4
+npx skills add alibaba/cc-stand --skill cc-stand
 ```
 
-Accept the platform download on first launch. This command starts both the console and the background service (Daemon). Keep the terminal open. If the browser doesn’t open automatically, visit the [local console](http://127.0.0.1:8420).
+The installer can detect agents. Append `--agent codex claude-code` to select both explicitly. Start a new chat in the same project and use `$cc-stand` in Codex or `/cc-stand` in Claude Code. For example, ask “Set up the local WebUI and share the link. Leave the background service stopped.”
+
+Installing the skill only adds instructions. To update them, run `npx skills update cc-stand` in the same project.
+
+### CLI
+
+Start the latest 4.x release from public npm in your terminal.
+
+```bash
+npx cc-stand@4
+```
+
+If you normally use another registry, run `npx --registry=https://registry.npmjs.org/ cc-stand@4`. Accept the platform download on first launch. This starts the console and the background service (Daemon). Keep the terminal open. If the browser doesn’t open automatically, visit the [local console](http://127.0.0.1:8420).
+
+### Desktop
+
+[Download the macOS 4.0.0 DMG](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg) ([SHA-256](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg.sha256)). Apple Silicon and Intel use the same installer. Drag cc-stand to Applications and open it. This build is not notarized by Apple. If macOS blocks it, use the CLI. On Windows or Linux, use the CLI above or [download a standalone binary](./getting-started.md#其他安装方式).
 
 ### Check settings before startup (optional) {#先配置再启动可选}
 
@@ -84,7 +102,7 @@ Select the copy icon beside a message’s timestamp to copy its text. **复制�
 
 ## Other installation options {#其他安装方式}
 
-The npm and npx commands in this guide use the public npm registry for the latest 4.x release. They leave your default registry unchanged. Install globally to run `cc-stand` directly.
+The following command selects public npm for this installation only, keeping your default registry unchanged. Install globally to run `cc-stand` directly.
 
 ```bash
 npm install -g cc-stand@4 --registry=https://registry.npmjs.org/
