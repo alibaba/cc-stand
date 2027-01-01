@@ -1,6 +1,8 @@
 # Agents and plugins
 
-Connect an agent to your DingTalk account or use an event from a calendar or task list to trigger a Stand.
+Connect an agent to a messaging account or use an event from a calendar or task list to trigger a Stand.
+
+The v4.0.0 release includes only DingTalk DWS. Build from `main` to also connect Feishu, Slack, Gmail, LinkedIn or personal WeChat accounts.
 
 ## Types, instances and accounts {#类型实例与账号}
 
@@ -8,7 +10,7 @@ A type selects the protocol. An instance names a connection. The subscription se
 
 DingTalk DWS remains the default. To use another connector, set `platforms.<name>.type` and configure its `options` below. Keep `send_policy: approval` until you have checked the account and destination.
 
-- `slack` reads the workspace grant from `dir`. The process-wide `CC_STAND_SLACK_USER_TOKEN` overrides that grant. Avoid setting it when using multiple accounts.
+- `slack` reads the workspace grant from `dir`. The process-wide `CC_STAND_SLACK_USER_TOKEN` overrides that grant. Avoid setting it when using multiple accounts. Slack uses the Web API by default. Set `CC_STAND_SLACK_BIN` to use the Slack CLI. File operations still use the Web API. Signing in to the CLI does not replace a personal OAuth grant.
 - `lark` uses an authorized `lark-cli` profile. Set `profile` and optionally `configDir` and `binPath`.
 - `gmail` requires an absolute `dir` dedicated to one mailbox. The integrating application must verify the Google OAuth grant or app password and save it through the adapter's `Install` method.
 

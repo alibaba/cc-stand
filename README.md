@@ -147,7 +147,7 @@ cc-stand 在本机调用 DWS，不保存你的 DWS 令牌。若所选 Agent 使�
 
 ### 能接入飞书或 Slack 吗？
 
-目前内置的消息平台是钉钉 DWS。其他平台需要实现 [`platform` 接口](docs/architecture.md)。
+可以。v4.0.0 仅内置钉钉 DWS。使用 `main` 源码构建时，飞书通过 `lark-cli` 登录，Slack 默认使用个人 OAuth 授权调用 Web API，也可指定 Slack CLI。详见[连接器配置](docs/user-guide/plugins.md#类型实例与账号)。
 
 ---
 

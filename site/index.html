@@ -38,7 +38,7 @@
       if (localStorage.getItem("cc-stand-docs-theme") === "dark") document.documentElement.dataset.theme = "dark"
     } catch { /* 禁用存储时仍可在本页切换。 */ }
   </script>
-  <link rel="stylesheet" href="./site.css?v=4.0.23">
+  <link rel="stylesheet" href="./site.css?v=4.0.24">
   <link rel="stylesheet" href="./community.css?v=4.0.17">
   <script src="./community.js?v=4.0.6" defer></script>
   <link rel="stylesheet" href="./story.css?v=9">
@@ -184,11 +184,21 @@
     <section id="ecosystem" class="wrap block" aria-labelledby="plugins-title">
       <div class="support" id="plugins">
         <h2 id="plugins-title" data-en="Ecosystem">生态</h2>
-        <p class="support-title"><span id="im-label"><b>1</b><span data-en=" IM platform"> 个 IM 平台</span></span><span data-en=", ">、</span><span id="agent-label"><b>15</b><span data-en=" agents"> 款 Agent</span></span><span data-en=" and "> 和 </span><span id="plugin-label"><b>3</b><span data-en=" plugins"> 款插件</span></span></p>
+        <p class="support-title"><span id="connector-label"><b>6</b><span data-en=" connectors"> 个连接器</span></span><span data-en=", ">、</span><span id="agent-label"><b>15</b><span data-en=" agents"> 款 Agent</span></span><span data-en=" and "> 和 </span><span id="plugin-label"><b>3</b><span data-en=" plugins"> 款插件</span></span></p>
         <div class="integrations">
-          <div id="im-list" aria-labelledby="im-label">
-            <span class="group-name">IM</span>
-            <span class="im"><img width="22" height="22" src="https://gw.alicdn.com/imgextra/i3/O1CN014ZbI6ZTEhdC0ttN2_!!6000000003783-2-tps-444-444.png" alt=""><span data-en="DingTalk">钉钉</span></span>
+          <div aria-labelledby="connector-label">
+            <span class="group-name" data-en="Inbox">消息</span>
+            <div>
+              <ul class="connectors" aria-labelledby="connector-label">
+                <li><img width="22" height="22" src="https://gw.alicdn.com/imgextra/i3/O1CN014ZbI6ZTEhdC0ttN2_!!6000000003783-2-tps-444-444.png" alt=""><span data-en="DingTalk">钉钉</span></li>
+                <li><img width="22" height="22" src="https://www.feishu.cn/favicon.ico" referrerpolicy="no-referrer" alt=""><span data-en="Feishu">飞书</span></li>
+                <li><img width="22" height="22" src="https://a.slack-edge.com/80588/marketing/img/icons/icon_slack_hash_colored.png" referrerpolicy="no-referrer" alt="">Slack</li>
+                <li><img width="22" height="22" src="https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_32dp.png" referrerpolicy="no-referrer" alt="">Gmail</li>
+                <li><img width="22" height="22" src="https://www.linkedin.com/favicon.ico" referrerpolicy="no-referrer" alt="">LinkedIn</li>
+                <li><img width="22" height="22" src="https://res.wx.qq.com/a/wx_fed/assets/res/NTI4MWU5.ico" referrerpolicy="no-referrer" alt=""><span data-en="WeChat (personal)">个人微信</span></li>
+              </ul>
+              <p class="connector-note"><span data-en="v4.0.0 includes only DingTalk. Build from source for the other five. Feishu requires lark-cli. Slack CLI is optional.">v4.0.0 仅内置钉钉，其他连接器需从源码构建。飞书使用 lark-cli，Slack CLI 可选。</span> <a class="link" href="./docs/plugins/" data-en="Setup guide">接入指南</a></p>
+            </div>
           </div>
           <div id="agent-list" aria-labelledby="agent-label">
             <span class="group-name" data-en="Agents">Agent</span>
