@@ -40,6 +40,7 @@ import (
 
 type Server struct {
 	historyPages       historyPageCache
+	starPrompt         *starPromptManager
 	engine             *Engine
 	plugins            *PluginManager
 	triggers           atomic.Pointer[triggerScheduler]    // 只在 daemon 运行期间有
@@ -158,6 +159,7 @@ func newServer(configPath string, cfg *dingconfig.Config, engine *Engine, saveCo
 	}
 	s := &Server{
 		engine:              engine,
+		starPrompt:          newStarPromptManager(engine.store.dataDir),
 		config:              cfg,
 		configPath:          configPath,
 		saveConfig:          saveConfig,
@@ -747,6 +749,9 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/usage", s.json(s.handleUsage))
 	mux.HandleFunc("/api/status", s.json(s.handleStatus))
+	mux.HandleFunc("/api/star-prompt", s.json(s.handleStarPrompt))
+	mux.HandleFunc("/api/star-prompt/star", s.json(s.handleStarPromptStar))
+	mux.HandleFunc("/api/star-prompt/dismiss", s.json(s.handleStarPromptDismiss))
 	mux.HandleFunc("/api/data-dir/open", s.json(s.handleDataDirOpen))
 	mux.HandleFunc("/api/version/check", s.json(s.handleVersionCheck))
 	mux.HandleFunc("/api/version/update", s.json(s.handleVersionUpdate))

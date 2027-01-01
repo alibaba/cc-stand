@@ -857,6 +857,21 @@ export interface DaemonStatus {
   pid: number | string | null
 }
 
+export interface StarPromptStatus {
+  eligible: boolean
+  mode: "gh" | "web"
+  repo_slug: string
+  repo_url: string
+  completed: boolean
+  never_ask: boolean
+}
+
+export type StarPromptStarResult =
+  | { ok: true; starred: true; mode: "gh"; repo_url: string }
+  | { ok: false; starred: false; fallback_to_web: true; repo_url: string }
+
+export type StarPromptDismissAction = "later" | "never" | "opened_web"
+
 export interface StatusResponse {
   app?: string
   pid?: number

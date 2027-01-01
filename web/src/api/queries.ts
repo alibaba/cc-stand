@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   useMutation,
   useMutationState,
   useQuery,
@@ -41,6 +42,9 @@ import type {
   ReactionEmojiOptions,
   RepairPreview,
   SelfInfo,
+  StarPromptDismissAction,
+  StarPromptStarResult,
+  StarPromptStatus,
   StatusResponse,
   StockMigrationConfirmResponse,
   Subscription,
@@ -51,6 +55,7 @@ import type {
 
 export const queryKeys = {
   status: ["status"] as const,
+  starPrompt: ["star-prompt"] as const,
   config: ["config"] as const,
   reactionEmojis: ["reaction-emojis"] as const,
   promptProfiles: ["prompt-profiles"] as const,
@@ -83,6 +88,46 @@ export function useStatus() {
     queryFn: () => api.get<StatusResponse>("/api/status"),
     staleTime: 60_000,
     retry: false,
+  })
+}
+
+export function useStarPromptStatus(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.starPrompt,
+    queryFn: () => api.get<StarPromptStatus>("/api/star-prompt"),
+    enabled,
+    retry: false,
+  })
+}
+
+// An SSE refresh may have started before the user clicked. Don't let its
+// stale response bring the card back after the user has handled it.
+async function hideStarPrompt(client: QueryClient) {
+  await client.cancelQueries({ queryKey: queryKeys.starPrompt })
+  client.setQueryData<StarPromptStatus>(queryKeys.starPrompt, (status) =>
+    status && { ...status, eligible: false })
+}
+
+export function useStarPromptStar() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.post<StarPromptStarResult>("/api/star-prompt/star"),
+    onSuccess: (result) => result.starred ? hideStarPrompt(client) : undefined,
+    onError: (error) => {
+      // Another tab already handled this prompt. This isn't a gh failure.
+      if (error instanceof ApiError && error.status === 409) return hideStarPrompt(client)
+    },
+    retry: false,
+  })
+}
+
+export function useStarPromptDismiss() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { action: StarPromptDismissAction }) =>
+      api.post<{ ok: true }>("/api/star-prompt/dismiss", body),
+    // Respect the close locally even if the preference couldn't be saved.
+    onSettled: () => hideStarPrompt(client),
   })
 }
 

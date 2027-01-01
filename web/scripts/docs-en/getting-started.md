@@ -157,6 +157,12 @@ cc-stand execute --id <session_id> "<task>"
 cc-stand execute --fork <session_id> --name <name> "<task>"
 ```
 
+## GitHub Star prompt {#github-star-提示}
+
+Once you have a subscription and have sent three agent-assisted replies, the console or desktop app may show a card in the lower right. The server first tries to check your Star using the local GitHub CLI (`gh`). Only clicking the one-click Star button adds a Star with the current gh account. If gh is unavailable, you can open GitHub and decide there.
+
+Choosing Later, closing the card or pressing Esc postpones it for at least three days and six more assisted replies. The reply threshold doubles each time, up to 48. Choosing Never, opening the repository or confirming a Star ends reminders for this data directory. Set `CC_STAND_DISABLE_STAR_PROMPT=1` before starting the server to disable both the check and the prompt.
+
 ## Telemetry {#遥测}
 
 The open-source npm launcher collects no usage telemetry. A cloud model may still receive message context. Check data handling requirements before connecting an account.

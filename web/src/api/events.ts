@@ -166,6 +166,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
         !item.input_tokens && !item.output_tokens && !item.metadata && !item.raw_tool_input && !item.questions?.length
       invalidate({ queryKey: queryKeys.inbox }, throttled)
       invalidate({ queryKey: queryKeys.blockedInbox }, throttled)
+      if (name === "reply_sent") invalidate({ queryKey: queryKeys.starPrompt })
       if (name === "agent_event") {
         invalidate({ queryKey: queryKeys.executionSessions }, throttled)
       }
@@ -186,6 +187,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
   source.addEventListener("continuation_changed", () => invalidate({ queryKey: ["continuations"] }))
 
   source.addEventListener("execution_completed", () => {
+    invalidate({ queryKey: queryKeys.starPrompt })
     invalidate({ queryKey: queryKeys.inbox })
     invalidate({ queryKey: queryKeys.blockedInbox })
     invalidate({ queryKey: queryKeys.executionSessions })
@@ -281,6 +283,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
 }
 
 export function stopEventStream() {
+  useAppStore.setState({ sseConnected: null })
   stopInvalidating?.()
   stopInvalidating = null
   source?.close()

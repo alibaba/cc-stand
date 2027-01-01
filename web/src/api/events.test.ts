@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { startEventStream, stopEventStream } from "./events"
+import { queryKeys } from "./queries"
 import { standKeys } from "./stands"
 
 class FakeEventSource {
@@ -54,6 +55,16 @@ describe("startEventStream", () => {
     expect(client.getQueryState(key)?.isInvalidated).toBe(false)
     FakeEventSource.latest!.emit("inbox_created", { subscription_id: "sub", timer_due_at: "2030-06-21T18:00:00Z" })
     expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+  })
+
+  it.each(["reply_sent", "execution_completed"])("refreshes Star eligibility on %s, not streaming deltas", (event) => {
+    const client = new QueryClient()
+    client.setQueryData(queryKeys.starPrompt, { eligible: false })
+    startEventStream(client)
+    FakeEventSource.latest!.emit("agent_event", { type: "text" })
+    expect(client.getQueryState(queryKeys.starPrompt)?.isInvalidated).toBe(false)
+    FakeEventSource.latest!.emit(event)
+    expect(client.getQueryState(queryKeys.starPrompt)?.isInvalidated).toBe(true)
   })
 
   it("invalidates queries after reconnect, not on the initial connection", () => {

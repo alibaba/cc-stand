@@ -178,6 +178,9 @@ Proxy 会话的环境变量 `CC_STAND_PROXY_SUBSCRIPTION_ID` 和 `tool-context` 
 
 这一步不改变任何放行结果。它的作用是给以后的授权机制留一个唯一的挂载点：换策略只改 `bridge/checkpoint`，接口层不动。清理记录接口（`authorizeSubscriptionCleanup`）的本机同源校验更严，仍在原处。
 
+GitHub Star 提示的状态查询、点亮和关闭都走 `OwnerOnly`。由于空闲时普通管理接口可以匿名访问，
+两个 POST 还要求同源控制台或本机 owner 凭据，不能把跨站请求当成本人点击。
+
 ## 恢复
 
 启动顺序：`RecoverStaleRounds`（轮次）→ HTTP 服务开始接受请求 → `RecoverEvents`（事件）。事件的重放放在服务可用之后，因为它开出的轮次会回调本服务。

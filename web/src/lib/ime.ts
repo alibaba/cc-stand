@@ -23,6 +23,7 @@ import type React from "react"
  *       if (e.key === "Enter") submit()
  *     }}
  */
-export function isIMEComposing(e: React.KeyboardEvent): boolean {
-  return e.nativeEvent.isComposing || e.keyCode === 229
+export function isIMEComposing(e: React.KeyboardEvent | KeyboardEvent): boolean {
+  const native = "nativeEvent" in e ? e.nativeEvent : e
+  return native.isComposing || e.keyCode === 229
 }
