@@ -220,3 +220,70 @@ func TestAgentImageRejectsInvalidFilesAndTraversal(t *testing.T) {
 		t.Fatal(response.Code)
 	}
 }
+
+func TestAgentImageStandChatResolvesFromChatWithinStand(t *testing.T) {
+	f := newStandChatFixture(t, false)
+	dir, err := f.ws.Abs(f.stand.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(dir, "素材", "示例")
+	if err := os.MkdirAll(artifact, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := consoleTestImage(t)
+	f.agent.behaviors = answering("![图](plot.png)\n![主图](../素材/示例/room.png)\n![越界](../../outer.png)\n![链接](../素材/link.png)")
+	item := f.say(t, "看图", StatusPendingReply)
+	outer := filepath.Join(dir, "..", "outer.png")
+	for _, path := range []string{filepath.Join(dir, standChatFolder, "plot.png"), filepath.Join(artifact, "room.png"), outer} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, src := range []string{"plot.png", "../素材/示例/room.png", "../%E7%B4%A0%E6%9D%90/示例/room.png"} {
+		got := agentImageRequest(f.server, item.ID, src)
+		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), data) {
+			t.Errorf("%s: status=%d, bytes=%d", src, got.Code, got.Body.Len())
+		}
+	}
+	if got := agentImageRequest(f.server, item.ID, "../../outer.png"); got.Code != http.StatusForbidden {
+		t.Errorf("outside Stand: status=%d", got.Code)
+	}
+	if got := agentImageRequest(f.server, item.ID, "../素材/示例/other.png"); got.Code != http.StatusForbidden {
+		t.Errorf("unreferenced: status=%d", got.Code)
+	}
+	if err := os.Symlink(outer, filepath.Join(dir, "素材", "link.png")); err == nil {
+		if got := agentImageRequest(f.server, item.ID, "../素材/link.png"); got.Code != http.StatusForbidden {
+			t.Errorf("symlink outside Stand: status=%d", got.Code)
+		}
+	}
+	f.restart(t, false)
+	if got := agentImageRequest(f.server, item.ID, "../素材/示例/room.png"); got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), data) {
+		t.Errorf("historical reply after restart: status=%d", got.Code)
+	}
+	if _, err := f.store.MutateItem(item.ID, func(i *InboxItem) { i.CCID = "stale" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := agentImageRequest(f.server, item.ID, "plot.png"); got.Code != http.StatusNotFound {
+		t.Errorf("stale binding: status=%d", got.Code)
+	}
+}
+
+func TestAgentImageStandChatSymlinkKeepsStandBoundary(t *testing.T) {
+	f := newStandChatFixture(t, false)
+	dir, err := f.ws.Abs(f.stand.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(dir, standChatFolder)); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "..", "outside.png"), consoleTestImage(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.behaviors = answering("![图](../outside.png)")
+	item := f.say(t, "看图", StatusPendingReply)
+	if got := agentImageRequest(f.server, item.ID, "../outside.png"); got.Code != http.StatusForbidden {
+		t.Fatalf("chat symlink pointing at Stand root: status=%d", got.Code)
+	}
+}

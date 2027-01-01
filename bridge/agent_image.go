@@ -201,6 +201,22 @@ func (s *Server) handleInboxRoute(w http.ResponseWriter, r *http.Request) {
 	s.json(s.handleInboxByID)(w, r)
 }
 
+// Stand chat links are relative to the chat CC's workdir. A symlink can
+// relocate that directory, so take the enclosing Stand root from the tree.
+func (s *Server) agentImageWorkspace(item *InboxItem) (base, root string, err error) {
+	if standID, chat := standChatScopeStand(item.SubscriptionID); chat {
+		b, ok := s.engine.activeCCTakeover(item.SubscriptionID)
+		ws := s.engine.ccWorkspace()
+		if !ok || b.rule.ID != item.CCID || ws == nil {
+			return "", "", os.ErrNotExist
+		}
+		root, err = ws.Abs(standID, "")
+		return b.workDir, root, err
+	}
+	dir, err := filepath.Abs(s.proxyRuntimeWorkDir(item.SubscriptionID))
+	return dir, dir, err
+}
+
 func (s *Server) handleAgentImage(w http.ResponseWriter, r *http.Request, itemID string) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Method != http.MethodGet {
@@ -227,12 +243,12 @@ func (s *Server) handleAgentImage(w http.ResponseWriter, r *http.Request, itemID
 		return
 	}
 	if !filepath.IsAbs(path) {
-		root, err := filepath.Abs(s.proxyRuntimeWorkDir(item.SubscriptionID))
+		base, root, err := s.agentImageWorkspace(item)
 		if err != nil {
 			http.Error(w, "image workspace unavailable", http.StatusNotFound)
 			return
 		}
-		path = filepath.Join(root, path)
+		path = filepath.Join(base, path)
 		// Canonicalize both ends so symlinks cannot bypass the relative boundary.
 		realRoot, rootErr := filepath.EvalSymlinks(root)
 		realPath, pathErr := filepath.EvalSymlinks(path)
