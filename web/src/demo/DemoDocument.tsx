@@ -27,8 +27,8 @@ function readGuide(id: string, label?: string) {
 }
 
 const gettingStarted = readGuide("getting-started", "安装与首次使用")
-// 总览复用入门指南的第一段终端命令，避免两处安装步骤不一致。
-const quickStart = gettingStarted.markdown.match(/^```bash\r?\n([\s\S]*?)\r?\n```/m)?.[1]
+// Skill 也用 npx 安装。总览只展示启动 cc-stand 的命令，不依赖示例顺序。
+const quickStart = gettingStarted.markdown.match(/^```bash\r?\n(npx (?:--registry=\S+ )?cc-stand(?:@\S+)?)\r?\n```/m)?.[1]
 const guideGroups = [
   { name: "快速开始", icon: Download, items: [
     gettingStarted, readGuide("configuration"),

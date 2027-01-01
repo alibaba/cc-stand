@@ -189,18 +189,21 @@ for (const logo of document.querySelectorAll(".integrations img")) {
   }
 }
 
-const copy = document.querySelector("[data-copy]")
-if (copy) copy.onclick = async () => {
-  const command = document.querySelector(".install-line code")
+for (const copy of document.querySelectorAll(".install-line [data-copy]")) {
+  const command = copy.closest(".install-line").querySelector("code")
   const label = copy.querySelector("span")
-  try {
-    await navigator.clipboard.writeText(command.textContent)
-    label.textContent = en ? "Copied" : "已复制"
-  } catch {
-    window.getSelection().selectAllChildren(command)
-    label.textContent = en ? "Selected" : "已选中"
-  }
-  setTimeout(() => { label.textContent = en ? "Copy" : "复制" }, 2000)
+  let reset
+  copy.addEventListener("click", async () => {
+    clearTimeout(reset)
+    try {
+      await navigator.clipboard.writeText(command.textContent)
+      label.textContent = en ? "Copied" : "已复制"
+    } catch {
+      window.getSelection().selectAllChildren(command)
+      label.textContent = en ? "Selected" : "已选中"
+    }
+    reset = setTimeout(() => { label.textContent = en ? "Copy" : "复制" }, 2000)
+  })
 }
 
 function starDates(start, end) {

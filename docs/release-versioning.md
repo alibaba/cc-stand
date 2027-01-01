@@ -7,8 +7,8 @@
 仓库按四类分支分工，避免未完成的大版本重构直接污染主干或官网：
 
 - **`main`（稳定迭代主干）**：始终保持可构建、可发布状态，仅接受已完成并通过门禁的功能、修复与文档 PR（受分支保护与必需检查约束）；**不直接承接未完成的大版本重构或半成品开发态**。
-- **`release/<major>.x`（如 `release/3.x`，维护与官网源分支）**：已发布大版本的维护分支，用于该大版本的补丁修复与官网构建源（由仓库变量 `PAGES_SOURCE_BRANCH` 指定，当前为 `release/3.x`）。
-- **`dev/<major>.<minor>`（如 `dev/4.0`，大版本集成开发分支）**：跨大版本或不兼容重构的协作主分支（如 4.0 北极星原型与基础模块）。各模块从 `dev/4.0` 拉短期分支开发并向 `dev/4.0` 提交 PR（触发 CI 检查）；待大版本功能闭环、升级迁移与文档就绪后，再统一合入 `main` 并发布正式版。`dev/*` 不触发官网部署，也不直接打正式发版 tag。
+- **`release/<major>.x`（如 `release/3.x`，维护分支）**：已发布大版本的维护分支，用于该大版本的补丁修复。大版本过渡期可用 `PAGES_SOURCE_BRANCH` 临时指定维护分支。4.0 发布后官网从 `main` 构建。
+- **`dev/<major>.<minor>`（如 `dev/4.0`，大版本集成开发分支）**：跨大版本或不兼容重构的协作主分支（如 4.0 北极星原型与基础模块）。各模块从 `dev/4.0` 拉短期分支开发并向 `dev/4.0` 提交 PR（触发 CI 检查）；待大版本功能闭环、升级迁移与文档就绪后，用 **Create a merge commit** 将大版本分支合入 `main`，保留贡献者的原始提交和作者关系，再发布正式版。不要对大版本集成 PR 使用 Squash 或 Rebase。`dev/*` 不触发官网部署，也不直接打正式发版 tag。
 - **`feat/*`、`fix/*`、`docs/*`、`chore/*`（短期主题分支）**：按改动归属分别向 `main`、`dev/<version>` 或 `release/<major>.x` 提交 PR，合入后及时清理。
 
 ## 版本来源
@@ -169,6 +169,7 @@ git push origin "refs/tags/$tag"
 2. 打包任务生成一次 npm 启动器，检查六个平台的归档内容、启动器版本、文件大小和 SHA-256。发布任务确认 tag 仍指向同一提交，再将七个压缩包、`checksums.txt` 和 `latest.json` 上传到 GitHub Release。
 3. 仅 `alibaba/cc-stand` 的正式版 `vX.Y.Z` 进入 `publish-npm`。任务从 GitHub Release 下载启动器，与打包任务记录的 SHA-256 核对后，将同一文件发布到公共 npm。预发布版本跳过此步骤。
 4. Release 工作流成功后，[Pages](../.github/workflows/pages.yml) 从官网来源分支构建官网、文档和演示，复用已发布稳定版的文件与清单。官网来源分支由仓库变量 `PAGES_SOURCE_BRANCH` 指定，未设置时为默认分支。大版本开发与过渡期间，将其设为当前维护分支（如 `release/3.x`），官网就只展示已发布版本的内容；来源分支上相关路径的推送也会触发官网构建。新的大版本合入 `main` 并发布后，删除该变量或改回 `main`。可对照[官网清单](https://alibaba.github.io/cc-stand/latest.json)与 [GitHub Release](https://github.com/alibaba/cc-stand/releases/latest) 检查版本、提交和下载摘要。
+   - GitHub 限制读取 Star 用户列表时，Pages 丢弃不完整的每日统计并输出警告，官网仍显示 Star 总数和趋势链接。无需增加令牌权限。读取发布信息、贡献者或校验发布包失败仍会中止构建。
 
 ### 官网搜索收录
 

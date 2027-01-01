@@ -43,41 +43,41 @@ cc-stand 是一款开源的钉钉（DingTalk）个人 AI 助手。它通过官�
 
 跟着这三步，在控制台查看第一条待审批的钉钉回复草稿。
 
-### 1. 启动控制台
+### 1. 选择启动方式
 
-准备好 Node.js、个人钉钉账号，以及一个已登录的 Agent（例如 Claude Code、Codex 或 Qoder）。支持 macOS、Linux 和 Windows。
+准备一个个人钉钉账号和一个已登录的 Agent，例如 Codex 或 Claude Code。使用 Skill 或 CLI 时，请安装带有 npm 和 npx 的 [Node.js](https://nodejs.org/)。
 
-**用 npx 直接启动**，自动下载当前平台的预编译程序并打开控制台。
+**从 3.x 升级时，先停止服务并备份完整数据目录。** 旧版无法打开迁移后的状态库。详见[升级与回滚](docs/user-guide/deployment.md#更新与回滚)。
 
-```bash
-npx cc-stand
-```
+#### Skill · 请 Agent 帮你配置
 
-**用 npm 全局安装**，之后只需运行 `cc-stand`。
+在项目目录运行下面的命令，安装 [GitHub 仓库里的 Skill](skills/cc-stand/SKILL.md)。安装后，在同一项目里对 Agent 说「请用 cc-stand 配置本机 WebUI，发给我访问地址，先别启动后台」。
 
 ```bash
-npm install -g cc-stand
-cc-stand
+npx skills add alibaba/cc-stand --skill cc-stand
 ```
 
-如果团队使用 [GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand#readme)，请先按包页面的说明完成 GitHub 认证，再安装 `@alibaba/cc-stand`。
+安装 Skill 只会添加操作指南。若安装器没有选中你用的 Agent，可在命令末尾加 `--agent codex claude-code` 同时安装到两者。已安装的项目可运行 `npx skills update cc-stand` 更新。[在 skills.sh 查看](https://skills.sh/alibaba/cc-stand/cc-stand)
 
-如果 npm 找不到包，也可以[下载对应平台的预编译程序](https://github.com/alibaba/cc-stand/releases/latest)，解压后直接运行。
+#### CLI · 在终端启动
 
-**用 Go 工具链从源码构建**，适用于 macOS 或 Linux，需要 Git、GNU Make、Go 1.25+ 和 Node.js 24（含 npm）。
+在 macOS、Windows 或 Linux 上运行下方命令。从 [公网 npm](https://www.npmjs.com/package/cc-stand) 获取 4.x 启动器，下载对应平台的程序并打开控制台。默认同时启动后台服务，请保持终端运行。
 
 ```bash
-git clone https://github.com/alibaba/cc-stand.git
-cd cc-stand
-make build CC_STAND_SKIP_BUNDLED_DWS=1
-./cc-stand server --addr 127.0.0.1:8420 --open
+npx cc-stand@4
 ```
 
-不带参数运行会同时启动控制台和后台服务。上面的源码命令只打开本机控制台，方便你先确认订阅范围。
+如果本机使用其他 npm 镜像，运行 `npx --registry=https://registry.npmjs.org/ cc-stand@4`。也可以[全局安装或从源码构建](docs/user-guide/getting-started.md#其他安装方式)，或从 [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest) 下载独立的 CLI。
+
+#### Desktop · 使用 macOS 客户端
+
+[下载 macOS 通用版 4.0.0](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg) · [SHA-256 校验](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg.sha256)
+
+支持 Apple Silicon 和 Intel。打开 DMG，将 cc-stand 拖到「应用程序」。此版本未经 Apple 公证，系统可能阻止打开。遇到这种情况可用上面的 CLI。
 
 ### 2. 连接钉钉并确认订阅
 
-保持终端运行。打开[本机控制台](http://127.0.0.1:8420)，在「设置 → DWS 可用性」中安装并登录 DWS。在「Agent Profile」里核对默认 Agent，再检查「默认订阅」。默认会跟进新私聊和群里 @ 你的消息。
+使用 CLI 时保持终端运行。打开[本机控制台](http://127.0.0.1:8420)，在「设置 → DWS 可用性」中安装并登录 DWS。在「Agent Profile」里核对默认 Agent，再检查「默认订阅」。默认会跟进新私聊和群里 @ 你的消息。
 
 ### 3. 查看第一条草稿
 
@@ -135,7 +135,7 @@ make build CC_STAND_SKIP_BUNDLED_DWS=1
 
 ### 我做 HR 或运营，不会写代码，能用吗？
 
-可以。首次安装需要在终端运行命令，并登录钉钉和一个 Agent。之后在网页控制台就能查看、修改和批准草稿。想先试试，可以打开[交互演示](https://alibaba.github.io/cc-stand/#demo)，用模拟会话体验审批流程。
+可以。可以使用 macOS 客户端，或请已安装 Skill 的 Agent 帮你启动控制台。首次使用时，登录钉钉和一个 Agent。之后在网页控制台就能查看、修改和批准草稿。想先试试，可以打开[交互演示](https://alibaba.github.io/cc-stand/#demo)，用模拟会话体验审批流程。
 
 ### 需要同时安装多个 AI Agent 吗？
 
