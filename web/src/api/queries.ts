@@ -319,10 +319,14 @@ export function useInboxDetail(row: InboxRow) {
 export function useSubscriptionInbox(subscriptionId: string | undefined) {
   return useQuery({
     queryKey: [...queryKeys.inbox, subscriptionId ?? ""],
-    queryFn: () =>
+    meta: { timelineSubscription: subscriptionId },
+    queryFn: ({ signal }) =>
       api.get<InboxItem[]>(
-        `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}`,
+        `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}&view=timeline`,
+        { signal },
       ),
+    // A timeline contains the full event history. Retain it only for quick back-navigation.
+    gcTime: 15_000,
     enabled: !!subscriptionId,
     select: withoutStandChat<InboxItem>,
     refetchInterval: 15_000,

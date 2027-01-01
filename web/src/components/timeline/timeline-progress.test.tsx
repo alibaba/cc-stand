@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path.includes("/messages")) return { messages: [message], has_more: false }
     if (path === "/api/inbox/blocked") return []
-    if (path === "/api/inbox?subscription_id=synthetic") return [structuredClone(current)]
+    if (path === "/api/inbox?subscription_id=synthetic&view=timeline") return [structuredClone(current)]
     throw new Error(`Unexpected GET ${path}`)
   })
   vi.spyOn(api, "post")

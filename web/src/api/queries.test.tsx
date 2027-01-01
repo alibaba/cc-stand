@@ -57,10 +57,43 @@ import {
   queryKeys,
   useConfig,
   useOverrideSelf,
+  useSubscriptionInbox,
   useSyncSubscriptionMessages,
   useUpdateConfig,
   useUpdateSubscription,
 } from "./queries"
+
+it("shares the timeline read, aborts on last unmount and releases its cache after 15 seconds", async () => {
+  vi.useFakeTimers()
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  try {
+    apiGet.mockReset().mockResolvedValueOnce([{ id: "one" }]).mockImplementationOnce(() => new Promise(() => {}))
+    const first = renderHook(() => useSubscriptionInbox("a/b"), { wrapper })
+    const second = renderHook(() => useSubscriptionInbox("a/b"), { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    const key = [...queryKeys.inbox, "a/b"]
+    expect(client.getQueryData(key)).toEqual([{ id: "one" }])
+    expect(client.getQueryCache().find({ queryKey: key })?.meta?.timelineSubscription).toBe("a/b")
+    expect(apiGet).toHaveBeenCalledTimes(1)
+    expect(apiGet.mock.calls[0][0]).toBe("/api/inbox?subscription_id=a%2Fb&view=timeline")
+    void first.result.current.refetch()
+    const signal = apiGet.mock.calls[1][1].signal as AbortSignal
+    first.unmount()
+    expect(signal.aborted).toBe(false)
+    second.unmount()
+    expect(signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(client.getQueryData(key)).toEqual([{ id: "one" }])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(client.getQueryState(key)).toBeUndefined()
+  } finally {
+    client.clear()
+    vi.useRealTimers()
+  }
+})
 
 describe("useOverrideSelf", () => {
   beforeEach(() => {

@@ -44,6 +44,15 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   const invalidator = createEventInvalidator(queryClient)
   const invalidate = invalidator.invalidate
+  // Only timelines opt in. Keep activity, detail and Stand chat queries live,
+  // and use the broad fallback for events without a reliable subscription.
+  function invalidateInbox(subscriptionId?: string, throttled = false) {
+    const scoped = typeof subscriptionId === "string" && subscriptionId.trim() !== ""
+    invalidate({
+      queryKey: queryKeys.inbox,
+      predicate: ({ meta }) => !scoped || !meta?.timelineSubscription || meta.timelineSubscription === subscriptionId,
+    }, throttled)
+  }
   stopInvalidating = invalidator.stop
   source = openEventStream("/api/events")
   let connectedOnce = false
@@ -121,19 +130,14 @@ export function startEventStream(queryClient: QueryClient): () => void {
 
   // 新消息进入聚合窗（轮次尚未创建）：刷新该订阅的消息流
   source.addEventListener("message_received", (event) => {
-    invalidate({ queryKey: queryKeys.inbox })
+    let subscriptionId: string | undefined
     try {
-      const payload = JSON.parse((event as MessageEvent).data) as {
-        subscription_id?: string
-      }
-      if (payload?.subscription_id) {
-        invalidate({
-          queryKey: queryKeys.subscriptionMessages(payload.subscription_id),
-        })
-      }
+      subscriptionId = JSON.parse((event as MessageEvent).data)?.subscription_id
     } catch {
-      // 解析失败时上面的全量 inbox 刷新已兜底
+      // Unknown payloads still refresh all Inbox snapshots.
     }
+    invalidateInbox(subscriptionId)
+    if (subscriptionId) invalidate({ queryKey: queryKeys.subscriptionMessages(subscriptionId) })
   })
 
   // 后端增量同步完成：刷新对应订阅的消息流
@@ -164,7 +168,7 @@ export function startEventStream(queryClient: QueryClient): () => void {
         !item.done && !item.error && !item.control && !item.request_id &&
         !item.tool_call_id && !item.tool_name && !item.tool_input && !item.tool_result && !item.tool_status &&
         !item.input_tokens && !item.output_tokens && !item.metadata && !item.raw_tool_input && !item.questions?.length
-      invalidate({ queryKey: queryKeys.inbox }, throttled)
+      invalidateInbox(item.subscription_id, throttled)
       invalidate({ queryKey: queryKeys.blockedInbox }, throttled)
       if (name === "agent_event") {
         invalidate({ queryKey: queryKeys.executionSessions }, throttled)
@@ -178,7 +182,6 @@ export function startEventStream(queryClient: QueryClient): () => void {
           invalidate({ queryKey: standKeys.ccList(filter) }, true)
         }
         invalidate({ queryKey: queryKeys.subscriptionMessages(item.subscription_id) }, throttled)
-        if (item.id) invalidate({ queryKey: queryKeys.inboxItem(item.id) }, throttled)
       }
     })
   }

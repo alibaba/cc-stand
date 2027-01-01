@@ -3149,12 +3149,22 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
+	timeline := r.URL.Query().Get("view") == "timeline"
 	filtered := make([]*InboxItem, 0, len(items))
 	for _, item := range items {
 		if !visible(item.ID, item.SubscriptionID, item.TalkID, item.TalkGeneration) {
 			continue
 		}
-		filtered = append(filtered, s.engine.markSelfInboxItem(item))
+		row := s.engine.markSelfInboxItem(item)
+		if timeline {
+			// markSelfInboxItem owns the message copies. Drop only their raw
+			// platform envelopes, never mutate the Store or trim Agent events.
+			row.Message.Raw = nil
+			for i := range row.Messages {
+				row.Messages[i].Raw = nil
+			}
+		}
+		filtered = append(filtered, row)
 	}
 	if r.URL.Query().Get("sort") == "asc" {
 		sort.Slice(filtered, func(i, j int) bool {

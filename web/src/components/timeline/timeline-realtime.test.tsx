@@ -170,7 +170,7 @@ it("renders ongoing and final Agent output from SSE without reloading, including
   vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path.startsWith("/api/subscriptions/synthetic/messages")) return { messages: [], has_more: false }
     if (path === "/api/inbox/blocked") return []
-    if (path === "/api/inbox?subscription_id=synthetic") {
+    if (path === "/api/inbox?subscription_id=synthetic&view=timeline") {
       const snapshot = structuredClone(current)
       return new Promise((resolve) => { reads.push(() => resolve([snapshot])) })
     }
