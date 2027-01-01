@@ -1,0 +1,28 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@west.example header.s=s1;
+ spf=pass smtp.mailfrom=x@west.example;
+ dmarc=pass (p=NONE) header.from=west.example
+From: Cy West <cy@west.example>
+To: alex@team.example
+Subject: Two questions
+Message-ID: <plain@west.example>
+Date: Mon, 07 Dec 2026 09:12:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8; format=flowed
+Content-Transfer-Encoding: quoted-printable
+
+Hi Alex,
+
+I have two questions before Thursday. The first is about the format of the=20
+files, the second about who may use them afterwards.
+
+The brief is at https://west.example/brief(v2), and you reach me at cy@west=
+.example.
+
+> We send MP4.
+MOV would be better.
+>> And before that?
+
+--=20
+Cy West
+West Films

@@ -1,0 +1,18 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@legacy.example header.s=s1;
+ spf=pass smtp.mailfrom=x@legacy.example;
+ dmarc=pass (p=NONE) header.from=legacy.example
+From: Old System <robot-maker@legacy.example>
+To: alex@team.example
+Subject: Report
+Message-ID: <broken@legacy.example>
+Date: Mon, 07 Dec 2026 09:10:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<table><tr><td>Name<td>Value<tr><td><b>Alpha<td>1</b><tr><td>Beta<td><a hre=
+f=3Dhttps://legacy.example/x?a=3D1&b=3D2>2</table></div></p><div style=3D"c=
+olor:red;;;:;width:100%;"<b>unclosed <i>both</b> kinds</i><ul><li>one<li>tw=
+o</ul><font size=3D9 color=3Dzzz>text</font><p>last <a href=3D"https://lega=
+cy.example/%zz">stray percent</a> <!-- open comment <p>gone</p>

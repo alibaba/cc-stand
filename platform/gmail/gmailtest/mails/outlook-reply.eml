@@ -1,0 +1,90 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@brandt.example header.s=s1;
+ spf=pass smtp.mailfrom=x@brandt.example;
+ dmarc=pass (p=NONE) header.from=brandt.example
+From: Zimmermann, Katrin <katrin@brandt.example>
+To: alex@team.example
+Subject: RE: Rollout plan
+Message-ID: <outlook-reply@brandt.example>
+Date: Mon, 07 Dec 2026 09:02:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=windows-1252
+Content-Transfer-Encoding: quoted-printable
+
+Hi Alex,
+
+the plan works for us. One change: the pilot starts on Monday.
+
+Best regards
+Katrin
+
+From: Alex Gray <alex@team.example>
+Sent: Friday, December 4, 2026 4:12 PM
+To: Zimmermann, Katrin <katrin@brandt.example>
+Subject: Rollout plan
+
+Hi Katrin, here is the plan.
+--alt
+Content-Type: text/html; charset=windows-1252
+Content-Transfer-Encoding: quoted-printable
+
+<html xmlns:o=3D"urn:schemas-microsoft-com:office:office" xmlns:w=3D"urn:sc=
+hemas-microsoft-com:office:word"><head><meta name=3DGenerator content=3D"Mi=
+crosoft Word 15 (filtered medium)"><!--[if !mso]><style>v\:* {behavior:url(=
+#default#VML);}</style><![endif]--><style><!--
+/* Font Definitions */ @font-face {font-family:Calibri; panose-1:2 15 5 2 2=
+ 2 4 3 2 4;}
+/* Style Definitions */ p.MsoNormal, li.MsoNormal, div.MsoNormal {margin:0c=
+m; font-size:11.0pt; font-family:"Calibri",sans-serif;} a:link, span.MsoHyp=
+erlink {mso-style-priority:99; color:#0563C1; text-decoration:underline;}
+span.E-MailFormatvorlage20 {mso-style-type:personal-reply; font-family:"Cal=
+ibri",sans-serif; color:#1F497D;} @page WordSection1 {size:612.0pt 792.0pt;=
+} div.WordSection1 {page:WordSection1;}
+--></style></head><body lang=3DDE link=3D"#0563C1" vlink=3D"#954F72" style=
+=3D'word-wrap:break-word'><div class=3DWordSection1>
+<p class=3DMsoNormal><span style=3D'color:#1F497D'>Hi Alex,<o:p></o:p></sp=
+an></p><p class=3DMsoNormal><span style=3D'color:#1F497D'><o:p>&nbsp;</o:p>=
+</span></p>
+<p class=3DMsoNormal><span style=3D'color:#1F497D'>the plan works for us. O=
+ne change: the pilot starts on <b>Monday</b>.<o:p></o:p></span></p><p class=
+=3DMsoNormal><o:p>&nbsp;</o:p></p>
+<table class=3DMsoNormalTable border=3D1 cellspacing=3D0 cellpadding=3D0 st=
+yle=3D'border-collapse:collapse;border:none'><tr><td width=3D140 style=3D'w=
+idth:105.0pt;border:solid windowtext 1.0pt;background:#D9E2F3;padding:0cm 5=
+.4pt 0cm 5.4pt'><p class=3DMsoNormal><b>Step</b></p></td><td width=3D180 st=
+yle=3D'border:solid windowtext 1.0pt;border-left:none;background:#D9E2F3;pa=
+dding:0cm 5.4pt'><p class=3DMsoNormal><b>Date</b></p></td></tr>
+<tr><td style=3D'border:solid windowtext 1.0pt;border-top:none;padding:0cm =
+5.4pt'><p class=3DMsoNormal>Pilot</p></td><td style=3D'border-top:none;bord=
+er-left:none;border-bottom:solid windowtext 1.0pt;border-right:solid window=
+text 1.0pt;padding:0cm 5.4pt'><p class=3DMsoNormal>14 December</p></td></tr=
+></table>
+<p class=3DMsoNormal><o:p>&nbsp;</o:p></p><p class=3DMsoNormal><span lang=
+=3DEN-US>Best regards<br>Katrin</span></p><p class=3DMsoNormal><img width=
+=3D120 height=3D36 style=3D'width:1.25in;height:.375in' id=3D"Grafik_x0020_=
+1" src=3D"cid:image001.png@01DB4711.3A2B1C00" alt=3D"Brandt GmbH"></p>
+<div style=3D'border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm =
+0cm 0cm'><p class=3DMsoNormal><b><span lang=3DEN-US>From:</span></b><span l=
+ang=3DEN-US> Alex Gray &lt;alex@team.example&gt; <br><b>Sent:</b> Friday=
+, December 4, 2026 4:12 PM<br><b>To:</b> Zimmermann, Katrin &lt;katrin@bran=
+dt.example&gt;<br><b>Subject:</b> Rollout plan</span></p></div>
+<p class=3DMsoNormal><o:p>&nbsp;</o:p></p><p class=3DMsoNormal>Hi Katrin, h=
+ere is the plan.</p></div></body></html>
+--alt--
+--rel
+Content-Type: image/png; name="image001.png"
+Content-Transfer-Encoding: base64
+Content-ID: <image001.png@01DB4711.3A2B1C00>
+Content-Disposition: inline; filename="image001.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAHgAAAAkCAIAAADNSmkJAAAAaklEQVR42u3YMQ0AIAxE0apBFwna
+UIcDpjqgWwfykj/f8MaLuW/ZWKfMzrsABBo0aNCgQQMCDRo0aNCgAbVAQ+zZAQ0aNGjQoEEDAg0a
+NGjQoAH1QEP03oEGDRo0aECgQYMGDRo0INAf7SRM0xwEkAeubAAAAABJRU5ErkJggg==
+
+--rel--

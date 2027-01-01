@@ -1,0 +1,31 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@north.example header.s=s1;
+ spf=pass smtp.mailfrom=x@north.example;
+ dmarc=pass (p=NONE) header.from=north.example
+From: Maya Fenwick <maya@north.example>
+To: alex@team.example
+Subject: Re: Live commentary
+Message-ID: <apple-reply@north.example>
+Date: Mon, 07 Dec 2026 09:03:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="Apple-Mail=_1"
+
+--Apple-Mail=_1
+Content-Type: text/plain; charset=utf-8; format=flowed; delsp=no
+Content-Transfer-Encoding: quoted-printable
+
+Thursday works. I will send the running order tonight, so that you can=20
+prepare the names of the players.
+
+Maya
+
+> On 4 Dec 2026, at 10:00, Alex Gray <alex@team.example> wrote:
+>=20
+> Could you do Thursday?
+
+--Apple-Mail=_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Thursday works. I will send the running order tonight, so that you can prepare the names of the players.<div><br></div><div><ul class="MailOutline"><li>Kick-off 20:00</li><li>Sound check 19:15 at <a href="https://north.example/studio">north.example/studio</a></li></ul></div><div>Maya<br id="lineBreakAtBeginningOfMessage"><div><br><blockquote type="cite"><div>On 4 Dec 2026, at 10:00, Alex Gray &lt;alex@team.example&gt; wrote:</div><br class="Apple-interchange-newline"><div><div>Could you do Thursday?</div></div></blockquote></div><br></div></body></html>
+--Apple-Mail=_1--
