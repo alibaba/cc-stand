@@ -65,7 +65,11 @@ func BenchmarkInboxTimeline(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer store.Close()
+	b.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			b.Error(err)
+		}
+	})
 	cfg := &dingconfig.Config{Subscriptions: []dingconfig.SubscriptionConfig{{ID: "sub"}}}
 	server := &Server{engine: &Engine{cfg: cfg, store: store}}
 	handler := server.json(server.handleInbox)

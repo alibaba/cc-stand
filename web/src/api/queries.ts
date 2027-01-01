@@ -245,6 +245,9 @@ export function useSubscriptions() {
   })
 }
 
+// Both snapshots can contain complete rounds. Keep them only for quick back-navigation.
+const TIMELINE_GC_MS = 15_000
+
 export function useSubscriptionMessages(id: string | undefined) {
   const cleanupVersion = useQuery({
     queryKey: queryKeys.subscriptionCleanupVersion(id ?? ""),
@@ -254,10 +257,12 @@ export function useSubscriptionMessages(id: string | undefined) {
   })
   const messages = useQuery({
     queryKey: queryKeys.subscriptionMessages(id ?? ""),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api.get<SubscriptionMessages>(
         `/api/subscriptions/${encodeURIComponent(id!)}/messages?limit=80`,
+        { signal },
       ),
+    gcTime: TIMELINE_GC_MS,
     enabled: !!id,
   })
   return { ...messages, cleanupVersion: cleanupVersion.data }
@@ -325,8 +330,7 @@ export function useSubscriptionInbox(subscriptionId: string | undefined) {
         `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}&view=timeline`,
         { signal },
       ),
-    // A timeline contains the full event history. Retain it only for quick back-navigation.
-    gcTime: 15_000,
+    gcTime: TIMELINE_GC_MS,
     enabled: !!subscriptionId,
     select: withoutStandChat<InboxItem>,
     refetchInterval: 15_000,
@@ -756,7 +760,9 @@ export function useStartAgentTurn(subscriptionId: string) {
       const queryKey = [...queryKeys.inbox, subscriptionId]
       // 直接呈现受理结果，避免等下一次快照；旧的在途读取不能覆盖它。
       void qc.cancelQueries({ queryKey, exact: true })
-      qc.setQueryData<InboxItem[]>(queryKey, (items = []) => {
+      qc.setQueryData<InboxItem[]>(queryKey, (items) => {
+        // 迟到的 POST 不能重建已回收的缓存，也不能把单条回执当作完整的首屏快照。
+        if (!items) return undefined
         const existing = items.find((current) => current.id === item.id)
         if (!existing) return [...items, item]
         // SSE 触发的读取可能先于 POST 返回，保留已经看到的更新快照。

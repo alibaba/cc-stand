@@ -187,6 +187,25 @@ it("keeps a pending send in its subscription and does not clear input in another
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
 })
 
+it("does not recreate an evicted timeline when a submission returns after navigation", async () => {
+  const request = deferred<InboxItem>()
+  vi.spyOn(api, "post").mockReturnValue(request.promise)
+  const mounted = render(view())
+  await send()
+  mounted.rerender(view({ ...subscription, id: "other" }))
+  const key = [...queryKeys.inbox, subscription.id]
+  client.removeQueries({ queryKey: key, exact: true })
+  const item = acceptedItem()
+  snapshots.synthetic = [item]
+  await act(async () => request.resolve(item))
+  await waitFor(() => expect(client.isMutating()).toBe(0))
+  expect(client.getQueryState(key)).toBeUndefined()
+  expect(screen.queryByText(content)).not.toBeInTheDocument()
+  mounted.rerender(view())
+  expect(await screen.findByRole("article", { name: "交给 Stand 的消息" })).toHaveTextContent(content)
+  expect(client.getQueryCache().find({ queryKey: key })?.gcTime).toBe(15_000)
+})
+
 it("does not duplicate a round delivered by a snapshot before the POST returns, or regress its result", async () => {
   const request = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(request.promise)

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { api, ApiError } from "@/api/client"
 import { queryKeys } from "@/api/queries"
@@ -24,6 +24,78 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it("waits for the first round snapshot, keeps messages on failure and retries just the read", async () => {
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} })
+  const sub = { id: "slow", source: { type: "group", target: "group" } } as Subscription
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const message = { id: "one", sender: "合成联系人", content: "已加载的普通消息", create_time: "2026-09-09T10:00:00Z" }
+  client.setQueryData(queryKeys.subscriptionMessages(sub.id), { messages: [message], has_more: false })
+  let fail!: (error: Error) => void
+  let finishRetry!: (rows: InboxItem[]) => void
+  const get = vi.spyOn(api, "get").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve }))
+    .mockRejectedValueOnce(new Error("refresh failed"))
+  const post = vi.spyOn(api, "post")
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={sub} onOpenMission={vi.fn()} />
+  </TooltipProvider></QueryClientProvider>)
+  try {
+    expect(screen.getByRole("status", { name: "正在加载对话" })).toBeVisible()
+    expect(screen.queryByText("还没有消息")).not.toBeInTheDocument()
+    expect(screen.queryByText(message.content)).not.toBeInTheDocument()
+    await act(async () => fail(new Error("initial read failed")))
+    expect(await screen.findByRole("alert")).toHaveTextContent("处理记录加载失败")
+    expect(screen.getByText(message.content)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "重新加载处理记录" }))
+    expect(await screen.findByText("正在重新加载处理记录…")).toBeVisible()
+    expect(screen.getByText(message.content)).toBeVisible()
+    await act(async () => finishRetry([]))
+    await waitFor(() => expect(screen.queryByText("正在重新加载处理记录…")).not.toBeInTheDocument())
+    await act(() => client.invalidateQueries({ queryKey: [...queryKeys.inbox, sub.id] }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("处理记录刷新失败")
+    expect(screen.getByText(message.content)).toBeVisible()
+    expect(get.mock.calls.map(([path]) => path)).toEqual(Array(3).fill("/api/inbox?subscription_id=slow&view=timeline"))
+    expect(post).not.toHaveBeenCalled()
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
+})
+
+it("refreshes only matching panes on a scoped event, then refreshes both when scope is unknown", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource)
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const subscriptions = ["left", "right"].map(id => ({ id, source: { type: "group", target: id } } as Subscription))
+  const get = vi.spyOn(api, "get").mockImplementation(async path => {
+    if (path.includes("/messages")) return { messages: [], has_more: false }
+    if (path.startsWith("/api/inbox?")) return []
+    throw new Error(`Unexpected GET ${path}`)
+  })
+  const mounted = render(<QueryClientProvider client={client}><TooltipProvider>
+    {subscriptions.map(sub => <Timeline key={sub.id} subscription={sub} onOpenMission={vi.fn()} />)}
+  </TooltipProvider></QueryClientProvider>)
+  try {
+    await waitFor(() => expect(screen.getAllByText("还没有消息")).toHaveLength(2))
+    startEventStream(client)
+    get.mockClear()
+    act(() => FakeEventSource.latest.emit("inbox_updated", { subscription_id: "left" }))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(get.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/api/inbox?subscription_id=left&view=timeline", "/api/subscriptions/left/messages?limit=80",
+    ])
+    get.mockClear()
+    act(() => FakeEventSource.latest.emit("agent_event", { type: "result", done: true }))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(get.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/api/inbox?subscription_id=left&view=timeline", "/api/inbox?subscription_id=right&view=timeline",
+    ])
+  } finally {
+    mounted.unmount()
+    client.clear()
+  }
 })
 
 it("drops local history pages and in-flight pages after subscription cleanup", async () => {
