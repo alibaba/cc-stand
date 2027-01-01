@@ -19,6 +19,10 @@ const content = "查看测试任务进度"
 let client: QueryClient
 let snapshots: Record<string, InboxItem[]>
 
+function seed(items: InboxItem[], id = subscription.id) {
+  client.setQueryData([...queryKeys.inbox, id], { pages: [{ items }], pageParams: [""] })
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: Error) => void
@@ -58,7 +62,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   snapshots = { synthetic: [], other: [] }
   for (const id of Object.keys(snapshots)) {
-    client.setQueryData([...queryKeys.inbox, id], [])
+    seed([], id)
     client.setQueryData(queryKeys.subscriptionMessages(id), { messages: [], has_more: false })
   }
   client.setQueryData(queryKeys.blockedInbox, [])
@@ -180,7 +184,7 @@ it("keeps a pending send in its subscription and does not clear input in another
   const item = acceptedItem()
   snapshots.synthetic = [item]
   await act(async () => request.resolve(item))
-  await waitFor(() => expect(client.getQueryData<InboxItem[]>([...queryKeys.inbox, subscription.id])).toHaveLength(1))
+  await waitFor(() => expect(client.getQueryData<{ pages: { items: InboxItem[] }[] }>([...queryKeys.inbox, subscription.id])?.pages[0].items).toHaveLength(1))
   expect(otherInput).toHaveValue("另一个订阅的草稿")
   expect(screen.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
   mounted.rerender(view())
@@ -214,7 +218,7 @@ it("does not duplicate a round delivered by a snapshot before the POST returns, 
   render(view())
   await send()
   snapshots.synthetic = [finished]
-  await act(async () => { client.setQueryData([...queryKeys.inbox, subscription.id], [finished]) })
+  await act(async () => { seed([finished]) })
   await screen.findByRole("article", { name: "Agent 对你说" })
   expect(screen.queryByRole("status", { name: "Agent 状态：准备中" })).not.toBeInTheDocument()
   expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" })).toHaveLength(1)
@@ -225,7 +229,7 @@ it("does not duplicate a round delivered by a snapshot before the POST returns, 
 
 it("does not mistake an older identical instruction for the new send", async () => {
   const previous = { ...acceptedItem(), id: "previous", status: "ignored" as const }
-  client.setQueryData([...queryKeys.inbox, subscription.id], [previous])
+  seed([previous])
   vi.spyOn(api, "post").mockReturnValue(deferred<InboxItem>().promise)
   render(view())
   await send()
@@ -235,7 +239,7 @@ it("does not mistake an older identical instruction for the new send", async () 
 
 it("keeps a console failure visible even when no Agent events were emitted", async () => {
   const item = { ...acceptedItem(), status: "failed" as const, error: "Agent 启动失败" }
-  client.setQueryData([...queryKeys.inbox, subscription.id], [item])
+  seed([item])
   render(view())
   expect(screen.getByRole("article", { name: "Agent 处理气泡" })).toHaveTextContent("Agent 启动失败")
   expect(screen.getByRole("status", { name: "Agent 状态：失败" })).toBeVisible()
@@ -244,7 +248,7 @@ it("keeps a console failure visible even when no Agent events were emitted", asy
 it("自动引导快照先于提交回执时只展示一次输入，不出现调整方向按钮", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [] }
   snapshots.synthetic = [active]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const submit = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(submit.promise)
   render(view())
@@ -254,7 +258,7 @@ it("自动引导快照先于提交回执时只展示一次输入，不出现调�
   await screen.findByText("正在加入队列…")
   const source = { ...acceptedItem(), status: "superseded" as const, steered_to: active.id }
   snapshots.synthetic = [{ ...active, revision: 2, instructions: source.instructions }, source]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   await screen.findByRole("article", { name: "交给 Stand 的消息" })
   expect(screen.queryByRole("region", { name: "待处理消息" })).toBeNull()
   await act(async () => submit.resolve(source))
@@ -265,7 +269,7 @@ it("自动引导快照先于提交回执时只展示一次输入，不出现调�
 it("queues a busy console submission without a second running bubble, then explicitly guides exactly once", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [{ at: new Date().toISOString(), content: "正在处理的合成任务", owner_authored: true }] }
   snapshots.synthetic = [active]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const submit = deferred<InboxItem>()
   const guide = deferred<{ status: string }>()
   const post = vi.spyOn(api, "post").mockImplementation((path) => path.endsWith("/steer") ? guide.promise : submit.promise)
@@ -312,7 +316,7 @@ it.each([false, true])("引导点名 CC 的活跃任务，忽略之后启动的�
   const newer = { ...running, id: "run-2", cc_id: "cc-b", stand_id: "other", cc_stacked: !stacked, created_at: "2040-01-02T12:00:00Z" }
   const queued = { ...acceptedItem(), id: "queued", status: "queued" as const, cc_id: rule.id, stand_id: "dev", cc_stacked: stacked, console_target_task_id: "run-1" }
   snapshots.synthetic = [newer, running, queued]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
   render(<QueryClientProvider client={client}><TooltipProvider>
     <Timeline subscription={subscription} onOpenMission={vi.fn()} bubbleIdentity={item => ({ signature: null, name: item.stand_id })} />
@@ -328,7 +332,7 @@ it.each([false, true])("引导点名 CC 的活跃任务，忽略之后启动的�
 it("空闲的对话 Stand 不显示其他 CC 的调整按钮", () => {
   const running = { ...acceptedItem(), id: "dev", cc_id: "cc-dev", stand_id: "dev", cc_stacked: true }
   const queued = { ...acceptedItem(), status: "queued" as const }
-  client.setQueryData([...queryKeys.inbox, subscription.id], [running, queued])
+  seed([running, queued])
   render(view())
   expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument()
@@ -338,7 +342,7 @@ it("keeps the queued input when guiding loses a race with a changed target", asy
   const active = { ...acceptedItem(), id: "active", instructions: [] }
   const queued = { ...acceptedItem(), status: "queued" as const }
   snapshots.synthetic = [active, queued]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   vi.spyOn(api, "post").mockRejectedValue(new Error("消息或当前轮次状态已变化，请刷新后重试"))
   render(view())
   fireEvent.click(screen.getByRole("button", { name: "调整方向" }))
@@ -350,13 +354,13 @@ it("keeps the queued input when guiding loses a race with a changed target", asy
 it("shows preparation rather than a queue when an accepted console input is idle", async () => {
   const queued = { ...acceptedItem(), status: "queued" as const }
   snapshots.synthetic = [queued]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   render(view())
   expect(screen.getByRole("status", { name: "Agent 状态：准备中" })).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument()
   snapshots.synthetic = [{ ...queued, status: "processing" }]
-  await act(async () => client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic))
+  await act(async () => seed(snapshots.synthetic))
   await screen.findByRole("article", { name: "Agent 处理气泡" })
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
   expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument()
@@ -368,7 +372,7 @@ it("keeps identical queued messages distinct and only intervenes with the select
   const first = { ...acceptedItem(), id: "first", status: "queued" as const, created_at: "2026-09-23T01:00:00Z" }
   const second = { ...first, id: "second", created_at: "2026-09-23T01:00:01Z" }
   snapshots.synthetic = [second, active, first]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const post = vi.spyOn(api, "post").mockImplementation(async () => {
     snapshots.synthetic = [first, { ...active, instructions: second.instructions }, { ...second, status: "superseded", steered_to: active.id }]
     return { status: "ok" }
@@ -388,7 +392,7 @@ it("keeps identical queued messages distinct and only intervenes with the select
 it("hands a pending queue message over to an early snapshot without duplication and isolates subscriptions", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [] }
   snapshots.synthetic = [active]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const submit = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(submit.promise)
   const mounted = render(view())
@@ -399,7 +403,7 @@ it("hands a pending queue message over to an early snapshot without duplication 
   expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument()
   const queued = { ...acceptedItem(), status: "queued" as const }
   snapshots.synthetic = [active, queued]
-  await act(async () => client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic))
+  await act(async () => seed(snapshots.synthetic))
   await screen.findByRole("button", { name: "调整方向" })
   expect(within(screen.getByRole("list", { name: "排队消息" })).getAllByRole("listitem")).toHaveLength(1)
   expect(screen.queryByText("正在加入队列…")).not.toBeInTheDocument()
@@ -413,7 +417,7 @@ it("hands a pending queue message over to an early snapshot without duplication 
 it("removes a failed pending queue message and preserves text for retry", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [] }
   snapshots.synthetic = [active]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const submit = deferred<InboxItem>()
   vi.spyOn(api, "post").mockReturnValue(submit.promise)
   render(view())
@@ -431,7 +435,7 @@ it("removes a failed pending queue message and preserves text for retry", async 
 it("allows a queued message to expand inline without starting or steering a turn", () => {
   const queued = { ...acceptedItem(), status: "queued" as const }
   const active = { ...acceptedItem(), id: "active", instructions: [] }
-  client.setQueryData([...queryKeys.inbox, subscription.id], [active, queued])
+  seed([active, queued])
   const post = vi.spyOn(api, "post")
   render(view())
   const message = within(screen.getByRole("list", { name: "排队消息" })).getByRole("button", { name: content })
@@ -456,7 +460,7 @@ it("queues only verified owner IM commands while busy and shows their preparatio
     message: { id: "proactive-scheduled", open_message_id: "", content: "定时任务" },
   }
   snapshots.synthetic = [active, command, ordinary, scheduled]
-  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  seed(snapshots.synthetic)
   const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
   render(view())
   const queue = screen.getByRole("list", { name: "排队消息" })
@@ -469,7 +473,7 @@ it("queues only verified owner IM commands while busy and shows their preparatio
   fireEvent.click(within(queue).getByRole("button", { name: "调整方向" }))
   await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/command/steer", { target_id: "active" }))
   snapshots.synthetic = [command]
-  await act(async () => client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic))
+  await act(async () => seed(snapshots.synthetic))
   await waitFor(() => expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument())
   expect(screen.getByRole("status", { name: "Agent 状态：准备中" })).toBeVisible()
 })

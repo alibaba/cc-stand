@@ -175,7 +175,8 @@ export function startEventStream(queryClient: QueryClient): () => void {
       }
       if (item.continuation && name !== "agent_event") invalidate({ queryKey: ["continuations"] })
       if (item.subscription_message?.mission_id && name !== "agent_event") invalidate({ queryKey: ["missions"] })
-      if (item.subscription_id) {
+      // Agent output changes the round, not the platform message history.
+      if (item.subscription_id && name !== "agent_event") {
         if (name === "inbox_created" || name === "inbox_updated") {
           // 定时任务开始时刷新含下次执行时间的列表，普通消息只刷新本对话的进度。
           const filter = item.timer_due_at && name === "inbox_created" ? {} : { source_ref: item.subscription_id }

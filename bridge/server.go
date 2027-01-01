@@ -3141,6 +3141,21 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	if r.URL.Query().Get("view") == "activity" {
 		return s.engine.Store().listInboxActivity(r.Context(), visible, r.URL.Query().Get("sort") == "asc")
 	}
+	timeline := r.URL.Query().Get("view") == "timeline"
+	if q := r.URL.Query(); timeline && q.Has("limit") {
+		limit, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 200 || subscriptionID == "" || q.Get("sort") == "asc" {
+			return nil, httpError{status: http.StatusBadRequest, msg: "timeline requires subscription_id, descending order and limit between 1 and 200"}
+		}
+		page, err := s.engine.Store().inboxTimelinePage(r.Context(), subscriptionID, q.Get("before"), q.Get("focus"), limit, visible)
+		if err != nil {
+			return nil, err
+		}
+		for i, item := range page.Items {
+			page.Items[i] = s.engine.timelineItem(item)
+		}
+		return page, nil
+	}
 	// When a subscription filter is present, copy and sort only that
 	// subscription's items instead of the entire global inbox. The merged
 	// variants include terminal rounds evicted from memory (issue #688576)
@@ -3149,22 +3164,16 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
-	timeline := r.URL.Query().Get("view") == "timeline"
 	filtered := make([]*InboxItem, 0, len(items))
 	for _, item := range items {
 		if !visible(item.ID, item.SubscriptionID, item.TalkID, item.TalkGeneration) {
 			continue
 		}
-		row := s.engine.markSelfInboxItem(item)
 		if timeline {
-			// markSelfInboxItem owns the message copies. Drop only their raw
-			// platform envelopes, never mutate the Store or trim Agent events.
-			row.Message.Raw = nil
-			for i := range row.Messages {
-				row.Messages[i].Raw = nil
-			}
+			filtered = append(filtered, s.engine.timelineItem(item))
+		} else {
+			filtered = append(filtered, s.engine.markSelfInboxItem(item))
 		}
-		filtered = append(filtered, row)
 	}
 	if r.URL.Query().Get("sort") == "asc" {
 		sort.Slice(filtered, func(i, j int) bool {
@@ -3481,14 +3490,17 @@ func (s *Server) subscriptionMessages(ctx context.Context, sub dingconfig.Subscr
 	s.engine.markSelfMessages(messages)
 
 	pending := make([]*InboxItem, 0)
-	for _, item := range s.engine.Store().ListInboxFor(InboxReadPurposeUIList) {
-		if item.SubscriptionID != sub.ID || item.ChatSession != "" {
-			continue // Stand 对话的轮次记在「我自己」名下，但不属于它的时间线
+	// The paged timeline already includes every open round on its first page.
+	if r.URL.Query().Get("view") != "timeline" {
+		for _, item := range s.engine.Store().ListInboxForSubscriptionFor(sub.ID, InboxReadPurposeUIList) {
+			if item.ChatSession != "" {
+				continue // Stand 对话的轮次记在「我自己」名下，但不属于它的时间线
+			}
+			if item.Status == StatusSent || item.Status == StatusIgnored {
+				continue
+			}
+			pending = append(pending, s.engine.markSelfInboxItem(item))
 		}
-		if item.Status == StatusSent || item.Status == StatusIgnored {
-			continue
-		}
-		pending = append(pending, s.engine.markSelfInboxItem(item))
 	}
 	resp := map[string]any{
 		"messages":    messages,

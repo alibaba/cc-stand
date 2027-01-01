@@ -76,10 +76,11 @@ it("shares the timeline read, aborts on last unmount and releases its cache afte
     const second = renderHook(() => useSubscriptionInbox("a/b"), { wrapper })
     await act(() => vi.advanceTimersByTimeAsync(1))
     const key = [...queryKeys.inbox, "a/b"]
-    expect(client.getQueryData(key)).toEqual([{ id: "one" }])
+    const snapshot = { pages: [{ items: [{ id: "one" }] }], pageParams: [""] }
+    expect(client.getQueryData(key)).toEqual(snapshot)
     expect(client.getQueryCache().find({ queryKey: key })?.meta?.timelineSubscription).toBe("a/b")
     expect(apiGet).toHaveBeenCalledTimes(1)
-    expect(apiGet.mock.calls[0][0]).toBe("/api/inbox?subscription_id=a%2Fb&view=timeline")
+    expect(apiGet.mock.calls[0][0]).toBe("/api/inbox?subscription_id=a%2Fb&view=timeline&limit=80")
     void first.result.current.refetch()
     const signal = apiGet.mock.calls[1][1].signal as AbortSignal
     first.unmount()
@@ -87,7 +88,7 @@ it("shares the timeline read, aborts on last unmount and releases its cache afte
     second.unmount()
     expect(signal.aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(14_999)
-    expect(client.getQueryData(key)).toEqual([{ id: "one" }])
+    expect(client.getQueryData(key)).toEqual(snapshot)
     await vi.advanceTimersByTimeAsync(1)
     expect(client.getQueryState(key)).toBeUndefined()
   } finally {

@@ -8034,7 +8034,7 @@ func (e *Engine) RecordExternalExecuteEvent(itemID string, evt agentruntime.Even
 		return err
 	}
 	if appended {
-		e.emit("agent_event", rec)
+		e.emitAgentEvent(item.SubscriptionID, rec)
 	}
 	return nil
 }
@@ -9319,7 +9319,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 	var final strings.Builder
 	writer := turnEventWriter{
 		persist: func(rec EventRecord) error { return e.appendEventDurable(itemID, rec) },
-		publish: func(rec EventRecord) { e.emit("agent_event", rec) },
+		publish: func(rec EventRecord) { e.emitAgentEvent(sub.ID, rec) },
 	}
 	defer func() {
 		// Preserve already-consumed display output on cancellation, transport
@@ -9470,7 +9470,7 @@ func (e *Engine) runAgentTurnOnce(ctx context.Context, sub dingconfig.Subscripti
 					e.closeRuntimeSession(sub.ID, role, rt)
 					return "", fmt.Errorf("persist superseded proxy control: %w", err)
 				}
-				e.emit("agent_event", rec)
+				e.emitAgentEvent(sub.ID, rec)
 			} else {
 				if err := writer.Write(rec); err != nil {
 					e.closeRuntimeSession(sub.ID, role, rt)
@@ -10779,6 +10779,11 @@ func (e *Engine) rawSubscriptionLocked(id string) (dingconfig.SubscriptionConfig
 		}
 	}
 	return e.standChatScopeLocked(id)
+}
+
+func (e *Engine) emitAgentEvent(subscriptionID string, rec EventRecord) {
+	rec.SubscriptionID = subscriptionID
+	e.emit("agent_event", rec)
 }
 
 func (e *Engine) emit(event string, payload any) {

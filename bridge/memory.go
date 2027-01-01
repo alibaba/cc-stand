@@ -607,11 +607,7 @@ func (e *Engine) recordMemoryRunText(trace *memoryRunTrace, content string) {
 			"synthetic":  true,
 		},
 	}
-	e.appendEvent(trace.itemID, rec)
-	e.emit("agent_event", rec)
-	if item := e.store.Item(trace.itemID); item != nil {
-		e.emit("inbox_updated", item)
-	}
+	e.publishMemoryEvent(trace.itemID, rec)
 }
 
 func (e *Engine) recordMemoryRunAgentEvent(trace *memoryRunTrace, sess agentruntime.AgentSession, evt agentruntime.Event) {
@@ -627,9 +623,17 @@ func (e *Engine) recordMemoryRunAgentEvent(trace *memoryRunTrace, sess agentrunt
 	}
 	rec.Metadata["memory_run"] = trace.kind
 	rec.Metadata["synthetic"] = true
-	e.appendEvent(trace.itemID, rec)
+	e.publishMemoryEvent(trace.itemID, rec)
+}
+
+func (e *Engine) publishMemoryEvent(itemID string, rec EventRecord) {
+	e.appendEvent(itemID, rec)
+	item := e.store.Item(itemID)
+	if item != nil {
+		rec.SubscriptionID = item.SubscriptionID
+	}
 	e.emit("agent_event", rec)
-	if item := e.store.Item(trace.itemID); item != nil {
+	if item != nil {
 		e.emit("inbox_updated", item)
 	}
 }

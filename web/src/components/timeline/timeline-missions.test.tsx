@@ -69,9 +69,9 @@ it("shows an accepted internal round while queued, then updates it with actual A
   const bubble = screen.getByRole("article", { name: "Agent 处理气泡" })
   expect(bubble).toHaveTextContent("排队中")
   const outcome = "进展已记录，继续等待数据监控反馈。"
-  client.setQueryData(["inbox", "a"], [{
+  client.setQueryData(["inbox", "a"], { pageParams: [""], pages: [{ items: [{
     ...item, status: "ignored", events: [{ at: "2026-09-08T10:35:00Z", role: "proxy", type: "result", content: outcome, done: true }],
-  }])
+  }] }] })
   await screen.findByText(outcome)
   const flow = screen.getByRole("list", { name: "对话时间线" })
   expect(flow.textContent!.indexOf("补贴和排期已确认")).toBeLessThan(flow.textContent!.indexOf(outcome))

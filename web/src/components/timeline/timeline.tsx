@@ -161,7 +161,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 }) {
   const messagesQuery = useSubscriptionMessages(subscription.id)
   const refreshMessages = messagesQuery.refetch
-  const inboxQuery = useSubscriptionInbox(subscription.id)
+  const inboxQuery = useSubscriptionInbox(subscription.id, focusedInboxId)
   const waitingForRounds = inboxQuery.isPending && !inboxQuery.isFetched
   const loadingTimeline = messagesQuery.isPending || waitingForRounds
   const timelineReady = messagesQuery.isSuccess && inboxQuery.isSuccess
@@ -638,7 +638,10 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
       {inboxQuery.isPending && inboxQuery.isFetched && (
         <div role="status" className="px-4 py-2 text-xs text-text-muted">正在重新加载处理记录…</div>
       )}
-      {inboxQuery.isError && (
+      {inboxQuery.isFetchNextPageError && (
+        <div role="alert" className="bg-warning-soft px-4 py-2 text-xs text-warning">更早的处理记录加载失败，请在列表顶部重试。</div>
+      )}
+      {inboxQuery.isError && !inboxQuery.isFetchNextPageError && (
         <div role="alert" className="flex items-center justify-between gap-2 bg-warning/10 px-4 py-2 text-xs text-warning">
           <span>{inboxQuery.data ? "处理记录刷新失败，当前显示上次的记录。" : "处理记录加载失败。"}</span>
           <button
@@ -702,10 +705,22 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 <span className="whitespace-pre-wrap break-words">{olderWarning}</span>
               </CopyableError>
             )}
-            {timelineReady && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
+            {timelineReady && !inboxQuery.hasNextPage && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
               <EmptyState icon={MessageSquare} title="还没有消息" description="发条消息，开始对话。" />
             )}
             <ol className="min-w-0 space-y-3" aria-label="对话时间线">
+              {inboxQuery.hasNextPage && (
+                <li className="text-center text-xs text-text-muted">
+                  <button
+                    type="button"
+                    className="px-3 py-2 underline"
+                    disabled={inboxQuery.isFetching}
+                    onClick={() => void inboxQuery.fetchNextPage({ cancelRefetch: false })}
+                  >
+                    {inboxQuery.isFetchingNextPage ? "正在加载更早的处理记录…" : "加载更早的处理记录"}
+                  </button>
+                </li>
+              )}
               <div ref={sentinelRef} className="h-1" />
               {loadingMore && (
                 <li className="flex items-center justify-center gap-2 py-2 text-xs text-text-muted">

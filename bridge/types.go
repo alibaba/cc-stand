@@ -84,6 +84,9 @@ type Decision struct {
 }
 
 type EventRecord struct {
+	// Set on the broadcast copy only, never on stored Agent events.
+	SubscriptionID string `json:"subscription_id,omitempty"`
+
 	At         time.Time              `json:"at"`
 	Role       string                 `json:"role"`
 	Type       agentruntime.EventType `json:"type"`

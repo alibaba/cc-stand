@@ -41,12 +41,12 @@ beforeEach(() => {
     source: subscription.source, mode: "translate_with_source", send_policy: "approval", events: [],
   } as InboxItem
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  client.setQueryData(["inbox", subscription.id], [current])
+  client.setQueryData(["inbox", subscription.id], snapshot([current]))
   client.setQueryData(["inbox", "blocked"], [])
   vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path.includes("/messages")) return { messages: [message], has_more: false }
     if (path === "/api/inbox/blocked") return []
-    if (path === "/api/inbox?subscription_id=synthetic&view=timeline") return [structuredClone(current)]
+    if (path === "/api/inbox?subscription_id=synthetic&view=timeline&limit=80") return [structuredClone(current)]
     throw new Error(`Unexpected GET ${path}`)
   })
   vi.spyOn(api, "post")
@@ -61,8 +61,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+function snapshot(items: InboxItem[]) {
+  return { pages: [{ items }], pageParams: [""] }
+}
+
 function mount(item: InboxItem | null = current) {
-  client.setQueryData(["inbox", subscription.id], item ? [item] : [])
+  client.setQueryData(["inbox", subscription.id], snapshot(item ? [item] : []))
   render(<QueryClientProvider client={client}><TooltipProvider>
     <Timeline subscription={subscription} onOpenMission={vi.fn()} />
   </TooltipProvider></QueryClientProvider>)
@@ -71,7 +75,7 @@ function mount(item: InboxItem | null = current) {
 async function publish(patch: Partial<InboxItem>, event = "inbox_updated") {
   current = { ...current, ...patch }
   act(() => FakeEventSource.latest.emit(event, event === "agent_event" ? current.events?.at(-1) : current))
-  await waitFor(() => expect(client.getQueryData(["inbox", subscription.id])).toEqual([current]), { timeout: 2_000 })
+  await waitFor(() => expect(client.getQueryData(["inbox", subscription.id])).toEqual(snapshot([current])), { timeout: 2_000 })
 }
 
 it("shows scoped routing and conversation waiting above the composer until each finishes", async () => {
@@ -113,7 +117,7 @@ it("shows scoped routing and conversation waiting above the composer until each 
 
 it("工作区同一对话打开两次，首次定位待处理消息只滚动当前窗格", async () => {
   current = { ...current, status: "failed", error: "合成任务失败" }
-  client.setQueryData(["inbox", subscription.id], [current])
+  client.setQueryData(["inbox", subscription.id], snapshot([current]))
   const focused = useAppStore.getState().focusedInboxId
   const { container } = render(<QueryClientProvider client={client}><TooltipProvider>
     <Timeline subscription={subscription} compact onOpenMission={vi.fn()} bubbleIdentity={() => undefined} />
@@ -231,7 +235,7 @@ it("retains feedback for an ignored console request with no output", () => {
 it("does not create an Agent bubble for history-only messages or direct sends", async () => {
   mount({ ...current, status: "failed", direct: true })
   expect(screen.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
-  await act(async () => client.setQueryData(["inbox", subscription.id], []))
+  await act(async () => client.setQueryData(["inbox", subscription.id], snapshot([])))
   await screen.findByText(message.content)
   expect(screen.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
 })

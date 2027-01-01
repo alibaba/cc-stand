@@ -1,4 +1,6 @@
 import {
+  type InfiniteData,
+  useInfiniteQuery,
   useMutation,
   useMutationState,
   useQuery,
@@ -259,7 +261,7 @@ export function useSubscriptionMessages(id: string | undefined) {
     queryKey: queryKeys.subscriptionMessages(id ?? ""),
     queryFn: ({ signal }) =>
       api.get<SubscriptionMessages>(
-        `/api/subscriptions/${encodeURIComponent(id!)}/messages?limit=80`,
+        `/api/subscriptions/${encodeURIComponent(id!)}/messages?limit=80&view=timeline`,
         { signal },
       ),
     gcTime: TIMELINE_GC_MS,
@@ -285,7 +287,7 @@ export function useSyncSubscriptionMessages(id: string) {
 
 export function fetchOlderMessages(id: string, before: string) {
   return api.get<SubscriptionMessages>(
-    `/api/subscriptions/${encodeURIComponent(id)}/messages?limit=80&before=${encodeURIComponent(before)}`,
+    `/api/subscriptions/${encodeURIComponent(id)}/messages?limit=80&before=${encodeURIComponent(before)}&view=timeline`,
   )
 }
 
@@ -321,18 +323,31 @@ export function useInboxDetail(row: InboxRow) {
 // (timeline). The key stays under the ["inbox"] prefix, so the
 // existing global inv.inbox() prefix invalidation still refreshes it, while the
 // request and payload are limited to this subscription's items.
-export function useSubscriptionInbox(subscriptionId: string | undefined) {
-  return useQuery({
-    queryKey: [...queryKeys.inbox, subscriptionId ?? ""],
+type TimelinePage = { items: InboxItem[]; next_before?: string }
+type TimelineData = InfiniteData<TimelinePage, string>
+
+function timelineItems(data: TimelineData) {
+  return withoutStandChat(data.pages.flatMap(page => page.items))
+}
+
+export function useSubscriptionInbox(subscriptionId: string | undefined, focus?: string | null) {
+  const key = [...queryKeys.inbox, subscriptionId ?? ""]
+  return useInfiniteQuery({
+    queryKey: focus ? [...key, "focus", focus] : key,
     meta: { timelineSubscription: subscriptionId },
-    queryFn: ({ signal }) =>
-      api.get<InboxItem[]>(
-        `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}&view=timeline`,
-        { signal },
-      ),
-    gcTime: TIMELINE_GC_MS,
+    initialPageParam: "",
+    queryFn: async ({ signal, pageParam }): Promise<TimelinePage> => {
+      const params = new URLSearchParams({ subscription_id: subscriptionId!, view: "timeline", limit: "80" })
+      if (focus) params.set("focus", focus)
+      if (pageParam) params.set("before", pageParam)
+      const data = await api.get<TimelinePage | InboxItem[]>(`/api/inbox?${params}`, { signal })
+      // A previous bridge ignores the limit and returns the complete array.
+      return Array.isArray(data) ? { items: data } : data
+    },
+    getNextPageParam: page => page.next_before,
+    gcTime: focus ? 0 : TIMELINE_GC_MS,
     enabled: !!subscriptionId,
-    select: withoutStandChat<InboxItem>,
+    select: timelineItems,
     refetchInterval: 15_000,
   })
 }
@@ -749,7 +764,8 @@ export function useStartAgentTurn(subscriptionId: string) {
   return useMutation({
     mutationKey: ["start-agent-turn", subscriptionId],
     onMutate: () => ({
-      existingIds: (qc.getQueryData<InboxItem[]>([...queryKeys.inbox, subscriptionId]) ?? []).map((item) => item.id),
+      existingIds: qc.getQueriesData<TimelineData>({ predicate: q => q.meta?.timelineSubscription === subscriptionId })
+        .flatMap(([, data]) => data ? timelineItems(data).map(i => i.id) : []),
     }),
     mutationFn: (input: string | ConsoleMessageInput) =>
       api.post<InboxItem>(
@@ -757,17 +773,20 @@ export function useStartAgentTurn(subscriptionId: string) {
         consoleMessageBody(input),
       ),
     onSuccess: (item) => {
-      const queryKey = [...queryKeys.inbox, subscriptionId]
-      // 直接呈现受理结果，避免等下一次快照；旧的在途读取不能覆盖它。
-      void qc.cancelQueries({ queryKey, exact: true })
-      qc.setQueryData<InboxItem[]>(queryKey, (items) => {
-        // 迟到的 POST 不能重建已回收的缓存，也不能把单条回执当作完整的首屏快照。
-        if (!items) return undefined
-        const existing = items.find((current) => current.id === item.id)
-        if (!existing) return [...items, item]
-        // SSE 触发的读取可能先于 POST 返回，保留已经看到的更新快照。
-        if (existing.revision > item.revision || Date.parse(existing.updated_at) >= Date.parse(item.updated_at)) return items
-        return items.map((current) => current.id === item.id ? item : current)
+      const filters = { predicate: (q: { meta?: Record<string, unknown> }) => q.meta?.timelineSubscription === subscriptionId }
+      // Update only existing snapshots, including panes focused on an older round.
+      void qc.cancelQueries(filters)
+      qc.setQueriesData<TimelineData>(filters, (data) => {
+        if (!data) return undefined
+        const index = data.pages.findIndex(page => page.items.some(i => i.id === item.id))
+        const pages = [...data.pages]
+        const page = pages[Math.max(0, index)]
+        const existing = page.items.find(i => i.id === item.id)
+        // SSE may already have delivered a newer version than the POST receipt.
+        if (existing && (existing.revision > item.revision || Date.parse(existing.updated_at) >= Date.parse(item.updated_at))) return data
+        const items = existing ? page.items.map(i => i.id === item.id ? item : i) : [...page.items, item]
+        pages[Math.max(0, index)] = { ...page, items }
+        return { ...data, pages }
       })
       inv.inbox()
       inv.messages(subscriptionId)
