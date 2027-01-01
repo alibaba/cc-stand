@@ -51,6 +51,15 @@ subscriptions:
 未提供目录查询的平台填写目标会话 ID 与账号。Fork 保留来源订阅的平台实例。
 Agent 选择器只显示后端实际注册的类型；旧配置引用未安装类型时保留显示并标记“未安装”。
 
+## 可选的 LinkedIn 和个人微信
+
+这两种类型只在显式配置后启用。请先评估平台条款、数据处理和账号风险，保持 `send_policy: approval`。LinkedIn 使用第三方托管会话，个人微信依赖另行部署的非官方推送接收器。
+
+- `linkedin` 使用独立的 `options.config_dir` 和已授权的 `options.account_id`。服务密钥存放在目录中的私有文件 `linkedin-key.secret`。订阅填写本人会员 ID 和已有会话 ID。
+- `wechat` 通过本机 `wechat-cli` 读取保留的推送，`options.profile` 选择 CLI 配置，`source.profile` 填接收器账号。推送可能不完整，启用图片或文件发送前还要评估公网回调风险。
+
+准备步骤、配置样例和停用方法见[可选连接器说明](../OPTIONAL_CONNECTORS_LINKEDIN_WECHAT.md)。
+
 ## 接入新 Agent
 
 1. 阅读 [Agent 接入规范](../agent-adapter-integration.md)，优先验证稳定 ACP endpoint。

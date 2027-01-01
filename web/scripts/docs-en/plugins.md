@@ -18,6 +18,15 @@ Slack OAuth and Gmail sign-in require the Go adapter APIs. Adding a platform doe
 
 Choose an agent already built into cc-stand, sign in through its own CLI and select the configured instance in your subscription. See the setup guides for [Pi](./pi.md) and [QwenWork](./qwenwork.md). A new agent adapter is a Go package that requires registration and a rebuild.
 
+## Optional LinkedIn and personal WeChat connectors {#可选的-linkedin-和个人微信}
+
+Check platform terms, account authorization and message privacy before enabling either connector. Start with `send_policy: approval` and an isolated conversation.
+
+- `linkedin` uses a session hosted by Unipile. Set `options.account_id` and a private `options.config_dir` containing `linkedin-key.secret`. Use your member ID as `source.profile` and an existing chat ID as `source.conversation_id`.
+- `wechat` reads a local push queue through a separately installed, unofficial `wechat-cli`. Set `options.profile` to the CLI profile and `source.profile` to the receiver account. The queue has limited retention. Review public callback access before enabling media uploads.
+
+See the [setup and removal guide](../OPTIONAL_CONNECTORS_LINKEDIN_WECHAT.md) for configuration examples and limits.
+
 ## Event triggers in 4.0 {#40-用户级插件触发器}
 
 A user plugin lives under `<data_dir>/plugins/<id>/`. Calendar rules can fire before an event starts or after it ends. Task rules can fire near a due date or after it passes. Open the plugin's trigger configuration to inspect why a rule did not fire.
