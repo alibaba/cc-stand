@@ -266,6 +266,8 @@ var (
 
 // UnreadDiscoverer 由支持账号级未读会话列表的平台可选实现。
 // 方法名避开 dingtalkdws.Adapter 既有无 account 参数的 UnreadConversations（Go 不支持重载）。
+// PR 2 把既有 UnreadConversationsProfile（dws.go:1271，仅 engine.go:3264 一处非测试调用方）
+// 直接重命名为本方法，适配器即天然满足接口；不新增第三个同义名或薄包装。
 type UnreadDiscoverer interface {
 	UnreadConversationsForAccount(ctx context.Context, account string, limit int, excludeMuted bool) ([]ActiveConversation, error)
 }
@@ -575,7 +577,7 @@ flowchart TD
 
 ### PR 2：通用发现/错误分类接口与基础假平台 E2E
 
-- **改动范围**：在 `platform/` 新增 `UnreadDiscoverer`、`MentionDiscoverer`、`HistoryDiscoverer`、`OutboundFormatter`、`ErrPaginationLimit`、`ErrRateLimited`、`ErrCrossOrgDenied`；`platform/dingtalkdws` 实现并映射错误；新增基础假平台测试（测试文件放在 `bridge/`，**零修改 `bridge/` 非测试代码**）跑通「仅实现 `Transport` -> `EventInbox` -> 开轮次 -> 草稿/审批 -> `Deliver` 回复」。
+- **改动范围**：在 `platform/` 新增 `UnreadDiscoverer`、`MentionDiscoverer`、`HistoryDiscoverer`、`OutboundFormatter`、`ErrPaginationLimit`、`ErrRateLimited`、`ErrCrossOrgDenied`；`platform/dingtalkdws` 实现并映射错误，其中把既有 `UnreadConversationsProfile` 重命名为 `UnreadConversationsForAccount`（同步 `engine.go:3264` 与两处适配器测试调用方，纯机械改名、行为不变）；新增基础假平台测试（测试文件放在 `bridge/`）跑通「仅实现 `Transport` -> `EventInbox` -> 开轮次 -> 草稿/审批 -> `Deliver` 回复」，**该假平台链路本身不需要任何 `bridge/` 非测试代码改动**。
 - **验证（L1）**：`make test-boundary-ci test-unit-ci test-integration-ci`、假平台基础测试。
 
 ### PR 3：拆分 `PollOnce`、默认订阅与多平台实例状态隔离

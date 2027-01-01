@@ -719,9 +719,10 @@ check_action_platform_boundary() {
 }
 
 # DWS decoupling ratchet guard (Issue #94, docs/dingtalk-builtin-plugin-design.md).
-# 基线允许列表只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零：
-# - platform/dingtalkdws 直接 import 将在 PR-4 清零（0 个文件）；
-# - "dingtalkdws" 字面量将在 PR-4 收紧至设计文档登记的合法例外清单。
+# 基线允许列表只允许缩减、禁止新增，随 #94 PR-3/4/5/6/7 逐步收紧：
+# - platform/dingtalkdws 直接 import 将在 PR-7 清零（0 个文件）；
+# - "dingtalkdws" 字面量将在 PR-7 收紧至设计文档登记的合法例外清单；
+# - dwsAdapterFor / newDWSAdapter 将在 PR-7 清零（0 个文件）。
 check_bridge_dws_coupling() {
 	module_err="$TMP_ROOT/dws-coupling-module-error"
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
@@ -738,7 +739,7 @@ check_bridge_dws_coupling() {
 	stale_imports="$TMP_ROOT/dws-imports-stale"
 	import_err="$TMP_ROOT/dws-imports-error"
 
-	# 只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零。
+	# 只允许缩减、禁止新增，随 #94 PR-4/5/7 逐步收紧，PR-7 清零。
 	cat >"$expected_imports" <<'EOF'
 bridge/dws_authorization.go
 bridge/dws_availability.go
@@ -814,7 +815,7 @@ EOF
 	literal_err="$TMP_ROOT/dws-literals-error"
 	max_literal_lines=110
 
-	# 只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零至设计文档登记的合法例外清单。
+	# 只允许缩减、禁止新增，随 #94 PR-3/5/6 逐步收紧，PR-7 收紧至设计文档登记的合法例外清单。
 	cat >"$expected_literals" <<'EOF'
 bridge/action_plan_todo.go
 bridge/attachments.go
