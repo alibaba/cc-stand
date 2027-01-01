@@ -53,7 +53,7 @@ func (a *Adapter) SearchPeopleProfile(ctx context.Context, profile, query string
 
 func (a *Adapter) CreateTodo(ctx context.Context, profile string, in TodoCreateInput) (TodoTask, error) {
 	if err := validateTodoCreate(in); err != nil {
-		return TodoTask{}, err
+		return TodoTask{}, definiteTodoWriteError(err)
 	}
 	args := []string{
 		"todo", "task", "create",
@@ -175,7 +175,7 @@ func (a *Adapter) UpdateTodo(ctx context.Context, profile, taskID string, patch 
 func (a *Adapter) SetTodoDone(ctx context.Context, profile, taskID string, done bool) error {
 	id := strings.TrimSpace(taskID)
 	if id == "" {
-		return fmt.Errorf("dingtalkdws: set todo done: task id is required")
+		return definiteTodoWriteError(fmt.Errorf("dingtalkdws: set todo done: task id is required"))
 	}
 	out, err := a.withProfile(profile).runWriteCommand(ctx,
 		"todo", "task", "done",
@@ -184,15 +184,15 @@ func (a *Adapter) SetTodoDone(ctx context.Context, profile, taskID string, done 
 		"--format", "json",
 	)
 	if err != nil {
-		return fmt.Errorf("dingtalkdws: set todo done: %w", redactTodoError(err, id))
+		return fmt.Errorf("dingtalkdws: set todo done: %w", classifyTodoWriteError(ctx, err, id))
 	}
 	if err := checkTodoDoneResponse(out); err != nil {
-		return err
+		return definiteTodoWriteError(err)
 	}
 	// 钉钉外部三方应用推送的待办（source=todo_open_*）有时会返回成功但实际未变更状态，
 	// 读回核验一次，避免前端误报「已完成」。
 	if task, getErr := a.GetTodo(ctx, profile, id); getErr == nil && task.ID != "" && task.Done != done {
-		return fmt.Errorf("该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理")
+		return definiteTodoWriteError(fmt.Errorf("该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理"))
 	}
 	return nil
 }
@@ -443,6 +443,13 @@ func redactTodoError(err error, values ...string) error {
 		}
 	}
 	return errors.New(message)
+}
+
+func definiteTodoWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &TodoWriteError{Ambiguous: false, Err: err}
 }
 
 func classifyTodoWriteError(ctx context.Context, err error, values ...string) error {

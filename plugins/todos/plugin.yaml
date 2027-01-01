@@ -1,0 +1,65 @@
+api_version: cc-stand.plugin/v1
+id: todos
+name: 待办
+version: 1.0.0
+category: 办公协同
+summary: 让 Stand 替你建待办、跟进到期的事。
+author: cc-stand 官方
+source: 钉钉 / 飞书
+homepage: https://github.com/alibaba/cc-stand/issues/44
+tags: [待办, 钉钉, 官方]
+
+runtime:
+  kind: builtin
+  capability: tasks
+
+permissions:
+  - id: todo.read
+    label: 读取你的待办列表与详情
+    risk: read
+  - id: todo.write
+    label: 创建待办并标记完成状态
+    risk: external_write
+
+triggers:
+  - id: due_soon
+    name: 待办快到期时
+    description: 在待办临近截止时间前触发 Stand 跟进
+    requires_permission: todo.read
+    when_schema:
+      lead_minutes: {type: integer, default: 60, min: 5, max: 1440}
+  - id: overdue
+    name: 待办已逾期时
+    description: 待办超过截止时间仍未完成时触发 Stand 跟进
+    requires_permission: todo.read
+    when_schema:
+      grace_minutes: {type: integer, default: 0, min: 0, max: 1440}
+
+actions:
+  - id: todo_create
+    name: 创建待办
+    description: 在平台创建一条分配给自己的待办
+    requires_permission: todo.write
+    visibility: [model, app]
+    side_effect: external_write
+    params:
+      - {name: title, label: 待办标题, type: string, required: true}
+      - {name: due_at, label: 截止时间, type: string}
+  - id: todo_done
+    name: 完成待办
+    description: 将指定待办标记为已完成
+    requires_permission: todo.write
+    visibility: [model, app]
+    side_effect: external_write
+    params:
+      - {name: id, label: 待办 ID, type: string, required: true}
+
+artifacts:
+  - id: todo
+    name: 待办
+
+page:
+  kind: builtin
+  route: /plugins/todos
+  nav_label: 待办
+  nav_icon: todos

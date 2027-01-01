@@ -154,7 +154,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/agent-interaction-verification.md`：系统提示词、上下文、工具协议、消息路由、
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
-- `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC，以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
+- `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC、编译进程序的插件契约（`plugins/`），以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
 - `docs/knowledge-base-design.md`：4.0 知识库设计（#36/#37/#38/#41）——Workspace 的 Git 数据放在 `<data_dir>/knowledge.git`（不放进 `workspace/`，免得影响 Agent 读规则和记忆），承载版本历史、文本搜索、修改建议与 `merge-tree` 预合并，SQLite 记录资料引用、实际查阅版本与修改建议状态；Stand 按 Agentic Search 自主查阅（先提交再从提交读取）并在草稿展示工具查阅记录，修改存为 `refs/cc-stand/proposals/` 下的提交、经本人确认后写入（含手动从改稿触发），单篇文档变化以独立 owner 接入 #93/#97 调度内核（文件级有效修订 SHA + `Wake`）并沿用 #82 独立通道；权限归口 #74，调优另开 Issue 走可插拔插件。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
 - `docs/shared-acp-design.md`：四个 ACP adapter 的共享边界、OpenClaw Gateway 所有权、订阅 context file 与恢复验证。
@@ -179,14 +179,18 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `agent/runtime/` 提供最小 Agent 契约；`platform/` 提供消息平台契约与注册表。
 - `agent/*` 与 `platform/*` 独立于产品编排，派生实现保留 notice。它们不得 import
   `bridge/`、`dingconfig/` 或 `cmd/cc-stand`。
+- `internal/trigger/` 提供跨来源中性的触发器契约（`Source`/`Watch`/`Hit`/`Error`），供 `bridge/`（含知识库文档触发）与 `plugins/runtime/` 平级复用。
+- `plugins/` 放编译进程序的插件：`plugins/runtime/` 是契约和注册表（仅依赖 `platform` 和 `internal/trigger`），其余每个目录是一个插件（`calendar`、`todos`、`workspace`），自带清单、触发器、动作和页面查询。插件只能 import `platform` 和 `plugins/runtime`；`bridge/` 只能由 `plugins*.go` import `plugins/runtime`，不认识具体插件。授权、CC 边界、发送策略和调度留在 `bridge/`。
 
 cc-stand 专属代码的依赖方向：
 
 ```text
-cmd/cc-stand -> dingconfig, bridge, selected agent/platform packages
-bridge       -> dingconfig, agent/runtime, platform capabilities
-web          -> bridge HTTP API contract
-desktop      -> local cc-stand server process + web URL
+cmd/cc-stand    -> dingconfig, bridge, selected agent/platform packages, plugins/*
+bridge          -> dingconfig, agent/runtime, internal/trigger, plugins/runtime, platform capabilities
+plugins/runtime -> internal/trigger, platform capabilities
+plugins/*       -> plugins/runtime, platform capabilities
+web             -> bridge HTTP API contract
+desktop         -> local cc-stand server process + web URL
 ```
 
 ## 运行命令

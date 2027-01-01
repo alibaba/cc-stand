@@ -196,8 +196,13 @@ CC_STAND_BUILD_PACKAGES := \
 	./internal/procgroup \
 	./internal/semver \
 	./internal/textutil \
+	./internal/trigger \
 	./platform \
-	./platform/dingtalkdws
+	./platform/dingtalkdws \
+	./plugins/calendar \
+	./plugins/runtime \
+	./plugins/todos \
+	./plugins/workspace
 
 CC_STAND_TEST_PACKAGES := $(CC_STAND_BUILD_PACKAGES) ./deploy ./internal/acptest
 ifneq ($(GO_TEST_PACKAGE_PARALLELISM),1)

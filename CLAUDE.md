@@ -113,14 +113,18 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `agent/runtime/` 提供最小 Agent 契约；`platform/` 提供消息平台契约与注册表。
 - `agent/*` 与 `platform/*` 独立于产品编排，派生实现保留 notice。它们不得 import
   `bridge/`、`dingconfig/` 或 `cmd/cc-stand`。
+- `internal/trigger/` 提供跨来源中性的触发器契约（`Source`/`Watch`/`Hit`/`Error`），供 `bridge/`（含知识库文档触发）与 `plugins/runtime/` 平级复用。
+- `plugins/` 放编译进程序的插件：`plugins/runtime/` 是契约和注册表（仅依赖 `platform` 和 `internal/trigger`），其余每个目录是一个插件（`calendar`、`todos`、`workspace`），自带清单、触发器、动作和页面查询。插件只能 import `platform` 和 `plugins/runtime`；`bridge/` 只能由 `plugins*.go` import `plugins/runtime`，不认识具体插件。授权、CC 边界、发送策略和调度留在 `bridge/`。
 
 cc-stand 专属代码的依赖方向：
 
 ```text
-cmd/cc-stand -> dingconfig, bridge, selected agent/platform packages
-bridge       -> dingconfig, agent/runtime, platform capabilities
-web          -> bridge HTTP API contract
-desktop      -> local cc-stand server process + web URL
+cmd/cc-stand    -> dingconfig, bridge, selected agent/platform packages, plugins/*
+bridge          -> dingconfig, agent/runtime, internal/trigger, plugins/runtime, platform capabilities
+plugins/runtime -> internal/trigger, platform capabilities
+plugins/*       -> plugins/runtime, platform capabilities
+web             -> bridge HTTP API contract
+desktop         -> local cc-stand server process + web URL
 ```
 
 ## 运行命令

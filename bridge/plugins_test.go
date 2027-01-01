@@ -317,3 +317,45 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 		t.Fatalf("expected 0 allowed actions for empty-slice boundary, got %+v", got)
 	}
 }
+
+func TestPluginCheckValidatesActionParamTypes(t *testing.T) {
+	okReport := CheckPluginYAML("param-ok", `api_version: cc-stand.plugin/v1
+id: param-ok
+name: 参数正常
+actions:
+  - id: run
+    name: 执行
+    params:
+      - {name: title, type: string, required: true}
+      - {name: count, type: integer}
+      - {name: ratio, type: number}
+      - {name: dry_run, type: boolean}
+      - {name: tags, type: string_list}
+      - {name: implicit_string}
+`)
+	if !okReport.OK {
+		t.Fatalf("expected valid params schema, got errors=%v", okReport.Errors)
+	}
+
+	badReport := CheckPluginYAML("param-bad", `api_version: cc-stand.plugin/v1
+id: param-bad
+name: 参数非法
+actions:
+  - id: run
+    name: 执行
+    params:
+      - {name: "", type: string}
+      - {name: payload, type: object}
+      - {name: dup, type: string}
+      - {name: dup, type: integer}
+`)
+	if badReport.OK || len(badReport.Errors) < 3 {
+		t.Fatalf("expected errors for empty name, invalid type, and duplicate param, got %+v", badReport)
+	}
+	joined := strings.Join(badReport.Errors, "\n")
+	for _, want := range []string{"缺少 name", "type \"object\" 无效", "重复参数 \"dup\""} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("errors %q missing %q", joined, want)
+		}
+	}
+}

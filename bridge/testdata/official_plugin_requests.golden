@@ -1,0 +1,110 @@
+### act create
+200 {"action":"calendar:event_create","ok":true,"result":{"id":"ev-1","title":"评审会","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}}
+|calendar|event|create|--title|评审会|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--location|3 号|--description|带材料|--add-online-meeting=false|--format|json
+### act create online
+200 {"action":"calendar:event_create","ok":true,"result":{"id":"ev-1","title":"评审会","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}}
+|calendar|event|create|--title|评审会|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--format|json
+### act create all day
+200 {"action":"calendar:event_create","ok":true,"result":{"id":"ev-1","title":"评审日","start":"2026-12-30","end":"2026-12-31"}}
+|calendar|event|create|--title|评审日|--start|2026-12-30|--end|2026-12-31|--is-all-day|--add-online-meeting=false|--format|json
+### act create without title
+400 params.title, params.start and params.end are required
+### act create bad time
+502 dingtalkdws: create calendar event: start must be RFC3339
+### act create fails
+502 dingtalkdws: create calendar event: dws calendar event create --title [redacted] --start [redacted] --end [redacted] --add-online-meeting=false --format json failed: rejected by platform
+|calendar|event|create|--title|boom|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--add-online-meeting=false|--format|json
+### act update
+200 {"action":"calendar:event_update","ok":true,"result":{"id":"ev-1","title":"","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}}
+|calendar|event|update|--id|ev-1|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--format|json
+### act update without id
+400 params.id is required
+### act delete
+200 {"action":"calendar:event_delete","id":"ev-1","ok":true}
+|calendar|event|delete|--id|ev-1|--format|json
+### act delete without id
+400 params.id must be string
+### act unknown
+404 plugin action not found: calendar.event_copy
+### act todo
+200 {"action":"todos:todo_create","ok":true,"result":{"id":"t-1","title":"写周报","done":false}}
+|todo|task|create|--title|写周报|--executors|user-self|--due|2026-12-30T10:00:00+08:00|--priority|40|--format|json
+### act todo without title
+400 params.title is required
+### act done
+200 {"action":"todos:todo_done","done":true,"id":"t-1","ok":true}
+|todo|task|done|--task-id|t-1|--status|true|--format|json
+|todo|task|get|--task-id|t-1|--format|json
+### act reopen
+502 该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理
+|todo|task|done|--task-id|t-1|--status|false|--format|json
+|todo|task|get|--task-id|t-1|--format|json
+### act done without id
+400 params.id is required
+### page events
+200 {"end":"2026-12-31T00:00:00Z","events":[{"id":"ev-1","title":"评审会","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}],"start":"2026-12-01T00:00:00Z"}
+|calendar|event|list|--limit|100|--start|2026-12-01T00:00:00Z|--end|2026-12-31T00:00:00Z|--format|json
+### page events fail
+502 dingtalkdws: list calendar events: dws calendar event list --limit 100 --start [redacted] --end [redacted] --format json failed: rejected by platform
+|calendar|event|list|--limit|100|--start|boom|--end|2026-12-31T00:00:00Z|--format|json
+### page create
+200 {"id":"ev-1","title":"评审会","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}
+|calendar|event|create|--title|评审会|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--format|json
+### page create offline
+200 {"id":"ev-1","title":"评审会","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}
+|calendar|event|create|--title|评审会|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--add-online-meeting=false|--format|json
+### page create fails
+400 dingtalkdws: create calendar event: dws calendar event create --title [redacted] --start [redacted] --end [redacted] --format json failed: rejected by platform
+|calendar|event|create|--title|boom|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--format|json
+### page update
+200 {"id":"ev-1","title":"改名","start":"","end":""}
+|calendar|event|update|--id|ev-1|--title|改名|--location|5 号|--format|json
+### page update all day
+200 {"id":"ev-1","title":"","start":"2026-12-30","end":"2026-12-31"}
+|calendar|event|update|--id|ev-1|--is-all-day|--start|2026-12-30|--end|2026-12-31|--format|json
+### page update timed
+200 {"id":"ev-1","title":"","start":"2026-12-30T10:00:00+08:00","end":"2026-12-30T11:00:00+08:00"}
+|calendar|event|update|--id|ev-1|--is-all-day=false|--start|2026-12-30T10:00:00+08:00|--end|2026-12-30T11:00:00+08:00|--format|json
+### page update fails
+400 dingtalkdws: update calendar event: dws calendar event update --id [redacted] --title [redacted] --format json failed: rejected by platform
+|calendar|event|update|--id|boom|--title|改名|--format|json
+### page delete
+200 {"id":"ev-1","ok":true}
+|calendar|event|delete|--id|ev-1|--format|json
+### page delete fails
+502 dingtalkdws: delete calendar event: dws calendar event delete --id [redacted] --format json failed: rejected by platform
+|calendar|event|delete|--id|boom|--format|json
+### page todos
+200 {"tasks":[{"id":"t-1","title":"未完成的","done":false},{"id":"t-2","title":"已完成的","done":true}]}
+|todo|task|list|--page|1|--size|100|--status|false|--format|json
+|todo|task|list|--page|1|--size|100|--status|true|--format|json
+### page todos default
+200 {"tasks":[{"id":"t-1","title":"未完成的","done":false},{"id":"t-2","title":"已完成的","done":true}]}
+|todo|task|list|--page|1|--size|50|--status|false|--format|json
+|todo|task|list|--page|1|--size|50|--status|true|--format|json
+### page todos open
+200 {"tasks":[{"id":"t-1","title":"未完成的","done":false}]}
+|todo|task|list|--page|1|--size|20|--status|false|--format|json
+### page todos done
+200 {"tasks":[{"id":"t-2","title":"已完成的","done":false}]}
+|todo|task|list|--page|1|--size|50|--status|true|--format|json
+### page todos other
+200 {"tasks":[{"id":"t-1","title":"未完成的","done":false}]}
+|todo|task|list|--page|1|--size|50|--format|json
+### page todo
+200 {"id":"t-1","title":"写周报","done":false}
+|todo|task|create|--title|写周报|--executors|user-self|--priority|20|--format|json
+### page todo fails
+400 dingtalkdws: create todo: dws todo task create --title [redacted] --executors [redacted] --format json failed: rejected by platform
+|todo|task|create|--title|boom|--executors|user-self|--format|json
+### page done
+200 {"done":true,"id":"t-1","ok":true}
+|todo|task|done|--task-id|t-1|--status|true|--format|json
+|todo|task|get|--task-id|t-1|--format|json
+### page reopen
+502 该待办可能由外部业务系统创建，无法在此直接修改完成状态，请前往原应用处理
+|todo|task|done|--task-id|t-1|--status|false|--format|json
+|todo|task|get|--task-id|t-1|--format|json
+### page done fails
+502 dingtalkdws: set todo done: dws todo task done --task-id [redacted] --status true --format json failed: rejected by platform
+|todo|task|done|--task-id|boom|--status|true|--format|json

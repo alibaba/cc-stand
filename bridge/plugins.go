@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -196,7 +197,7 @@ type PluginManager struct {
 }
 
 func NewPluginManager(dataDir string, store *Store) *PluginManager {
-	defs := officialPluginCatalog()
+	defs := builtinPluginCatalog()
 	catalog := make(map[string]PluginManifest, len(defs))
 	order := make([]string, 0, len(defs))
 	for _, def := range defs {
@@ -226,150 +227,6 @@ func (m *PluginManager) PluginDataDir(id string) string {
 	return filepath.Join(m.pluginData, id)
 }
 
-func intPtr(v int) *int { return &v }
-
-func officialPluginCatalog() []PluginManifest {
-	return []PluginManifest{
-		{
-			APIVersion: pluginAPIVersion,
-			ID:         "todos",
-			Name:       "待办",
-			Version:    "1.0.0",
-			Category:   "办公协同",
-			Summary:    "让 Stand 替你建待办、跟进到期的事。",
-			Author:     "cc-stand 官方",
-			Source:     "钉钉 / 飞书",
-			Homepage:   "https://github.com/alibaba/cc-stand/issues/44",
-			Tags:       []string{"待办", "钉钉", "官方"},
-			Runtime:    PluginRuntime{Kind: "builtin", Capability: "tasks"},
-			Permissions: []PluginPermission{
-				{ID: "todo.read", Label: "读取你的待办列表与详情", Risk: "read"},
-				{ID: "todo.write", Label: "创建待办并标记完成状态", Risk: "external_write"},
-			},
-			Triggers: []PluginTrigger{
-				{
-					ID:                 "due_soon",
-					Name:               "待办快到期时",
-					Description:        "在待办临近截止时间前触发 Stand 跟进",
-					RequiresPermission: "todo.read",
-					WhenSchema: map[string]PluginWhenField{
-						"lead_minutes": {Type: "integer", Default: 60, Min: intPtr(5), Max: intPtr(1440)},
-					},
-				},
-				{
-					ID:                 "overdue",
-					Name:               "待办已逾期时",
-					Description:        "待办超过截止时间仍未完成时触发 Stand 跟进",
-					RequiresPermission: "todo.read",
-					WhenSchema: map[string]PluginWhenField{
-						"grace_minutes": {Type: "integer", Default: 0, Min: intPtr(0), Max: intPtr(1440)},
-					},
-				},
-			},
-			Actions: []PluginAction{
-				{
-					ID: "todo_create", Name: "创建待办", Description: "在平台创建一条分配给自己的待办",
-					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "title", Label: "待办标题", Type: "string", Required: true},
-						{Name: "due_at", Label: "截止时间", Type: "string"},
-					},
-				},
-				{
-					ID: "todo_done", Name: "完成待办", Description: "将指定待办标记为已完成",
-					RequiresPermission: "todo.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "id", Label: "待办 ID", Type: "string", Required: true},
-					},
-				},
-			},
-			Artifacts: []PluginArtifact{{ID: "todo", Name: "待办"}},
-			Page:      &PluginPage{Kind: "builtin", Route: "/plugins/todos", NavLabel: "待办", NavIcon: "todos"},
-		},
-		{
-			APIVersion: pluginAPIVersion,
-			ID:         "calendar",
-			Name:       "日历",
-			Version:    "1.0.0",
-			Category:   "办公协同",
-			Summary:    "按日程触发 Stand，也让它替你约会议。",
-			Author:     "cc-stand 官方",
-			Source:     "钉钉 / 飞书",
-			Homepage:   "https://github.com/alibaba/cc-stand/issues/45",
-			Tags:       []string{"日历", "日程", "官方"},
-			Runtime:    PluginRuntime{Kind: "builtin", Capability: "calendar"},
-			Permissions: []PluginPermission{
-				{ID: "calendar.read", Label: "读取你的日程列表与详情", Risk: "read"},
-				{ID: "calendar.write", Label: "创建、修改或取消你的日程", Risk: "external_write"},
-			},
-			Triggers: []PluginTrigger{
-				{
-					ID:                 "before_event",
-					Name:               "日程开始前",
-					Description:        "在日程开始前指定分钟数触发 Stand 准备材料；日程改期时触发随之重算",
-					RequiresPermission: "calendar.read",
-					WhenSchema: map[string]PluginWhenField{
-						"lead_minutes":   {Type: "integer", Default: 30, Min: intPtr(5), Max: intPtr(1440)},
-						"title_keywords": {Type: "string_list"},
-					},
-				},
-				{
-					ID:                 "after_event",
-					Name:               "日程结束后",
-					Description:        "在日程结束后指定分钟数触发 Stand 整理纪要和待办；日程改期时触发随之重算",
-					RequiresPermission: "calendar.read",
-					WhenSchema: map[string]PluginWhenField{
-						"delay_minutes":  {Type: "integer", Default: 5, Min: intPtr(0), Max: intPtr(240)},
-						"title_keywords": {Type: "string_list"},
-					},
-				},
-			},
-			Actions: []PluginAction{
-				{
-					ID: "event_create", Name: "建日程", Description: "在平台日历创建一条日程或会议",
-					RequiresPermission: "calendar.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "title", Label: "日程主题", Type: "string", Required: true},
-						{Name: "start", Label: "开始时间", Type: "string", Required: true},
-						{Name: "end", Label: "结束时间", Type: "string", Required: true},
-					},
-				},
-				{
-					ID: "event_update", Name: "改时间", Description: "调整已有日程的开始和结束时间",
-					RequiresPermission: "calendar.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "id", Label: "日程 ID", Type: "string", Required: true},
-						{Name: "start", Label: "新开始时间", Type: "string", Required: true},
-						{Name: "end", Label: "新结束时间", Type: "string", Required: true},
-					},
-				},
-				{
-					ID: "event_delete", Name: "取消日程", Description: "取消一条日程",
-					RequiresPermission: "calendar.write", Visibility: []string{"model", "app"}, SideEffect: "external_write",
-					Params: []PluginActionParam{
-						{Name: "id", Label: "日程 ID", Type: "string", Required: true},
-					},
-				},
-			},
-			Artifacts: []PluginArtifact{{ID: "calendar_event", Name: "日程"}},
-			Page:      &PluginPage{Kind: "builtin", Route: "/plugins/calendar", NavLabel: "日历", NavIcon: "calendar"},
-		},
-		{
-			APIVersion: pluginAPIVersion,
-			ID:         "workspace",
-			Name:       "工作区",
-			Version:    "1.0.0",
-			Category:   "界面",
-			Summary:    "把 Stand、对话和知识库摆在一起。按标签分组，拖动窗格自由拼接。",
-			Author:     "cc-stand 官方",
-			Source:     "本机控制台",
-			Tags:       []string{"分屏", "多窗口", "布局", "官方"},
-			Runtime:    PluginRuntime{Kind: "builtin"},
-			Page:       &PluginPage{Kind: "builtin", Route: "/workspace", NavLabel: "工作区", NavIcon: "workspace"},
-		},
-	}
-}
-
 // EnsurePluginsGuide 在 <data_dir>/plugins/AGENTS.md 写入面向全局 Stand 的白盒插件规范指南（每次启动刷新），
 // 同时为本地已安装的官方内置插件补齐缺失的 RECIPE.md（不覆盖用户手工修改过的版本）。
 func (m *PluginManager) EnsurePluginsGuide() error {
@@ -383,7 +240,7 @@ func (m *PluginManager) EnsurePluginsGuide() error {
 		return err
 	}
 	for id := range m.catalog {
-		recipe := officialPluginRecipe(id)
+		recipe := builtinPluginRecipe(id)
 		if recipe == "" {
 			continue
 		}
@@ -408,7 +265,7 @@ func (m *PluginManager) ReadRecipe(id string) (string, error) {
 			return string(raw), nil
 		}
 	}
-	if recipe := officialPluginRecipe(id); recipe != "" {
+	if recipe := builtinPluginRecipe(id); recipe != "" {
 		return recipe, nil
 	}
 	return "", fmt.Errorf("%w: recipe for %q", ErrPluginNotFound, id)
@@ -492,76 +349,6 @@ func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoun
 		}
 	}
 	return false
-}
-
-func officialPluginRecipe(id string) string {
-	switch id {
-	case "workspace":
-		return `# 工作区
-
-在插件库的「官方示例」中安装「工作区」，从导航栏打开。
-
-1. 点击「添加窗格」，依次打开一个 Stand、一条对话和一份知识库文档。
-2. 在宽屏上，把文档窗格的标题栏拖到对话窗格的下边缘，上下对照阅读。
-3. 点击「＋」新建标签。把窗格标题栏拖到另一个标签上，松开即可移入。
-
-布局保存在当前浏览器中，刷新后自动恢复。停用或卸载插件会移除导航入口，重新启用或安装后可继续使用原布局。
-
-各窗格沿用原有的访问权限和发送策略。工作区不申请额外权限，也不提供触发器或 Stand 动作。
-`
-	case "todos":
-		return `# 待办（cc-stand 官方插件）
-
-## 概览
-连接你的钉钉待办，在控制台提供独立的「待办」页面，同时为 Stand 提供到期触发器与建待办、标记完成动作。
-
-## 你会看到什么
-- 导航栏出现「待办」入口（路由 /plugins/todos），实时同步钉钉待办并支持按「待完成 / 已完成 / 全部」筛选。
-- 支持在页面直接新建待办、勾选完成状态（带回读确认）。
-
-## 触发器与动作（CC 联动）
-- 触发器 todos:due_soon：待办临近截止时间前（默认提前 60 分钟，可按 lead_minutes 调整）触发目标 Stand 跟进。
-- 触发器 todos:overdue：待办超过截止时间仍未完成时触发（可用 grace_minutes 宽限）；只管 CC 建立之后才逾期、且逾期不超过 24 小时的待办。
-- 动作 todos:todo_create / todos:todo_done：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建或完成待办。
-
-## 权限与数据边界
-- todo.read（只读）：读取你的待办列表与详情。
-- todo.write（对外写入）：创建待办或修改完成状态。
-- 持久化目录：plugin-data/todos/，不读写主库 state.db，不接触平台登录凭据。
-
-## 验收清单
-1. 安装并授权后，导航出现「待办」页签，列表与钉钉待办一致。
-2. 新建或勾选完成待办后，状态同步回钉钉。
-3. 停用或卸载插件后，导航入口立即移除，对应触发器自动静默跳过。
-`
-	case "calendar":
-		return `# 日历（cc-stand 官方插件）
-
-## 概览
-连接你的钉钉主日历，在控制台提供独立的月历与当日日程视图，同时支持日程开始前动态触发 Stand 与受控建会/改期。
-
-## 你会看到什么
-- 导航栏出现「日历」入口（路由 /plugins/calendar），按月历展示你的钉钉主日历日程。
-- 支持查看当日日程、新建日程（可选自动附带钉钉视频会议）、改时间与取消日程。
-
-## 触发器与动作（CC 联动）
-- 触发器 calendar:before_event：在日程开始前指定分钟数（默认 30 分钟，支持 title_keywords 过滤）触发 Stand 准备材料；日程改期后，旧时间点自动失效、新时间窗口重新触发。
-- 触发器 calendar:after_event：在日程结束后指定分钟数（默认 5 分钟，支持 title_keywords 过滤）触发 Stand 整理纪要和待办；CC 建立之前就结束的日程不触发。
-- 动作 calendar:event_create / calendar:event_update / calendar:event_delete：Stand 在 CC 边界允许的前提下，可通过 cc-stand plugin act 受控创建、调整时间或取消日程。
-
-## 权限与数据边界
-- calendar.read（只读）：读取你的主日历日程列表与详情。
-- calendar.write（对外写入）：创建、修改或取消主日历日程。
-- 持久化目录：plugin-data/calendar/，不读写主库 state.db，不接触平台登录凭据。
-
-## 验收清单
-1. 安装并授权后，导航出现「日历」页签，月历与当日日程实时同步钉钉。
-2. 新建日程、改时间或取消日程后，钉钉主日历同步更新。
-3. 给日程改期后，calendar:before_event 触发器按新开始时间重新计算，不会重复沿用旧时间。
-`
-	default:
-		return ""
-	}
 }
 
 const pluginsAgentsGuide = `# cc-stand 插件目录说明（自动维护，勿手动修改）
@@ -776,7 +563,7 @@ func (m *PluginManager) Install(id string, grantedPermissions []string, sourceUR
 		} else {
 			return PluginEntry{}, err
 		}
-		if recipe := officialPluginRecipe(id); recipe != "" {
+		if recipe := builtinPluginRecipe(id); recipe != "" {
 			recipePath := filepath.Join(filepath.Dir(manifestPath), "RECIPE.md")
 			if _, statErr := os.Stat(recipePath); errors.Is(statErr, os.ErrNotExist) {
 				_ = dingconfig.WriteFileAtomic(recipePath, []byte(recipe), 0o644)
@@ -1019,6 +806,21 @@ func validateManifestRules(manifest *PluginManifest, expectedID, pluginDir strin
 		if se := strings.TrimSpace(a.SideEffect); se != "" && normalizePermissionRisk(se) == "" {
 			errs = append(errs, fmt.Sprintf("动作 %q 的 side_effect %q 无效", aid, se))
 		}
+		paramSet := make(map[string]bool, len(a.Params))
+		for _, p := range a.Params {
+			pname := strings.TrimSpace(p.Name)
+			if pname == "" {
+				errs = append(errs, fmt.Sprintf("动作 %q 存在缺少 name 的参数声明", aid))
+				continue
+			}
+			if paramSet[pname] {
+				errs = append(errs, fmt.Sprintf("动作 %q 存在重复参数 %q", aid, pname))
+			}
+			paramSet[pname] = true
+			if ptype := strings.TrimSpace(p.Type); ptype != "" && !validPluginParamType(ptype) {
+				errs = append(errs, fmt.Sprintf("动作 %q 的参数 %q 的 type %q 无效（仅支持 string | integer | number | boolean | string_list）", aid, pname, p.Type))
+			}
+		}
 	}
 
 	// 校验页面
@@ -1074,6 +876,75 @@ func normalizePermissionRisk(raw string) string {
 	default:
 		return ""
 	}
+}
+
+func validPluginParamType(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "string", "integer", "number", "boolean", "string_list":
+		return true
+	default:
+		return false
+	}
+}
+
+// validatePluginActionParams 按清单中声明的 params[].type 校验调用方传入的参数值类型。
+func validatePluginActionParams(schema []PluginActionParam, params map[string]any) error {
+	if len(schema) == 0 || len(params) == 0 {
+		return nil
+	}
+	for _, field := range schema {
+		name := strings.TrimSpace(field.Name)
+		if name == "" {
+			continue
+		}
+		v, exists := params[name]
+		if !exists || v == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(field.Type)) {
+		case "", "string":
+			if _, ok := v.(string); !ok {
+				return fmt.Errorf("params.%s must be string", name)
+			}
+		case "integer":
+			switch raw := v.(type) {
+			case int, int64:
+			case float64:
+				if math.IsNaN(raw) || math.IsInf(raw, 0) || math.Trunc(raw) != raw {
+					return fmt.Errorf("params.%s must be integer", name)
+				}
+			default:
+				return fmt.Errorf("params.%s must be integer", name)
+			}
+		case "number":
+			switch raw := v.(type) {
+			case int, int64:
+			case float64:
+				if math.IsNaN(raw) || math.IsInf(raw, 0) {
+					return fmt.Errorf("params.%s must be number", name)
+				}
+			default:
+				return fmt.Errorf("params.%s must be number", name)
+			}
+		case "boolean":
+			if _, ok := v.(bool); !ok {
+				return fmt.Errorf("params.%s must be boolean", name)
+			}
+		case "string_list":
+			switch raw := v.(type) {
+			case []string:
+			case []any:
+				for _, elem := range raw {
+					if _, ok := elem.(string); !ok {
+						return fmt.Errorf("params.%s must be string list", name)
+					}
+				}
+			default:
+				return fmt.Errorf("params.%s must be string list", name)
+			}
+		}
+	}
+	return nil
 }
 
 func validateRelativePluginPath(rel string) error {

@@ -47,6 +47,7 @@ const (
 	OpPluginInstall          Operation = "plugin.install"                  // 安装插件并授权
 	OpPluginWrite            Operation = "plugin.write"                    // 改插件的启停、权限与白名单
 	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
+	OpPluginActionExecute    Operation = "plugin.action.execute"           // 非轮次直接执行插件动作
 	OpPluginTodoWrite        Operation = "plugin.todo.write"               // 建待办、改待办完成状态
 	OpPluginCalendarWrite    Operation = "plugin.calendar.write"           // 建、改、删日程
 	OpKnowledgeRevert        Operation = "knowledge.revert"                // 把知识文档恢复到以前的版本
@@ -100,6 +101,7 @@ var policies = map[Operation]Policy{
 	OpPluginInstall:          OwnerOnly,
 	OpPluginWrite:            OwnerOnly,
 	OpPluginDelete:           OwnerOnly,
+	OpPluginActionExecute:    OwnerOnly,
 	OpPluginTodoWrite:        OwnerOnly,
 	OpPluginCalendarWrite:    OwnerOnly,
 	OpKnowledgeRevert:        OwnerOnly,

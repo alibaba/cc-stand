@@ -69,8 +69,13 @@ internal/oneshotcli
 internal/procgroup
 internal/semver
 internal/textutil
+internal/trigger
 platform
 platform/dingtalkdws
+plugins/calendar
+plugins/runtime
+plugins/todos
+plugins/workspace
 EOF
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
@@ -165,8 +170,13 @@ internal/oneshotcli
 internal/procgroup
 internal/semver
 internal/textutil
+internal/trigger
 platform
 platform/dingtalkdws
+plugins/calendar
+plugins/runtime
+plugins/todos
+plugins/workspace
 EOF
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
@@ -243,9 +253,13 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 platform/dingtalkdws
+plugins/calendar
+plugins/runtime
+plugins/todos
+plugins/workspace
 EOF
 
-	git ls-files --cached --others --exclude-standard -- agent platform >"$tracked"
+	git ls-files --cached --others --exclude-standard -- agent platform plugins >"$tracked"
 	: >"$existing"
 	while IFS= read -r file; do
 		[ -n "$file" ] || continue
@@ -256,11 +270,11 @@ EOF
 
 	awk -F/ 'NF >= 3 { print $1 "/" $2 }' "$existing" | LC_ALL=C sort -u >"$actual"
 	if diff -u "$expected" "$actual" >"$delta"; then
-		pass "agent and platform trees contain only the selected cc-stand adapters"
+		pass "agent, platform and plugins trees contain only the selected cc-stand adapters and plugins"
 		return
 	fi
 
-	fail "agent or platform tree contains an unreviewed top-level adapter directory"
+	fail "agent, platform or plugins tree contains an unreviewed top-level directory"
 	print_indented "$delta"
 	printf '%s\n' \
 		"  Register new adapters explicitly, then update the reviewed package and directory inventories. This also covers" \
@@ -413,6 +427,65 @@ check_dependency_direction() {
 	fi
 	if grep -E 'github.com/(chenhg5/cc-connect|BurntSushi/toml)' go.mod; then
 		fail "legacy module or TOML dependency remains"
+	fi
+}
+
+# Built-in plugins (docs/plugin-system-design.md). The core finds them through
+# the registry in plugins/runtime and never imports a concrete plugin; a plugin
+# sees only that contract and the platform capabilities it is handed. The shared
+# trigger contract lives in internal/trigger so non-plugin event sources in
+# bridge (such as doc_triggers.go) never depend on plugins/runtime.
+check_builtin_plugin_boundary() {
+	module_path=$(go list -m -f '{{.Path}}')
+	imports="$TMP_ROOT/builtin-plugin-imports"
+	offenders="$TMP_ROOT/builtin-plugin-offenders"
+	non_plugin_bridge="$TMP_ROOT/non-plugin-bridge-runtime-imports"
+	if ! go list -f '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}' ./internal/trigger ./plugins/... ./bridge/... >"$imports"; then
+		fail "cannot inspect built-in plugin dependencies"
+		return
+	fi
+	awk -v module="$module_path" '
+		function under(path, root) { return path == root || index(path, root "/") == 1 }
+		{
+			if ($1 == module "/internal/trigger") {
+				for (i = 2; i <= NF; i++) {
+					if (under($i, module))
+						print $1 ": " $i
+				}
+				next
+			}
+			plugin = under($1, module "/plugins")
+			for (i = 2; i <= NF; i++) {
+				if (!under($i, module)) continue
+				if ($1 == module "/plugins/runtime") {
+					if ($i != module "/platform" && $i != module "/internal/trigger")
+						print $1 ": " $i
+				} else if (plugin) {
+					if ($i != module "/platform" && $i != module "/plugins/runtime")
+						print $1 ": " $i
+				} else if (under($i, module "/plugins") && $i != module "/plugins/runtime") {
+					print $1 ": " $i
+				}
+			}
+		}
+	' "$imports" >"$offenders"
+	if [ -s "$offenders" ]; then
+		fail "bridge must not import a concrete plugin, internal/trigger must stay neutral, and plugins may import only platform and plugins/runtime"
+		print_indented "$offenders"
+	else
+		pass "bridge, internal/trigger and the built-in plugins follow the layered contract boundary"
+	fi
+
+	status=0
+	git grep --untracked -n -F "\"${module_path}/plugins/runtime\"" -- \
+		'bridge/*.go' ':!bridge/plugins*.go' ':!bridge/*_test.go' >"$non_plugin_bridge" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect non-plugin bridge imports of plugins/runtime"
+	elif [ -s "$non_plugin_bridge" ]; then
+		fail "non-plugin bridge files must depend on internal/trigger instead of plugins/runtime"
+		print_indented "$non_plugin_bridge"
+	else
+		pass "non-plugin bridge files do not depend on plugins/runtime"
 	fi
 }
 
@@ -783,6 +856,7 @@ check_legacy_go_imports
 check_legacy_prompt_references
 check_plugin_selector_source
 check_dependency_direction
+check_builtin_plugin_boundary
 check_action_platform_boundary
 check_go_mod_tidy
 check_product_branding

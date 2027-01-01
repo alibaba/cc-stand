@@ -1,18 +1,14 @@
 package bridge
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/dingconfig"
-	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
 func (s *Server) pluginManager() *PluginManager {
@@ -72,25 +68,9 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 		return s.handlePluginWatches(r)
 	}
 
-	// 官方内置插件业务接口：待办（#44）与日历（#45）
-	if parts[0] == "todos" {
-		if len(parts) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
-			return s.handlePluginTodos(r)
-		}
-		if len(parts) == 3 && parts[2] == "done" && r.Method == http.MethodPost {
-			return s.handlePluginTodoDone(r, parts[1])
-		}
-	}
-	if parts[0] == "calendar" && len(parts) >= 2 && parts[1] == "events" {
-		if len(parts) == 2 && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
-			return s.handlePluginCalendarEvents(r)
-		}
-		if len(parts) == 3 && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
-			return s.handlePluginCalendarEventUpdate(r, parts[2])
-		}
-		if len(parts) == 3 && r.Method == http.MethodDelete {
-			return s.handlePluginCalendarEventDelete(r, parts[2])
-		}
+	// 日历页、待办页的接口
+	if route, id, ok := matchPluginPage(r.Method, parts); ok {
+		return s.handlePluginPage(r, route, id)
 	}
 
 	// 插件管理写接口：后端鉴权硬拒绝来自 Agent 会话的调用（仅允许本人在控制台操作）
@@ -180,6 +160,16 @@ func (s *Server) handlePluginRoute(_ http.ResponseWriter, r *http.Request) (any,
 }
 
 func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID string) (any, error) {
+	if r.Header.Get(HistoryExecItemHeader) != "" || r.Header.Get(HistoryExecIDHeader) != "" || r.Header.Get(HistoryExecCapabilityHeader) != "" {
+		return nil, httpError{status: http.StatusForbidden, msg: "执行轮次不能调用插件动作"}
+	}
+	hasProxyHeader := r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != ""
+	if !hasProxyHeader {
+		// 非 Proxy 轮次调用必须走本人管理检查点，防止运行中的 Agent 剥离轮次头绕过鉴权与发送策略。
+		if err := s.checkManagement(r, checkpoint.OpPluginActionExecute); err != nil {
+			return nil, err
+		}
+	}
 	var body struct {
 		StandID string         `json:"stand_id"`
 		CCID    string         `json:"cc_id"`
@@ -195,7 +185,7 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	itemID := strings.TrimSpace(body.ItemID)
 	// Agent 只能以当前轮次的身份调用：没填的按轮次补上，不能借用另一条更宽松的 CC。
 	inTurn := false
-	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
+	if hasProxyHeader {
 		turn, err := s.engine.ResolveProxyTurnContext(r.Header.Get(ProxySubscriptionHeader))
 		if err != nil || turn.Capability != r.Header.Get(ProxyTurnCapabilityHeader) {
 			return nil, httpError{status: http.StatusForbidden, msg: "stale_turn"}
@@ -259,112 +249,58 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		}
 	}
 
-	params := body.Params
-	if params == nil {
-		params = map[string]any{}
+	ref := pluginID + ":" + actionID
+	out, err := s.engine.runPluginAction(r.Context(), pluginID, actionID, body.Params, action.Params...)
+	var rejected errPluginActionRejected
+	var unknown errPluginActionUnknown
+	switch {
+	case errors.Is(err, errPluginActionUnsupported):
+		return nil, httpError{status: http.StatusNotImplemented, msg: fmt.Sprintf("plugin action %s runtime executor not yet supported", ref)}
+	case errors.As(err, &rejected):
+		return nil, httpError{
+			status: http.StatusBadRequest,
+			msg:    err.Error(),
+			body: map[string]any{
+				"ok":      false,
+				"action":  ref,
+				"outcome": "rejected",
+				"error":   err.Error(),
+			},
+		}
+	case errors.As(err, &unknown):
+		return nil, pluginActionUnknownError(ref, err)
+	case err != nil:
+		return nil, httpError{
+			status: http.StatusBadGateway,
+			msg:    err.Error(),
+			body: map[string]any{
+				"ok":      false,
+				"action":  ref,
+				"outcome": "failed",
+				"error":   err.Error(),
+			},
+		}
 	}
-	strParam := func(k string) string {
-		if v, ok := params[k].(string); ok {
-			return strings.TrimSpace(v)
-		}
-		return ""
+	resp, ok := out.(map[string]any)
+	if !ok {
+		resp = map[string]any{"result": out}
 	}
-	boolParam := func(k string, def bool) bool {
-		if v, ok := params[k].(bool); ok {
-			return v
-		}
-		return def
-	}
-	intParam := func(k string, def int) int {
-		switch v := params[k].(type) {
-		case float64:
-			return int(v)
-		case int:
-			return v
-		}
-		return def
-	}
+	resp["ok"], resp["action"] = true, ref
+	return resp, nil
+}
 
-	ctx := r.Context()
-	switch pluginID + ":" + actionID {
-	case "todos:todo_create":
-		title := strParam("title")
-		if title == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.title is required"}
-		}
-		task, err := s.engine.CreateSelfTodo(ctx, title, strParam("due_at"), intParam("priority", 0))
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		return map[string]any{"ok": true, "action": "todos:todo_create", "result": task}, nil
-
-	case "todos:todo_done":
-		id := strParam("id")
-		if id == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
-		}
-		done := boolParam("done", true)
-		if err := s.engine.SetTodoDoneDirect(ctx, "", id, done); err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		return map[string]any{"ok": true, "action": "todos:todo_done", "id": id, "done": done}, nil
-
-	case "calendar:event_create":
-		title := strParam("title")
-		start := strParam("start")
-		end := strParam("end")
-		if title == "" || start == "" || end == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.title, params.start and params.end are required"}
-		}
-		addOnline := boolParam("add_online_meeting", false)
-		ev, err := s.engine.CreateCalendarEvent(ctx, "", platformapi.CalendarEventCreateInput{
-			Title:            title,
-			Start:            start,
-			End:              end,
-			IsAllDay:         boolParam("is_all_day", false),
-			Location:         strParam("location"),
-			Description:      strParam("description"),
-			AddOnlineMeeting: &addOnline,
-		})
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		return map[string]any{"ok": true, "action": "calendar:event_create", "result": ev}, nil
-
-	case "calendar:event_update":
-		id := strParam("id")
-		if id == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
-		}
-		var allDay *bool
-		if v, ok := params["is_all_day"].(bool); ok {
-			allDay = &v
-		}
-		ev, err := s.engine.UpdateCalendarEvent(ctx, "", id, platformapi.CalendarEventUpdateInput{
-			Title:       strParam("title"),
-			Start:       strParam("start"),
-			End:         strParam("end"),
-			Location:    strParam("location"),
-			Description: strParam("description"),
-			IsAllDay:    allDay,
-		})
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		return map[string]any{"ok": true, "action": "calendar:event_update", "result": ev}, nil
-
-	case "calendar:event_delete":
-		id := strParam("id")
-		if id == "" {
-			return nil, httpError{status: http.StatusBadRequest, msg: "params.id is required"}
-		}
-		if err := s.engine.DeleteCalendarEvent(ctx, "", id); err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		return map[string]any{"ok": true, "action": "calendar:event_delete", "id": id}, nil
-
-	default:
-		return nil, httpError{status: http.StatusNotImplemented, msg: fmt.Sprintf("plugin action %s:%s runtime executor not yet supported", pluginID, actionID)}
+func pluginActionUnknownError(ref string, err error) httpError {
+	msg := "执行结果不明（可能已经生效，请勿重试，先到平台核对）：" + err.Error()
+	return httpError{
+		status: http.StatusGatewayTimeout,
+		msg:    msg,
+		body: map[string]any{
+			"ok":        false,
+			"action":    ref,
+			"outcome":   "unknown",
+			"retryable": false,
+			"error":     msg,
+		},
 	}
 }
 
@@ -388,218 +324,6 @@ func (s *Server) requirePluginPermission(pluginID, permission string) error {
 	return nil
 }
 
-func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
-	ctx := r.Context()
-	switch r.Method {
-	case http.MethodGet:
-		if err := s.requirePluginPermission("todos", "todo.read"); err != nil {
-			return nil, err
-		}
-		doneParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("done")))
-		size := 50
-		if raw := strings.TrimSpace(r.URL.Query().Get("size")); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 100 {
-				size = n
-			}
-		}
-		if doneParam == "all" || doneParam == "" {
-			openFlag, doneFlag := false, true
-			openTasks, errOpen := s.engine.ListTodos(ctx, "", &openFlag, 1, size)
-			if errOpen != nil {
-				return nil, httpError{status: http.StatusBadGateway, msg: errOpen.Error()}
-			}
-			doneTasks, errDone := s.engine.ListTodos(ctx, "", &doneFlag, 1, size)
-			if errDone != nil {
-				return nil, httpError{status: http.StatusBadGateway, msg: errDone.Error()}
-			}
-			seen := make(map[string]bool, len(openTasks)+len(doneTasks))
-			merged := make([]platformapi.TodoTask, 0, len(openTasks)+len(doneTasks))
-			for _, t := range openTasks {
-				t.Done = false
-				if !seen[t.ID] {
-					seen[t.ID] = true
-					merged = append(merged, t)
-				}
-			}
-			for _, t := range doneTasks {
-				t.Done = true
-				if !seen[t.ID] {
-					seen[t.ID] = true
-					merged = append(merged, t)
-				}
-			}
-			return map[string]any{"tasks": merged}, nil
-		}
-		var doneFilter *bool
-		switch doneParam {
-		case "true", "false":
-			v := doneParam == "true"
-			doneFilter = &v
-		}
-		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		if tasks == nil {
-			tasks = []platformapi.TodoTask{}
-		}
-		return map[string]any{"tasks": tasks}, nil
-
-	case http.MethodPost:
-		if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
-			return nil, err
-		}
-		if err := s.checkManagement(r, checkpoint.OpPluginTodoWrite); err != nil {
-			return nil, err
-		}
-		var body struct {
-			Title    string `json:"title"`
-			DueAt    string `json:"due_at"`
-			Priority int    `json:"priority"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-		}
-		task, err := s.engine.CreateSelfTodo(ctx, strings.TrimSpace(body.Title), strings.TrimSpace(body.DueAt), body.Priority)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
-		}
-		return task, nil
-	default:
-		return nil, methodNotAllowed()
-	}
-}
-
-func (s *Server) handlePluginTodoDone(r *http.Request, taskID string) (any, error) {
-	if err := s.requirePluginPermission("todos", "todo.write"); err != nil {
-		return nil, err
-	}
-	if err := s.checkManagement(r, checkpoint.OpPluginTodoWrite); err != nil {
-		return nil, err
-	}
-	var body struct {
-		Done bool `json:"done"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-	}
-	if err := s.engine.SetTodoDoneDirect(r.Context(), "", taskID, body.Done); err != nil {
-		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-	}
-	return map[string]any{"ok": true, "id": taskID, "done": body.Done}, nil
-}
-
-func (s *Server) handlePluginCalendarEvents(r *http.Request) (any, error) {
-	ctx := r.Context()
-	switch r.Method {
-	case http.MethodGet:
-		if err := s.requirePluginPermission("calendar", "calendar.read"); err != nil {
-			return nil, err
-		}
-		start := strings.TrimSpace(r.URL.Query().Get("start"))
-		end := strings.TrimSpace(r.URL.Query().Get("end"))
-		if start == "" || end == "" {
-			now := time.Now()
-			monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-			monthEnd := monthStart.AddDate(0, 1, 0).Add(-time.Second)
-			if start == "" {
-				start = monthStart.Format(time.RFC3339)
-			}
-			if end == "" {
-				end = monthEnd.Format(time.RFC3339)
-			}
-		}
-		events, err := s.engine.ListCalendarEvents(ctx, "", start, end, 100)
-		if err != nil {
-			return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-		}
-		if events == nil {
-			events = []platformapi.CalendarEvent{}
-		}
-		return map[string]any{"events": events, "start": start, "end": end}, nil
-
-	case http.MethodPost:
-		if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
-			return nil, err
-		}
-		if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
-			return nil, err
-		}
-		var body struct {
-			Title            string `json:"title"`
-			Start            string `json:"start"`
-			End              string `json:"end"`
-			IsAllDay         bool   `json:"is_all_day"`
-			Location         string `json:"location"`
-			Description      string `json:"description"`
-			AddOnlineMeeting *bool  `json:"add_online_meeting"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-		}
-		ev, err := s.engine.CreateCalendarEvent(ctx, "", platformapi.CalendarEventCreateInput{
-			Title:            body.Title,
-			Start:            body.Start,
-			End:              body.End,
-			IsAllDay:         body.IsAllDay,
-			Location:         body.Location,
-			Description:      body.Description,
-			AddOnlineMeeting: body.AddOnlineMeeting,
-		})
-		if err != nil {
-			return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
-		}
-		return ev, nil
-	default:
-		return nil, methodNotAllowed()
-	}
-}
-
-func (s *Server) handlePluginCalendarEventUpdate(r *http.Request, eventID string) (any, error) {
-	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
-		return nil, err
-	}
-	if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
-		return nil, err
-	}
-	var body struct {
-		Title       string `json:"title"`
-		Start       string `json:"start"`
-		End         string `json:"end"`
-		IsAllDay    *bool  `json:"is_all_day"`
-		Location    string `json:"location"`
-		Description string `json:"description"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, httpError{status: http.StatusBadRequest, msg: "invalid JSON body"}
-	}
-	ev, err := s.engine.UpdateCalendarEvent(r.Context(), "", eventID, platformapi.CalendarEventUpdateInput{
-		Title:       body.Title,
-		Start:       body.Start,
-		End:         body.End,
-		IsAllDay:    body.IsAllDay,
-		Location:    body.Location,
-		Description: body.Description,
-	})
-	if err != nil {
-		return nil, httpError{status: http.StatusBadRequest, msg: err.Error()}
-	}
-	return ev, nil
-}
-
-func (s *Server) handlePluginCalendarEventDelete(r *http.Request, eventID string) (any, error) {
-	if err := s.requirePluginPermission("calendar", "calendar.write"); err != nil {
-		return nil, err
-	}
-	if err := s.checkManagement(r, checkpoint.OpPluginCalendarWrite); err != nil {
-		return nil, err
-	}
-	if err := s.engine.DeleteCalendarEvent(r.Context(), "", eventID); err != nil {
-		return nil, httpError{status: http.StatusBadGateway, msg: err.Error()}
-	}
-	return map[string]any{"ok": true, "id": eventID}, nil
-}
-
 func pluginAPIError(err error) error {
 	switch {
 	case errors.Is(err, ErrPluginNotFound), errors.Is(err, ErrPluginActionNotFound):
@@ -611,74 +335,4 @@ func pluginAPIError(err error) error {
 	default:
 		return httpError{status: http.StatusInternalServerError, msg: err.Error()}
 	}
-}
-
-// Engine 侧待办写操作与日历能力包装（复用 platform.Tasks / platform.Calendar Seam）。
-
-func (e *Engine) CreateSelfTodo(ctx context.Context, title, dueAt string, priority int) (platformapi.TodoTask, error) {
-	if strings.TrimSpace(title) == "" {
-		return platformapi.TodoTask{}, fmt.Errorf("待办标题不能为空")
-	}
-	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return platformapi.TodoTask{}, fmt.Errorf("当前平台不支持待办能力")
-	}
-	executorID := ""
-	if self := e.selfInfoForProfile(""); self != nil {
-		executorID = self.ComparableUserID()
-	}
-	if executorID == "" {
-		if self, err := adapter.GetSelfProfile(ctx, ""); err == nil && self != nil {
-			executorID = self.ComparableUserID()
-		}
-	}
-	if executorID == "" {
-		return platformapi.TodoTask{}, fmt.Errorf("无法解析当前钉钉账号的 userId，请先确认 DWS 登录态")
-	}
-	return adapter.CreateTodo(ctx, "", platformapi.TodoCreateInput{
-		Title:           strings.TrimSpace(title),
-		ExecutorUserIDs: []string{executorID},
-		DueAt:           strings.TrimSpace(dueAt),
-		Priority:        priority,
-	})
-}
-
-func (e *Engine) SetTodoDoneDirect(ctx context.Context, profile, taskID string, done bool) error {
-	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return fmt.Errorf("当前平台不支持待办能力")
-	}
-	return adapter.SetTodoDone(ctx, strings.TrimSpace(profile), strings.TrimSpace(taskID), done)
-}
-
-func (e *Engine) ListCalendarEvents(ctx context.Context, profile, start, end string, limit int) ([]platformapi.CalendarEvent, error) {
-	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return nil, fmt.Errorf("当前平台不支持日历能力")
-	}
-	return adapter.ListCalendarEvents(ctx, strings.TrimSpace(profile), start, end, limit)
-}
-
-func (e *Engine) CreateCalendarEvent(ctx context.Context, profile string, in platformapi.CalendarEventCreateInput) (platformapi.CalendarEvent, error) {
-	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
-	}
-	return adapter.CreateCalendarEvent(ctx, strings.TrimSpace(profile), in)
-}
-
-func (e *Engine) UpdateCalendarEvent(ctx context.Context, profile, eventID string, in platformapi.CalendarEventUpdateInput) (platformapi.CalendarEvent, error) {
-	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return platformapi.CalendarEvent{}, fmt.Errorf("当前平台不支持日历能力")
-	}
-	return adapter.UpdateCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID), in)
-}
-
-func (e *Engine) DeleteCalendarEvent(ctx context.Context, profile, eventID string) error {
-	adapter := capabilityForContext[platformapi.Calendar](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return fmt.Errorf("当前平台不支持日历能力")
-	}
-	return adapter.DeleteCalendarEvent(ctx, strings.TrimSpace(profile), strings.TrimSpace(eventID))
 }

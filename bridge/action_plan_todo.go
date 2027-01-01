@@ -442,14 +442,6 @@ func normalizedTodoTitle(title string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(title))), " ")
 }
 
-func (e *Engine) ListTodos(ctx context.Context, profile string, done *bool, page, size int) ([]platformapi.TodoTask, error) {
-	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
-	if adapter == nil {
-		return nil, fmt.Errorf("platform %q not configured", "dingtalkdws")
-	}
-	return adapter.ListTodos(ctx, strings.TrimSpace(profile), done, page, size)
-}
-
 func (e *Engine) GetTodo(ctx context.Context, profile, taskID string) (platformapi.TodoTask, error) {
 	adapter := capabilityForContext[platformapi.Tasks](ctx, e, "dingtalkdws")
 	if adapter == nil {

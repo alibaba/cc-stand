@@ -232,6 +232,7 @@ stateDiagram-v2
 - 禁止修改主页面 DOM：功能型插件不允许修改主控制台的既有页面结构、审批弹窗或权限确认界面，避免伪造授权交互或随前端升级崩溃。
 - 后续扩展边界（不在一期实现）：
   - 第三方带界面插件采用 `kind: html`（对齐 MCP Apps SEP-1865），挂载在 `/plugins/app/<id>`，运行于不带 `allow-same-origin` 的 `sandbox="allow-scripts allow-forms"` iframe，静态资源经 `/api/plugin-assets/<id>/<path>` 下发严格 `Content-Security-Policy`（`connect-src 'none'`），通过 `postMessage` 由宿主核权后代调动作接口。
+  - 主控制台可以预留少数固定位置（例如 Stand 页底部）给插件放面板，沙箱规则和第三方页面相同。位置由主控制台定，插件只能选；审批、授权和安装界面不开放。
   - 页面整体风格定制（类似 Herdr 的主题）单独留作纯声明式主题包扩展，仅允许覆盖配色、字体、圆角等 CSS 变量 Token，不运行脚本、不改 DOM 结构，放到后续阶段评估。
 
 #### 工作区页面插件
@@ -276,9 +277,137 @@ sequenceDiagram
 - 执行载体与 Stand 调用入口：
   - Stand 侧通过统一受控接口 `POST /api/plugins/{id}/actions/{action}` 与 CLI `cc-stand plugin act <plugin>:<action> --params '<json>'` 调用插件动作（CLI 先换到当前轮次的凭证，`--stand`、`--cc` 不用填；执行会话不能调用）；后端先按 CC `boundary.allowed_actions` 做第四层边界核验，再过 `AuthorizeAction`（插件激活 ∩ 权限已授 ∩ `stand_ids` 白名单）。
   - `Engine.SetPluginManager` 装配后，Stand 提示词上下文会自动按当前 Stand 与 CC 边界注入允许调用的插件动作说明及 `skills/` 文档（只读且防目录逃逸）。
-  - 一期支持 `runtime.kind: builtin`，在 `bridge` 内路由到已注册的 `platform.Tasks` 与 `platform.Calendar` 能力。
+  - 一期支持 `runtime.kind: builtin`，由 `bridge` 从 `plugins/runtime` 的注册表找到编译进程序的插件来执行，见[插件契约](#插件契约动作出口与官方插件归位)。
   - 后续阶段按同一动作协议（输入 `params` + `stand_id`，输出结构化结果）平滑扩展 `cli`（独立子进程、最小环境变量、JSON stdin/stdout、超时上限 30s）、`http`（受控 HTTP 请求）与 `mcp`（`bridge` 作为客户端托管 MCP Server，按 `stand_ids` 过滤暴露工具、写工具过审批、外部凭据走 OS Keychain）。
 - 产物登记：`artifacts` 声明插件产出类型（如 `todo`、`calendar_event`），供动态流归类与后续知识库出处关联。
+
+## 插件契约：动作出口与官方插件归位
+
+触发器这一侧已经有统一契约 `TriggerSource`（抽到中性包 `internal/trigger`，由 `bridge` 与 `plugins/runtime` 平级别名复用，见[统一调度框架](plugin-heartbeat-design.md)），本节补上动作这一侧，并把日历、待办与工作区从 `bridge` 移到各自的包里。
+
+| 步骤 | 内容 | 状态 |
+| --- | --- | --- |
+| 1 | 建 `plugins/runtime` 与 `internal/trigger`，日历、待办、工作区移出 `bridge`，非轮次动作入口接入检查点 | 已实现 |
+| 2 | `platform.IsUnknownMutation` 映射 `unknown`（504 + `outcome: unknown`）、`params[].type` 静/动态校验；官方清单随程序更新 | 部分已实现（清单自动同步待补） |
+| 3 | 批准后执行、读动作、`visibility`、对话里的旧待办并入插件 | 等 [#74](https://github.com/alibaba/cc-stand/issues/74) |
+
+### 要解决的问题
+
+1. 动作写死在 `bridge` 的一个 `switch` 里，加一个动作就要改核心；插件页面的新建、修改接口又各写了一遍。（第 1 步）
+2. 平台已经能区分「确定失败」和「结果不明」（`platform.IsUnknownMutation`），动作接口却一律返回普通错误，Stand 可能重试出重复的日程。（第 2 步）
+3. 参数类型只写在清单里，后端没有检查。（第 2 步）
+4. 官方插件的清单在安装时写到磁盘，之后不随程序更新，已安装的用户看不到新加的内容。（第 2 步）
+5. 待办有两套实现。钉钉对话里的旧待办（`cc-stand todo` 和 Action Plan 的待办动作）不经过待办插件，停用插件也关不掉。（第 3 步）
+
+### 不变量
+
+1. **插件只管怎么做，框架管能不能做。** 授权、CC 边界、发送策略、批准和记录都在框架，插件不自己判断。
+2. **声明了触发器或动作，就必须走 CC。** 只有页面的插件可以没有这两项，但不能另开通道触发或外发。
+3. **`Prepare` 只做本地检查，`Execute` 才访问外部。** 以后批准放在两者之间。
+4. **框架不自动重试写动作。**
+5. **核心不依赖具体插件。** `bridge` 不导入插件包，也不写死插件的 id。过渡期的例外：旧待办实现、旧动作名 `todo`、页面地址的转发表（`bridge/plugins_builtin.go`），以及检查点的 `plugin.todo.write`、`plugin.calendar.write`。
+
+### 一次动作怎么走
+
+```mermaid
+flowchart LR
+    S["Stand 轮次<br/>plugin act"] --> G
+    U["插件页面<br/>本人点击"] --> G
+    G["框架<br/>授权、CC 边界、发送策略"] --> P["插件 Prepare<br/>本地检查参数"]
+    P --> K["预留给 #74<br/>批准、记录"]
+    K --> X["插件 Execute<br/>访问平台"]
+    X --> R["框架<br/>返回结果"]
+
+    classDef fw fill:#fff1bd,stroke:#bb8a19,color:#513a00
+    classDef ad fill:#eee5fc,stroke:#9264bc,color:#402264
+    classDef old fill:#e2efff,stroke:#5087c8,color:#153d70
+    classDef later fill:#f5f6f8,stroke:#8b95a5,stroke-dasharray:5 4,color:#354358
+    class G,R fw
+    class P,X ad
+    class S,U old
+    class K later
+```
+
+页面写入由检查点的「只给本人」策略把关，代替 CC 边界和发送策略；非 Proxy 轮次直接调用 `POST /api/plugins/{id}/actions/{action}` 同样走 `OwnerOnly` 检查点（`plugin.action.execute`），执行轮次一律拒绝，防止运行中的 Agent 剥离轮次头绕过鉴权、白名单和发送策略。页面和 Stand 用同一个 `Prepare` 和 `Execute`。
+
+### 接口
+
+契约在 `plugins/runtime`，和 `agent/runtime` 对应。主要类型如下，完整说明见代码：
+
+```go
+type Definition struct {
+	Manifest []byte // plugin.yaml
+	Recipe   string // RECIPE.md
+	Order    int    // 在插件列表和导航里的先后
+	Triggers func(EnvFunc) map[string]TriggerSource
+	Actions  map[string]Action
+	Queries  map[string]Query // 插件页面用的查询，不写进清单，Stand 调不到
+}
+
+type Action struct {
+	Prepare func(params map[string]any) (Prepared, error)
+	Execute func(ctx context.Context, env Env, prepared Prepared) (any, error)
+}
+
+type Prepared struct{ Params map[string]any } // 能存成 JSON
+
+type Env struct {
+	Profile    string // 平台账号；空表示默认账号
+	SelfUserID string
+	Tasks      platform.Tasks
+	Calendar   platform.Calendar
+}
+```
+
+- **插件包在 `init` 里登记**，由 `cmd/cc-stand` 导入，和 Agent 一样。登记时核对清单：触发器和动作声明了没实现，或实现了没声明，程序直接起不来。
+- **账号和平台能力每次调用时传入**，现在都是默认账号，以后支持多个账号不用改插件。触发器来源拿到的是 `EnvFunc`，每次检查时取：平台配置会热更新，存下来会一直用旧的。
+- **`Prepare` 不访问平台**，不拖慢自动执行，也少一个会失败的地方。给本人看的摘要等 #74 一起加，到时按 id 向平台查真实标题：Stand 传来的标题可能和 id 对不上，会让本人批准错对象。
+- **建日程时的视频会议**：Stand 没写时不加；页面没选时传 `null`，由平台决定。
+
+### 动作结果（第 2 步）
+
+| 结果 | 含义 | Stand 该怎么做 |
+| --- | --- | --- |
+| `rejected` | 没有执行：没通过检查，或参数不对 | 按说明改参数，或告诉本人 |
+| `succeeded` | 已完成 | 继续 |
+| `failed` | 确定没有生效 | 可以重试 |
+| `unknown` | 可能已经生效 | 不重试，告诉本人去平台核对 |
+
+`unknown` 对应 HTTP `504` 与 `{"ok": false, "outcome": "unknown", "retryable": false, ...}`（与确定失败的 `502` + `outcome: "failed"` 及参数拒绝的 `400` + `outcome: "rejected"` 区分）；CLI 没有成功时以非零码退出。动作时限（`runtime.timeout_sec`）与脱离调用方取消的写动作上下文保护待后续步骤补齐。
+
+### 官方插件归位
+
+```text
+internal/trigger/    # 跨来源中性的事件触发契约（插件与文档变化共用）
+plugins/
+├── runtime/         # 插件契约与注册表
+├── calendar/        # plugin.yaml、RECIPE.md、触发器、动作、查询
+├── todos/           # plugin.yaml、RECIPE.md、触发器、动作、查询
+└── workspace/       # 纯页面插件：plugin.yaml、RECIPE.md（无触发器、无动作）
+```
+
+换一个插件也用得上的留在框架：调度、去重、授权、CC 边界、发送策略、选择平台和账号。只和具体插件有关的留在各自的包里。
+
+依赖方向：`cmd/cc-stand → plugins/calendar、plugins/todos、plugins/workspace → plugins/runtime → platform、internal/trigger`，`bridge → internal/trigger、plugins/runtime`（且非插件的 `bridge/trigger_source.go`、`bridge/doc_triggers.go` 只依赖 `internal/trigger`，不反向依赖 `plugins/runtime`）。插件包不能导入 `bridge`，也不能互相导入，由 `scripts/check-cc-stand-boundary.sh` 检查。它们仍随程序编译和发布；原生页面留在 `web/`。`Engine.pluginEnv(ctx, platform, profile)` 已留出平台与账号参数扩展点，未指定时暂默认 `"dingtalkdws"`，等 [#94](https://github.com/alibaba/cc-stand/issues/94) 去掉默认硬编码。
+
+**清单以程序内置的为准（第 2 步）。** 启动时更新磁盘上的官方清单，只保留用户改过的 `runtime.interval_sec` 和 `runtime.timeout_sec`，其他改动先备份再覆盖。新版本增加了权限时，照旧进入 `pending_reapproval`。
+
+两个插件都不需要自己的数据库，实时读平台。人际图谱这类有状态的插件，数据放 `plugin-data/<id>/`。
+
+### 等 #74 的部分（第 3 步）
+
+在那之前现有行为不变：需要批准的写动作仍然拒绝，不另做一套插件审批；CC 没写 `allowed_actions` 仍表示全部允许；`visibility` 还没有检查，目前也没有插件用到。
+
+**读动作也要等。** 按现有规则加上「查日程」，自动发送的 CC 就能查到本人的日程，别人在群里一问就可能发出去，所以要先定「谁能查」。代价是 Stand 查不到日程的 id，不能按要求改或取消某个日程，约会议（[#45](https://github.com/alibaba/cc-stand/issues/45)）也要等。
+
+插件这一侧需要 #74：把 `Prepared` 存下来等本人批准、批准后原样执行；执行前再查一次授权；重启后把没执行完的按 `unknown` 处理；能区分「本人要求」和「别人触发」。
+
+旧待办带着批准、去重、失败恢复和动作间的先后关系，都在 Action Plan 里，所以也放在这一步。并入时，待办插件停用不能连带拒绝同一轮里的回复。
+
+### 验证
+
+- **第 1 步**：`TestOfficialPluginRequests` 逐条核对动作和页面接口的状态码、返回内容和发给平台的参数，对照的记录是移动之前生成的。`TestSourceFollowsThePlatform` 核对平台热更新后来源用的是新平台，`TestRegisterChecksTheManifestAgainstTheCode` 核对清单与实现不一致时登记失败。
+- **第 2 步**要覆盖：超时返回 `unknown` 且只写一次；清单更新后已安装的用户能看到变化，改过的检查周期还在。给 Stand 的结果说明变了，要按[智能体交互验证规范](agent-interaction-verification.md)做 L2。
 
 ## 插件发现与 Gallery 机制
 
@@ -339,13 +468,14 @@ sequenceDiagram
 | 升级或编辑清单新增未授权限 | 自动转为 `status: pending_reapproval` 并暂停运行，移出导航入口，等本人重新确认后恢复。 |
 | Agent 尝试直接调用安装/授权/卸载接口 | 后端鉴权层直接返回 403，不改状态、不落盘。 |
 | 当前消息平台未实现 `Tasks` 或 `Calendar` | 插件页与 CC 明确展示平台不支持，不空转、不伪造成功结果。 |
-| 待办或日历平台写入超时/结果不明 | 进入 Action Plan 既有 `unknown` 人工核对状态，不盲目重放造成重复创建。 |
+| 待办或日历平台写入超时/结果不明 | 对话里的建待办进入 Action Plan 既有 `unknown` 人工核对状态。插件动作目前只返回普通错误，改为返回 `unknown` 的设计见[插件契约](#插件契约动作出口与官方插件归位)。两者都不自动重放。 |
 | 官网 Gallery 静态索引不可达 | 控制台降级为仅展示本地已安装插件与内置官方插件（待办、日历），不影响任何本地功能。 |
 
 ## 外部参考与取舍
 
 - Herdr App 与 Gallery（`herdrdev/herdr-app`、`herdr.dev/gallery/`）：吸收其白盒目录、面向 Agent 自动维护的规范指南、`RECIPE.md`、`check` 静态校验，以及基于 GitHub Topic 的零后端 Gallery 发现与 Star 排序机制；不照搬其「mod 是完全受信脚本且无权限确认」的假设，因为 cc-stand 挂载个人真实工作 IM 账号。
 - DeepSeek Harness（`deepseek-ai/deepseek-harness`）：吸收其双层清单分离（声明与本地启停分离）、能力 Seam 三角色解耦、可逆副作用回收，以及「非会话数据独立持久化且对模型不可见」原则；不照搬其进程内加载 Node/Cordis 模块的做法，cc-stand 保持 Go 单二进制重内核与进程外隔离。
+- Magpie（`yetone/magpie`）：吸收其「内核固定、只开放指定扩展点」的做法，包括内置插件各自成包并用测试禁止核心反向依赖、页面只能读声明过的数据、主界面只开放固定位置的面板；不照搬其社区插件后台代码拥有用户全部权限、以及插件页面可以替换内置页面的做法。
 - Antigravity / MCP Apps（SEP-1865）：吸收其后端硬拒绝 Agent 写插件权限接口、`visibility: [model, app]` 分离，以及后续第三方界面走 opaque-origin iframe + `postMessage` 的沙箱路线。
 
 ## 后续实现拆分与验证分级

@@ -14,6 +14,7 @@ import (
 	"github.com/alibaba/cc-stand/bridge/eventinbox"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
+	"github.com/alibaba/cc-stand/plugins/runtime"
 )
 
 // 插件触发的全程：真实的日历来源 → 调度衔接 → 事件收件箱 → 处理方为触发它的那条 CC 开轮次。
@@ -42,14 +43,25 @@ func newPluginTriggerFixture(t *testing.T) *pluginTriggerFixture {
 		Source: CCSource{Kind: CCSourcePlugin, Ref: "calendar:before_event"},
 		When:   dingconfig.CCWhen{PluginParams: map[string]any{"lead_minutes": 30, "title_keywords": []string{"评审"}}},
 	})
-	source := &calendarTriggerSource{list: func(context.Context, string, string) ([]platformapi.CalendarEvent, error) {
-		return []platformapi.CalendarEvent{f.event}, nil
-	}}
+	calendar, _ := pluginruntime.DefaultRegistry.Lookup("calendar")
+	source := calendar.Triggers(func(context.Context) pluginruntime.Env {
+		return pluginruntime.Env{Calendar: fixtureCalendar{event: &f.event}}
+	})["before_event"]
 	f.engine.heartbeat.Store(newEngineHeartbeat())
 	f.sched = newTriggerScheduler(f.engine, pm, func(PluginManifest, PluginTrigger) (TriggerBinding, bool) {
 		return TriggerBinding{Source: source, Interval: time.Minute, Timeout: 30 * time.Second}, true
 	})
 	return f
+}
+
+// fixtureCalendar 是只有一条日程的日历。
+type fixtureCalendar struct {
+	platformapi.Calendar
+	event *platformapi.CalendarEvent
+}
+
+func (c fixtureCalendar) ListCalendarEvents(context.Context, string, string, string, int) ([]platformapi.CalendarEvent, error) {
+	return []platformapi.CalendarEvent{*c.event}, nil
 }
 
 func (f *pluginTriggerFixture) putRule(t *testing.T, rule CCRule) {

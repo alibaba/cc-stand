@@ -45,24 +45,24 @@ func (a *Adapter) CreateCalendarEvent(ctx context.Context, profile string, in Ca
 	start := strings.TrimSpace(in.Start)
 	end := strings.TrimSpace(in.End)
 	if title == "" {
-		return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: title is required")
+		return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: title is required"))
 	}
 	if start == "" || end == "" {
-		return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: start and end are required")
+		return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: start and end are required"))
 	}
 	if in.IsAllDay {
 		if _, err := time.Parse("2006-01-02", start); err != nil {
-			return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: all-day start must be yyyy-MM-dd")
+			return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: all-day start must be yyyy-MM-dd"))
 		}
 		if _, err := time.Parse("2006-01-02", end); err != nil {
-			return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: all-day end must be yyyy-MM-dd")
+			return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: all-day end must be yyyy-MM-dd"))
 		}
 	} else {
 		if _, err := time.Parse(time.RFC3339, start); err != nil {
-			return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: start must be RFC3339")
+			return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: start must be RFC3339"))
 		}
 		if _, err := time.Parse(time.RFC3339, end); err != nil {
-			return CalendarEvent{}, fmt.Errorf("dingtalkdws: create calendar event: end must be RFC3339")
+			return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: create calendar event: end must be RFC3339"))
 		}
 	}
 	args := []string{
@@ -107,7 +107,7 @@ func (a *Adapter) CreateCalendarEvent(ctx context.Context, profile string, in Ca
 func (a *Adapter) UpdateCalendarEvent(ctx context.Context, profile, eventID string, in CalendarEventUpdateInput) (CalendarEvent, error) {
 	id := strings.TrimSpace(eventID)
 	if id == "" {
-		return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: event id is required")
+		return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: event id is required"))
 	}
 	args := []string{"calendar", "event", "update", "--id", id}
 	title := strings.TrimSpace(in.Title)
@@ -118,22 +118,22 @@ func (a *Adapter) UpdateCalendarEvent(ctx context.Context, profile, eventID stri
 	}
 	if in.IsAllDay != nil {
 		if start == "" || end == "" {
-			return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: start and end are required when is_all_day is set")
+			return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: start and end are required when is_all_day is set"))
 		}
 		if *in.IsAllDay {
 			if _, err := time.Parse("2006-01-02", start); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: all-day start must be yyyy-MM-dd")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: all-day start must be yyyy-MM-dd"))
 			}
 			if _, err := time.Parse("2006-01-02", end); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: all-day end must be yyyy-MM-dd")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: all-day end must be yyyy-MM-dd"))
 			}
 			args = append(args, "--is-all-day")
 		} else {
 			if _, err := time.Parse(time.RFC3339, start); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: start must be RFC3339")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: start must be RFC3339"))
 			}
 			if _, err := time.Parse(time.RFC3339, end); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: end must be RFC3339")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: end must be RFC3339"))
 			}
 			args = append(args, "--is-all-day=false")
 		}
@@ -141,13 +141,13 @@ func (a *Adapter) UpdateCalendarEvent(ctx context.Context, profile, eventID stri
 	} else {
 		if start != "" {
 			if _, err := time.Parse(time.RFC3339, start); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: start must be RFC3339")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: start must be RFC3339"))
 			}
 			args = append(args, "--start", start)
 		}
 		if end != "" {
 			if _, err := time.Parse(time.RFC3339, end); err != nil {
-				return CalendarEvent{}, fmt.Errorf("dingtalkdws: update calendar event: end must be RFC3339")
+				return CalendarEvent{}, definiteTodoWriteError(fmt.Errorf("dingtalkdws: update calendar event: end must be RFC3339"))
 			}
 			args = append(args, "--end", end)
 		}
@@ -185,7 +185,7 @@ func (a *Adapter) UpdateCalendarEvent(ctx context.Context, profile, eventID stri
 func (a *Adapter) DeleteCalendarEvent(ctx context.Context, profile, eventID string) error {
 	id := strings.TrimSpace(eventID)
 	if id == "" {
-		return fmt.Errorf("dingtalkdws: delete calendar event: event id is required")
+		return definiteTodoWriteError(fmt.Errorf("dingtalkdws: delete calendar event: event id is required"))
 	}
 	_, err := a.withProfile(profile).runWriteCommand(ctx,
 		"calendar", "event", "delete",
@@ -193,7 +193,7 @@ func (a *Adapter) DeleteCalendarEvent(ctx context.Context, profile, eventID stri
 		"--format", "json",
 	)
 	if err != nil {
-		return fmt.Errorf("dingtalkdws: delete calendar event: %w", redactTodoError(err, profile, id))
+		return fmt.Errorf("dingtalkdws: delete calendar event: %w", classifyTodoWriteError(ctx, err, profile, id))
 	}
 	return nil
 }
