@@ -718,6 +718,256 @@ check_action_platform_boundary() {
 	fi
 }
 
+# DWS decoupling ratchet guard (Issue #94, docs/dingtalk-builtin-plugin-design.md).
+# 基线允许列表只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零：
+# - platform/dingtalkdws 直接 import 将在 PR-4 清零（0 个文件）；
+# - "dingtalkdws" 字面量将在 PR-4 收紧至设计文档登记的合法例外清单。
+check_bridge_dws_coupling() {
+	module_err="$TMP_ROOT/dws-coupling-module-error"
+	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
+		fail "cannot resolve the main Go module while checking bridge DWS coupling"
+		print_indented "$module_err"
+		return
+	fi
+
+	# 1. Direct imports of <module>/platform/dingtalkdws in bridge/ non-test Go files.
+	expected_imports="$TMP_ROOT/dws-imports-expected"
+	raw_imports="$TMP_ROOT/dws-imports-raw"
+	actual_imports="$TMP_ROOT/dws-imports-actual"
+	added_imports="$TMP_ROOT/dws-imports-added"
+	stale_imports="$TMP_ROOT/dws-imports-stale"
+	import_err="$TMP_ROOT/dws-imports-error"
+
+	# 只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零。
+	cat >"$expected_imports" <<'EOF'
+bridge/dws_authorization.go
+bridge/dws_availability.go
+bridge/dws_bundled.go
+bridge/dws_install.go
+bridge/dws_status.go
+bridge/engine.go
+bridge/message_events.go
+bridge/platform_plugins.go
+bridge/profile_repair.go
+bridge/require_org_on_subscribe.go
+bridge/server.go
+bridge/stock_migration.go
+bridge/subscription_merge.go
+bridge/types.go
+bridge/unified_repair.go
+EOF
+
+	: >"$raw_imports"
+	status=0
+	git -c core.quotePath=false grep --untracked -n -I -F "\"${module_path}/platform/dingtalkdws" -- \
+		'bridge/*.go' ':!*_test.go' ':!bridge/testdata/**' >"$raw_imports" 2>"$import_err" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect bridge imports of platform/dingtalkdws"
+		print_indented "$import_err"
+		return
+	fi
+	awk -F: -v pkg="${module_path}/platform/dingtalkdws" '{
+		file = $1
+		text = $0
+		sub(/^[^:]+:[0-9]+:/, "", text)
+		if (text ~ /^[[:space:]]*(import[[:space:]]+)?([[:alnum:]_.]+[[:space:]]+)?"/) {
+			pos = index(text, "\"" pkg)
+			if (pos > 0) {
+				nextch = substr(text, pos + length(pkg) + 1, 1)
+				if (nextch == "\"" || nextch == "/") {
+					print file
+				}
+			}
+		}
+	}' "$raw_imports" | LC_ALL=C sort -u >"$actual_imports"
+
+	LC_ALL=C comm -13 "$expected_imports" "$actual_imports" >"$added_imports"
+	LC_ALL=C comm -23 "$expected_imports" "$actual_imports" >"$stale_imports"
+
+	import_failed=0
+	if [ -s "$added_imports" ]; then
+		fail "bridge non-test Go files added a new direct import of platform/dingtalkdws (#94 ratchet)"
+		print_indented "$added_imports"
+		printf '%s\n' \
+			"  Use platform/* contracts instead of importing platform/dingtalkdws from bridge/." \
+			"  See docs/dingtalk-builtin-plugin-design.md." >&2
+		import_failed=1
+	fi
+	if [ -s "$stale_imports" ]; then
+		fail "bridge DWS import ratchet allowlist has stale entries; remove cleaned files in the same PR"
+		print_indented "$stale_imports"
+		printf '%s\n' \
+			"  Tighten the allowlist in scripts/check-cc-stand-boundary.sh (check_bridge_dws_coupling)" \
+			"  so removed platform/dingtalkdws imports cannot regress." >&2
+		import_failed=1
+	fi
+	if [ "$import_failed" -eq 0 ]; then
+		pass "bridge non-test imports of platform/dingtalkdws match the #94 ratchet baseline"
+	fi
+
+	# 2. Hardcoded "dingtalkdws" literals in bridge/ non-test Go files.
+	expected_literals="$TMP_ROOT/dws-literals-expected"
+	raw_literals="$TMP_ROOT/dws-literals-raw"
+	actual_literals="$TMP_ROOT/dws-literals-actual"
+	added_literals="$TMP_ROOT/dws-literals-added"
+	stale_literals="$TMP_ROOT/dws-literals-stale"
+	literal_err="$TMP_ROOT/dws-literals-error"
+	max_literal_lines=110
+
+	# 只允许缩减、禁止新增，随 #94 PR-2/3/4 逐步清零至设计文档登记的合法例外清单。
+	cat >"$expected_literals" <<'EOF'
+bridge/action_plan_todo.go
+bridge/attachments.go
+bridge/dws_authorization.go
+bridge/dws_status.go
+bridge/engine.go
+bridge/message_archive.go
+bridge/message_migration.go
+bridge/platform_capabilities.go
+bridge/platform_identity.go
+bridge/platform_plugins.go
+bridge/plugins_api.go
+bridge/profile_repair.go
+bridge/prompts.go
+bridge/require_org_on_subscribe.go
+bridge/rich.go
+bridge/semantic_context.go
+bridge/server.go
+bridge/stock_migration.go
+bridge/store.go
+bridge/subscription_commands.go
+bridge/subscription_merge.go
+bridge/talk.go
+bridge/trigger_reaction.go
+EOF
+
+	: >"$raw_literals"
+	status=0
+	git -c core.quotePath=false grep --untracked -n -I -F '"dingtalkdws"' -- \
+		'bridge/*.go' ':!*_test.go' ':!bridge/testdata/**' >"$raw_literals" 2>"$literal_err" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect bridge hardcoded \"dingtalkdws\" literals"
+		print_indented "$literal_err"
+		return
+	fi
+	awk -F: '{
+		file = $1
+		text = $0
+		sub(/^[^:]+:[0-9]+:/, "", text)
+		if (text !~ /^[[:space:]]*(\/\/|\/\*|\*)/) {
+			print file
+		}
+	}' "$raw_literals" >"$TMP_ROOT/dws-literals-code-files"
+	LC_ALL=C sort -u "$TMP_ROOT/dws-literals-code-files" >"$actual_literals"
+	actual_literal_lines=$(wc -l <"$TMP_ROOT/dws-literals-code-files" | tr -d ' ')
+
+	LC_ALL=C comm -13 "$expected_literals" "$actual_literals" >"$added_literals"
+	LC_ALL=C comm -23 "$expected_literals" "$actual_literals" >"$stale_literals"
+
+	literal_failed=0
+	if [ -s "$added_literals" ]; then
+		fail "bridge non-test Go files added a new file with hardcoded \"dingtalkdws\" (#94 ratchet)"
+		print_indented "$added_literals"
+		printf '%s\n' \
+			"  Pass platform instance / resolve capabilities instead of hardcoding \"dingtalkdws\"." \
+			"  See docs/dingtalk-builtin-plugin-design.md." >&2
+		literal_failed=1
+	fi
+	if [ -s "$stale_literals" ]; then
+		fail "bridge \"dingtalkdws\" literal ratchet allowlist has stale entries; remove cleaned files in the same PR"
+		print_indented "$stale_literals"
+		printf '%s\n' \
+			"  Tighten the allowlist in scripts/check-cc-stand-boundary.sh (check_bridge_dws_coupling)" \
+			"  so removed \"dingtalkdws\" literals cannot regress." >&2
+		literal_failed=1
+	fi
+	if [ "$actual_literal_lines" -gt "$max_literal_lines" ]; then
+		fail "bridge non-test \"dingtalkdws\" literal lines ($actual_literal_lines) exceed #94 ratchet ceiling ($max_literal_lines)"
+		printf '%s\n' \
+			"  Do not add new hardcoded \"dingtalkdws\" literals to existing bridge/ files." \
+			"  See docs/dingtalk-builtin-plugin-design.md." >&2
+		literal_failed=1
+	fi
+	if [ "$literal_failed" -eq 0 ]; then
+		pass "bridge non-test \"dingtalkdws\" literals match the #94 ratchet baseline ($actual_literal_lines/$max_literal_lines lines)"
+	fi
+
+	# 3. Indirect coupling via dwsAdapterFor / newDWSAdapter helpers in bridge/ non-test Go files.
+	expected_helpers="$TMP_ROOT/dws-helpers-expected"
+	raw_helpers="$TMP_ROOT/dws-helpers-raw"
+	actual_helpers="$TMP_ROOT/dws-helpers-actual"
+	added_helpers="$TMP_ROOT/dws-helpers-added"
+	stale_helpers="$TMP_ROOT/dws-helpers-stale"
+	helper_err="$TMP_ROOT/dws-helpers-error"
+	max_helper_lines=28
+
+	# 只允许缩减、禁止新增，随 #94 PR-3/5/6/7 清零至 0。
+	cat >"$expected_helpers" <<'EOF'
+bridge/action_plan_todo.go
+bridge/dws_authorization.go
+bridge/engine.go
+bridge/platform_identity.go
+bridge/platform_prompt.go
+bridge/profile_repair.go
+bridge/server.go
+bridge/subscription_commands.go
+bridge/subscription_merge.go
+bridge/talk.go
+bridge/unified_repair.go
+EOF
+
+	: >"$raw_helpers"
+	status=0
+	git -c core.quotePath=false grep --untracked -n -I -E '(^|[^[:alnum:]_])(dwsAdapterFor|newDWSAdapter)\(' -- \
+		'bridge/*.go' ':!*_test.go' ':!bridge/testdata/**' >"$raw_helpers" 2>"$helper_err" || status=$?
+	if [ "$status" -gt 1 ]; then
+		fail "cannot inspect bridge indirect DWS adapter helper calls"
+		print_indented "$helper_err"
+		return
+	fi
+	awk -F: '{
+		file = $1
+		text = $0
+		sub(/^[^:]+:[0-9]+:/, "", text)
+		if (text !~ /^[[:space:]]*(\/\/|\/\*|\*)/) {
+			print file
+		}
+	}' "$raw_helpers" >"$TMP_ROOT/dws-helpers-code-files"
+	LC_ALL=C sort -u "$TMP_ROOT/dws-helpers-code-files" >"$actual_helpers"
+	actual_helper_lines=$(wc -l <"$TMP_ROOT/dws-helpers-code-files" | tr -d ' ')
+
+	LC_ALL=C comm -13 "$expected_helpers" "$actual_helpers" >"$added_helpers"
+	LC_ALL=C comm -23 "$expected_helpers" "$actual_helpers" >"$stale_helpers"
+
+	helper_failed=0
+	if [ -s "$added_helpers" ]; then
+		fail "bridge non-test Go files added a new file calling dwsAdapterFor/newDWSAdapter (#94 ratchet)"
+		print_indented "$added_helpers"
+		printf '%s\n' \
+			"  Resolve platform/* optional capabilities instead of calling DWS-specific adapter helpers." \
+			"  See docs/dingtalk-builtin-plugin-design.md." >&2
+		helper_failed=1
+	fi
+	if [ -s "$stale_helpers" ]; then
+		fail "bridge DWS helper ratchet allowlist has stale entries; remove cleaned files in the same PR"
+		print_indented "$stale_helpers"
+		printf '%s\n' \
+			"  Tighten the allowlist in scripts/check-cc-stand-boundary.sh (check_bridge_dws_coupling)" \
+			"  so removed dwsAdapterFor/newDWSAdapter references cannot regress." >&2
+		helper_failed=1
+	fi
+	if [ "$actual_helper_lines" -gt "$max_helper_lines" ]; then
+		fail "bridge non-test dwsAdapterFor/newDWSAdapter lines ($actual_helper_lines) exceed #94 ratchet ceiling ($max_helper_lines)"
+		printf '%s\n' \
+			"  Do not add new dwsAdapterFor/newDWSAdapter call sites in bridge/." \
+			"  See docs/dingtalk-builtin-plugin-design.md." >&2
+		helper_failed=1
+	fi
+	if [ "$helper_failed" -eq 0 ]; then
+		pass "bridge non-test dwsAdapterFor/newDWSAdapter calls match the #94 ratchet baseline ($actual_helper_lines/$max_helper_lines lines)"
+	fi
+}
+
 # The event pipeline (docs/event-pipeline-design.md). Event sources only write
 # to the event inbox; the functions that open a new round from an outside
 # trigger are reachable from the dispatcher's handlers only.
@@ -784,6 +1034,7 @@ check_legacy_prompt_references
 check_plugin_selector_source
 check_dependency_direction
 check_action_platform_boundary
+check_bridge_dws_coupling
 check_go_mod_tidy
 check_product_branding
 check_forbidden_peer_product_naming

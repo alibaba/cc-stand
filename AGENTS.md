@@ -154,6 +154,7 @@ deploy/install-launchd.sh  macOS user LaunchAgent deployment
 - `docs/agent-interaction-verification.md`：系统提示词、上下文、工具协议、消息路由、
   会话并发和模型决策副作用变更的分级验证规范。
 - `docs/platform-plugin-design.md`：插件注册、能力、身份命名空间、热更新与验证。
+- `docs/dingtalk-builtin-plugin-design.md`：钉钉内置插件解耦设计（#94）——`bridge/` 现存 DWS 耦合全量盘点与合法例外边界、`PollOnce` 拆分与接入 `#93` 调度内核、四个能力域接口草案（兼容 `#33` / `#142`）以及 4 个独立小 PR 的渐进迁移路线。
 - `docs/plugin-system-design.md`：4.0 用户级插件体系（#35）——安装目录与持久化隔离、`plugin.yaml` 与 `RECIPE.md` 格式、授权与扩权拦截、页面/触发器/动作接入 CC，以及基于 GitHub Topic 的 Gallery 发现与 Star 排序机制。
 - `docs/knowledge-base-design.md`：4.0 知识库设计（#36/#37/#38/#41）——Workspace 的 Git 数据放在 `<data_dir>/knowledge.git`（不放进 `workspace/`，免得影响 Agent 读规则和记忆），承载版本历史、文本搜索、修改建议与 `merge-tree` 预合并，SQLite 记录资料引用、实际查阅版本与修改建议状态；Stand 按 Agentic Search 自主查阅（先提交再从提交读取）并在草稿展示工具查阅记录，修改存为 `refs/cc-stand/proposals/` 下的提交、经本人确认后写入（含手动从改稿触发），单篇文档变化以独立 owner 接入 #93/#97 调度内核（文件级有效修订 SHA + `Wake`）并沿用 #82 独立通道；权限归口 #74，调优另开 Issue 走可插拔插件。
 - `docs/agent-runtime-decoupling.md`：运行时抽取与模块迁移。
