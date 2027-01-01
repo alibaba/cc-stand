@@ -126,11 +126,13 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
         ) : text ? (
           <div className={cn("text-sm", failed && "text-destructive")}><AgentMarkdown content={text} itemId={item.id} /></div>
         ) : null}
-        <div className="flex flex-wrap items-start gap-1">
+        <div className="flex flex-wrap items-start gap-1 empty:hidden">
           <References notes={notes} refs={refs} />
-          <span className="ml-auto shrink-0 self-center text-xs text-text-muted">
-            {state === "done" ? statusLabel(item.status) : <ReviewBadge state={state} item={item} />}
-          </span>
+          {(!toYou || align === "right") && (
+            <span className="ml-auto shrink-0 self-center text-xs text-text-muted">
+              {state === "done" ? statusLabel(item.status) : <ReviewBadge state={state} item={item} />}
+            </span>
+          )}
           {working && (
             <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0 text-text-muted" disabled={interrupt.isPending}
               onClick={() => interrupt.mutate(vars, done("中断"))}>
