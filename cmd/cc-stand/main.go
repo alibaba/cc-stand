@@ -42,6 +42,9 @@ import (
 	"github.com/alibaba/cc-stand/dingconfig"
 	"github.com/alibaba/cc-stand/internal/bundledws"
 	"github.com/alibaba/cc-stand/internal/distribution"
+	_ "github.com/alibaba/cc-stand/plugins/calendar"
+	_ "github.com/alibaba/cc-stand/plugins/todos"
+	_ "github.com/alibaba/cc-stand/plugins/workspace"
 )
 
 var (

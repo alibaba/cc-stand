@@ -1,0 +1,78 @@
+api_version: cc-stand.plugin/v1
+id: calendar
+name: 日历
+version: 1.0.0
+category: 办公协同
+summary: 按日程触发 Stand，也让它替你约会议。
+author: cc-stand 官方
+source: 钉钉 / 飞书
+homepage: https://github.com/alibaba/cc-stand/issues/45
+tags: [日历, 日程, 官方]
+
+runtime:
+  kind: builtin
+  capability: calendar
+
+permissions:
+  - id: calendar.read
+    label: 读取你的日程列表与详情
+    risk: read
+  - id: calendar.write
+    label: 创建、修改或取消你的日程
+    risk: external_write
+
+triggers:
+  - id: before_event
+    name: 日程开始前
+    description: 在日程开始前指定分钟数触发 Stand 准备材料；日程改期时触发随之重算
+    requires_permission: calendar.read
+    when_schema:
+      lead_minutes: {type: integer, default: 30, min: 5, max: 1440}
+      title_keywords: {type: string_list}
+  - id: after_event
+    name: 日程结束后
+    description: 在日程结束后指定分钟数触发 Stand 整理纪要和待办；日程改期时触发随之重算
+    requires_permission: calendar.read
+    when_schema:
+      delay_minutes: {type: integer, default: 5, min: 0, max: 240}
+      title_keywords: {type: string_list}
+
+actions:
+  - id: event_create
+    name: 建日程
+    description: 在平台日历创建一条日程或会议
+    requires_permission: calendar.write
+    visibility: [model, app]
+    side_effect: external_write
+    params:
+      - {name: title, label: 日程主题, type: string, required: true}
+      - {name: start, label: 开始时间, type: string, required: true}
+      - {name: end, label: 结束时间, type: string, required: true}
+  - id: event_update
+    name: 改时间
+    description: 调整已有日程的开始和结束时间
+    requires_permission: calendar.write
+    visibility: [model, app]
+    side_effect: external_write
+    params:
+      - {name: id, label: 日程 ID, type: string, required: true}
+      - {name: start, label: 新开始时间, type: string, required: true}
+      - {name: end, label: 新结束时间, type: string, required: true}
+  - id: event_delete
+    name: 取消日程
+    description: 取消一条日程
+    requires_permission: calendar.write
+    visibility: [model, app]
+    side_effect: external_write
+    params:
+      - {name: id, label: 日程 ID, type: string, required: true}
+
+artifacts:
+  - id: calendar_event
+    name: 日程
+
+page:
+  kind: builtin
+  route: /plugins/calendar
+  nav_label: 日历
+  nav_icon: calendar

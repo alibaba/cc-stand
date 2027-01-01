@@ -1,0 +1,18 @@
+api_version: cc-stand.plugin/v1
+id: workspace
+name: 工作区
+version: 1.0.0
+category: 界面
+summary: 把 Stand、对话和知识库摆在一起。按标签分组，拖动窗格自由拼接。
+author: cc-stand 官方
+source: 本机控制台
+tags: [分屏, 多窗口, 布局, 官方]
+
+runtime:
+  kind: builtin
+
+page:
+  kind: builtin
+  route: /workspace
+  nav_label: 工作区
+  nav_icon: workspace

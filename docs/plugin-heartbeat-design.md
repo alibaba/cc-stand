@@ -2,7 +2,7 @@
 
 **状态**　[定时 CC](timer-cc-design.md)、[临时脚本 CC](script-cc-design.md) 与日历、待办、插件脚本触发器已共用 Engine 的调度内核。见 [#93](https://github.com/alibaba/cc-stand/issues/93) 和 [#82](https://github.com/alibaba/cc-stand/pull/82)。
 
-框架在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`，插件来源在 `bridge/plugins_triggers.go` 和 `bridge/plugins_script.go`，定时来源在 `bridge/timer_scheduler.go`。
+框架在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`。来源的接口在 `internal/trigger`（`plugins/runtime` 与 `bridge` 共用），日历和待办的来源在 `plugins/calendar`、`plugins/todos`，脚本来源在 `bridge/plugins_script.go`，由 `bridge/plugins_triggers.go` 按清单找到；定时来源在 `bridge/timer_scheduler.go`。
 
 ## 1. 目标
 
