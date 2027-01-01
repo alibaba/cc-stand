@@ -29,7 +29,7 @@ vi.mock("@/api/client", async (importOriginal) => {
 vi.mock("@/api/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/queries")>()),
   useSubscriptions,
-  useInbox: () => ({ data: [] }),
+  useInboxSidebar: () => ({ data: [] }),
   useInitMemory: () => ({ mutate: initMemoryMutate, isPending: false }),
   useDismissSubscription: () => ({ mutate: dismissMutate, isPending: false }),
 }))

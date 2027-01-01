@@ -245,7 +245,7 @@ export function extractReplyContent(item: InboxItem): string {
  * pending_reply 是 Agent 在旁边嘀咕两句（“对你说”），queued/processing 是系统仍在
  * 处理，都不是等待用户清理的待办。
  */
-export function isOpenItem(item: InboxItem): boolean {
+export function isOpenItem(item: Pick<InboxItem, "status">): boolean {
   return item.status === "draft" || item.status === "failed"
 }
 

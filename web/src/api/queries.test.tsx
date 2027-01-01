@@ -55,6 +55,8 @@ import {
   queryKeys,
   useConfig,
   useForkSubscription,
+  useInbox,
+  useInboxSidebar,
   useOverrideSelf,
   useStartSubscriptionCleanup,
   useSubscriptionCleanupPreview,
@@ -62,6 +64,39 @@ import {
   useUpdateConfig,
   useUpdateSubscription,
 } from "./queries"
+
+it("refreshes the sidebar via Inbox invalidation without sharing full-list or subscription data", async () => {
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  client.setQueryData(queryKeys.inbox, ["full"])
+  const subscriptionKey = [...queryKeys.inbox, "sidebar"]
+  client.setQueryData(subscriptionKey, ["subscription"])
+  apiGet.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "updated" }])
+  const { result, unmount } = renderHook(() => useInboxSidebar(), { wrapper })
+  await waitFor(() => expect(result.current.data).toEqual([]))
+  await act(() => client.invalidateQueries({ queryKey: queryKeys.inbox }))
+  await waitFor(() => expect(result.current.data).toEqual([{ id: "updated" }]))
+  expect(apiGet.mock.calls).toEqual([["/api/inbox?view=sidebar"], ["/api/inbox?view=sidebar"]])
+  expect(client.getQueryData(queryKeys.inbox)).toEqual(["full"])
+  expect(client.getQueryData(subscriptionKey)).toEqual(["subscription"])
+  unmount()
+  client.clear()
+})
+
+it("drops the full dashboard snapshot after its last observer leaves", async () => {
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  apiGet.mockReset().mockResolvedValueOnce([{ id: "full" }])
+  const { result, unmount } = renderHook(() => useInbox(), { wrapper })
+  await waitFor(() => expect(result.current.data).toEqual([{ id: "full" }]))
+  expect(apiGet).toHaveBeenCalledWith("/api/inbox")
+  unmount()
+  await waitFor(() => expect(client.getQueryState(queryKeys.inbox)).toBeUndefined())
+})
 
 describe("useOverrideSelf", () => {
   beforeEach(() => {

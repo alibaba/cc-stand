@@ -11,7 +11,7 @@ import {
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { notifyMemoryInitResult } from "@/lib/memory-init-toast"
-import { useDismissSubscription, useInbox, useInitMemory, useSubscriptions, useSyncSubscriptionMessages } from "@/api/queries"
+import { useDismissSubscription, useInboxSidebar, useInitMemory, useSubscriptions, useSyncSubscriptionMessages } from "@/api/queries"
 import { useMissionDetail, useMissionRecords } from "@/api/missions"
 import { MissionContextBar } from "@/components/missions/mission-context-bar"
 import { MissionPanel, type MissionPanelView } from "@/components/missions/mission-panel"
@@ -35,6 +35,7 @@ export function InboxPage() {
   const { mission } = useSearch({ strict: false }) as { mission?: string }
   const navigate = useNavigate()
   const subscriptions = useSubscriptions()
+  const items = useInboxSidebar().data ?? []
   const records = useMissionRecords(params.subscriptionId ?? "")
   const selectedDetail = useMissionDetail(mission)
   const [missionPanel, setMissionPanel] = React.useState<MissionPanelView | null>(mission ? { kind: "detail", id: mission } : null)
@@ -60,13 +61,14 @@ export function InboxPage() {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <Sidebar />
+      <Sidebar items={items} />
       {subscription ? (
         <>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <ConversationHeader
               key={subscription.id}
               subscription={subscription}
+              openItemCount={items.filter((i) => i.subscription_id === subscription.id && isOpenItem(i)).length}
               configurationOpen={missionPanel === null && inspectorOpen}
               onToggleConfiguration={() => {
                 setInspectorOpen(missionPanel !== null || !inspectorOpen)
@@ -121,20 +123,18 @@ export function InboxPage() {
 
 function ConversationHeader({
   subscription,
+  openItemCount,
   configurationOpen,
   onToggleConfiguration,
 }: {
   subscription: Subscription
+  openItemCount: number
   configurationOpen: boolean
   onToggleConfiguration: () => void
 }) {
   const initMemory = useInitMemory(subscription.id)
   const syncMessages = useSyncSubscriptionMessages(subscription.id)
-  const inbox = useInbox()
   const dismissSubscription = useDismissSubscription()
-  const openItemCount = (inbox.data ?? []).filter(
-    (i) => i.subscription_id === subscription.id && isOpenItem(i),
-  ).length
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-border bg-surface px-4 [&>button]:shrink-0">

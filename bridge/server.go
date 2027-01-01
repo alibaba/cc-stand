@@ -3089,6 +3089,18 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	subscriptionID := strings.TrimSpace(r.URL.Query().Get("subscription_id"))
 	includeSystem := r.URL.Query().Get("include_system") == "1" || r.URL.Query().Get("include_system") == "true"
+	visible := func(id, subID, talkID string, generation uint64) bool {
+		if subscriptionID != "" && subID != subscriptionID || !includeSystem && isMemoryRunItemID(id) {
+			return false
+		}
+		if talkID != "" {
+			return talkOwnsInboxItem(talkOwners[talkID], &InboxItem{ID: id, SubscriptionID: subID, TalkID: talkID, TalkGeneration: generation})
+		}
+		return activeSubscriptions[subID]
+	}
+	if r.URL.Query().Get("view") == "sidebar" {
+		return s.engine.Store().listInboxSidebar(r.Context(), visible, r.URL.Query().Get("sort") == "asc")
+	}
 	// When a subscription filter is present, copy and sort only that
 	// subscription's items instead of the entire global inbox. The merged
 	// variants include terminal rounds evicted from memory (issue #688576)
@@ -3099,14 +3111,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	filtered := make([]*InboxItem, 0, len(items))
 	for _, item := range items {
-		if item.TalkID != "" {
-			if !talkOwnsInboxItem(talkOwners[item.TalkID], item) {
-				continue
-			}
-		} else if !activeSubscriptions[item.SubscriptionID] {
-			continue
-		}
-		if !includeSystem && isMemoryRunItemID(item.ID) {
+		if !visible(item.ID, item.SubscriptionID, item.TalkID, item.TalkGeneration) {
 			continue
 		}
 		filtered = append(filtered, s.engine.markSelfInboxItem(item))

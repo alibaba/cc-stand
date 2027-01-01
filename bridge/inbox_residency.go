@@ -17,13 +17,9 @@ import "time"
 // rehydrate on demand. Message bodies, events, plans and attempts are
 // deliberately absent.
 type inboxSummary struct {
-	ID             string
-	SubscriptionID string
-	Status         InboxStatus
-	Direct         bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	SentAt         *time.Time
+	inboxSidebarRow
+	Direct bool
+	SentAt *time.Time
 	// ActivityAt is max(CreatedAt, UpdatedAt, SentAt, newest message time),
 	// precomputed at load/eviction so aggregates never need the message list.
 	ActivityAt time.Time
@@ -31,13 +27,9 @@ type inboxSummary struct {
 
 func summarizeInboxItem(item *InboxItem) inboxSummary {
 	summary := inboxSummary{
-		ID:             item.ID,
-		SubscriptionID: item.SubscriptionID,
-		Status:         item.Status,
-		Direct:         item.Direct,
-		CreatedAt:      item.CreatedAt,
-		UpdatedAt:      item.UpdatedAt,
-		ActivityAt:     inboxTerminalActivityAt(item),
+		inboxSidebarRow: projectInboxSidebar(item),
+		Direct:          item.Direct,
+		ActivityAt:      inboxTerminalActivityAt(item),
 	}
 	if item.SentAt != nil {
 		sentAt := *item.SentAt

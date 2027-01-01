@@ -490,6 +490,17 @@ export function fetchOlderMessages(id: string, before: string) {
   )
 }
 
+export type InboxSidebarRow = Pick<InboxItem, "id" | "subscription_id" | "status" | "updated_at">
+
+export function useInboxSidebar() {
+  return useQuery({
+    // Keep prefix invalidation, but never alias a subscription ID or full list.
+    queryKey: [...queryKeys.inbox, { view: "sidebar" }],
+    queryFn: () => api.get<InboxSidebarRow[]>("/api/inbox?view=sidebar"),
+    refetchInterval: 15_000,
+  })
+}
+
 export function useInbox(opts?: { includeSystem?: boolean }) {
   const includeSystem = !!opts?.includeSystem
   return useQuery({
@@ -498,6 +509,8 @@ export function useInbox(opts?: { includeSystem?: boolean }) {
       api.get<InboxItem[]>(
         includeSystem ? "/api/inbox?include_system=1" : "/api/inbox",
       ),
+    // Do not retain a full dashboard/runtime snapshot after leaving the page.
+    gcTime: 0,
     refetchInterval: 15_000,
   })
 }

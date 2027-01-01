@@ -632,6 +632,10 @@ Inbox 历史较大时尤其明显；修复版会先显示当前读取的结果�
 `/api/inbox?subscription_id=...` 的状态码和请求耗时。排查时记录版本、耗时和错误分类即可，
 不要复制聊天正文或凭据。不要用“重跑”任务替代页面刷新，以免重复业务操作。
 
+会话页的侧栏和顶部计数共用 `/api/inbox?view=sidebar`，只取轮次标识、订阅、状态和更新时间。
+若历史较多时切换会话仍然卡顿，可分别记录该请求和当前订阅 `/api/inbox?subscription_id=...`
+的响应大小与耗时。工作台卡片和运行状态仍会读取完整列表。
+
 ## 旧 Mission 消息无法忽略
 
 旧版本的 `required cross-conversation work and cannot be ignored` 来自必需子任务限制。

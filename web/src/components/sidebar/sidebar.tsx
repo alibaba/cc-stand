@@ -8,7 +8,7 @@ import {
   useBlockedInbox,
   useDwsStatus,
   useActiveProfiles,
-  useInbox,
+  type InboxSidebarRow,
   useSubscriptions,
   useUpdateSubscription,
   useDismissAll,
@@ -80,23 +80,24 @@ function UnreadCount({ count, active }: { count: number; active: boolean }) {
 }
 
 export function Sidebar({
+  items,
   addOpen: controlledAddOpen,
   onAddOpenChange,
   stackedOnMobile = false,
   useGuidedFirstSubscription = false,
   showSendPolicyFilter = true,
 }: {
+  items: InboxSidebarRow[]
   addOpen?: boolean
   onAddOpenChange?: (open: boolean) => void
   stackedOnMobile?: boolean
   useGuidedFirstSubscription?: boolean
   showSendPolicyFilter?: boolean
-} = {}) {
+}) {
   const params = useParams({ strict: false }) as { subscriptionId?: string }
   const navigate = useNavigate()
   const subscriptions = useSubscriptions()
   const updateSub = useUpdateSubscription()
-  const inbox = useInbox()
   const blocked = useBlockedInbox()
   const dismissAll = useDismissAll()
   const dwsStatus = useDwsStatus()
@@ -151,7 +152,6 @@ export function Sidebar({
       setSendPolicyFilter(sendPolicyFilter)
   }, [setSendPolicyFilter, sendPolicyFilter, sendPolicyFilterRaw])
 
-  const items = inbox.data ?? []
   const openCount = items.filter(isOpenItem).length
 
   // 阻塞按投递动作状态判定：计数与订阅可见性都来自 GET /api/inbox/blocked。
