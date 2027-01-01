@@ -6,9 +6,26 @@ Connect an agent to your DingTalk account or use an event from a calendar or tas
 
 A type selects the protocol. An instance names a connection. The subscription selects that instance with `platform` and selects its account with `source.profile`. Use separate names for separate connections so a change of identity does not mix their histories.
 
+DingTalk DWS remains the default. To use another connector, set `platforms.<name>.type` and configure its `options` below. Keep `send_policy: approval` until you have checked the account and destination.
+
+- `slack` reads the workspace grant from `dir`. The process-wide `CC_STAND_SLACK_USER_TOKEN` overrides that grant. Avoid setting it when using multiple accounts.
+- `lark` uses an authorized `lark-cli` profile. Set `profile` and optionally `configDir` and `binPath`.
+- `gmail` requires an absolute `dir` dedicated to one mailbox. The integrating application must verify the Google OAuth grant or app password and save it through the adapter's `Install` method.
+
+Slack OAuth and Gmail sign-in require the Go adapter APIs. Adding a platform does not sign you in. Keep tokens and app passwords out of YAML.
+
 ## Add an agent {#接入新-agent}
 
 Choose an agent already built into cc-stand, sign in through its own CLI and select the configured instance in your subscription. See the setup guides for [Pi](./pi.md) and [QwenWork](./qwenwork.md). A new agent adapter is a Go package that requires registration and a rebuild.
+
+## Optional LinkedIn and personal WeChat connectors {#可选的-linkedin-和个人微信}
+
+Check platform terms, account authorization and message privacy before enabling either connector. Start with `send_policy: approval` and an isolated conversation.
+
+- `linkedin` uses a session hosted by Unipile. Set `options.account_id` and a private `options.config_dir` containing `linkedin-key.secret`. Use your member ID as `source.profile` and an existing chat ID as `source.conversation_id`.
+- `wechat` reads a local push queue through a separately installed, unofficial `wechat-cli`. Set `options.profile` to the CLI profile and `source.profile` to the receiver account. The queue has limited retention. Review public callback access before enabling media uploads.
+
+See the [setup and removal guide](../OPTIONAL_CONNECTORS_LINKEDIN_WECHAT.md) for configuration examples and limits.
 
 ## Event triggers in 4.0 {#40-用户级插件触发器}
 

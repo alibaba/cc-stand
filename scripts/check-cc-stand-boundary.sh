@@ -30,6 +30,13 @@ print_indented() {
 	sed 's/^/  /' "$1" >&2
 }
 
+# The optional connectors share one runtime inventory across both checks.
+add_optional_packages() {
+	printf '%s\n' platform/linkedin platform/wechatcli \
+		platform/wechatcli/imagefile platform/wechatcli/videofile >>"$1"
+	LC_ALL=C sort -o "$1" "$1"
+}
+
 check_runtime_dependencies() {
 	expected="$TMP_ROOT/runtime-expected"
 	module_err="$TMP_ROOT/runtime-module-error"
@@ -62,16 +69,24 @@ cmd/cc-stand
 cmd/cc-stand/tui
 dingconfig
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
+platform/gmail
+platform/larkcli
+platform/slackcli
 EOF
+	add_optional_packages "$expected"
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
 		fail "cannot resolve the main Go module; run 'go list -m' and fix the reported error"
@@ -158,16 +173,27 @@ deploy
 dingconfig
 internal/acptest
 internal/bundledws
+internal/childproc
+internal/cliio
 internal/cliresolve
 internal/distribution
 internal/issue
 internal/oneshotcli
+internal/owner
+internal/privatefile
 internal/procgroup
 internal/semver
 internal/textutil
 platform
 platform/dingtalkdws
+platform/gmail
+platform/gmail/gmailtest
+platform/larkcli
+platform/pluginrpc
+platform/slackcli
 EOF
+	printf '%s\n' internal/hookdiag internal/unipiletest internal/wxresident >>"$expected"
+	add_optional_packages "$expected"
 
 	if ! module_path=$(go list -m -f '{{.Path}}' 2>"$module_err"); then
 		fail "cannot resolve the main Go module while checking the repository package surface"
@@ -213,7 +239,7 @@ EOF
 		pass "repository contains only the reviewed Go packages on linux, darwin, and windows"
 	else
 		printf '%s\n' \
-			"  The boundary includes the cc-stand runtime packages plus deploy and internal/acptest." \
+			"  The boundary includes the cc-stand runtime packages plus test helpers and platform/pluginrpc." \
 			"  Delete hidden legacy packages or explicitly review any intended package addition." >&2
 	fi
 }
@@ -243,7 +269,13 @@ agent/qwenwork
 agent/runtime
 agent/traecli
 platform/dingtalkdws
+platform/gmail
+platform/larkcli
+platform/pluginrpc
+platform/slackcli
 EOF
+	printf '%s\n' platform/linkedin platform/wechatcli >>"$expected"
+	LC_ALL=C sort -o "$expected" "$expected"
 
 	git ls-files --cached --others --exclude-standard -- agent platform >"$tracked"
 	: >"$existing"

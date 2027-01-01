@@ -134,7 +134,7 @@ zip on Windows).
 
 ## Locally verified runtime dependency license texts
 
-This collection covers 37 resolved OSS Go runtime modules and 194 of the 197
+This collection covers 40 resolved OSS Go runtime modules and 194 of the 197
 production Web packages in the lock closure. The remaining three packages
 declare MIT in their package metadata but do not contain a top-level license
 file in the locally installed copies: `@uiw/codemirror-extensions-basic-setup`
@@ -149,11 +149,33 @@ Identical texts are grouped; attribution text is retained. Build tools, Rust
 desktop dependencies and separately downloaded DWS binaries are not covered by
 this collection. Their distribution notices must be checked with those artifacts.
 
-### 3 component notice(s): 911f8f578293
+### 1 component notice(s): cc0975a5f630
 
-- Go: golang.org/x/sys v0.42.0 (LICENSE)
-- Go: golang.org/x/sync v0.20.0 (LICENSE)
-- Go: golang.org/x/term v0.40.0 (LICENSE)
+- Go: github.com/coder/websocket v1.8.15 (LICENSE.txt)
+
+```text
+Copyright (c) 2025 Coder
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+### 5 component notice(s): 911f8f578293
+
+- Go: golang.org/x/net v0.56.0 (LICENSE)
+- Go: golang.org/x/sync v0.21.0 (LICENSE)
+- Go: golang.org/x/sys v0.46.0 (LICENSE)
+- Go: golang.org/x/term v0.44.0 (LICENSE)
+- Go: golang.org/x/text v0.38.0 (LICENSE)
 
 ```text
 Copyright 2009 The Go Authors.

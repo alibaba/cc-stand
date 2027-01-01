@@ -1,0 +1,71 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@calendar.example header.s=s1;
+ spf=pass smtp.mailfrom=x@calendar.example;
+ dmarc=pass (p=NONE) header.from=calendar.example
+From: Google Calendar <invites@calendar.example>
+To: alex@team.example
+Subject: Invitation: Kick-off @ Mon Dec 14, 2026 11am - 11:30am (CET)
+Message-ID: <invitation@calendar.example>
+Date: Mon, 07 Dec 2026 09:05:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="m"
+
+--m
+Content-Type: multipart/alternative; boundary="a"
+
+--a
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Kick-off
+Monday Dec 14, 2026, 11am - 11:30am
+
+Reply for alex@team.example: Yes, No, Maybe
+--a
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><table cellspacing=3D"0" cellpadding=3D"0" border=3D"0" width=
+=3D"100%" style=3D"width:100%!important"><tr><td style=3D"padding:8px"><div=
+ style=3D"border:1px solid #dadce0;border-radius:8px;max-width:640px;font-f=
+amily:Roboto,Helvetica,Arial,sans-serif"><div style=3D"padding:20px 24px 8p=
+x"><span style=3D"font-size:20px;color:#3c4043">Kick-off</span><p style=3D"=
+font-size:14px;color:#3c4043;margin:12px 0 0"><b>When</b><br>Monday Dec 14,=
+ 2026 &sdot; 11am &ndash; 11:30am</p><p style=3D"font-size:14px;color:#3c40=
+43;margin:12px 0 0"><b>Guests</b><br><a href=3D"mailto:maya@north.example" =
+style=3D"color:#3c4043">maya@north.example</a> - organizer</p></div>
+<div style=3D"padding:12px 24px 20px"><table border=3D"0" cellspacing=3D"0"=
+ cellpadding=3D"0"><tr><td style=3D"border:1px solid #dadce0;border-radius:=
+4px 0 0 4px;padding:8px 16px"><a href=3D"https://calendar.example/r?a=3Dyes=
+" style=3D"color:#1a73e8;text-decoration:none;font-size:14px;font-weight:70=
+0">Yes</a></td><td style=3D"border:1px solid #dadce0;border-left:0;padding:=
+8px 16px"><a href=3D"https://calendar.example/r?a=3Dno" style=3D"color:#1a7=
+3e8;text-decoration:none;font-size:14px;font-weight:700">No</a></td><td sty=
+le=3D"border:1px solid #dadce0;border-left:0;border-radius:0 4px 4px 0;padd=
+ing:8px 16px"><a href=3D"https://calendar.example/r?a=3Dmaybe" style=3D"col=
+or:#1a73e8;text-decoration:none;font-size:14px;font-weight:700">Maybe</a></=
+td></tr></table></div></div></td></tr></table></body></html>
+--a
+Content-Type: text/calendar; charset="UTF-8"; method=REQUEST
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:x1
+DTSTART:20261214T100000Z
+SUMMARY:Kick-off
+END:VEVENT
+END:VCALENDAR
+
+--a--
+--m
+Content-Type: application/ics; name="invite.ics"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invite.ics"
+
+QkVHSU46VkNBTEVOREFSDQpNRVRIT0Q6UkVRVUVTVA0KQkVHSU46VkVWRU5UDQpVSUQ6eDENCkRU
+U1RBUlQ6MjAyNjEyMTRUMTAwMDAwWg0KU1VNTUFSWTpLaWNrLW9mZg0KRU5EOlZFVkVOVA0KRU5E
+OlZDQUxFTkRBUg0K
+
+--m--

@@ -1,0 +1,88 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@dataletter.example header.s=s1;
+ spf=pass smtp.mailfrom=x@dataletter.example;
+ dmarc=pass (p=NONE) header.from=dataletter.example
+From: The Data Letter <hello@dataletter.example>
+To: alex@team.example
+Subject: Issue 118: warehouses are getting cheaper
+Message-ID: <newsletter@dataletter.example>
+Date: Mon, 07 Dec 2026 09:01:00 +0000
+List-Unsubscribe: <https://dataletter.example/u>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+THE DATA LETTER
+
+Warehouses are getting cheaper. Three vendors cut prices this week.
+
+Read the story: https://click.dataletter.example/r/118?u=3D77
+
+Unsubscribe: https://dataletter.example/u
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.=
+w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns=3D"http://www.w3.org/1999/xhtml" xmlns:v=3D"urn:schemas-microso=
+ft-com:vml"><head><meta http-equiv=3D"Content-Type" content=3D"text/html; c=
+harset=3Dutf-8"><meta name=3D"viewport" content=3D"width=3Ddevice-width">
+<title>Issue 118</title><!--[if mso]><xml><o:OfficeDocumentSettings/></xml>=
+<![endif]-->
+<style type=3D"text/css">@import url('https://fonts.example/css?family=3DLo=
+ra');@font-face{font-family:Lora;src:url(https://fonts.example/l.woff2)}
+body{margin:0;background:#eef1f6}.h1{font-family:Lora,Georgia,serif;font-si=
+ze:28px;line-height:34px;color:#101828}.card{background:#ffffff;border-radi=
+us:12px}
+.btn{background-color:#2563eb;border-radius:8px;color:#ffffff!important;dis=
+play:inline-block;padding:12px 22px;text-decoration:none;font-weight:600}.p=
+reheader{display:none!important;max-height:0;overflow:hidden}
+@media only screen and (max-width:480px){.col{display:block!important;width=
+:100%!important}.card{padding:12px!important}}</style></head>
+<body bgcolor=3D"#eef1f6"><div class=3D"preheader">Three vendors cut prices=
+ this week. &zwnj;&nbsp;&zwnj;&nbsp;</div>
+<table role=3D"presentation" width=3D"100%" cellpadding=3D"0" cellspacing=
+=3D"0" border=3D"0" bgcolor=3D"#eef1f6"><tr><td align=3D"center" style=3D"p=
+adding:24px 12px">
+<table class=3D"card" role=3D"presentation" width=3D"600" cellpadding=3D"0"=
+ cellspacing=3D"0" border=3D"0" style=3D"width:600px;max-width:600px;backgr=
+ound:#fff"><tr><td style=3D"padding:24px 32px 8px">
+<table width=3D"100%" cellpadding=3D"0" cellspacing=3D"0" border=3D"0"><tr>=
+<td><img src=3D"https://img.dataletter.example/logo.png" width=3D"120" heig=
+ht=3D"36" alt=3D"The Data Letter" style=3D"display:block"></td><td align=3D=
+"right" style=3D"font:12px Arial,sans-serif;color:#667085">Issue 118 &middo=
+t; <a href=3D"https://dataletter.example/118" style=3D"color:#667085">View =
+online</a></td></tr></table>
+</td></tr><tr><td style=3D"padding:8px 32px"><img src=3D"https://img.datale=
+tter.example/hero.png" width=3D"536" height=3D"300" alt=3D"A chart that goe=
+s down" style=3D"display:block;width:100%;height:auto;border-radius:8px"></=
+td></tr>
+<tr><td style=3D"padding:16px 32px 0"><div class=3D"h1">Warehouses are gett=
+ing cheaper</div><p style=3D"font:16px/26px Arial,Helvetica,sans-serif;colo=
+r:#344054">Three vendors cut prices this week. The largest one lowered its =
+storage rate by a third, and the others followed within a day.</p>
+<table role=3D"presentation" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0"><tr><td><a class=3D"btn" href=3D"https://click.dataletter.example/r/118?=
+u=3D77&amp;to=3Dstory" style=3D"font-family:Arial,sans-serif">Read the stor=
+y</a></td></tr></table></td></tr>
+<tr><td style=3D"padding:24px 32px"><table width=3D"100%" cellpadding=3D"0"=
+ cellspacing=3D"0" border=3D"0"><tr>
+<td class=3D"col" width=3D"50%" valign=3D"top" style=3D"padding-right:12px;=
+font:14px/22px Arial,sans-serif;color:#475467"><strong style=3D"color:#1018=
+28">Tools</strong><br>A smaller query planner, written in a weekend.</td>
+<td class=3D"col" width=3D"50%" valign=3D"top" style=3D"padding-left:12px;f=
+ont:14px/22px Arial,sans-serif;color:#475467"><strong style=3D"color:#10182=
+8">Jobs</strong><br>Two teams look for an analytics engineer.</td></tr></ta=
+ble></td></tr>
+<tr><td style=3D"border-top:1px solid #eaecf0;padding:16px 32px 24px;font:1=
+2px/18px Arial,sans-serif;color:#98a2b3">You get this because you subscribe=
+d. <a href=3D"https://dataletter.example/u" style=3D"color:#98a2b3">Unsubsc=
+ribe</a></td></tr></table>
+</td></tr></table><img src=3D"https://click.dataletter.example/wf/open?upn=
+=3Dabc" width=3D"1" height=3D"1" border=3D"0" alt=3D""><img src=3D"https://=
+img.dataletter.example/p.gif" style=3D"width:1px;height:1px"></body></html>
+--alt--

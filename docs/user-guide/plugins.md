@@ -1,7 +1,7 @@
 # Agent 与消息平台接入
 
 cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人数字替身工作台。
-当前发布内置十五个 Agent 和钉钉 DWS；飞书等尚未内置。
+内置十五个 Agent。默认消息平台是钉钉 DWS，也可以按实例配置 Slack、飞书和 Gmail。
 插件目前是编译进 cc-stand 的 Go 包，注册后重新构建程序，不支持运行时下载或安装任意插件。
 
 仓库 Go 模块名为 `github.com/alibaba/cc-stand`，新增插件通过 `github.com/alibaba/cc-stand/agent/runtime`、`github.com/alibaba/cc-stand/platform`
@@ -37,9 +37,28 @@ subscriptions:
 `dingtalkdws` 是为既有 DWS 数据保留的实例名，只能绑定 DWS 类型；已有配置、订阅 ID、历史和主组织身份兼容。
 其他实例独立保存身份；同名账号或消息 ID 不会共享去重和发送状态。
 
+在 `platforms.<实例名>` 下选择 `type`，将对应选项写在该实例的 `options` 中。订阅的 `platform` 填实例名。新账号先保留 `send_policy: approval`，核对身份和会话后再批准发送。
+
+| type | 账号与选项 |
+| --- | --- |
+| `slack` | 用 `dir` 指向该工作区已有的授权目录。进程环境变量 `CC_STAND_SLACK_USER_TOKEN` 优先于目录中的授权，多个账号共用进程时请避免设置。可用 `CC_STAND_SLACK_BIN` 指定 Slack CLI。 |
+| `lark` | 先通过官方 `lark-cli` 登录。用 `profile` 选择账号，可用 `configDir` 和 `binPath` 指定 CLI 配置目录和程序路径。 |
+| `gmail` | `dir` 必须是该邮箱独占的绝对目录。接入方先通过适配器完成 Google OAuth 或验证应用专用密码，再调用 `Install` 保存授权。 |
+
+注册实例不会自动登录。Slack OAuth 和 Gmail 授权流程由接入方调用 Go 接口，控制台没有新增登录入口。不要把访问令牌或应用专用密码写入 YAML。
+
 控制台「添加对话」从服务端读取平台实例。支持目录查询的平台可以搜人、搜群或选置顶会话；
 未提供目录查询的平台填写目标会话 ID 与账号。Fork 保留来源订阅的平台实例。
 Agent 选择器只显示后端实际注册的类型；旧配置引用未安装类型时保留显示并标记“未安装”。
+
+## 可选的 LinkedIn 和个人微信
+
+这两种类型只在显式配置后启用。请先评估平台条款、数据处理和账号风险，保持 `send_policy: approval`。LinkedIn 使用第三方托管会话，个人微信依赖另行部署的非官方推送接收器。
+
+- `linkedin` 使用独立的 `options.config_dir` 和已授权的 `options.account_id`。服务密钥存放在目录中的私有文件 `linkedin-key.secret`。订阅填写本人会员 ID 和已有会话 ID。
+- `wechat` 通过本机 `wechat-cli` 读取保留的推送，`options.profile` 选择 CLI 配置，`source.profile` 填接收器账号。推送可能不完整，启用图片或文件发送前还要评估公网回调风险。
+
+准备步骤、配置样例和停用方法见[可选连接器说明](../OPTIONAL_CONNECTORS_LINKEDIN_WECHAT.md)。
 
 ## 接入新 Agent
 
@@ -83,8 +102,7 @@ cc-stand rich read --doc-node target-node --platform work-dingtalk --account tar
 消息 handle 仍从对应 Inbox 或历史消息解析。缓存按实例、账号、订阅和读取范围隔离；升级后
 旧的无账号缓存会冷读重建，不会复制到其他账号。
 
-设计不变量与验证范围见 [平台插件设计](../platform-plugin-design.md)。合成第二平台测试通过，
-不代表真实飞书已接入；新平台上线需要单独完成真实账号与投递验收。
+设计不变量与验证范围见 [平台插件设计](../platform-plugin-design.md)。启用新平台前要单独完成真实账号与投递验收。
 
 ## 工作区插件
 
