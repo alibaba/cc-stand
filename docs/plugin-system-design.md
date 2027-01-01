@@ -294,7 +294,8 @@ sequenceDiagram
   - 扫描脚本对每个候选目录执行与 `cc-stand plugin check` 同源的静态清单校验，过滤掉没有合法 `plugin.yaml` 的空壳或误标仓库。
   - 同步采集原仓库的权威元数据：`stargazers_count`（Star 数）、`pushed_at` / `updated_at`（最近更新时间）、`owner.login` 与头像、`html_url`（精确到插件目录）、`recipe_url` 及可选 `preview_url`（`preview.png` / `preview.webp` / `preview.jpg`，社区预览图在公网展示前可加审核白名单），生成静态 `index.json`。
 - 双端复用、画廊交互与贡献者 Credit
-  - **官网公网 `/gallery`（后续接入 Pages）与本地控制台 `/plugins`「插件库」消费同一份 `index.json`**：外部贡献者发布后可在公网页面看到自己的卡片、头像与 Star 排名，本地控制台则带缓存读取同一份索引（断网可降级）。
+  - **官网公网 `/gallery`（由 `.github/workflows/pages.yml` 定时发布 `https://alibaba.github.io/cc-stand/plugin-gallery/index.json`）与本地控制台 `/plugins`「插件库」消费同一份 `index.json`**：外部贡献者发布后可在公网页面看到自己的卡片、头像与 Star 排名；本地控制台默认指向该索引地址（可通过 `CC_STAND_PLUGIN_GALLERY_URL` 覆盖或设为 `off` 禁用），并在持锁路径之外异步刷新、写入 `<data_dir>/plugins/.gallery-index.json` 缓存，断网或索引不可用时降级展示本地缓存与官方内置插件，不阻塞插件列表或鉴权。
+  - 扫描脚本与控制台双侧均拒绝官方保留 ID（`todos`/`calendar`/`workspace`）、重复 ID 与非可信协议/域名链接（`repo_url`/`recipe_url` 限 `https://github.com/`，`preview_url` 限 GitHub/raw 域名，`author_avatar` 限 GitHub 头像域名）。
   - 页面分为 **社区（Community）** 与 **官方示例（Official）** 两个页签（带计数），支持搜索以及 **按 Star 排序（热门）** / **按最近更新** 两项排序，以三列预览卡片网格展示（预览图或简介摘要 + 作者头像 + 插件名 + 作者名 + `★ Star`）。
   - **Star 即 Credit**：卡片与详情弹窗展示贡献者头像、名称与原仓库 Star 数；点击 Star 或作者链接直接跳转贡献者的 GitHub 原仓库点 Star，不维护第二套封闭点赞库，把社区声誉直接归还给贡献者本人。
 - 详情弹窗、本地安装与 3 步免注册分享

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -182,17 +183,21 @@ type PluginSkillRef struct {
 }
 
 type PluginManager struct {
-	mu           sync.Mutex
-	dataDir      string
-	rootDir      string
-	pluginData   string
-	store        *Store
-	catalog      map[string]PluginManifest
-	order        []string
-	galleryURL   string
-	galleryCache []GalleryEntry
-	galleryAt    time.Time
-	memStates    map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
+	mu              sync.Mutex
+	dataDir         string
+	rootDir         string
+	pluginData      string
+	store           *Store
+	catalog         map[string]PluginManifest
+	order           []string
+	galleryURL      string
+	galleryCache    []GalleryEntry
+	galleryAt       time.Time
+	galleryFetching bool
+	galleryNextTry  time.Time
+	galleryClient   *http.Client
+	galleryWG       sync.WaitGroup
+	memStates       map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
 func NewPluginManager(dataDir string, store *Store) *PluginManager {
@@ -211,7 +216,7 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 		store:      store,
 		catalog:    catalog,
 		order:      order,
-		galleryURL: strings.TrimSpace(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL")),
+		galleryURL: resolvePluginGalleryURL(),
 		memStates:  map[string]PluginStateRecord{},
 	}
 	_ = pm.migrateLegacyStateFileIfNeeded()

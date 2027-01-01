@@ -253,13 +253,13 @@ test("英文首页的帮助入口、插件和社区同步切换", t => {
   assert.equal(document.querySelector("#plugin-label").textContent, "3 plugins")
   assert.equal(document.querySelector(".support-title").textContent, "1 IM platform, 15 agents and 3 plugins")
   assert.deepEqual(Array.from(document.querySelectorAll("#plugin-gallery figcaption span"), el => el.textContent), ["Calendar", "To-dos", "Workspace"])
-  assert.equal(document.querySelector("#plugin-gallery small").textContent, "Development preview")
+  assert.equal(document.querySelector("#plugin-gallery small"), null)
   assert.equal(document.querySelector("#community").textContent, "Community")
   assert.equal(document.querySelector('#navigation a[href*="/docs/"]').href, root + "docs/?lang=en")
   assert.equal(document.querySelector('#download a[href*="/docs/"]').href, root + "docs/getting-started/?lang=en")
 })
 
-test("插件画廊展示日历、待办和工作区实图，标明开发分支预览", t => {
+test("插件画廊展示日历、待办和工作区实图", t => {
   const { document } = openSite(t)
   const gallery = document.querySelector("#ecosystem .plugin-gallery")
   const toolbar = document.querySelector(".gallery-area > .gallery-toolbar")
@@ -267,7 +267,7 @@ test("插件画廊展示日历、待办和工作区实图，标明开发分支�
   assert.equal(toolbar.querySelector("button").getAttribute("aria-controls"), gallery.id)
   const figures = gallery.querySelectorAll("figure")
   assert.equal(figures.length, 3)
-  assert.equal(figures[2].querySelector("small").textContent, "开发分支预览")
+  assert.equal(figures[2].querySelector("small"), null)
   assert.equal(gallery.querySelector("details, [hidden], button"), null)
   for (const [i, [id, name]] of [["calendar", "日历"], ["todo", "待办"], ["workspace", "工作区"]].entries()) {
     const caption = figures[i].querySelector("figcaption")
@@ -319,21 +319,86 @@ test("独立插件画廊与首页互通，切换语言后保留站点子路径�
     assert.equal(plugins.length, Number(home.querySelector("#plugin-label b").textContent))
     for (const plugin of plugins) {
       const guide = new URL(plugin.querySelector("a").href)
+      assert.equal(guide.pathname + guide.search, "/cc-stand/docs/plugins/" + query)
       if (plugin.id === "workspace") {
-        assert.equal(guide.origin, "https://github.com")
-        assert.match(guide.pathname, /^\/alibaba\/cc-stand\/blob\/[a-f0-9]{40}\/docs\/user-guide\/plugins\.md$/)
         assert.equal(decodeURIComponent(guide.hash), "#工作区插件")
         assert.equal(plugin.querySelector("h2").textContent, query ? "Workspace" : "工作区")
-        assert.match(plugin.querySelector("p").textContent, query ? /Development preview/ : /开发分支预览/)
+        assert.doesNotMatch(plugin.querySelector("p").textContent, query ? /Development preview/ : /开发分支预览/)
         assert.equal(plugin.querySelector("img").src, root + "plugins/workspace.webp")
-      } else {
-        assert.equal(guide.pathname + guide.search, "/cc-stand/docs/plugins/" + query)
       }
       assert.ok(guide.hash)
       assert.ok(plugin.querySelector(".permissions").textContent.trim())
       assert.ok(plugin.querySelector("img").src.startsWith(root + "plugins/"))
     }
   }
+})
+
+test("独立插件画廊动态渲染社区索引、过滤非白名单链接并支持空态与双语切换", async t => {
+  const html = readFileSync(resolve(site, "gallery/index.html"), "utf8")
+  const payload = {
+    generated_at: "2027-01-01T10:00:00Z",
+    topic: "cc-stand-plugin",
+    plugins: [
+      {
+        id: "stand-brief",
+        name: "晨间简报",
+        version: "1.2.0",
+        summary: "汇总今日安排",
+        author: "alice",
+        author_avatar: "https://github.com/alice.png?size=64",
+        repo_url: "https://github.com/alice/stand-brief",
+        recipe_url: "https://github.com/alice/stand-brief/blob/main/RECIPE.md",
+        preview_url: "https://raw.githubusercontent.com/alice/stand-brief/main/preview.webp",
+        stars: 18,
+        permissions: [{ id: "brief.read", label: "读取摘要", risk: "read" }],
+      },
+      {
+        id: "unsafe-links",
+        name: "测试过滤",
+        summary: "检查不安全链接会被丢弃",
+        author: "bob",
+        author_avatar: "https://evil.example/a.png",
+        repo_url: "javascript:alert(1)",
+        recipe_url: "http://evil.example/RECIPE.md",
+        preview_url: "https://evil.example/preview.png",
+        stars: 1,
+      },
+    ],
+  }
+  const { window } = new JSDOM(html, { url: root + "gallery/", runScripts: "outside-only" })
+  t.after(() => window.close())
+  window.fetch = async url => {
+    assert.equal(url, "../plugin-gallery/index.json")
+    return { ok: true, json: async () => payload }
+  }
+  window.eval(readFileSync(resolve(site, "site.js"), "utf8"))
+  window.eval(readFileSync(resolve(site, "gallery/gallery.js"), "utf8"))
+  await new Promise(resolve => setImmediate(resolve))
+  const { document } = window
+  const cards = document.querySelectorAll("#community-plugin-list .community-card")
+  assert.equal(cards.length, 2)
+  assert.equal(document.querySelector("#community-plugin-empty").hidden, true)
+  assert.equal(cards[0].querySelector("h3").textContent, "晨间简报")
+  assert.equal(cards[0].querySelector(".community-stars").textContent, "★ 18")
+  assert.equal(cards[0].querySelector(".community-perms li").textContent, "读取 · 读取摘要")
+  assert.equal(cards[0].querySelector(".community-links a").href, "https://github.com/alice/stand-brief/blob/main/RECIPE.md")
+  assert.equal(cards[1].querySelectorAll(".community-links a").length, 0)
+  assert.equal(cards[1].querySelector("img"), null)
+  document.querySelector('#language a[hreflang="en"]').click()
+  const enCards = document.querySelectorAll("#community-plugin-list .community-card")
+  assert.equal(enCards[0].querySelector(".community-perms li").textContent, "Read · 读取摘要")
+  assert.equal(enCards[0].querySelector(".community-links a").textContent, "RECIPE")
+
+  // 空列表或离线时保留空态提示且不影响官方插件卡片。
+  const emptyDom = new JSDOM(html, { url: root + "gallery/", runScripts: "outside-only" })
+  t.after(() => emptyDom.window.close())
+  emptyDom.window.fetch = async () => ({ ok: false })
+  emptyDom.window.eval(readFileSync(resolve(site, "site.js"), "utf8"))
+  emptyDom.window.eval(readFileSync(resolve(site, "gallery/gallery.js"), "utf8"))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(emptyDom.window.document.querySelectorAll(".plugins article").length, 3)
+  assert.equal(emptyDom.window.document.querySelector("#community-plugin-empty").hidden, false)
+  assert.equal(emptyDom.window.document.querySelector("#community-plugin-list").hidden, true)
 })
 
 test("社区列出全部贡献者，头像不可用时保留署名和链接", async t => {

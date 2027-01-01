@@ -1,10 +1,16 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
@@ -316,4 +322,157 @@ func TestOfficialRecipeCheckAndStandPromptPluginInjection(t *testing.T) {
 	if got := pm.AllowedActionsForCC("stand_ops", bindingReadOnly.rule.Boundary); len(got) != 0 {
 		t.Fatalf("expected 0 allowed actions for empty-slice boundary, got %+v", got)
 	}
+}
+
+func TestGalleryResolveURL(t *testing.T) {
+	t.Setenv("CC_STAND_PLUGIN_GALLERY_URL", "off")
+	if got := resolvePluginGalleryURL(); got != "" {
+		t.Fatalf("expected off to disable gallery URL, got %q", got)
+	}
+	t.Setenv("CC_STAND_PLUGIN_GALLERY_URL", "https://example.org/custom/index.json")
+	if got := resolvePluginGalleryURL(); got != "https://example.org/custom/index.json" {
+		t.Fatalf("expected custom gallery URL, got %q", got)
+	}
+	if err := os.Unsetenv("CC_STAND_PLUGIN_GALLERY_URL"); err != nil {
+		t.Fatal(err)
+	}
+	// 测试进程中未显式配置时不直连公网。
+	if got := resolvePluginGalleryURL(); got != "" {
+		t.Fatalf("expected empty gallery URL during testing, got %q", got)
+	}
+}
+
+func TestGalleryRefreshSanitizesAndPersistsCache(t *testing.T) {
+	var version atomic.Value
+	version.Store("1.0.0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := version.Load().(string)
+		payload := GalleryIndexPayload{
+			GeneratedAt: "2027-01-01T10:00:00Z",
+			Topic:       "cc-stand-plugin",
+			Plugins: []GalleryEntry{
+				{
+					ID:           "stand-brief",
+					Name:         "晨间简报",
+					Version:      v,
+					Author:       "alice",
+					AuthorAvatar: "https://github.com/alice.png?size=64",
+					RepoURL:      "https://github.com/alice/stand-brief",
+					RecipeURL:    "https://github.com/alice/stand-brief/blob/main/RECIPE.md",
+					PreviewURL:   "https://raw.githubusercontent.com/alice/stand-brief/main/preview.webp",
+					Stars:        15,
+					UpdatedAt:    "2027-01-01T10:00:00Z",
+				},
+				{
+					ID:      "stand-brief",
+					Name:    "重复条目",
+					Version: "0.0.1",
+					RepoURL: "https://github.com/bob/dup",
+					Stars:   1,
+				},
+				{
+					ID:      "todos",
+					Name:    "仿冒待办",
+					Version: "9.9.9",
+					RepoURL: "https://github.com/evil/todos",
+				},
+				{
+					ID:           "unsafe-urls",
+					Name:         "不安全链接",
+					AuthorAvatar: "https://evil.example/avatar.png",
+					RepoURL:      "javascript:alert(1)",
+					RecipeURL:    "http://evil.example/RECIPE.md",
+					PreviewURL:   "https://evil.example/preview.png",
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	pm := NewPluginManager(dir, nil)
+	pm.SetGalleryURL(srv.URL)
+	if err := pm.RefreshGallery(context.Background()); err != nil {
+		t.Fatalf("RefreshGallery v1: %v", err)
+	}
+	entries, err := pm.List("stars")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var brief, unsafe *PluginEntry
+	for i := range entries {
+		switch entries[i].ID {
+		case "stand-brief":
+			brief = &entries[i]
+		case "unsafe-urls":
+			unsafe = &entries[i]
+		case "todos":
+			if !entries[i].Official || entries[i].Version == "9.9.9" {
+				t.Fatalf("reserved official plugin todos was hijacked: %+v", entries[i])
+			}
+		}
+	}
+	if brief == nil || brief.Version != "1.0.0" || brief.RepoURL != "https://github.com/alice/stand-brief" {
+		t.Fatalf("expected sanitized stand-brief v1.0.0, got %+v", brief)
+	}
+	if unsafe == nil || unsafe.RepoURL != "" || unsafe.RecipeURL != "" || unsafe.PreviewURL != "" || unsafe.AuthorAvatar != "" {
+		t.Fatalf("expected unsafe URLs stripped, got %+v", unsafe)
+	}
+
+	// 模拟版本更新后刷新生效。
+	version.Store("1.1.0")
+	if err := pm.RefreshGallery(context.Background()); err != nil {
+		t.Fatalf("RefreshGallery v2: %v", err)
+	}
+	cacheRaw, err := os.ReadFile(filepath.Join(dir, "plugins", ".gallery-index.json"))
+	if err != nil || !strings.Contains(string(cacheRaw), `"1.1.0"`) {
+		t.Fatalf("expected persisted cache with v1.1.0, err=%v raw=%s", err, cacheRaw)
+	}
+
+	// 远程不可用时新实例应能回退到本地缓存文件。
+	pmOffline := NewPluginManager(dir, nil)
+	pmOffline.SetGalleryURL("http://127.0.0.1:1/unreachable")
+	offlineEntries, err := pmOffline.List("stars")
+	if err != nil {
+		t.Fatalf("offline List: %v", err)
+	}
+	pmOffline.galleryWG.Wait()
+	found := false
+	for _, entry := range offlineEntries {
+		if entry.ID == "stand-brief" && entry.Version == "1.1.0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected offline fallback from .gallery-index.json, got %+v", offlineEntries)
+	}
+}
+
+func TestGalleryListDoesNotBlockOnSlowRemote(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"generated_at":"2027-01-01T10:00:00Z","topic":"cc-stand-plugin","plugins":[]}`))
+	}))
+	defer srv.Close()
+
+	pm := NewPluginManager(t.TempDir(), nil)
+	pm.SetGalleryURL(srv.URL)
+
+	start := time.Now()
+	if _, err := pm.List("stars"); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("List blocked on remote gallery fetch for %v", elapsed)
+	}
+	close(release)
+	pm.galleryWG.Wait()
 }

@@ -54,6 +54,10 @@ def build(root):
             for asset in ('contributors.json', 'site.js', 'community.js'):
                 if (root / asset).is_file():
                     digest.update((root / asset).read_bytes())
+        elif route == 'gallery/':
+            for asset in ('gallery/gallery.js', 'plugin-gallery/index.json'):
+                if (root / asset).is_file():
+                    digest.update((root / asset).read_bytes())
         digests[route] = digest.hexdigest()
     ET.indent(sitemap)
     ET.ElementTree(sitemap).write(root / 'sitemap.xml', encoding='utf-8', xml_declaration=True)

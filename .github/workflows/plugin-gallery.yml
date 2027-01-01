@@ -2,7 +2,7 @@ name: Plugin Gallery Index
 
 on:
   schedule:
-    # 对标 herdr.dev/gallery/，每小时扫描 GitHub topic:cc-stand-plugin 更新社区插件索引与 Star 数
+    # 线上稳定索引已由 pages.yml 统一发布至 /plugin-gallery/index.json；本工作流保留为按需调试与 artifact 核查入口。
     - cron: '15 * * * *'
   workflow_dispatch:
 
