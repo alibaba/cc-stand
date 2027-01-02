@@ -191,6 +191,7 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 	}
 	standID := strings.TrimSpace(body.StandID)
 	ccID := strings.TrimSpace(body.CCID)
+	var timerItem *InboxItem
 	itemID := strings.TrimSpace(body.ItemID)
 	// Agent 只能以当前轮次的身份调用：没填的按轮次补上，不能借用另一条更宽松的 CC。
 	inTurn := false
@@ -202,6 +203,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 		item := s.engine.store.ItemSnapshot(turn.ItemID)
 		if item == nil || item.continuationInternalOnly() {
 			return nil, httpError{status: http.StatusForbidden, msg: "受托 Stand 只能进行内部回传"}
+		}
+		if item.isTimer() {
+			timerItem = item
 		}
 		if ccID != "" && ccID != item.CCID || standID != "" && standID != item.StandID || itemID != "" && itemID != item.ID {
 			return nil, httpError{status: http.StatusForbidden, msg: "stand、cc、item 必须是当前轮次的，可以不填"}
@@ -228,6 +232,9 @@ func (s *Server) handlePluginActionExecute(r *http.Request, pluginID, actionID s
 			standID = rule.StandID
 		} else if rule.StandID != "" && standID != rule.StandID {
 			return nil, httpError{status: http.StatusForbidden, msg: fmt.Sprintf("stand %q does not own cc %q", standID, ccID)}
+		}
+		if !rule.allowsRoundActions(timerItem) || (timerItem != nil && !s.engine.timerRoundValid(timerItem, rule)) {
+			return nil, httpError{status: http.StatusForbidden, msg: "定时 CC 已变更或停用"}
 		}
 		if !pluginActionAllowedByCCBoundary(pluginID, actionID, rule.Boundary) {
 			return nil, httpError{
@@ -424,11 +431,9 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 			return map[string]any{"tasks": merged}, nil
 		}
 		var doneFilter *bool
-		if doneParam == "true" {
-			v := true
-			doneFilter = &v
-		} else if doneParam == "false" {
-			v := false
+		switch doneParam {
+		case "true", "false":
+			v := doneParam == "true"
 			doneFilter = &v
 		}
 		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)

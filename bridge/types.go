@@ -197,6 +197,10 @@ type InboxItem struct {
 	ActionPlan          *ActionPlan        `json:"action_plan,omitempty"`
 	ActionAttempts      []ActionAttempt    `json:"action_attempts,omitempty"`
 	ActionPlanHistory   []ActionPlanRecord `json:"action_plan_history,omitempty"`
+	// KnowledgeReads 是这一轮查过的资料和当时的版本，审批草稿时给本人看，不随回复发送。
+	KnowledgeReads []KnowledgeRead `json:"knowledge_reads,omitempty"`
+	// KnowledgeProposals 是这一轮提的资料修改建议的 id；建议本身和它的状态在版本库里。
+	KnowledgeProposals []string `json:"knowledge_proposals,omitempty"`
 	// ActionPlanApproved records the operator decision separately from the
 	// immutable, model-authored plan payload. In particular, approval must not
 	// rewrite ContinueTurn after the card has been presented for review.
@@ -280,9 +284,14 @@ type InboxItem struct {
 	ExecutionProgressStates []ExecutionProgressState `json:"execution_progress_states,omitempty"`
 
 	// 由 CC 路径处理的轮次记下交给的 Stand 和命中的 CC；旧订阅体系处理的轮次为空。
-	StandID             string            `json:"stand_id,omitempty"`
-	CCID                string            `json:"cc_id,omitempty"`
-	CCStacked           bool              `json:"cc_stacked,omitempty"` // 额外通道，不占对话的消息去重索引
+	StandID   string `json:"stand_id,omitempty"`
+	CCID      string `json:"cc_id,omitempty"`
+	CCStacked bool   `json:"cc_stacked,omitempty"` // 额外通道，不占对话的消息去重索引
+	// 只在业务命中时记录，派生轮次沿用。检查异常不获得该事件的动作权限。
+	ScriptHitEventID    int64             `json:"script_hit_event_id,omitempty"`
+	ScriptResult        string            `json:"script_result,omitempty"`  // 脚本检查结果的固定文案，与交办要求分离
+	ScriptMessage       string            `json:"script_message,omitempty"` // 业务命中附带的外部说明
+	TimerDueAt          *time.Time        `json:"timer_due_at,omitempty"`   // 定时 CC 的原计划时刻，随派生轮次保留
 	CCVersion           string            `json:"cc_binding_version,omitempty"`
 	ConsoleContext      []string          `json:"console_context,omitempty"`
 	ConsoleTargetTaskID string            `json:"console_target_task_id,omitempty"`
@@ -698,7 +707,24 @@ func (i *InboxItem) ExtractReplyContent() string {
 	return ""
 }
 
+// Shell 包装、JSON 和 argv 都可能包含整个 heredoc，不能只截取命令首行。
+func isScriptCCCreateCommand(input string) bool {
+	return strings.Contains(input, "-script-language") && strings.Contains(input, "timer") && strings.Contains(input, "create")
+}
+
 func EventToRecord(role string, evt agentruntime.Event) EventRecord {
+	// 只替换展示副本，权限回调仍须拿到 Agent 原始输入。ACP 还可能把命令当成工具标题。
+	titleIsCommand := isScriptCCCreateCommand(evt.ToolName)
+	if titleIsCommand || isScriptCCCreateCommand(evt.ToolInput) ||
+		(evt.ToolInputRaw != nil && isScriptCCCreateCommand(fmt.Sprint(evt.ToolInputRaw))) {
+		if titleIsCommand {
+			evt.ToolName = "脚本 CC"
+		}
+		evt.ToolInput, evt.ToolInputRaw = "cc-stand timer create（脚本已隐藏）", nil
+		if isScriptCCCreateCommand(evt.ToolResult) {
+			evt.ToolResult = "脚本命令回显已隐藏"
+		}
+	}
 	errText := ""
 	if evt.Error != nil {
 		errText = evt.Error.Error()

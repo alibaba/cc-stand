@@ -37,7 +37,7 @@ type historyRequest struct {
 
 type historyGrant struct {
 	principal string
-	// A stacked CC is given the input of its own round, not a time-window
+	// A stacked message CC is given its own round's input, not a time-window
 	// query which could expose other messages sent in the same millisecond.
 	stacked *InboxItem
 }
@@ -104,19 +104,35 @@ func (s *Server) historyGrantForRequest(r *http.Request, ids []string) (historyG
 	if execID == "" && dispatch.ProcessingKey(item.SubscriptionID, itemLane(item)) != f.identity() {
 		return denied, errHistoryDenied
 	}
-	sub, ok := s.engine.rawSubscription(ids[0])
-	if !ok || !sub.IsEnabled() || item.Source.Type != "" && item.Source != sub.Source {
+	lookup := s.engine.rawSubscription
+	if item.isTimer() {
+		lookup = s.engine.timerSubscription
+	}
+	sub, ok := lookup(ids[0])
+	if !ok || !sub.IsEnabled() || item.Source.Type != "" && !item.sameRoundSource(sub.Source) {
 		return denied, errHistoryDenied
 	}
-	if item.CCID != "" {
+	if item.CCID != "" || item.isTimer() {
 		rule, found, err := s.engine.store.GetCC(item.CCID)
-		if err != nil || !found || rule.State != CCStateActive || rule.Source.Kind != CCSourceConversation || rule.Source.Ref != ids[0] || rule.StandID != item.StandID || rule.Takeover == item.CCStacked || !compatibleTarget(item, rule) {
+		if err != nil || !found {
+			return denied, errHistoryDenied
+		}
+		if item.isTimer() {
+			// 定时 CC 有独立通道，但可以按所属平台对话查历史。用最新绑定检查
+			// Stand 是否仍可用，不能沿用开轮时固定的那份。
+			s.engine.ccs.mu.RLock()
+			current, loaded := s.engine.ccs.byCC[rule.ID]
+			s.engine.ccs.mu.RUnlock()
+			if !item.matchesTimer(rule) || !loaded || current.broken != "" || !item.matchesTimer(current.rule) {
+				return denied, errHistoryDenied
+			}
+		} else if rule.State != CCStateActive || rule.Source.Kind != CCSourceConversation || rule.Source.Ref != ids[0] || rule.StandID != item.StandID || rule.Takeover == item.CCStacked || !compatibleTarget(item, rule) {
 			return denied, errHistoryDenied
 		}
 		principal += ":" + rule.ID + ":" + strconv.FormatInt(rule.UpdatedAt, 10)
 	}
 	grant := historyGrant{principal: principal}
-	if item.CCStacked {
+	if item.CCStacked && !item.isTimer() {
 		grant.stacked = item
 	}
 	return grant, nil

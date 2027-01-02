@@ -29,6 +29,16 @@ function mission(id: string, patch: Partial<ActivityEntry> = {}): ActivityEntry 
   return { id: `mission-${id}`, kind: "mission", status: "active", title: `事项 ${id}`, at: "2026-12-16T07:00:00Z", subscriptionId: "sub-a", standIds: [], target: { missionId: id }, ...patch }
 }
 
+function draftCard(id: string) {
+  const item = {
+    id, revision: 1, status: "draft", subscription: "产品群", subscription_id: "sub-a", updated_at: at,
+    message: { id: "trigger", content: "什么时候能有结论？" },
+    action_plan: { plan_id: "plan-9", actions: [{ action_id: "a", type: "reply", content: "周五前给结论" }] },
+  } as InboxItem
+  vi.spyOn(api, "get").mockImplementation(async path => path === "/api/stands" ? { stands } : item)
+  return reply(id, { item, status: "pending", planId: "plan-9", title: "摘要" })
+}
+
 function mount(props: Partial<ComponentProps<typeof ActivityList>> & { entries: ActivityEntry[] }) {
   const onOpenReply = vi.fn()
   const onOpenMission = vi.fn()
@@ -104,11 +114,11 @@ describe("ActivityList", () => {
   it("sends a pending reply card through the approve endpoint with its plan id", async () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
     const user = userEvent.setup()
-    const { onOpenReply } = mount({ pendingCards: true, entries: [reply("r/1", { status: "pending", planId: "plan-9", title: "周五前给结论" }), reply("done")] })
+    const { onOpenReply } = mount({ pendingCards: true, entries: [draftCard("r/1"), reply("done")] })
 
     const card = within(screen.getByRole("region", { name: "待你处理" })).getByRole("listitem")
-    expect(card).toHaveTextContent("周五前给结论")
-    await user.click(within(card).getByRole("button", { name: "发送" }))
+    expect(await within(card).findByText("周五前给结论")).toBeVisible()
+    await user.click(within(card).getByRole("button", { name: "批准发送" }))
 
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/r%2F1/approve", { plan_id: "plan-9" }))
     expect(post).toHaveBeenCalledTimes(1)
@@ -119,17 +129,17 @@ describe("ActivityList", () => {
   it("dismisses a pending reply card through the ignore endpoint", async () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
     const user = userEvent.setup()
-    mount({ pendingCards: true, entries: [reply("r1", { status: "pending", planId: "plan-9" })] })
+    mount({ pendingCards: true, entries: [draftCard("r1")] })
 
-    await user.click(screen.getByRole("button", { name: "无需回复" }))
+    await user.click(await screen.findByRole("button", { name: "无需回复" }))
 
     await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/r1/ignore", undefined))
     expect(post).toHaveBeenCalledTimes(1)
   })
 
-  it("only offers the card actions on pending cards, not on the recent rows", () => {
-    mount({ pendingCards: true, entries: [reply("p", { status: "pending" }), reply("done"), mission("m1")] })
-    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1)
+  it("only offers the card actions on pending cards, not on the recent rows", async () => {
+    mount({ pendingCards: true, entries: [draftCard("p"), reply("done"), mission("m1")] })
+    expect(await screen.findAllByRole("button", { name: "批准发送" })).toHaveLength(1)
     expect(within(screen.getByRole("region", { name: "最近" })).queryByRole("button", { name: /发送|无需回复/ })).not.toBeInTheDocument()
   })
 
@@ -239,7 +249,7 @@ describe("ConversationActivity", () => {
       if (path === "/api/stands") return { stands }
       if (path === "/api/cc") return { cc: [{ id: "cc_one", stand_id: "review", source: { kind: "conversation", ref: "sub-a" }, state: "active" }], routing }
       if (path === "/api/subscriptions") return [{ id: "sub-a" }]
-      if (path === "/api/inbox") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", triggered_message_ids: ["c"], message: { content: "询问" }, updated_at: at, status: "ignored" }]
+      if (path === "/api/inbox?view=activity") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", triggered_message_ids: ["c"], message: { content: "询问" }, updated_at: at, status: "ignored" }]
       return { records: [] }
     })
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "queued" })
@@ -285,7 +295,7 @@ describe("ConversationActivity", () => {
       if (path === "/api/stands") return { stands }
       if (path === "/api/cc") return { cc: [{ id: "cc_one", stand_id: "review", source: { kind: "conversation", ref: "sub-a" }, state: "active" }], routing }
       if (path === "/api/subscriptions") return [{ id: "sub-a" }]
-      if (path === "/api/inbox") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", message: { content: "询问" }, updated_at: at, status: "ignored", decision: { action: "ignore" } }]
+      if (path === "/api/inbox?view=activity") return [{ id: "r", cc_id: "cc_one", subscription_id: "sub-a", message: { content: "询问" }, updated_at: at, status: "ignored", decision: { action: "ignore" } }]
       return { records: [] }
     })
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "queued" })
@@ -316,7 +326,7 @@ describe("ConversationActivity", () => {
         routing: { cc_one: [{ at: Date.now(), message_at: Date.now(), elapsed_ms: 30000, status: "timeout", id: "t1", message_id: "a", retryable: true }] },
       }
       if (path === "/api/subscriptions") return [{ id: "sub-a" }]
-      if (path === "/api/inbox") return []
+      if (path === "/api/inbox?view=activity") return []
       if (path === "/api/continuations") return { entries: [{
         id: "cont_1", kind: "wake", status: "scheduled", title: "检查构建", updated_at: at, not_before_ms: Date.parse(at) + 600_000,
         from_scope: "sub-a", to_scope: "sub-a", from_cc: "cc_one", to_cc: "cc_one", from_stand: "review", to_stand: "review",
@@ -345,7 +355,7 @@ describe("ConversationActivity", () => {
       if (path === "/api/stands") return { stands }
       if (path === "/api/cc") return { cc: [] }
       if (path === "/api/subscriptions") return []
-      if (path === "/api/inbox") return [round]
+      if (path === "/api/inbox?view=activity") return [round]
       if (path === "/api/continuations") return { entries: [] }
       return { records: [] }
     })
@@ -378,7 +388,10 @@ describe("ConversationActivity", () => {
       if (path === "/api/stands") return { stands }
       if (path === "/api/cc") return { cc }
       if (path === "/api/subscriptions") return [conversation]
-      if (path === "/api/inbox") return [item, ownRound, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" }]
+      if (path === "/api/inbox?view=activity") return [
+        item, ownRound, { ...item, id: "round-2", subscription_id: "sub-b", reply_draft: "别的对话" },
+        { ...item, id: "daily", cc_id: "cc_daily", status: "pending_reply", timer_due_at: at, reply_draft: "今日评审完成" },
+      ]
       if (path.startsWith("/api/missions?subscription_id=sub-a&")) return { records: [{ id: "m1", origin_subscription_id: "sub-a", participants: ["sub-a"], goal: "协调发布", created_at: "2026-12-16T07:00:00Z", updated_at: "2026-12-16T07:00:00Z" }] }
       throw new Error(`Unexpected GET ${path}`)
     })
@@ -398,6 +411,8 @@ describe("ConversationActivity", () => {
     // 对话侧栏里是单列的行，不是卡片
     expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument()
 
+    await user.click(screen.getByRole("button", { name: /今日评审完成.*对你说/ }))
+    expect(useAppStore.getState().focusedInboxId).toBe("daily")
     await user.click(row)
     expect(useAppStore.getState().focusedInboxId).toBe("round-1")
     await user.click(await screen.findByRole("button", { name: /协调发布/ }))

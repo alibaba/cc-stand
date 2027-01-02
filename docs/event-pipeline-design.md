@@ -51,11 +51,16 @@
 | `console` | `stand_chat` | `POST /api/stands/{id}/chat` | 在这个 Stand 的对话范围上建一个轮次 |
 | `console` | `proactive` | 手动主动发起 | 建一个主动发起的轮次 |
 | `stand` | `delegate` / `result` / `wake` | 已验证的 Proxy 或本人 | 只向原先选定的 CC 或独立 Stand 对话开一个内部轮次，结果严格回到原 CC |
-| `cron` | `proactive` | 定时任务到期 | 同上，轮次上带定时任务的来源记录 |
+| `cron` | `proactive` | 旧定时任务到期 | 建一个主动发起的轮次，保留原定时任务的来源记录 |
+| `cron` | `timer` | [定时 CC](timer-cc-design.md) 到期 | 以 CC ID 和 UTC 计划点去重。开轮时读取当前规则，按所属对话和 CC 独立执行。通道忙或迟到超过 6 小时则记跳过 |
+| `cron` | `timer` | [临时脚本 CC](script-cc-design.md) 首次业务命中或检查异常 | 用 `script/` 前缀区分。停止结果和事件同事务写入，开轮复核事件 ID。业务命中在同一 CC 忙时入队，异常提醒遇忙跳过。固定结果和业务命中的可选外部摘要分开交付，不传递脚本或原始响应 |
 | `plugin` | `proactive` | [统一调度框架](plugin-heartbeat-design.md)检查插件触发器命中 | 复核后为触发它的那条 CC 建一个轮次：按这条 CC 选的 Stand、工作子目录、允许动作和发送策略处理；轮次上带插件触发的来源记录，同一个去重键只开一轮 |
-| `system` | `proactive` | 新对话建好后的开场指令 | 同上 |
+| `system` | `proactive` | 新对话建好后的开场指令 | 建一个主动发起的轮次 |
 
 平台的事件来源名是 `im`，不带具体平台的名字；消息来自哪个平台、哪个账号由消息自己携带。
+
+重放插件触发的 `proactive` 事件时，先复核原 CC、Stand 和授权。归属改变或授权失效时结束该事件，
+状态暂时不可读时保留事件等待重试。两种情况都不能改用上下文里的其他订阅，以免把任务交给错误的 Stand。
 
 ### 不经过收件箱的轮次
 
@@ -125,7 +130,7 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 
 ## 不变量
 
-1. **事件源不直接开轮次。** 开新轮次的函数（`acceptMessage`、`openConsoleRound`、`openStandChatRound`、`openProactiveRound`、`startStackedCCRound`、`openContinuationRound`）只从 `bridge/events.go` 的处理方可达；`scripts/check-cc-stand-boundary.sh` 检查调用点。
+1. **事件源不直接开轮次。** 开新轮次的函数（`acceptMessage`、`openConsoleRound`、`openStandChatRound`、`openProactiveRound`、`openTimerRound`、`startStackedCCRound`、`openContinuationRound`）只从 `bridge/events.go` 的处理方可达；`scripts/check-cc-stand-boundary.sh` 检查调用点。
 2. **事件落库之后才交付。** 处理方被调用时，事件行已经提交。
 3. **处理方可以重放。** 同一行事件再交付一次不产生第二个轮次：消息靠对话的消息索引（`round_message_ids`）和纯规则叠加 CC 的确定 ID、已开启语义匹配的 CC 的逐消息交付记录去重；其余事件靠轮次上记的 `event_id` 找回已经开出的轮次。
 4. **同一处理键上任何时刻至多一个轮次在处理；不同处理键互不等待。** 全局并发上限独立于此，由并发闸守住。
@@ -144,6 +149,7 @@ pending，恢复路径也交付 held。前一条消息可能使同一轮次的�
 |---|---|---|
 | 对话的消息轮次、控制台指令、主动发起 | `<对话 id>` | 相同 |
 | 叠加 CC 的轮次 | `<对话 id>~cc:<CC id>` | 在对话的队列里排队 |
+| 定时 CC 的轮次 | `<对话 id>~cc:<CC id>`，忙时跳过 | 新增 |
 | 和 Stand 的对话 | `standchat_<stand id>` | 在「我自己」对话的队列里排队 |
 | 插件触发 | `standchat_<stand id>~cc:<CC id>` | — |
 
@@ -214,10 +220,10 @@ daemon 周期任务里的 `PruneEvents` 做同样的过期和删除。运行中�
 
 ## 尚未做的
 
-- 钉钉收消息和定时任务还没有接入[统一调度框架](plugin-heartbeat-design.md)；处理方仍按来源和类型登记在 `bridge/events.go`。
+- 钉钉收消息和旧定时任务还没有接入[统一调度框架](plugin-heartbeat-design.md)；处理方仍按来源和类型登记在 `bridge/events.go`。
 - 审批结果作为事件。现在审批、拒绝仍是对轮次的直接操作。
 - 轮次和动作（Round 状态机、Action Plan 引擎）仍在 `bridge` 包内，没有拆成子包。
-- 定时任务迁为周期 CC。一次性到点唤醒使用 `stand/wake`，暂不执行脚本探测。
+- 将旧定时任务迁为定时 CC。一次性续接原任务使用 `stand/wake`，独立的临时检查由脚本 CC 处理。
 
 ## 验证
 

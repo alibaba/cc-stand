@@ -32,7 +32,7 @@ func (b *sqliteBackend) migrateSQLiteV8ToV9() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = createStandChatSchemaTx(tx); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (s *Store) RotateStandChat(standID, sessionID string, now time.Time) (Stand
 	if err != nil {
 		return StandChat{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`INSERT INTO stand_chats(stand_id,session_id,started_at) VALUES(?,?,?)
  ON CONFLICT(stand_id) DO UPDATE SET session_id=excluded.session_id, started_at=excluded.started_at`,
 		standID, sessionID, now.UnixMilli()); err != nil {
@@ -125,7 +125,7 @@ func (s *Store) ListStandChats() ([]StandChat, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []StandChat
 	for rows.Next() {
 		chat, err := scanStandChat(rows)
@@ -149,7 +149,7 @@ func (s *Store) DeleteStandChat(standID string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id IN (SELECT id FROM cc WHERE source_kind=? AND source_ref=?)", CCSourceChat, standID); err != nil {
 		return err
 	}

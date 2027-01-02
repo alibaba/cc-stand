@@ -1,8 +1,54 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it } from "vitest"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { AgentMarkdown, agentImageURL } from "./agent-markdown"
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe("Agent message copying", () => {
+  it("copies the original Markdown or one code block, preserving significant whitespace", async () => {
+    const user = userEvent.setup()
+    const first = "  const example = '<a>&'  \n\n\treturn example\n"
+    const second = "中文\n  line 2"
+    const content = [
+      "**说明** 和 `行内代码`",
+      "```ts\n" + first + "\n```",
+      "~~~\n" + second + "\n~~~",
+      "![图片](./example.png)",
+    ].join("\n\n")
+    render(<AgentMarkdown content={content} itemId="round" />)
+
+    const blocks = screen.getAllByRole("button", { name: "复制代码块" })
+    expect(blocks).toHaveLength(2)
+    await user.click(blocks[0])
+    expect(await navigator.clipboard.readText()).toBe(first)
+    await user.click(blocks[1])
+    expect(await navigator.clipboard.readText()).toBe(second)
+    await user.click(screen.getByRole("button", { name: "复制消息" }))
+    expect(await navigator.clipboard.readText()).toBe(content)
+  })
+
+  it("copies the latest streamed code with the keyboard and skips empty blocks", async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<AgentMarkdown content={"```\npartial"} />)
+    rerender(<AgentMarkdown content={"```\npartial result\n```\n\n```\n```"} />)
+    screen.getByRole("button", { name: "复制代码块" }).focus()
+    await user.keyboard("{Enter}")
+    expect(await navigator.clipboard.readText()).toBe("partial result")
+  })
+
+  it("offers the exact block for manual copying when clipboard access is denied", async () => {
+    const user = userEvent.setup()
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"))
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue(null)
+    render(<AgentMarkdown content={"说明\n\n```\n  a\n  b\n```"} />)
+    await user.click(screen.getByRole("button", { name: "复制代码块" }))
+    expect(prompt).toHaveBeenCalledWith(expect.any(String), "  a\n  b")
+  })
+})
 
 describe("Agent image Markdown", () => {
   it.each([

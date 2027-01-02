@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" color="#1f3b3a">
+  <g transform="translate(1.5 -1.5)">
+    <g transform="translate(-3 3)" fill="#d59a52" stroke="none">
+      <path d="M15.86 12.06 Q19.50 5.50 23.32 11.95 L31.68 26.05 Q35.50 32.50 28.00 32.50 L12.00 32.50 Q4.50 32.50 8.14 25.94Z"/>
+    </g>
+    <g fill="#fbfaf6" stroke="currentColor" stroke-width="2">
+      <path d="M15.86 12.06 Q19.50 5.50 23.32 11.95 L31.68 26.05 Q35.50 32.50 28.00 32.50 L12.00 32.50 Q4.50 32.50 8.14 25.94Z"/>
+    </g>
+    <g fill="currentColor">
+      <circle cx="17.6" cy="22" r="2.4"/>
+      <circle cx="23.6" cy="22" r="1.5"/>
+    </g>
+  </g>
+</svg>

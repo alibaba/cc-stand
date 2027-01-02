@@ -111,6 +111,13 @@ func runPluginScript(ctx context.Context, pm *PluginManager, pluginID string, co
 	cmd.Dir = pluginDir
 	cmd.Env = pluginScriptEnv(pluginID, pluginDir, dataDir)
 	cmd.Stdin = bytes.NewReader(stdin)
+	return runScriptProcess(ctx, cmd)
+}
+
+var errScriptOutputLimit = &TriggerError{Message: "脚本输出过长，超过 64 KiB"}
+
+// runScriptProcess 统一管理插件脚本和临时检查的进程组、取消与输出上限。调用方传入受限环境和已设置时限的 CommandContext。
+func runScriptProcess(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
 	stdout := &cappedBuffer{limit: maxPluginScriptOutput}
 	cmd.Stdout = stdout
 	// WaitDelay 保证有子进程占着输出管道时也会返回。
@@ -118,11 +125,11 @@ func runPluginScript(ctx context.Context, pm *PluginManager, pluginID string, co
 	cmd.Cancel = func() error { return procgroup.ForceKill(cmd) }
 	cmd.WaitDelay = pluginScriptWaitDelay
 
-	err = cmd.Run()
+	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// 脚本已经正常退出，只是留下了占着管道的子进程：输出有效，子进程一并结束，不允许常驻。
 		if killErr := procgroup.ForceKill(cmd); killErr != nil {
-			slog.Warn("plugin script left child processes behind", "plugin", pluginID, "error", killErr)
+			slog.Warn("script left child processes behind", "error", killErr)
 		}
 		err = nil
 	}
@@ -136,7 +143,7 @@ func runPluginScript(ctx context.Context, pm *PluginManager, pluginID string, co
 	case err != nil:
 		return nil, &TriggerError{Message: "脚本无法启动", Err: err}
 	case stdout.overflow:
-		return nil, &TriggerError{Message: "脚本输出过长，超过 64 KiB"}
+		return nil, errScriptOutputLimit
 	}
 	return stdout.buf.Bytes(), nil
 }
@@ -159,8 +166,8 @@ func resolvePluginCommand(pluginDir string, command []string) (string, error) {
 	return resolveSafeSubpath(pluginDir, bin)
 }
 
-// pluginScriptEnv 只给脚本运行所需的基础环境和插件自己的目录，不继承宿主的凭据。
-func pluginScriptEnv(pluginID, pluginDir, dataDir string) []string {
+// scriptBaseEnv 只传递脚本运行所需的基础环境。
+func scriptBaseEnv() []string {
 	var env []string
 	for _, key := range []string{
 		"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
@@ -171,7 +178,11 @@ func pluginScriptEnv(pluginID, pluginDir, dataDir string) []string {
 			env = append(env, key+"="+v)
 		}
 	}
-	return append(env,
+	return env
+}
+
+func pluginScriptEnv(pluginID, pluginDir, dataDir string) []string {
+	return append(scriptBaseEnv(),
 		"CC_STAND_PLUGIN_ID="+pluginID,
 		"CC_STAND_PLUGIN_DIR="+pluginDir,
 		"CC_STAND_PLUGIN_DATA_DIR="+dataDir,

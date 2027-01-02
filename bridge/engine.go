@@ -26,6 +26,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/runtime"
 	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/heartbeat"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 	"github.com/alibaba/cc-stand/platform/dingtalkdws"
@@ -165,6 +166,8 @@ type ProxyTurnContext struct {
 	ItemID     string `json:"item_id"`
 	Revision   int64  `json:"revision"`
 	Capability string `json:"turn_capability"`
+	// 只供服务端核对这次实际交付的输入，与 revision 一同在 worker 锁内读取。
+	msgEnd, instrEnd int
 }
 
 const (
@@ -268,10 +271,13 @@ type Engine struct {
 	ccPolicy ccDispatchPolicy
 	// plugins 持有当前数据目录的插件管理器（可选；headless/单测未装配时为 nil）。
 	plugins atomic.Pointer[PluginManager]
+	// versions 持有知识库本地 Git 版本库（可选；未装配时为 nil）。
+	versions atomic.Pointer[tree.Versions]
 	// events 是事件入口：事件收件箱和派发器（见 events.go）。
 	events eventPipeline
 	// heartbeat 是各来源共用的调度内核，只在 daemon 运行期间有值（见 engine_heartbeat.go）。
 	heartbeat atomic.Pointer[heartbeat.Scheduler]
+	timerCCs  atomic.Pointer[timerCCSource]
 
 	cfg         *dingconfig.Config
 	store       *Store
@@ -480,6 +486,17 @@ type externalExecuteProcess struct {
 
 const actionPlanRecoveryTimeout = 15 * time.Minute
 
+// 定时私报和待审批回复共用 ReplyDraft。追问期间旧私报仍在，只有提交平台
+// 动作才有 ActionPlan，不能因为追问中断就把旧正文变成待发草稿。
+func restoreReplyAfterInterruption(i *InboxItem, reportError string) {
+	if i.isTimer() && i.ReplyDraft != "" && i.ActionPlan == nil && i.SentAt == nil {
+		i.Status = StatusPendingReply
+		i.Error = reportError
+		return
+	}
+	i.Status = StatusDraft
+}
+
 // RecoverStaleRounds 在启动时清理上一个进程遗留的在途轮次。
 // 新进程没有任何 goroutine 在处理普通 processing/queued 条目：有草稿的
 // 回落为 draft，其余标记 failed 供重跑。唯一例外是已完整发送 continuation
@@ -490,6 +507,21 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 	e.recoverInterruptedRecalls()
 	for _, item := range e.store.ListInboxFor(InboxReadPurposeRecovery) {
 		if item.Status != StatusProcessing && item.Status != StatusQueued {
+			// 定时轮次可在执行途中转为待审批或已忽略。重启后释放旧执行，
+			// 保留用户处置和审批状态，不另开结果轮次。
+			if item.isTimer() && (item.AsyncExec || len(item.ActiveExecIDs) != 0) {
+				if _, err := e.recoverInterruptedExecutionRuns(item.ID, "进程重启导致执行中断"); err != nil {
+					slog.Error("recover timer execution sessions failed", "item", item.ID, "error", err)
+				}
+				if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) { removeActiveExecID(i, "") }); err != nil {
+					slog.Error("clear stale timer executions failed", "item", item.ID, "error", err)
+				} else {
+					for _, id := range item.ActiveExecIDs {
+						e.claimExternalExecuteCompletion(id)
+					}
+					n++
+				}
+			}
 			continue
 		}
 		if item.TalkReturnID != "" && item.Status == StatusQueued {
@@ -556,9 +588,10 @@ func (e *Engine) RecoverStaleRounds(ctx context.Context) int {
 		// was already persisted. Recover completed execution output as a draft,
 		// and expose interrupted async execution as failed instead of hiding it
 		// behind the reaction-only fallback.
-		if item.ReplyDraft != "" {
+		// 定时追问等待执行时仍保留旧私报，不能将它当作审批草稿盖过中断恢复。
+		if item.ReplyDraft != "" && (!item.isTimer() || !item.AsyncExec) {
 			if err := e.commitRecoveredItem(item.ID, func(i *InboxItem) {
-				i.Status = StatusDraft
+				restoreReplyAfterInterruption(i, "进程重启导致追问中断，已保留原汇报")
 				i.UpdatedAt = time.Now()
 			}); err != nil {
 				slog.Error("recover reply draft failed", "item", item.ID, "error", err)
@@ -2050,6 +2083,7 @@ func (e *Engine) UpdateConfig(mutate func(cfg *dingconfig.Config) error, persist
 	e.store.publishArchiveSources(next)
 	e.publishPlatforms(candidates)
 	revokeRemovedProxyContextFiles(old, e.cfg)
+	e.syncTimerCCs()
 	return e.cfg.Clone(), nextETag, nil
 }
 
@@ -5646,7 +5680,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 					return
 				}
 				if i.ReplyDraft != "" || i.ExecutionResult != "" || len(i.ExecResults) > 0 || len(i.ExecutionProgress) > 0 {
-					i.Status = StatusDraft
+					restoreReplyAfterInterruption(i, "追问中断，已保留原汇报")
 				} else {
 					i.Status = StatusFailed
 					i.Error = "轮次退出但状态未推进"
@@ -5656,6 +5690,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		}
 	}()
 
+	// 待本人查看的定时汇报也存放在 ReplyDraft。记住本次是否在追问旧汇报，
+	// 收到新正文前保留原文，不在开轮时清空它。
+	pendingTimerReport := item.isTimer() && item.Status == StatusPendingReply && len(item.Instructions) > item.DeliveredInstrCount
 	terminalPlanReminderPending := false
 	providerInterruptedTurnRetries := 0
 	toolFailureRecoveries := 0
@@ -5706,9 +5743,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		)
 		hasUndeliveredInput := len(allMessages) > item.DeliveredMsgCount ||
 			len(item.Instructions) > item.DeliveredInstrCount ||
-			len(item.ExecResults) > item.DeliveredExecResultCount ||
-			len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
-			(item.ExecutionResult != "" && !item.DeliveredExecutionResult)
+			hasUndeliveredExecutionInput(item)
 		terminalPlanReminderTurn := terminalPlanReminderPending && !hasUndeliveredInput
 		recoveryTurn := recoveryAttempt > 0
 		if terminalPlanReminderTurn {
@@ -5754,7 +5789,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 						i.Status = StatusFailed
 						i.Error = "terminal_plan_missing: execution result was delivered but no terminal plan was submitted"
 					} else if i.ReplyDraft != "" {
-						i.Status = StatusDraft
+						restoreReplyAfterInterruption(i, "")
 					} else {
 						i.Status = StatusFailed
 						i.Error = "没有待处理的新消息（可能已在上一轮投递），可点击重跑"
@@ -5929,6 +5964,14 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 				if continuedTurnHasUndeliveredInputs(item) {
 					return true, nil
 				}
+				// 定时通道不会收到后续群消息。进度已送达且没有执行在途时收尾，避免阻塞下次到期。
+				if item.isTimer() && !item.AsyncExec && len(item.ActiveExecIDs) == 0 {
+					err := e.closeContinuedTurn(ctx, sub, itemID, "", item.CurrentRevision(), item.ActionPlan.PlanID)
+					if err != nil && continuedTurnHasUndeliveredInputs(e.store.ItemSnapshot(itemID)) {
+						return true, nil // 收尾前又收到本人追问。
+					}
+					return false, err
+				}
 				return false, nil
 			}
 			// execute 在当前 proxy turn 期间或之后完成且尚未投递：优先重入投递。
@@ -5941,7 +5984,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			// 仅当草稿尚未发送时才保留——auto/always 下 proxy 先 reply（已 Sent，
 			// SentAt 非空）再 execute 的场景，ReplyDraft 是历史发送内容而非待审批
 			// 草稿，若在此阻断会让 execution 完成后永远卡在 draft、待审批条目不消失。
-			if item.ReplyDraft != "" && item.SentAt == nil {
+			timerReport := item.isTimer() && strings.TrimSpace(agentText) != ""
+			// 追问时即使模型只发起异步执行，旧私报也不能转成待审批草稿。
+			if item.ReplyDraft != "" && item.SentAt == nil && (!pendingTimerReport || item.ActionPlan != nil) {
 				e.updateItem(itemID, func(i *InboxItem) {
 					if i.Status != StatusProcessing {
 						return
@@ -5956,7 +6001,7 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 			if item.AsyncExec {
 				return false, nil
 			}
-			if terminalPlanReminderTurn {
+			if terminalPlanReminderTurn && !timerReport {
 				return false, e.fail(itemID, fmt.Errorf("terminal_plan_missing: execution result was delivered but no terminal plan was submitted after one reminder"))
 			}
 			// 异步 execution 可能还在跑：立即让出，不在 proxy 轮次里等待。
@@ -5979,7 +6024,9 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 				deliveredExecResults > 0 ||
 				len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
 				deliveredExecProgress > 0
-			if hasExecOutput {
+			// 定时 CC 处理执行结果或进度时可直接向本人汇报。正文仍须经过下方的
+			// 错误和动作检查，再由 markPendingReply 落库，不产生外发动作。
+			if hasExecOutput && !timerReport {
 				if terminalPlanReminderPending {
 					return true, nil
 				}
@@ -6060,6 +6107,12 @@ func (e *Engine) runClaimedRound(ctx context.Context, sub dingconfig.Subscriptio
 		}
 		return nil
 	}
+}
+
+func hasUndeliveredExecutionInput(item *InboxItem) bool {
+	return len(item.ExecResults) > item.DeliveredExecResultCount ||
+		len(item.ExecutionProgress) > item.DeliveredExecProgressCount ||
+		(item.ExecutionResult != "" && !item.DeliveredExecutionResult)
 }
 
 func hasDeliveredExecutionOutput(item *InboxItem) bool {
@@ -6278,6 +6331,7 @@ type ProactiveOptions struct {
 	ScheduleDescription string
 	TriggeredAt         time.Time
 	PluginTrigger       *PluginTriggerSource
+	DocumentTrigger     *DocumentTriggerSource
 }
 
 // openConsoleRound 建一个控制台发起的轮次并开始处理。mark 在落库前给它打上额外的归属
@@ -6330,16 +6384,24 @@ func isPluginEventMessage(message platformapi.Message) bool {
 	return strings.HasPrefix(message.ID, pluginEventMessagePrefix)
 }
 
-// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的，或插件触发的。
+// documentEventMessagePrefix 是文档变化触发带来的正文的消息 id 前缀。
+// 变更内容可能来自外部编辑或他人同步：给 Agent 时角色是 document_event，不当作本人指令。
+const documentEventMessagePrefix = "document-event-"
+
+func isDocumentEventMessage(message platformapi.Message) bool {
+	return strings.HasPrefix(message.ID, documentEventMessagePrefix)
+}
+
+// isProactiveItem 判断是否为主动发起的轮次（而非收到的对方消息）：订阅者发起的、插件触发的、或文档变化触发的。
 func isProactiveItem(item *InboxItem) bool {
-	if item != nil && item.SubscriptionMessage != nil {
+	if item.isTimer() || item != nil && item.SubscriptionMessage != nil {
 		return true
 	}
 	if isInstructionOnlyProactiveItem(item) {
 		return true
 	}
 	for _, message := range item.AllMessages() {
-		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) {
+		if strings.HasPrefix(message.ID, "proactive-") || isPluginEventMessage(message) || isDocumentEventMessage(message) {
 			return true
 		}
 	}
@@ -6366,6 +6428,10 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 		msgID = fmt.Sprintf("%s%d", pluginEventMessagePrefix, now.UnixNano())
 		sender = "插件触发"
 	}
+	if opts.DocumentTrigger != nil {
+		msgID = fmt.Sprintf("%s%d", documentEventMessagePrefix, now.UnixNano())
+		sender = "文档变化"
+	}
 	msg := platformapi.Message{
 		ID:            msgID,
 		OpenMessageID: msgID,
@@ -6376,8 +6442,7 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 	item := newRoundItem(sub, []platformapi.Message{msg}, nil)
 	item.EventID = eventID
 	if opts.cc != nil {
-		item.CCID, item.StandID, item.CCStacked = opts.cc.ID, opts.cc.StandID, true
-		item.SendPolicy = opts.cc.EffectiveSendPolicy()
+		item.bindTriggeredCC(opts.cc)
 	}
 	if opts.ownerCommand != nil {
 		command := *opts.ownerCommand
@@ -6415,6 +6480,22 @@ func (e *Engine) openProactiveRound(sub dingconfig.SubscriptionConfig, content s
 				"entity_id":       pt.EntityID,
 				"entity_title":    pt.EntityTitle,
 				"occurrence_time": pt.OccurrenceTime,
+			},
+		})
+	}
+	if dt := opts.DocumentTrigger; dt != nil {
+		item.Events = append(item.Events, EventRecord{
+			At:      now,
+			Role:    "system",
+			Type:    agentruntime.EventText,
+			Content: "document trigger opened proactive round",
+			Metadata: map[string]any{
+				"source":     "document",
+				"cc_id":      dt.CCID,
+				"path":       dt.Path,
+				"commit_sha": dt.CommitSHA,
+				"author":     dt.Author,
+				"summary":    dt.Summary,
 			},
 		})
 	}
@@ -6650,9 +6731,16 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	now := time.Now()
 	updated := false
 	var terminalStatus InboxStatus
+	var unsettled bool
 
 	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.Status == StatusIgnored {
+			return
+		}
+		// 手动清理不能吞掉待核对的结果。正在执行的轮次仍允许显式
+		// IgnoreContext 中止后续动作，已发起的动作由原投递路径收尾。
+		if (i.Status == StatusDraft || i.Status == StatusFailed) && roundHasUnsettledAttempts(i) {
+			unsettled = true
 			return
 		}
 		if isTerminalStatus(i.Status) {
@@ -6669,6 +6757,9 @@ func (e *Engine) IgnoreContext(ctx context.Context, itemID string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if unsettled {
+		return fmt.Errorf("inbox item %q has an unsettled delivery; verify the result before ignoring", itemID)
 	}
 	if terminalStatus == StatusPendingReply {
 		return fmt.Errorf("inbox item %q is an agent message and cannot be marked ignored", itemID)
@@ -7064,7 +7155,8 @@ func continuedTurnWaiting(item *InboxItem) bool {
 
 func continuedTurnHasUndeliveredInputs(item *InboxItem) bool {
 	return item != nil && (item.DeliveredMsgCount < len(item.AllMessages()) ||
-		item.DeliveredInstrCount < len(item.Instructions))
+		item.DeliveredInstrCount < len(item.Instructions) ||
+		item.isTimer() && hasUndeliveredExecutionInput(item))
 }
 
 func (e *Engine) waitingContinuedTurnForSubscription(subscriptionID string) *InboxItem {
@@ -7323,31 +7415,17 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 
 		result, err := e.runExecution(execCtx, sub, itemID, task)
 		if err != nil {
-			if errors.Is(err, errTurnInterrupted) {
-				if errors.Is(err, errProviderTurnInterrupted) {
-					e.updateItem(itemID, func(i *InboxItem) {
-						if isTerminalStatus(i.Status) {
-							return
-						}
-						i.Status = StatusFailed
-						i.AsyncExec = false
-						i.Error = err.Error()
-						i.UpdatedAt = time.Now()
-					})
+			e.updateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
+				if isTerminalStatus(i.Status) {
 					return
 				}
-				// 被打断：设为 draft 等待用户操作，不标记失败。
-				e.updateItem(itemID, func(i *InboxItem) {
-					if i.Status != StatusDraft && !isTerminalStatus(i.Status) {
-						i.Status = StatusDraft
-					}
-					i.UpdatedAt = time.Now()
-				})
-				return
-			}
-			e.updateItem(itemID, func(i *InboxItem) {
-				i.Status = StatusFailed
-				i.Error = err.Error()
+				if errors.Is(err, errTurnInterrupted) && !errors.Is(err, errProviderTurnInterrupted) {
+					i.Status = StatusDraft
+				} else {
+					i.Status = StatusFailed
+					i.Error = err.Error()
+				}
 				i.UpdatedAt = time.Now()
 			})
 			return
@@ -7363,6 +7441,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 			interrupted := false
 			var ignoredStatus InboxStatus
 			claimedItem, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
 				if i.UserInterrupted {
 					interrupted = true
 					return
@@ -7377,13 +7456,13 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 					} else {
 						i.Status = StatusSuperseded
 					}
-					i.AsyncExec = false
 					i.UpdatedAt = time.Now()
 				}
 				claimed = true
 			})
 			if err != nil {
 				e.updateItem(itemID, func(i *InboxItem) {
+					i.AsyncExec = len(i.ActiveExecIDs) > 0
 					if isTerminalStatus(i.Status) {
 						return
 					}
@@ -7426,6 +7505,7 @@ func (e *Engine) InternalExecute(ctx context.Context, itemID, task string) (stri
 			})
 		} else {
 			e.updateItem(itemID, func(i *InboxItem) {
+				i.AsyncExec = len(i.ActiveExecIDs) > 0
 				if isTerminalStatus(i.Status) {
 					return
 				}
@@ -7765,7 +7845,8 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	if !ok {
 		return ProxyTurnContext{}, fmt.Errorf("subscription %q not found", scopeID)
 	}
-	itemID, deliveredRevision := e.activeProxyContextForSubscription(proxySubscriptionID)
+	turn := e.activeProxyContextForSubscription(proxySubscriptionID)
+	itemID := turn.ItemID
 	if itemID == "" {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
@@ -7776,7 +7857,7 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	if item.ControlOnly {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_forbidden")
 	}
-	if deliveredRevision < 1 {
+	if turn.Revision < 1 {
 		return ProxyTurnContext{}, fmt.Errorf("turn_context_unavailable")
 	}
 	// 按这条通道上活动的那个轮次找会话：同一个对话上并行的通道各有各的会话。
@@ -7794,7 +7875,8 @@ func (e *Engine) resolveProxyTurnContextWithConfigLockHeld(proxySubscriptionID s
 	}
 	capability := rt.turnCapability
 	rt.turnMu.Unlock()
-	return ProxyTurnContext{ItemID: item.ID, Revision: deliveredRevision, Capability: capability}, nil
+	turn.Capability = capability
+	return turn, nil
 }
 
 func (e *Engine) proxyTurnCapabilityMatches(subscriptionID, itemID, capability string) bool {
@@ -7848,16 +7930,16 @@ func (e *Engine) activeProxyItemIDForSubscription(subscriptionID string) string 
 	return w.activeProxy
 }
 
-func (e *Engine) activeProxyContextForSubscription(subscriptionID string) (string, int64) {
+func (e *Engine) activeProxyContextForSubscription(subscriptionID string) ProxyTurnContext {
 	e.mu.Lock()
 	w := e.workers[subscriptionID]
 	e.mu.Unlock()
 	if w == nil {
-		return "", 0
+		return ProxyTurnContext{}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.activeProxy, w.activeRevision
+	return ProxyTurnContext{ItemID: w.activeProxy, Revision: w.activeRevision, msgEnd: w.activeMsgEnd, instrEnd: w.activeInstrEnd}
 }
 
 func (e *Engine) activeProxyItemIDs() []string {
@@ -8082,11 +8164,12 @@ func (e *Engine) completeExternalExecuteClaimed(itemID, execID, result, errorMes
 			interrupted = true
 			return false
 		}
+		// 用户已处置的轮次不再交付结果，仍需释放本次执行，保留并行中的其他执行。
+		removeActiveExecID(i, execID)
 		if isUserFinalStatus(i.Status) {
 			ignoredStatus = i.Status
 			return false
 		}
-		removeActiveExecID(i, execID)
 		supersedeExecutionProgressRounds(related, "")
 		switch i.Status {
 		case StatusProcessing:
@@ -8287,13 +8370,13 @@ func (e *Engine) DismissAllContext(ctx context.Context, subscriptionID string) i
 		if subscriptionID != "" && (item.SubscriptionID != subscriptionID || item.ChatSession != "") {
 			continue // 按对话清理时不带上记在它名下的 Stand 对话轮次
 		}
-		if !isBulkDismissibleStatus(item.Status) {
+		if !isBulkDismissibleItem(item) {
 			continue
 		}
 
 		itemDismissed := false
 		_, err := e.store.MutateItem(item.ID, func(i *InboxItem) {
-			if !isBulkDismissibleStatus(i.Status) {
+			if !isBulkDismissibleItem(i) {
 				return
 			}
 			i.Status = StatusIgnored
@@ -9711,6 +9794,9 @@ func (e *Engine) agentRuntimeSpec(sub dingconfig.SubscriptionConfig, role string
 		}
 		features := e.platformPromptFor(sub)
 		promptContext := proxySystemMessageContext{SelfIdentityKnown: identity.HasIdentity(), AgentType: agentCfg.Type, Platform: &features, Agents: e.agents()}
+		if b, ok := e.ccBinding(sub.CCID); ok {
+			promptContext.TimerCC = b.rule.scheduled()
+		}
 		if filepath.Clean(proxyWorkDir) != filepath.Clean(proxyDir) {
 			promptContext.AgentWorkDir = proxyWorkDir
 		}
@@ -10195,10 +10281,10 @@ func isUserFinalStatus(status InboxStatus) bool {
 	return status == StatusSent || status == StatusIgnored
 }
 
-func isBulkDismissibleStatus(status InboxStatus) bool {
-	// 批量忽略只扫等待用户清理的开放状态。
-	// pending_reply 是“对你说”，queued/processing 仍在运行，都不能扫进无需回复。
-	return status == StatusDraft || status == StatusFailed
+func isBulkDismissibleItem(item *InboxItem) bool {
+	// 失败不代表没送达。写入时必须再检查投递状态，保留待核对和正在投递的轮次。
+	return item.ChatSession == "" && (item.Status == StatusDraft || item.Status == StatusFailed) &&
+		!roundHasUnsettledAttempts(item)
 }
 
 // looksLikeNoReply 判断 proxy 的纯文本输出是否表示「本轮无需回复」。
@@ -10297,10 +10383,13 @@ func (e *Engine) markPendingReply(itemID, text string) {
 	if text == "" {
 		return
 	}
+	notifyTimer := false
 	item, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.Status != StatusProcessing {
 			return
 		}
+		// 只提醒到期轮次的首次汇报。追问不重复提醒，执行回传沿用执行器的完成通知。
+		notifyTimer = i.isTimer() && i.ReplyDraft == "" && !i.ConsoleOrigin && i.OriginItemID == ""
 		i.Status = StatusPendingReply
 		i.ReplyDraft = text
 		i.UpdatedAt = time.Now()
@@ -10310,6 +10399,9 @@ func (e *Engine) markPendingReply(itemID, text string) {
 		return
 	}
 	e.emit("inbox_updated", item)
+	if notifyTimer {
+		e.notifyBrowser(item.SubscriptionID, "execution_done", "定时 CC 已汇报", item.Subscription, "timer-"+item.ID)
+	}
 }
 
 // advanceDeliveredCursors 推进消息、引导和执行结果的投递游标，

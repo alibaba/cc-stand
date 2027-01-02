@@ -90,3 +90,45 @@ test("Pages rejects a mismatched release or a link to an unrelated asset", t => 
   manifest.files[0].url = "https://example.org/other"
   assert.match(render().stderr, /Invalid release URL/)
 })
+
+test("Pages drops partial star history on HTTP 403 and still requires release and contributor data", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "cc-stand-pages-data-"))
+  const read = name => JSON.parse(readFileSync(join(cwd, "build/release-pages", name), "utf8"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, "build/release-pages"), { recursive: true })
+  mkdirSync(join(cwd, "web/scripts"), { recursive: true })
+  copyFileSync(join(import.meta.dirname, "../web/scripts/contributors.mjs"), join(cwd, "web/scripts/contributors.mjs"))
+
+  // Exercise the real pipefail and redirection behavior without network or credentials.
+  const workflow = readFileSync(join(import.meta.dirname, "../.github/workflows/pages.yml"), "utf8")
+  const step = workflow.match(/- name: Export public GitHub repository data[\s\S]*?run: \|\n((?:          .*\n)+)/)
+  assert.ok(step)
+  const script = step[1].replace(/^          /gm, "")
+  writeFileSync(join(cwd, "gh"), `#!/bin/sh
+case "$*" in
+  *stargazers*)
+    echo 2026-12-01
+    if [ "$FAIL" = stars ]; then echo "HTTP 403" >&2; exit 1; fi
+    printf '2026-12-01\\n2026-12-03\\n' ;;
+  *latestRelease*)
+    [ "$FAIL" != release ] || exit 1
+    echo '{"stargazerCount":3,"latestRelease":{"tagName":"v4.0.0"}}' ;;
+  *defaultBranchRef*)
+    [ "$FAIL" != contributors ] || exit 1
+    echo '[{"data":{"repository":{"defaultBranchRef":{"target":{"history":{"nodes":[]}}}}}}]' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+  const run = fail => spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+    cwd, encoding: "utf8", env: { HOME: cwd, PATH: cwd + ":" + process.env.PATH, RUNNER_TEMP: cwd, FAIL: fail },
+  })
+  const complete = run("")
+  assert.equal(complete.status, 0, complete.stderr)
+  assert.deepEqual(read("repository.json").starHistory, [{ date: "2026-12-01", count: 2 }, { date: "2026-12-03", count: 1 }])
+  const restricted = run("stars")
+  assert.equal(restricted.status, 0, restricted.stderr)
+  assert.match(restricted.stdout, /::warning::/)
+  assert.deepEqual(read("repository.json"), { stargazerCount: 3, latestRelease: { tagName: "v4.0.0" }, starHistory: [] })
+  assert.notEqual(run("release").status, 0)
+  assert.notEqual(run("contributors").status, 0)
+})

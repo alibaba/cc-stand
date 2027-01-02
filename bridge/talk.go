@@ -712,6 +712,10 @@ func (e *Engine) actionPlanOwnerLocked(item *InboxItem) (dingconfig.Subscription
 		return e.talkActionOwnerLocked(t)
 	}
 	sub, ok := e.subscriptionForItemLocked(item)
+	// 暂停触发不撤销本人批准已有草稿的能力，但不能把旧草稿投递到另一个账号或会话。
+	if item.isTimer() && !item.sameRoundSource(sub.Source) {
+		return sub, false
+	}
 	if ok && e.talkOwnsSource(sub) {
 		return sub, false
 	}

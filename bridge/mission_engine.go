@@ -102,6 +102,11 @@ func (e *Engine) leaseMissionActor(subID, capability string, owner bool) (missio
 		e.pollMu.RUnlock()
 		return missionActor{}, nil, err
 	}
+	// 检查异常只向本人报告，不能借用订阅的协调权限把任务交给其他执行者。
+	if e.store.Item(turn.ItemID).scriptAlert() {
+		e.pollMu.RUnlock()
+		return missionActor{}, nil, errors.New("turn_context_forbidden")
+	}
 	unlock, globalAuthority, finalPlanHash, ok := e.lockMissionTurnCapability(subID, turn.ItemID, capability)
 	if !ok {
 		e.pollMu.RUnlock()
@@ -375,6 +380,9 @@ func (e *Engine) missionTurnContext(subID string, item *InboxItem) MissionTurnCo
 
 func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionConfig, item *InboxItem) MissionTurnContext {
 	result := MissionTurnContext{}
+	if item.scriptAlert() {
+		return result
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	page, err := e.store.MissionRecords(ctx, sub.ID, "", false, 0, 8)

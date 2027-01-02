@@ -11,15 +11,19 @@ import (
 
 // CC 是事件订阅：某个来源发生某件事时，交给某个 Stand 处理。
 // 一条 CC = 来源 + 什么时候 + 交给谁（Stand 和它底下的工作子目录）+ 提示词 + 边界。
-// 底座只实现「对话来了消息」这一种来源；文档、定时、插件、回调以后加新的 kind，形状不变。
+// 对话消息和定时规则可属于同一订阅，按 source.kind 分别匹配和计时。
 //
 // 每个对话始终有一条 Takeover 为 true 的接管 CC（见 cc_ensure.go），对话的消息整体由它交给的
 // Stand 处理；「交给别的 Stand」就是改这条 CC 的 stand_id。其他 CC 叠加在上面。
 
 const (
 	CCSourceConversation = "conversation"
+	CCSourceTimer        = "timer"
+	CCSourceScript       = "script"
 	// CCSourcePlugin：插件触发器来源，Ref 形如 "<plugin_id>:<trigger_id>"。
 	CCSourcePlugin = "plugin"
+	// CCSourceDoc：知识库文档变化来源，Ref 为单篇文档相对 workspace 的路径。
+	CCSourceDoc = "document"
 	// CCSourceChat：本人在控制台里直接和一个 Stand 说话（见 stand_chat.go）。每个 Stand 一条，系统建，
 	// Ref 是 Stand 的 id；不是用户管理的 CC，不进 CC 列表和 Stand 的 CC 计数，也不能经 /api/cc 改或删。
 	CCSourceChat = "chat"
@@ -32,24 +36,29 @@ const (
 )
 
 type CCRule struct {
-	ID       string      `yaml:"id" json:"id"`
-	StandID  string      `yaml:"stand_id" json:"stand_id"`
-	Folder   string      `yaml:"folder" json:"folder"` // Stand 底下的工作子目录；同一类 CC 指向同一个
-	Takeover bool        `yaml:"takeover,omitempty" json:"takeover,omitempty"`
-	State    string      `yaml:"state" json:"state"`
-	Source   CCSource    `yaml:"source" json:"source"`
-	When     CCWhen      `yaml:"when,omitempty" json:"when,omitempty"`
-	Prompt   string      `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	Boundary *CCBoundary `yaml:"boundary,omitempty" json:"boundary,omitempty"`
+	ScriptRun *scriptRun  `yaml:"-" json:"script_run,omitempty"`
+	ID        string      `yaml:"id" json:"id"`
+	StandID   string      `yaml:"stand_id" json:"stand_id"`
+	Folder    string      `yaml:"folder" json:"folder"` // Stand 底下的工作子目录；同一类 CC 指向同一个
+	Takeover  bool        `yaml:"takeover,omitempty" json:"takeover,omitempty"`
+	State     string      `yaml:"state" json:"state"`
+	Source    CCSource    `yaml:"source" json:"source"`
+	When      CCWhen      `yaml:"when,omitempty" json:"when,omitempty"`
+	Prompt    string      `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	Boundary  *CCBoundary `yaml:"boundary,omitempty" json:"boundary,omitempty"`
 
 	CreatedBy string `yaml:"created_by,omitempty" json:"created_by,omitempty"` // user / system / stand:<id>
 	CreatedAt int64  `yaml:"created_at,omitempty" json:"created_at,omitempty"`
 	UpdatedAt int64  `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
 }
 
+func (c CCRule) scheduled() bool {
+	return c.Source.Kind == CCSourceTimer || c.Source.Kind == CCSourceScript
+}
+
 type CCSource struct {
 	Kind string `yaml:"kind" json:"kind"`
-	Ref  string `yaml:"ref" json:"ref"` // conversation：订阅 id；chat：Stand 的 id
+	Ref  string `yaml:"ref" json:"ref"` // conversation、timer、script：订阅 id；chat：Stand 的 id
 }
 
 // CCWhen 按 Source.Kind 解释；对话来源沿用现有订阅的消息触发字段。
@@ -121,20 +130,27 @@ func normalizeCC(c *CCRule) error {
 	if c.State != CCStateActive && c.State != CCStatePaused {
 		return ccInvalid("state must be %q or %q", CCStateActive, CCStatePaused)
 	}
-	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin {
+	if c.Source.Kind != CCSourceConversation && c.Source.Kind != CCSourcePlugin && c.Source.Kind != CCSourceDoc && !c.scheduled() {
 		return ccInvalid("source.kind %q is not supported yet", c.Source.Kind)
 	}
 	if c.Source.Kind != CCSourceConversation && c.When.Semantic != nil {
 		return ccInvalid("语义匹配仅适用于对话 CC")
 	}
-	if c.Source.Kind == CCSourcePlugin && c.Takeover {
-		return ccInvalid("plugin cc cannot be takeover")
+	if (c.Source.Kind == CCSourcePlugin || c.Source.Kind == CCSourceDoc) && c.Takeover {
+		return ccInvalid("%s cc cannot be takeover", c.Source.Kind)
 	}
 	c.Source.Ref = strings.TrimSpace(c.Source.Ref)
 	if c.Source.Ref == "" {
 		return ccInvalid("source.ref is required")
 	}
-	if err := validateCCWhen(c.When); err != nil {
+	if c.Source.Kind != CCSourceScript && c.ScriptRun != nil {
+		return ccInvalid("脚本运行记录仅适用于脚本 CC")
+	}
+	if c.scheduled() {
+		if err := validateTimerCC(*c); err != nil {
+			return err
+		}
+	} else if err := validateCCWhen(c.When); err != nil {
 		return err
 	}
 	if c.Boundary != nil {
@@ -150,6 +166,12 @@ func normalizeCC(c *CCRule) error {
 
 // validateCCWhen / validateCCBoundary 校验触发条件和边界；CC 和新对话的默认规则用同一套。
 func validateCCWhen(when CCWhen) error {
+	if when.Script != nil {
+		return ccInvalid("when.script 仅适用于脚本 CC")
+	}
+	if when.Schedule != nil {
+		return ccInvalid("when.schedule 仅适用于定时 CC")
+	}
 	if err := when.ValidateSemantic(); err != nil {
 		return ccInvalid("%v", err)
 	}

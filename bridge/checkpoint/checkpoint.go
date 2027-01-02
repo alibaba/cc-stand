@@ -33,6 +33,7 @@ const (
 	OpConversationDirectSend Operation = "conversation.direct_send"        // 以本人名义直接发一条消息
 	OpHistoryOwnerRead       Operation = "conversation.history.owner_read" // 本人查看消息或联合回顾
 	OpConversationSync       Operation = "conversation.messages.sync"      // 手动同步对话消息
+	OpScriptManage           Operation = "cc.script_manage"                // 本人查看和控制本机脚本
 	OpCCRetryRoute           Operation = "cc.retry_route"                  // 重试一次失败的语义匹配
 	OpRoundSteer             Operation = "round.steer"                     // 把排队的输入转成对当前轮次的引导
 	OpRoundInstruction       Operation = "round.instruction"               // 对轮次追加引导
@@ -48,6 +49,15 @@ const (
 	OpPluginDelete           Operation = "plugin.delete"                   // 卸载插件
 	OpPluginTodoWrite        Operation = "plugin.todo.write"               // 建待办、改待办完成状态
 	OpPluginCalendarWrite    Operation = "plugin.calendar.write"           // 建、改、删日程
+	OpKnowledgeRevert        Operation = "knowledge.revert"                // 把知识文档恢复到以前的版本
+	OpKnowledgeImport        Operation = "knowledge.import"                // 导入一批 Markdown 文档
+	OpKnowledgeRemove        Operation = "knowledge.remove"                // 删除知识文档或文件夹，以及撤销删除
+	OpKnowledgeOpen          Operation = "knowledge.open"                  // 在本机打开文档，或在文件管理器里显示
+	OpKnowledgeDecide        Operation = "knowledge.proposal.decide"       // 批准或拒绝 Stand 提的修改建议
+	OpStandKnowledgeWrite    Operation = "stand.knowledge.write"           // 指定 Stand 能查哪些资料
+	OpKnowledgeShare         Operation = "knowledge.share"                 // 让所有对话都能查到某些资料
+	OpKnowledgeDocCCWrite    Operation = "knowledge.doc_cc.write"          // 配置、修改或删除文档变化 CC
+	OpKnowledgeDistill       Operation = "knowledge.distill"               // 手动触发从改稿更新知识
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -78,6 +88,7 @@ var policies = map[Operation]Policy{
 	OpHistoryOwnerRead:       OwnerOnly,
 	OpRoundSteer:             OwnerOnly,
 	OpCCRetryRoute:           OwnerOnly,
+	OpScriptManage:           OwnerOnly,
 	OpRoundInstruction:       OwnerOnly,
 	OpRoundReply:             OwnerOnly,
 	OpStandChatSay:           OwnerOnly,
@@ -91,6 +102,15 @@ var policies = map[Operation]Policy{
 	OpPluginDelete:           OwnerOnly,
 	OpPluginTodoWrite:        OwnerOnly,
 	OpPluginCalendarWrite:    OwnerOnly,
+	OpKnowledgeRevert:        OwnerOnly,
+	OpKnowledgeImport:        OwnerOnly,
+	OpKnowledgeRemove:        OwnerOnly,
+	OpKnowledgeOpen:          OwnerOnly,
+	OpKnowledgeDecide:        OwnerOnly,
+	OpStandKnowledgeWrite:    OwnerOnly,
+	OpKnowledgeShare:         OwnerOnly,
+	OpKnowledgeDocCCWrite:    OwnerOnly,
+	OpKnowledgeDistill:       OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,

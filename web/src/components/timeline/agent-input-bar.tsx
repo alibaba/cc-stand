@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { CopyButton } from "@/components/ui/copy-button"
 import { formatTime } from "@/lib/time"
 
 export function AgentInputBar({ sender, kind, at, content, action, footer, children }: {
@@ -18,6 +19,7 @@ export function AgentInputBar({ sender, kind, at, content, action, footer, child
         <span className="text-warning">{kind}</span>
         <time>{formatTime(at)}</time>
         <span className="min-w-4 flex-1 border-t border-warning/40" aria-hidden />
+        <CopyButton text={content} className="-my-1" />
         {action}
       </header>
       <div className="w-full border-b border-warning/30 bg-warning/5 px-4 py-3 text-sm leading-relaxed text-text-primary">

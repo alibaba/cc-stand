@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -34,14 +35,16 @@ import (
 
 const (
 	// 事件来源：哪一类插件写入的事件。
-	eventSourceStand   = "stand"   // 工作区内部委托、回传、一次性唤醒
-	eventSourceIM      = "im"      // 消息平台：对话里来了消息
-	eventSourceConsole = "console" // 控制台、CLI、TUI 里本人的操作
-	eventSourceCron    = "cron"    // 定时任务到期
-	eventSourcePlugin  = "plugin"  // 插件触发器检查命中（见 trigger_scheduler.go）
-	eventSourceSystem  = "system"  // 程序自己发起（新对话的开场指令）
+	eventSourceStand    = "stand"    // 工作区内部委托、回传、一次性唤醒
+	eventSourceIM       = "im"       // 消息平台：对话里来了消息
+	eventSourceConsole  = "console"  // 控制台、CLI、TUI 里本人的操作
+	eventSourceCron     = "cron"     // 定时任务到期
+	eventSourcePlugin   = "plugin"   // 插件触发器检查命中（见 trigger_scheduler.go）
+	eventSourceDocument = "document" // 知识库文档变化命中（见 doc_triggers.go）
+	eventSourceSystem   = "system"   // 程序自己发起（新对话的开场指令）
 
 	// 事件类型。
+	eventKindTimer       = "timer" // 定时 CC 的计划点
 	eventKindCCResume    = "cc_resume"
 	eventKindMessage     = "message"     // 对话里的一条消息
 	eventKindInstruction = "instruction" // 本人对某个对话下的一条指令
@@ -72,11 +75,12 @@ func (e *Engine) eventDispatcher() *dispatch.Dispatcher {
 		for _, kind := range []string{continuationDelegate, continuationResult, continuationWake} {
 			d.Handle(eventSourceStand, kind, e.handleStandContinuationEvent)
 		}
+		d.Handle(eventSourceCron, eventKindTimer, e.handleTimerEvent)
 		d.Handle(eventSourceIM, eventKindMessage, e.handleMessageEvent)
 		d.Handle(eventSourceSystem, eventKindCCResume, e.handleRouteResumeEvent)
 		d.Handle(eventSourceConsole, eventKindInstruction, e.handleInstructionEvent)
 		d.Handle(eventSourceConsole, eventKindStandChat, e.handleStandChatEvent)
-		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceSystem} {
+		for _, source := range []string{eventSourceIM, eventSourceConsole, eventSourceCron, eventSourcePlugin, eventSourceDocument, eventSourceSystem} {
 			d.Handle(source, eventKindProactive, e.handleProactiveEvent)
 		}
 		e.events.dispatcher = d
@@ -452,6 +456,18 @@ type proactiveEventPayload struct {
 	OwnerCommand *OwnerCommand `json:"owner_command,omitempty"`
 	// PluginTrigger：插件触发器触发的那一轮，记着是哪条 CC、哪个触发器、关于哪个实体。
 	PluginTrigger *PluginTriggerSource `json:"plugin_trigger,omitempty"`
+	// DocumentTrigger：知识库文档变化触发的那一轮，记着是哪条 CC、哪份文档、哪次有效修订。
+	DocumentTrigger *DocumentTriggerSource `json:"document_trigger,omitempty"`
+}
+
+// DocumentTriggerSource 是知识库文档变化的一次命中：哪条 CC、哪份文档、哪一次有效正文修订。
+type DocumentTriggerSource struct {
+	StandID   string `json:"stand_id"`
+	CCID      string `json:"cc_id"`
+	Path      string `json:"path"`
+	CommitSHA string `json:"commit_sha"`
+	Author    string `json:"author,omitempty"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 // PluginTriggerSource 是插件触发器的一次命中：哪条 CC、哪个插件的哪个触发器、关于哪个实体。
@@ -518,6 +534,56 @@ func (e *Engine) submitProactive(ctx context.Context, source, sourceKey string, 
 	return eventItem(outcome), nil
 }
 
+// timerEventPayload 定位一次到期。脚本命中的外部说明与框架判定的结果分开保存。
+type timerEventPayload struct {
+	ScriptResult  string    `json:"script_result,omitempty"`
+	ScriptMessage string    `json:"script_message,omitempty"`
+	CCID          string    `json:"cc_id"`
+	DueAt         time.Time `json:"due_at"`
+}
+
+func (p timerEventPayload) expired(now time.Time) bool {
+	return now.Sub(p.DueAt) > eventReplayWindow
+}
+
+func (e *Engine) submitTimerEvent(ctx context.Context, rule CCRule, due time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// 到期先入箱，规则或对话已不可用时由处理方记录跳过原因。
+	ev, err := timerEvent(rule, due, "")
+	if err != nil {
+		return err
+	}
+	_, err = e.eventDispatcher().Submit(ctx, ev, eventinbox.PutOnce)
+	return err
+}
+
+func timerEvent(rule CCRule, due time.Time, message string) (eventinbox.Event, error) {
+	p := timerEventPayload{CCID: rule.ID, DueAt: due.UTC(), ScriptResult: scriptSummary(rule), ScriptMessage: message}
+	body, err := encodeEventPayload(p)
+	if err != nil {
+		return eventinbox.Event{}, err
+	}
+	key := rule.Source.Kind + "/" + url.PathEscape(rule.ID) + "/" + p.DueAt.Format(time.RFC3339Nano)
+	return eventinbox.Event{Source: eventSourceCron, Kind: eventKindTimer, SourceKey: key, Scope: rule.Source.Ref, Actor: "system", Payload: body}, nil
+}
+
+func (e *Engine) handleTimerEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
+	if item := e.roundForEvent(ev); item != nil {
+		return dispatch.Outcome{Ref: item.ID}, nil
+	}
+	var p timerEventPayload
+	if err := json.Unmarshal(ev.Payload, &p); err != nil || p.CCID == "" || p.DueAt.IsZero() {
+		return dispatch.Outcome{}, eventinbox.ErrInvalid
+	}
+	// 重放窗口按入箱时间算，休眠和 Once 补跑则必须按最初的计划时刻算。
+	if p.expired(time.Now()) {
+		return dispatch.Outcome{Ref: "skipped:expired"}, nil
+	}
+	return e.openTimerRound(ctx, ev.ID, ev.Scope, p)
+}
+
 func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) (dispatch.Outcome, error) {
 	if item := e.roundForEvent(ev); item != nil {
 		return dispatch.Outcome{Ref: item.ID, Value: item}, nil
@@ -529,11 +595,21 @@ func (e *Engine) handleProactiveEvent(ctx context.Context, ev eventinbox.Event) 
 	opts := ProactiveOptions{
 		ownerCommand: payload.OwnerCommand, Source: payload.Source, ScheduleID: payload.ScheduleID,
 		ScheduleDescription: payload.ScheduleDescription, TriggeredAt: payload.TriggeredAt,
-		PluginTrigger: payload.PluginTrigger,
+		PluginTrigger: payload.PluginTrigger, DocumentTrigger: payload.DocumentTrigger,
 	}
-	sub, ok := dingconfig.SubscriptionConfig{}, false
+	var sub dingconfig.SubscriptionConfig
+	var ok bool
 	if payload.PluginTrigger != nil {
 		target, rule, dropped, err := e.pluginTriggerTarget(*payload.PluginTrigger)
+		if err != nil {
+			return dispatch.Outcome{}, err
+		}
+		if dropped != "" {
+			return dispatch.Outcome{Status: eventinbox.StatusDone, Ref: eventDroppedPrefix + " " + dropped}, nil
+		}
+		sub, ok, opts.cc = target, true, &rule
+	} else if payload.DocumentTrigger != nil {
+		target, rule, dropped, err := e.documentTriggerTarget(*payload.DocumentTrigger)
 		if err != nil {
 			return dispatch.Outcome{}, err
 		}
@@ -603,6 +679,46 @@ func (e *Engine) pluginTriggerTarget(pt PluginTriggerSource) (sub dingconfig.Sub
 	}
 	if stand, err := ws.Stand(rule.StandID); err == nil && stand.Name != "" {
 		sub.Name = "插件触发 · " + stand.Name
+	}
+	return sub, rule, "", nil
+}
+
+// documentTriggerTarget 复核一次知识库文档变化命中（可能是重放的旧事件），确认 CC 仍启用、
+// 归属未变、目标文档仍在 Stand 的资料范围内。
+func (e *Engine) documentTriggerTarget(dt DocumentTriggerSource) (sub dingconfig.SubscriptionConfig, rule CCRule, dropped string, err error) {
+	deferred := func(what string, err error) error {
+		return fmt.Errorf("%w: %s: %w", dispatch.ErrDeferred, what, err)
+	}
+	rule, found, err := e.store.GetCC(dt.CCID)
+	switch {
+	case err != nil:
+		return sub, rule, "", deferred("load document cc", err)
+	case !found || rule.State != CCStateActive:
+		return sub, rule, "document cc is gone or paused", nil
+	case rule.StandID != dt.StandID || rule.Source != (CCSource{Kind: CCSourceDoc, Ref: dt.Path}):
+		return sub, rule, "document cc changed", nil
+	}
+	ws, err := e.standChatWorkspace(rule.StandID)
+	if errors.Is(err, tree.ErrNotFound) {
+		return sub, rule, "stand is gone", nil
+	} else if err != nil {
+		return sub, rule, "", deferred("load stand", err)
+	}
+	scope, err := standKnowledgeScope(ws, e.knowledgeVersions(), rule.StandID)
+	if errors.Is(err, tree.ErrNotFound) {
+		return sub, rule, "stand is gone", nil
+	} else if err != nil {
+		return sub, rule, "", deferred("load stand knowledge scope", err)
+	}
+	if !scope.Has(dt.Path) {
+		return sub, rule, "document is no longer in stand knowledge scope", nil
+	}
+	sub, ok := e.rawSubscription(standChatScopeID(rule.StandID))
+	if !ok {
+		return sub, rule, "", fmt.Errorf("stand chat scope for %q is unavailable", rule.StandID)
+	}
+	if stand, err := ws.Stand(rule.StandID); err == nil && stand.Name != "" {
+		sub.Name = "文档变化 · " + stand.Name
 	}
 	return sub, rule, "", nil
 }

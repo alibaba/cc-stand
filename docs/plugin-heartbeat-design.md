@@ -1,12 +1,12 @@
 # 统一调度框架与事件源契约（#93）
 
-**状态**：框架（第 3、4 节）和插件来源（第 5 节）已实现，日历、待办、脚本触发器都由它检查 · 需求见 [#93](https://github.com/alibaba/cc-stand/issues/93)
+**状态**　[定时 CC](timer-cc-design.md)、[临时脚本 CC](script-cc-design.md) 与日历、待办、插件脚本触发器已共用 Engine 的调度内核。见 [#93](https://github.com/alibaba/cc-stand/issues/93) 和 [#82](https://github.com/alibaba/cc-stand/pull/82)。
 
-框架在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`，插件来源在 `bridge/plugins_triggers.go` 和 `bridge/plugins_script.go`。
+框架在 `bridge/heartbeat`、`bridge/engine_heartbeat.go`、`bridge/trigger_source.go` 和 `bridge/trigger_scheduler.go`，插件来源在 `bridge/plugins_triggers.go` 和 `bridge/plugins_script.go`，定时来源在 `bridge/timer_scheduler.go`。
 
 ## 1. 目标
 
-让插件、定时 CC、脚本 CC 和消息平台共用一套调度：到时间就检查，有命中就交给对应的 Stand，出问题时用户看得到。
+让插件、定时 CC、脚本 CC 和消息平台共用一套调度：到时间就检查，命中后执行规则指定的动作，出问题时用户看得到。
 
 **不变量：**
 
@@ -14,7 +14,7 @@
 2. **来源只回答「现在有哪些命中」。** 去重、入箱和开轮次由 Engine 负责。
 3. **没有命中就不调用模型。**
 4. **一个检查卡住或出错，不影响其他检查和收消息。**
-5. **同一来源同一时刻只有一个调度者。**
+5. **同一来源同一时刻只有一个调度者。** 本人手动试运行未在监测的脚本时，复用同一 `Acquire` 分组名额，不登记调度条目，不影响正式监测的退避状态。
 
 ## 2. 整体架构
 
@@ -38,7 +38,11 @@ flowchart TB
     S1 & S2 -->|命中| A
     A --> I["事件收件箱 → Dispatcher → Worker → Stand"]
 
-    F1["后续 · 定时 CC、脚本 CC（#29）"] -.->|Sync| H
+    T["定时 CC（#29）<br/>Once · Cron · Interval"] -->|Sync| H
+    H -->|定时 CC 到期 · cron/timer| I
+    F1["临时脚本 CC · 本人确认"] -->|与定时 CC 一起 Sync| H
+    H -->|Interval| P["单次脚本检查"]
+    P -->|首次命中或检查异常 · cron/timer| I
     F2["后续 · 钉钉监听（#94）"] -.->|Wake| H
 
     classDef fw fill:#fff1bd,stroke:#bb8a19,color:#513a00
@@ -47,8 +51,9 @@ flowchart TB
     classDef later fill:#f5f6f8,stroke:#8b95a5,stroke-dasharray:5 4,color:#354358
     class R,H,A fw
     class S1,S2 ad
-    class CC,I old
-    class F1,F2 later
+    class CC,T,I old
+    class F1,P ad
+    class F2 later
 ```
 
 **例子**：用户有 10 条日历 CC，以及某个脚本插件的 8 条 CC。
@@ -82,11 +87,13 @@ type Entry struct {
 func New(groupLimits map[string]int) *Scheduler
 func (s *Scheduler) Run(ctx context.Context)              // 阻塞到 ctx 结束
 func (s *Scheduler) Sync(owner string, entries []Entry)   // 提交该 owner 的全部条目
+func (s *Scheduler) CheckNow(owner, key, rev string) bool // 本人要求当前版本立即检查
 func (s *Scheduler) Wake(owner, key string)               // 提前检查一次
 func (s *Scheduler) Status() []Status
+func (s *Scheduler) StatusFor(owner, key string) Status
 ```
 
-本期只实现 `Every(d)` 一种 `Schedule`。
+内核提供 `Every(d)`。定时 CC 在来源侧实现 `Schedule`，支持单次、日历规则和从创建时间起算的固定间隔。
 
 **内核由 Engine 统一持有，所有来源共用一个。** daemon 每次启动时由 `Engine.startHeartbeat` 新建，停止时取消在途的执行并等它退出。创建和发布在 daemon 的生命周期锁里完成，所以迟到的旧 daemon 不会盖掉新的内核。限流分组也在创建内核时统一登记。
 
@@ -94,7 +101,7 @@ func (s *Scheduler) Status() []Status
 
 - **能单独停止。** 一停止就用空的 `Sync` 撤销自己的条目，再等其他收尾。登记和撤销用来源自己的同一把锁，登记前在锁里确认 `ctx` 没有取消，否则卡住的登记会在撤销之后又写回去，而内核还在为别的来源运行。
 - **启动时先看 `ctx`。** 已经取消就不再碰取到的内核，那可能是下一次运行的。
-- **`Status` 返回所有来源的条目**，按 `Owner` 取自己的。
+- **`Status` 返回所有来源的条目**，按 `Owner` 取自己的。查单条时用 `StatusFor`，按同一个调度索引读取，未登记或已撤销时返回零值。检查执行期间没有下一次到期时间。
 
 `Run` 收到的 `ctx` 只在条目被撤销或调度停止时取消。执行时限由 `Run` 自己加：如果时限也放在这个 `ctx` 上，先超时、再撤销时就分不清了。
 
@@ -114,6 +121,7 @@ func (s *Scheduler) Status() []Status
 | 分组已满 | 等待空位，**拿到空位后才调用 `Run`**，所以等待不占用执行时限 |
 | 等待空位时规则变了 | 旧计划的这一次作废，按新规则重新计算 |
 | 等待空位时内容变了 | 拿到空位后用新内容执行；换了分组则改等新分组的空位 |
+| `CheckNow` | 本人提前触发当前版本，允许跳过退避等待，保留失败计数。未登记、已撤销、版本变化或已派发时返回 false，不追加检查 |
 | `Wake` | 执行中则结束后再执行一次；还在等空位时，等到的那次就算；降频期间忽略。之后改了规则仍然有效，因为它表示外部有变化 |
 
 从结束时刻计算，是为了避免慢的一次刚结束又立刻开始。[收消息的循环](https://github.com/alibaba/cc-stand/blob/f978e87/bridge/server.go#L5058)也是这样做的。
@@ -303,12 +311,12 @@ runtime:
 
 `GET /api/plugins/watches` 返回 `Status()` 的内容，让用户知道一条 CC 为什么没有触发。错误信息不含脚本原始输出和凭据。
 
-## 6. 后续来源如何接入
+## 6. 其他来源如何接入
 
 | 来源 | 做法 | 需要改内核吗 |
 |---|---|---|
-| 定时 CC（[#29](https://github.com/alibaba/cc-stand/issues/29)） | 每条 CC 一个条目，增加 Once、Cron 两种 `Schedule`。到点直接提交事件，不经过 `TriggerSource`。错过多久就不再执行，由 #29 决定 | 不改 |
-| Agent 临时脚本 CC | 每条 CC 一个条目，复用脚本来源 | 不改 |
+| 定时 CC（[#29](https://github.com/alibaba/cc-stand/issues/29)） | 每条 CC 一个条目，支持 Once、Cron 和 Interval。到点直接提交事件，不经过 `TriggerSource`。迟到和重启行为见[定时 CC 设计](timer-cc-design.md#错过跳过与失败) | 不改 |
+| [Agent 临时脚本 CC](script-cc-design.md) | 每条一项，和普通定时 CC 一起登记。复用插件脚本的并发组和进程管理，命中后由 Stand 按定时 CC 权限处理 | 不改 |
 | Stand 一次性自唤醒（[接力设计](stand-continuation-design.md)） | 整个机制两个条目：每秒领取到期的等待，每 5 秒重试暂时失败的接力。每个等待不单独登记，到期时间、取消和去重仍由事件收件箱负责。接入时同时移除 daemon 里现有的计时循环 | 不改 |
 | 钉钉（[#94](https://github.com/alibaba/cc-stand/issues/94)） | 拉取注册为条目。常驻监听收到消息后只调用 `Wake`，拉取、游标和入箱仍由拉取一侧负责 | 不改 |
 

@@ -13,8 +13,8 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
 BASE = 'https://alibaba.github.io/cc-stand/'
-PAGES = {'': 'index.html', 'docs.html': 'docs.html', 'help.html': 'help.html',
-         'releases/': 'releases/index.html'}
+PAGES = {'': 'index.html', 'docs/': 'docs/index.html', 'help.html': 'help.html',
+         'gallery/': 'gallery/index.html', 'releases/': 'releases/index.html'}
 DOCS = Path(__file__).resolve().parents[1] / 'web/scripts/docs-pages.json'
 MANIFEST = 'page-digests.json'
 
@@ -24,7 +24,7 @@ def project_route(route):
     # notifications, but raw Markdown, query strings and nested paths never are.
     if not isinstance(route, str) or route == 'docs/user-guide/':
         return False
-    return route in PAGES or re.fullmatch(r'docs/[a-z0-9]+(?:-[a-z0-9]+)*/', route) is not None
+    return route in PAGES or route == 'docs.html' or re.fullmatch(r'docs/[a-z0-9]+(?:-[a-z0-9]+)*/', route) is not None
 
 
 def pages():
@@ -51,7 +51,11 @@ def build(root):
         ET.SubElement(ET.SubElement(sitemap, 'url'), 'loc').text = BASE + route
         digest = hashlib.sha256(path.read_bytes())
         if not route:
-            for asset in ('contributors.json', 'site.js', 'showcase.js'):
+            for asset in ('contributors.json', 'site.js', 'community.js'):
+                if (root / asset).is_file():
+                    digest.update((root / asset).read_bytes())
+        elif route == 'gallery/':
+            for asset in ('gallery/gallery.js', 'plugin-gallery/index.json'):
                 if (root / asset).is_file():
                     digest.update((root / asset).read_bytes())
         digests[route] = digest.hexdigest()

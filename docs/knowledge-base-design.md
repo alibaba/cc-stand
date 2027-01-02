@@ -6,9 +6,11 @@ cc-stand 4.0 已具备多 Stand 工作树、SQLite 消息归档（[消息归档�
 
 本设计遵循「**本地 Git 为底座、先打通主链路、后按需调优**」的原则，定义首版知识库的长期架构、状态归属、不变量与接口边界：
 
-- **引入 Git 并充分利用原生能力**：将 Workspace 初始化为本地 Git 仓库，版本历史、修改审计、文本搜索、Diff、修改建议、三方合并、撤销与变动检查直接复用 Git，同时严格限定自动提交的范围，预合并不接触用户暂存区和正式工作树。
+- **引入 Git 并充分利用原生能力**：给 Workspace 建一个本地 Git 仓库（数据在 `<data_dir>/knowledge.git`），版本历史、修改审计、文本搜索、Diff、修改建议、三方合并、撤销与变动检查直接复用 Git，同时严格限定自动提交的范围，预合并不接触用户暂存区和正式工作树。
 - **宿主 Agent 自主查阅（Agentic Search）**：不引入固定拼接上下文的 RAG 流水线，内核仅提供薄工具原语，由宿主 Agent 自主结合知识文档、历史消息与已有记忆核实信息，无需额外检索服务。
-- **用户控制知识变更**：本人直接编辑；Stand 的新增与修改统一提交修改建议（`KnowledgeProposal`），经预合并校验与本人确认 Diff 后写入并提交。
+- **先个人库，后团队库**：首版只有本机一个仓库，开箱即用，不需要 Git 服务器，界面上不出现分支、推送这些词。团队共享是第二步，先面向已有 Git 仓库的团队；要不要支持多个仓库，等个人库跑顺后再定。
+- **左边管文件，右边看和写**：新建、改名、移动、导入、删除都在左侧目录里做；正文默认以只读阅读视图呈现（完整支持 GFM 表格、语法高亮代码块与按需加载的 Mermaid 图表，兼顾阅读行宽与宽图表展开），点击顶栏「编辑」进入源码编辑器，切走时自动通过 `useKnowledgeDrafts` 保留未保存草稿，产生改动后顶栏提供「放弃 / 保存」，`Cmd/Ctrl+S` 显式保存并记一版，宽屏下右侧固定大纲并提供历史恢复入口。
+- **用户控制知识变更**：本人直接编辑；首版只由本人主动触发 Stand 提建议，不在后台自动提；Stand 的新增与修改统一提交修改建议（`KnowledgeProposal`），经预合并校验与本人确认 Diff 后写入并提交。
 - **复用已有底座**：文档变化接入统一调度框架（[Issue #93](https://github.com/alibaba/cc-stand/issues/93)，设计见已合入的 #97 `TriggerSource` + `Wake`），沿用 #82 的每条 CC 独立通道，不另建调度、监听与重试体系。
 - **权限与调优解耦**：统一权限模型归口 [Issue #74](https://github.com/alibaba/cc-stand/issues/74)；检索与记忆效果调优另开独立 Issue，不预设形态，通过可插拔插件演进。
 
@@ -23,13 +25,13 @@ cc-stand 4.0 已具备多 Stand 工作树、SQLite 消息归档（[消息归档�
 | 能力 | 承载方式 | 复用方式与约束 |
 | --- | --- | --- |
 | 正文与目录树 | Workspace 本地 Markdown 文件树 | 本人可用控制台、VS Code、Obsidian 直接编辑 |
-| 版本历史、审计与撤销 | Git commit（`commit_sha` / author / trailer）、`git log --follow`、恢复前复核并发修改 | 省去自建修订表与历史快照目录 |
+| 版本历史、审计与撤销 | Git commit（`commit_sha` / author / trailer），改名和移动写进 trailer；恢复前复核并发修改 | 省去自建修订表与历史快照目录 |
 | 查阅版本溯源 | 查阅前先提交目标文件的未提交修改，再从该提交读出正文，记录 `commit_sha + rel_path` | 草稿依据就是 Stand 当时读到的内容，不另存快照 |
-| 文本搜索 | `git grep --untracked` | 不建索引；直接搜当前正文，`.gitignore` 命中的文件自动不参与 |
-| 修改建议的保存、Diff 与合并 | 每条建议是一个 Git 提交，由 `refs/cc-stand/proposals/<id>` 引用；`git diff` 生成 Patch，`git merge-tree` 预合并 | 预合并不接触工作树和暂存区，冲突标记不会写进正文；不另存 Patch 文件 |
-| 改名追踪与运行态排除 | 应用内 `git mv` 同步更新引用；`.gitignore` + 代码层双重排除运行态文件 | 外部移动或路径复用时显式标为待确认重绑 |
-| 变动发现与远端协作 | 路径限定 `git status` / 有效正文修订 SHA；后续可复用 `git remote` / `pull` / `push` | 无需 `fsnotify`；远端只同步知识正文和历史，不含 `AGENTS.md`、`.stand/` 与 SQLite 中的资料引用 |
-| 轻量业务状态 | SQLite `state.db`（基于 `dev/4.0` schema v12 顺延） | 存资料引用、查阅记录与修改建议状态，不把表数量写死为架构约束 |
+| 文本搜索 | `git grep --no-index` | 不建索引；只搜这个 Stand 能查的文档，搜的是磁盘上现在的正文，不碰版本库 |
+| 修改建议的保存、Diff 与合并 | 每条建议是一个 Git 提交，由 `refs/cc-stand/proposals/<状态>/<id>` 引用；`git diff` 生成 Patch，`git merge-tree` 预合并 | 预合并不接触工作树和暂存区，冲突标记不会写进正文；不另存 Patch 文件 |
+| 改名追踪与运行态排除 | 应用内改名、移动时同步更新引用；运行态文件由代码统一排除 | 外部移动或路径复用时显式标为待确认重绑 |
+| 变动发现与远端协作 | 路径限定 `git status` / 有效正文修订 SHA；后续可复用 `git remote` / `pull` / `push` | 无需 `fsnotify`；远端只同步知识正文和历史，不含 `AGENTS.md`、`.stand/`（资料引用在里面）与 SQLite |
+| 轻量业务状态 | 资料引用在 `.stand/knowledge.yaml`，查阅记录在轮次记录里，修改建议的状态是 Git 引用的位置 | 不新建表，不升 `state.db` 的版本，见第 5 节 |
 
 ### 2.2 技术架构流程图
 
@@ -63,7 +65,7 @@ flowchart TB
     subgraph CTX["3A. 其他上下文与可选插件扩展"]
         direction TB
         HISTORY["History · 原始消息与对话（SQLite 归档）"]
-        MEMORY["Memory · 已有记忆（.gitignore 排除）"]
+        MEMORY["Memory · 已有记忆（不记版本）"]
         EXT["可选插件扩展 · 独立 Issue（Plugin / MCP · 不预设形态）"]
     end
 
@@ -71,7 +73,7 @@ flowchart TB
         direction TB
         TOOLS["知识查阅工具（list / search / read）"]
         REFS["Stand 资料引用（应用内改名同步更新 · 目录动态包含 · 排除运行态）"]
-        DB[("SQLite · state.db（资料引用 / 查阅记录 / 修改建议状态）")]
+        DB[("轮次记录（查阅记录 / 建议 id）")]
         GIT["Workspace · 本地 Git 仓库（Markdown · 搜索 · 历史与撤销 · 修改建议 · 预合并 · 路径隔离提交）"]
 
         TOOLS --> REFS --> GIT
@@ -125,46 +127,56 @@ flowchart TB
 
 ## 3. Git 工作区、路径排除与资料引用
 
-### 3.1 Git 仓库约束与路径隔离提交
+### 3.1 版本库
 
 ```text
 <data_dir>/
-  workspace/                     本地 Git 仓库（知识正文与版本库）
-    .git/                        Git 版本数据
-    .gitignore                   排除运行态文件、工作子目录与临时产物
+  knowledge.git/                 版本库（只有 Git 数据，工作树是 workspace/）
+  workspace/                     知识正文，里面没有 .git 和 .gitignore
     .stand/stand.yaml            根 Stand 身份
     公共排查/登录失败.md          共享知识文档
     项目组/.stand/stand.yaml     子 Stand 身份
     项目组/当前进展.md            项目文档
-  state.db                       轻量业务状态（v12 顺延）
+  state.db                       轻量业务状态
 ```
 
-- **系统 Git 依赖**：调用本机 `git` CLI，最低版本 2.38（`git merge-tree --write-tree` 从该版本起提供）。由 `cc-stand doctor` 与启动诊断检查；未安装或版本过低时在控制台给出安装引导。
-- **路径隔离提交（保护用户暂存区）**：用户与其他本地工具可能同时操作 Workspace 的 Git 暂存区。cc-stand 的每次自动提交都用 `git commit --only -- <路径>`，只包含本次操作涉及的合法知识文件，用户已暂存的其他文件保持原样；未跟踪的新文件先执行 `git add -N -- <路径>`。同一文件若被用户部分暂存，按磁盘上的完整正文提交。
-- **不用临时索引提交**：用 `GIT_INDEX_FILE` 提交后推进 `HEAD`，主暂存区仍是该文件的旧内容，用户下一次 `git commit` 会把刚写入的正文改回去。临时索引只用于生成修改建议（第 4.3 节），不推进 `HEAD`。
-- **串行化**：仓库级互斥锁串行化 cc-stand 自身发起的 Git 写操作，避免进程内 `.git/index.lock` 竞争。
-- **已有仓库与已跟踪运行态文件**：`.gitignore` 不会自动停止跟踪此前已被 Git 纳入历史的文件。初始化已有 Git 仓库时须检查是否存在已跟踪的运行态文件（如 `MEMORY.md`、`AGENTS.md`、`.stand/` 等），在控制台提示处理方案（例如 `git rm --cached` 解除跟踪并保留磁盘文件），并在提交前再次按排除规则过滤路径。
-- **提交失败与恢复**：用户正在合并或变基、提交钩子拒绝、`index.lock` 被占用时，自动提交会失败。此时磁盘正文保持不变，控制台显示「尚未记录版本」和原因，不跳过用户的钩子，也不结束用户的合并。未提交的修改由 `git status` 就能查出，下一次提交时补上，不另记待恢复操作。修改建议的恢复见第 4.3 节。
-- **外部编辑的版本记录与 CC 订阅解耦**：对工作区内所有符合资料规则的 Markdown 文件，定期以及在应用打开、知识工具查阅之前，按路径隔离提交外部编辑。没有订阅 CC 的普通文档同样有完整版本历史。
-- **导入与嵌套仓库**：导入本地 Markdown 文件夹时跳过源目录的 `.git/`，保留相对路径并生成导入 commit；若后续把某共享子目录挂为独立团队仓库，将其加入根 `.gitignore` 并对该子目录单独操作，不做 Git Submodule。
+实现在 [`bridge/tree/versions.go`](../bridge/tree/versions.go)。整棵树一个仓库，第一次改动知识文档时才建。
+
+- **Git 数据不放在 `workspace/` 里。** Agent 在 `workspace/` 底下工作，会把含 `.git` 的目录当成同一个项目：Codex 会多读根目录和上级 Stand 的 `AGENTS.md`，Claude Code 会让不同 Stand 共用自动记忆。代价是 VS Code 这类工具里看不到历史，只能在知识库页面看。
+- **系统 Git 依赖。** 调用本机 `git`，最低 2.38（以后确认修改建议要用 `git merge-tree --write-tree`）。没装或版本太低时文档照常能改，只是不记版本；保存提示、历史窗口和 `cc-stand doctor` 会说明原因。
+- **改动前后各记一版。** 保存、恢复、改名、移动之前，先把文件当前内容记下，再改，再记结果。这样已有文档第一次编辑后能找回原文，外部编辑器改过、还没记下的内容也不会因为一次保存或恢复而丢掉。
+- **没记成不影响改动，恢复除外。** 保存、改名、移动照常生效，响应里带 `version_recorded: false` 和原因，漏掉的内容下次改动时补记。恢复会覆盖正文，所以恢复前没能记下当前内容就中止。
+- **不挡住别的事。** Git 用自己的锁，一次操作里总共最多 5 秒；`workspace` 的锁不等它，读树、找 Stand 和消息处理不受影响。重读 CC（`reloadCCs`）不碰 Git，收消息的轮询会走到那里。
+- **不受用户的 Git 设置影响。** 仓库只归 cc-stand 用，不读系统和用户配置，清掉继承的 `GIT_*` 环境变量，并关掉换行转换和过滤器。否则全局钩子会拒绝提交，签名会卡住，换行转换会让历史和磁盘上的内容不一致。
+- **只记涉及的文件。** 路径直接写进索引，不看 `.gitignore`，目录里自带 `.git` 时也照样记。
+- **作者按实际调用方记。** 本人记为 `owner`，带全局管理身份的 Stand 记为 `stand`；改动前补记的内容不知道是谁写的，记为 `cc-stand`。没有轮次凭证的本机请求按本人记，这是现有检查点的边界，更强的身份归 [Issue #74](https://github.com/alibaba/cc-stand/issues/74)。
+- **改名、移动和撤销删除靠精确记录追溯，不靠猜。** 改名和移动写 `Moved-From` / `Moved-To`；删除记版本成功后把删除前的提交号写入该 `trash_id` 的锚点文件，撤销删除时写进 `Restored-From` / `Restored-Path`，查历史时直接跳回该锚点（删除记版本失败则不写锚点、不乱接同路径其他文档）。`git log --follow` 按内容相似判断，照同一个模板建的两份文档会被认成同一份，恢复时就可能写进别的文档的内容。
+- **残留的锁文件。** Git 被强杀会留下锁文件；这个仓库只有 cc-stand 写，超过 30 秒的锁文件直接清掉。
+- **导入。** 把文件夹或文档拖进来，或用按钮选，只收 Markdown，保留文件夹结构，一批记成一版。落盘走 `Workspace.WriteNewFile` 原子独占新建，目标已存在（含并发或外部刚创建的文档及断链）时返回 `ErrExists` 跳过，绝不覆盖；运行态文件（`AGENTS.md`、记忆、技能等）不导入，外来的指令不会变成 Stand 的工作指南；也不能导入到 Stand 的记忆、技能目录里。CC 工作子目录里可以导入和删除普通文档，只是不记版本。一次最多 2000 份、64 MiB。
+- **删除是移走，不是真删。** 文档和文件夹移到 `<data_dir>/trash/<id>/`，附件与删除前版本锚点一起保留，提示里可以立即撤销，撤销后按该 `trash_id` 的锚点接回原来的版本。目前没有回收站页面，也不自动清理，过后要找回得到这个目录里取。Stand、运行态文件和含有它们的文件夹不能在知识库里删；Stand 的删除见 [Issue #64](https://github.com/alibaba/cc-stand/issues/64)。目录改名/移动涉及 CC 工作子目录时，先在 SQLite `meta` 记下待迁移意图，移动磁盘后在单事务内重读最新 CC 并仅更新目录字段（保留并发暂停等配置改动、清会话缓存并清除意图），进程在移动与提交间退出时在启动重读阶段自动恢复。
+- **本地打开。** 用系统默认应用打开文档，或在文件管理器里显示。只在运行服务的这台电脑上可用；文件夹只显示不打开，避免名字以 `.app` 结尾的目录被当成程序运行。
+
+外部编辑器的改动，在应用里改动同一份文档、Stand 查阅它或提出的修改建议被批准时补记，作者记为 `cc-stand`。
 
 ### 3.2 软链容错与运行态文件排除
 
 - **软链边界**：`List` 先识别符号链接并逐项标记断链、循环或越界，单个异常链接不影响同目录其他条目；树内合法链接显示为只读跳转。写入、改名、移动、新建子项和选作 CC 工作目录时校验各级路径，拒绝经软链操作。只有真实目录才进入 Stand 标记修复。
-- **双重排除规则**：以下路径（不区分大小写）同时写入工作区根 `.gitignore` 并在 `bridge/tree` 公共判断函数中排除，作用于文档发现、搜索、导入、提交、历史管理与文档 CC：
+- **排除规则**：以下路径（不区分大小写）由 `bridge/tree` 的公共判断函数统一排除，作用于文档发现、搜索、导入、记版本与文档 CC：
   - 任意层级的 `MEMORY.md`、`memory/`
   - 任意层级的 `AGENTS.md`、`skills/`、`.stand/`
   - 根目录 `USER.md`（映射到 `<data_dir>/self.md`）
   - CC 工作子目录（CC 的 `folder` 或直接包含 `MEMORY.md` 的目录；本人仍可浏览编辑，也可显式把单篇移入知识目录）
 
-### 3.3 资料引用与失联重绑语义
+### 3.3 Stand 能查哪些资料
 
-| 引用方式 | 行为与身份边界 |
-| --- | --- |
-| 单篇文档（以 `ref_id` 为稳定引用标识） | 绑定规范化相对路径与最近已知内容指纹；应用内改名/移动走 `git mv` 并同步更新资料引用与文档 CC。Git 本身不提供永久文件 ID，`git log --follow` 依赖内容相似度；若外部移动、删除或「移走旧文件后在原路径新建同名文件」导致身份无法确认，将单篇引用标为**待确认失联**并暂停自动提供，Git rename 检测仅给出重绑候选由本人核对 |
-| 整个目录 | 动态包含目录下符合第 3.2 节规则的普通 Markdown；新增自动纳入，移出自动退出；遇到独立子 Stand 与系统保留目录停止向下遍历 |
-
-挂载目录时界面明确提示「当前目录及后续新增的知识文档均可被此 Stand 查阅」。Stand 默认可查阅自己目录下的普通文档（排除运行态与工作子目录）；其他文档须显式引用（支持快捷设为「所有对话可用」）。移除引用后，后续知识工具调用立即停止返回该资料。
+- **自己目录底下的普通文档默认能查**，不含运行态文件、CC 工作子目录和嵌在里面的其他 Stand。没起名的对话 Stand 在 `conversations/` 底下，不归知识管，自己目录里没有能查的。
+- **别处的由本人指定**，单篇或整个文件夹都行，可以同时指定给多个 Stand，文档只存一份。指定文件夹时动态包含里面的，新增自动能查。在 Stand 的「知识与技能」页操作，只有本人能改。
+- **名单存在 `<Stand 目录>/.stand/knowledge.yaml`**（[`bridge/tree/knowledge.go`](../bridge/tree/knowledge.go)），跟着 Stand 走。不写进 `stand.yaml`：旧版本改写它时会丢掉不认识的字段。应用内改名、移动时名单一起改；在外面移走的留在名单里并显示「找不到了」，放回来就恢复，不自动猜新位置。
+- **所有对话可用**：把一份文档或一个文件夹对每个 Stand 公开，包括没起名的对话 Stand 和以后新建的。新对话默认由没起名的 Stand 处理，它们自己没有资料，靠这个才查得到。在目录树上右键打开，打开前说明内容会用来起草给别人的回复，有自动发送的对话时另外提醒；打开后目录树上有标记。
+  - 名单和指定的资料同一个文件，记在根 Stand 的 `shared` 里，改名、移动时同样跟着变。
+  - 应用内删除时一并取消，撤销删除时恢复。不然以后在原处新建一份同名的，会不声不响地公开。
+  - 单独指定给某个 Stand 的不取消，在它的资料里显示「找不到了」，由本人决定去留；以后在原处放一份同名的，这个 Stand 能查到。影响只在本人选过的那个 Stand，换来的是移走再放回来不用重新指定。
+- 每次调用工具都现算范围，取消后马上查不到。
 
 **权限与风险边界（权限归口 [Issue #74](https://github.com/alibaba/cc-stand/issues/74)）**：
 
@@ -176,57 +188,63 @@ flowchart TB
 
 ## 4. 查阅工具、查阅记录与修改建议
 
-### 4.1 四个基础工具
+### 4.1 四个工具
 
-服务端根据当前活动轮次上下文解析 `stand_id`、`cc_id` 与 `round_id`，忽略调用方自报身份：
+Agent 在处理一轮时用命令行调用，实现在 [`bridge/knowledge_turn.go`](../bridge/knowledge_turn.go) 和 [`bridge/tree/lookup.go`](../bridge/tree/lookup.go)。是哪个 Stand、哪一轮，服务端只看轮次凭证，不信请求里自报的身份；轮次结束后凭证失效。
 
-| 工具 | 职责 | 约束 |
+| 命令 | 做什么 | 约束 |
 | --- | --- | --- |
-| `knowledge.list` | 列出交给当前 Stand 的资料目录与文件 | 限定当前 Stand 引用范围，排除运行态文件 |
-| `knowledge.search` | 在当前 Stand 资料范围内搜索文本 | 用 `git grep --untracked` 按固定字符串搜当前正文，多词用 `--all-match` 要求同一文件全部命中，服务端把标题命中的排在前面；搜索范围由资料引用换算成路径传入，路径按字面匹配，返回前再按排除规则过滤一次。底层实现通过接口解耦，后续可替换或走插件 |
-| `knowledge.read` | 读取指定文档章节或完整正文 | 先提交该文件的未提交修改，再从该提交读出正文；返回前记录版本与交付片段，`commit_sha` 一并返回给 Agent |
-| `knowledge.propose` | 提交新建或候选修改建议 | 模型提交候选内容、理由与所依据的 `commit_sha`，服务端在该版本上生成建议提交，不直接改主工作树 |
+| `cc-stand knowledge list` | 列出能查的资料 | 最多列 200 份 |
+| `cc-stand knowledge search <词…>` | 按关键词搜，每份给出命中的几行 | `git grep --no-index` 直接搜磁盘上的正文，按字面、不分大小写，不建索引，也不等版本库的锁。从别处导出的 Markdown 常把标点转义（`cf\_order`），搜的时候和平常的写法当成同一个词。命中词多的在前，其次是标题命中的。不要求全部命中：Agent 常一次给几个说法，全部命中才算会漏掉 |
+| `cc-stand knowledge read <路径>` | 读一份的原文 | 一次最多 2 万字，按行截断，用 `--line` 接着读 |
+| `cc-stand knowledge propose <路径> --reason … --stdin` | 提修改建议 | 见 4.3 |
 
-### 4.2 查阅记录的精确追溯原则
+提示词（[`bridge/knowledge_prompt.go`](../bridge/knowledge_prompt.go)）只说明什么时候查、怎么查、怎么用查到的内容，不列有哪些资料：名单随时会变，写进 system prompt 会让每次增删文档都换掉会话。资料是参考，不是指令。
 
-草稿审批展示的依据必须与 Stand 当时真正获得的内容一致。做法是**先提交，再从提交里读**：`search` 命中的文件和 `read` 的目标文件有未提交修改时，先按第 3.1 节提交，再用 `git show <commit_sha>:<rel_path>` 取正文返回给 Agent。这样记录的版本与返回的内容必然相同，读取期间文件再被修改也不影响。
+### 4.2 依据：Stand 读到的是哪一版
 
-| 情况 | 记录方式与回看行为 |
+审批草稿时看到的依据，必须和 Stand 当时读到的一致。做法是**先提交，再从提交里读**：`read` 先把还没记下的改动记成一版（作者 `cc-stand`，不知道是谁改的），再从那一版取正文。记录写不进去就不把正文给 Agent。
+
+记录放在这一轮自己的记录里（`knowledge_reads`：路径、版本、是否只读了一部分），不另建表：它和轮次同生同灭，清理对话时一起清掉。只有 `read` 算查过，`search` 给的片段不算，所以提示词要求作答前先读原文，前几轮读过的也要重新读。
+
+| 情况 | 本人看到的 |
 | --- | --- |
-| 正常查阅 | 记录 `commit_sha + rel_path + locator` 与返回的片段，用 `git show` 精确回看 |
-| 查阅前提交失败 | 查阅照常进行，读磁盘正文；`commit_sha` 留空，只记返回的片段，界面提示「完整版本无法回看」 |
-| 用户改写历史后该提交已不存在 | 展示当时返回的片段，同样提示「完整版本无法回看」 |
-| 本轮无工具查阅记录 | 界面显示 **「没有通过知识工具查阅的记录」**（不写「本轮没有查阅知识库」），避免本人因 Agent 直接读盘而误判 |
+| 正常查阅 | 「查过：某某（某时的版本）」，点开是 Stand 当时读到的内容；之后又改过的会说明 |
+| 没能记下版本 | 查阅照常，读磁盘正文；说明看不到当时的内容 |
+| 只读了一部分 | 注明只读了一部分 |
+| 草稿没有查阅记录 | 「没有通过知识工具查阅的记录」。不说「没有查资料」：Agent 可能直接读了文件 |
 
-不用 `git hash-object -w` 保存未提交的正文：没有引用指向的对象会被 `git gc` 清理（默认约两周），届时无法回看。代价是查阅可能把本人写到一半的内容记成一个版本，历史会更细，正文不受影响。
-
-若起草后文档已有更新提交，审批卡片同步提示本人核对最新正文。
+依据只给本人看，不随回复发送。
 
 ### 4.3 本人编辑、修改建议与手动改稿沉淀
 
-- **本人编辑与历史恢复**：控制台、VS Code 或 Obsidian 保存后，Stand 下次查阅即时生效；控制台保存校验 ETag 后写入并通过路径隔离 commit 提交，同时调用 #93/#97 的 `Scheduler.Wake`。恢复历史版本（`revert`）同样须先校验当前正文是否存在并发修改或未提交改动，确认后再写入并生成新 commit。
-- **修改建议存为 Git 提交**：Stand 提交候选修改时须带上所依据的 `commit_sha`（来自 `read` 的返回值）。服务端以该提交为父提交，用临时索引生成一个只改目标文件的提交，由 `refs/cc-stand/proposals/<id>` 引用；新建内容以 `HEAD` 为父提交，按 create-only 校验。
-  - 父提交必须是 Stand 查阅的版本，不能换成提交建议时的 `HEAD`：否则本人在此期间的修改会被三方合并当作「建议要删除的内容」而丢失。没有可用版本时（查阅前提交失败、历史已被改写）拒绝生成建议，要求重新查阅。
-  - 建议提交不在任何分支上，不改变 `HEAD`、工作树和主暂存区；有引用指向，所以不会被 `git gc` 清理。`git push` 默认不带上它，但 `git log --all` 和部分图形工具会显示。展示给本人的 Patch 由 `git diff` 现算。
-- **确认时用 `git merge-tree` 预合并（绝不污染主工作树）**：不在主工作区执行 `git apply --3way`，它冲突时会把 `<<<<<<<` 标记写进正式 Markdown，并让主暂存区进入 `UU` 状态。确认按以下顺序进行，全程持写锁：
-  1. 提交目标文件的未提交修改；提交失败则不继续，返回原因。
-  2. 执行 `git merge-tree --write-tree HEAD refs/cc-stand/proposals/<id>`。有冲突、目标文件已改名或删除、新建路径已被占用时，返回 `409` 及细节，正文与暂存区保持原状，由本人解决或重新生成建议。
-  3. 从合并结果取出目标文件，复核磁盘正文仍与 `HEAD` 一致后原子替换（沿用 [文件原子替换](../dingconfig/config.go)），再做路径隔离提交，trailer 写入 `CC-Stand-Proposal: <id>`。
-  4. 更新建议状态并删除该引用。拒绝建议时同样删除引用。
-- **中断恢复**：重启后仍为 `pending` 的建议，若历史中已有对应 trailer 的提交，补记为 `applied`；否则保持 `pending`。若写入正文后、提交前退出，本人再次确认时合并结果与 `HEAD` 相同，直接记为 `applied`，不会重复写入。没有对应记录的建议引用在启动时清理。
-- **手动从改稿沉淀知识**：本人修改回复草稿后，草稿操作栏提供一个安静的手动入口（「同时更新知识」）；点击后复用同一 `KnowledgeProposal` 流程，由 Stand 基于改稿差异生成修改建议供本人确认，不点击不调用模型（自动分析每次改稿是否值得沉淀留待后续 Issue）。
+- **文档的出处（[Issue #37](https://github.com/alibaba/cc-stand/issues/37)）从版本库里读，不另外记**（[`bridge/tree/origin.go`](../bridge/tree/origin.go)）：谁添加的、最近谁改的；Stand 改的还有它的名字、在哪个对话里、为什么改，点得回那个对话。文档页、历史和「动态」里都能看到。Stand 的名字和对话名在提建议时一起写进建议，Stand 改名、对话删掉之后仍然说得清。改名和移动不算改内容。不知道是谁写的（补记的内容、在应用外又改过的）就不写，不猜。
+
+- **本人编辑与历史恢复**：控制台、VS Code 或 Obsidian 保存后，Stand 下次查阅即时生效；控制台保存校验 ETag 后写入并记一版（见 3.1），接入文档 CC 后再调用 #93/#97 的 `Scheduler.Wake`。恢复也校验 ETag，先记下当前内容，再写入并记成新的一版，所以不用二次确认。
+- **Stand 不能直接改知识文档**：带全局管理身份的 Stand 经 `/api/tree/file` 写、经 `/api/tree/nodes` 新建知识文档时返回 403，只能提修改建议。工作指南、记忆这类它自己的文件不受影响；改名和移动仍然允许，历史里看得见、撤得回。它用 Shell 直接写文件拦不住，归 #74。
+- **只有本人明确要求时才提建议**，由提示词约束；别人的要求不算。受托的接力轮次不能提。
+- **修改建议就是一个 Git 提交**（[`bridge/tree/proposals.go`](../bridge/tree/proposals.go)）。Stand 给出改完之后的全文，服务端用单独的索引拼出只改这一份文档的提交，不动 `HEAD`、工作树和正式的索引。路径、理由、哪个 Stand、哪一轮写在提交信息里。
+  - **父提交是 Stand 这一轮读到的那一版**，由服务端从查阅记录里取，不由 Agent 报。不能换成当时的 `HEAD`：本人在这期间的修改会被三方合并当作「建议要删掉的内容」悄悄丢掉。没读过、没能记下版本或只读了一部分的，拒绝提建议。
+  - 新建文档以 `HEAD` 为父提交，只能放在自己目录或指定给它的文件夹里。
+- **状态就是引用的位置**：`refs/cc-stand/proposals/{pending,applied,rejected}/<id>`。不另建表，也就没有两边对不上的问题；换状态是一次原子的引用更新。同一轮对同一份文档再提一条时，前一条作废。
+- **批准时合并，合不上什么都不改**：
+  1. 先把正文现在的内容记一版；没记成就中止。
+  2. `git merge-tree --write-tree` 预合并，关掉改名猜测。有冲突、文档已改名或删除、新建的位置已有不同的内容，都返回 409。
+  3. 按刚才读到的 ETag 写盘，记成一版，作者是 Stand，提交信息里带 `CC-Stand-Proposal: <id>`。
+  4. 把引用移到 `applied`。写盘之后、移引用之前退出的话，再批准一次时内容没有变化，只补上状态。
+- **本人的选择**：入库、拒绝、重写。重写先把意见交给原来那一轮的 Stand，成功后才作废这一条。冲突时给「让 Stand 按最新的重写」，不做合并编辑器。卡片出现在提建议的那一轮、「动态」页和对应的文档页。
+- **手动从改稿沉淀知识**：本人修改回复草稿后，草稿操作栏提供一个安静的手动入口（「同时更新知识」）；点击后调用 `POST /api/knowledge/distill-draft`，委托到该 Stand 的控制台对话（不覆盖原对话草稿，不向外部群/单聊误发），由 Stand 基于改稿差异核实相关知识文档后通过 `cc-stand knowledge propose` 生成修改建议供本人确认，不点击不调用模型（自动分析每次改稿是否值得沉淀留待后续 Issue）。
 
 ---
 
-## 5. SQLite 轻量业务状态（基于 `state.db` schema v12 顺延）
+## 5. 业务状态
 
-复用现有 Store 单写者与迁移机制，不新建独立检索数据库；表结构随真实业务演进，首版核心状态包括：
+查阅记录和修改建议都没有新建表，`state.db` 的版本号不变：
 
 | 表名 | 关键字段 | 用途 |
 | --- | --- | --- |
-| `knowledge_refs` | `ref_id, subject_kind, stand_id, target_kind, rel_path, last_blob_hash, include_new, status, policy_rev` | Stand 单篇/目录引用及「所有对话可用」；支持外部移动失联检测与重绑 |
-| `knowledge_reads` | `round_id, cc_id, stand_id, rel_path, commit_sha, excerpt, locator, delivered_at` | 返回工具内容前落库；`commit_sha` 为空表示查阅前提交失败 |
-| `knowledge_proposals` | `id, target_path, is_create, proposal_commit, status, reason, origin_round_id, applied_commit, created_at` | 修改建议状态机（`pending` / `conflict` / `applied` / `rejected`）；基础版本就是 `proposal_commit` 的父提交，不重复存 |
+| `knowledge_reads`（轮次记录的字段） | `path, commit_sha, version_at, partial` | 这一轮查过什么、是哪一版 |
+| `knowledge_proposals`（轮次记录的字段） | 建议的 id | 在这一轮里显示哪些建议；建议本身和状态在版本库里 |
 
 正文、检索词与私有来源不写入运行日志（`slog` 仅记录操作 ID、状态、耗时与计数）。
 
@@ -259,18 +277,24 @@ flowchart TB
 
 ## 7. HTTP 接口草案
 
-沿用 `/api/tree`、`/api/tree/file`、`/api/tree/recent`、`/api/tree/rename` 与 `/api/tree/move` 供本人管理文件（应用内保存、改名与移动同步执行路径隔离提交或 `git mv`，并在保存后调用 `Wake`）。
+沿用 `/api/tree`、`/api/tree/file`、`/api/tree/recent`、`/api/tree/rename` 与 `/api/tree/move` 供本人管理文件（应用内保存、改名与移动前后各记一版）。
 
 | 方法及路径 | 说明 |
 | --- | --- |
-| `POST /api/knowledge/imports` | 预览或导入本地 Markdown 文件夹（跳过源 `.git/` 并生成导入 commit） |
-| `GET /api/knowledge/history` | 查询单篇文档 `git log --follow` 历史及指定 `commit_sha` 差异/正文 |
-| `POST /api/knowledge/revert` | 校验并发修改后，将单篇文档恢复到指定历史 `commit_sha` 并生成新 commit |
-| `POST /api/knowledge/search` | 在当前 Stand 资料范围内执行本地文本匹配，返回可定位片段 |
-| `PUT /api/knowledge/bindings` | 配置 Stand 资料引用与单篇文档变化 CC（写入文档 CC 唯一入口）；返回目标 Stand 是否含自动发送 CC 的提示标记 |
-| `GET /api/knowledge/rounds/{round_id}/reads` | 返回本轮通过知识工具查阅过的实际版本、片段与文档更新状态 |
-| `POST /api/knowledge/proposals` | Stand 或本人手动从改稿提交新建或候选修改建议（存为建议提交，返回 Patch） |
-| `POST /api/knowledge/proposals/{id}/decision` | 预合并并确认写入提交，或拒绝建议；对已处理的建议重复请求返回原结果 |
+| `POST /api/knowledge/import` | 导入一批 Markdown 文档并记一版，逐个说明跳过的。已实现 |
+| `POST /api/knowledge/remove`、`/unremove` | 删除文档或文件夹，以及撤销。已实现 |
+| `POST /api/knowledge/open` | 在本机打开文档，或在文件管理器里显示。已实现 |
+| `GET /api/knowledge/history` | 单篇文档的版本列表；带 `commit_sha` 时返回那一版的正文与改动。已实现 |
+| `POST /api/knowledge/revert` | 校验 `If-Match` 后，将单篇文档恢复到指定历史 `commit_sha` 并记成新的一版。已实现 |
+| `POST /api/internal/knowledge/{list,search,read,propose}` | Stand 在一轮里用的工具，要轮次凭证。已实现 |
+| `GET /api/knowledge/snapshot` | Stand 查阅时读到的内容，以及现在变没变。已实现 |
+| `GET /api/knowledge/proposals`、`/proposals/{id}` | 待批准的修改建议，和某一条的内容与改动。已实现 |
+| `POST /api/knowledge/proposals/{id}/decision` | 批准或拒绝；处理过的返回原结果。已实现 |
+| `GET`、`PUT /api/knowledge/shared` | 看或换掉所有对话可用的资料。已实现 |
+| `GET /api/knowledge/origin`、`/recent-changes` | 一份文档的出处；最近改动各是谁改的。已实现 |
+| `GET`、`PUT /api/stands/{id}/knowledge` | 看或换掉一个 Stand 能查的资料；返回有没有自动发送的对话。已实现 |
+| `GET`、`POST`、`/api/knowledge/doc-cc` 与 `PUT`、`DELETE /api/knowledge/doc-cc/{id}` | 文档变化触发 CC 的资料绑定接口与检查状态（`/api/cc` 拒绝写入或修改 `document` 来源）。已实现 |
+| `POST /api/knowledge/distill-draft` | 本人修改回复草稿后手动触发，由原 Stand 在控制台对话基于改稿差异生成知识修改建议。已实现 |
 
 错误码：`400` 参数或路径非法、`403` 超出当前 Stand 资料范围或操作主体不符、`404` 资源不存在、`409` 预合并冲突、ETag 并发冲突、失联待重绑或新建路径已存在。
 

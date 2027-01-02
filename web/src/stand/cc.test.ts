@@ -45,6 +45,29 @@ describe("triggerToRule", () => {
     })
   })
 
+  it("定时 CC 只写入时间条件，不带上此前填的消息条件", () => {
+    const schedule = { once_at: "2030-01-02T18:00:00+08:00" }
+    const timer = triggerToRule({ ...draft, schedule, reaction: "赞", smartEnabled: true, instruction: " 提醒我 " }, "sub-1", conversation)
+    expect(timer.source).toEqual({ kind: "timer", ref: "sub-1" })
+    expect(timer.when).toEqual({ schedule })
+    expect(timer.prompt).toBe("提醒我")
+    expect(timer.boundary).toBeNull()
+  })
+
+  it("定时 CC 改期、暂停不继承群消息触发器，也不放开空动作边界", () => {
+    const stored = rule({
+      source: { kind: "timer", ref: "sub-1" }, when: { schedule: { cron_expr: "0 18 * * *" } },
+      prompt: "汇总", boundary: { allowed_actions: [] }, next_at: "2030-01-02T18:00:00+08:00",
+    })
+    const shown = ruleToTrigger(stored, { ...conversation, trigger_keywords: ["{me}"], reaction_emoji: "赞" })
+    expect(shown).toMatchObject({ schedule: stored.when?.schedule, nextAt: stored.next_at, condition: "all", reaction: undefined })
+    const paused = triggerToRule({ ...shown, enabled: false }, "sub-1")
+    expect(paused).toMatchObject({ state: "paused", source: stored.source, when: stored.when, boundary: stored.boundary })
+    const schedule = { cron_expr: "0 17 * * *" }
+    expect(triggerToRule({ ...shown, schedule }, "sub-1").when).toEqual({ schedule })
+    expect(ruleToTrigger({ ...paused, disabled_reason: "已暂停" }).disabledReason).toBe("已暂停")
+  })
+
   it("expands action groups and distinguishes 只整理信息 from 全部允许", () => {
     expect(triggerToRule({ ...draft, allowedActions: ["reply", "todo"] }, "sub-1", conversation).boundary)
       .toEqual({ allowed_actions: ["reply", "todo_create", "todo_update", "todo_done"] })

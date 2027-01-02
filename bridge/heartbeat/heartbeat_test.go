@@ -92,7 +92,7 @@ func TestStuckRunDoesNotDelayOthersOrReenter(t *testing.T) {
 		settle(3 * time.Minute)
 		ok.want(t, 0, 1, 2, 3)
 		stuck.want(t, 0)
-		if st := statusOf(t, s, "stuck"); !st.StartedAt.Equal(began) || !st.NextDue.IsZero() {
+		if st := s.StatusFor("p", "stuck"); !st.StartedAt.Equal(began) || !st.NextDue.IsZero() {
 			t.Fatalf("stuck status = %+v, want started at %v", st, began)
 		}
 		// 不响应取消的执行不能卡住停止。
@@ -317,6 +317,9 @@ func TestSyncReplacesOnlyItsOwnersEntries(t *testing.T) {
 		a.want(t, 0, 1)
 		b.want(t, 0, 1)
 		s.Sync("p", []Entry{entry("b", b)})
+		if s.StatusFor("p", "a") != (Status{}) || s.StatusFor("q", "a").Owner != "q" {
+			t.Fatal("status must only reflect the specified owner's active entry")
+		}
 		settle(time.Minute)
 		a.want(t, 0, 1)
 		b.want(t, 0, 1, 2)
@@ -378,6 +381,31 @@ func TestRemovedEntryIsCanceledAndDoesNotReenterWhenReadded(t *testing.T) {
 		if st := statusOf(t, s, "k"); st.LastError != "" || st.Failures != 0 {
 			t.Fatalf("a canceled run counted as a failure: %+v", st)
 		}
+	})
+}
+
+func TestCheckNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil)
+		log := newRunLog()
+		s.Sync("p", []Entry{{Key: "k", Rev: "v1", Schedule: Every(time.Hour), Run: func(_ context.Context, due time.Time) error {
+			log.add(due)
+			time.Sleep(2 * time.Minute)
+			return nil
+		}}})
+		stop := startScheduler(t, s)
+		defer stop()
+		if s.CheckNow("p", "k", "old") || !s.CheckNow("p", "k", "v1") {
+			t.Fatal("manual check must target current revision")
+		}
+		settle(time.Minute)
+		if s.CheckNow("p", "k", "v1") {
+			t.Fatal("must not enqueue while busy")
+		}
+		settle(60 * time.Minute)
+		log.want(t, 0)
+		settle(4 * time.Minute) // 让第二次检查也在结束测试前返回。
+		log.want(t, 0, 62)
 	})
 }
 

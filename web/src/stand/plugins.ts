@@ -94,6 +94,7 @@ export type PluginEntry = {
   error?: string
   permissions?: PluginPermission[]
   granted_permissions?: string[]
+  skills?: string[]
   triggers?: PluginTrigger[]
   actions?: PluginAction[]
   artifacts?: PluginArtifact[]

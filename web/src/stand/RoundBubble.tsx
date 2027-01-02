@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react"
 import { ChevronRight, Loader2, PencilLine, RotateCcw, Send, Square } from "lucide-react"
 import { toast } from "sonner"
-import { useInterruptItem, useReplyItem, useReprocessItem } from "@/api/queries"
+import { useIgnoreItem, useInterruptItem, useReplyItem, useReprocessItem } from "@/api/queries"
 import { AgentBubble, ProcessTrace } from "@/components/timeline/agent-bubble"
+import { RecoveryConfirmation } from "@/components/timeline/recovery-confirmation"
 import { AgentMarkdown } from "@/components/ui/agent-markdown"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
@@ -12,7 +13,10 @@ import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { InboxItem } from "@/types/api"
 import { replyDraftAction, type BubbleRef } from "./DraftBubble"
+import { DistillDraftButton, KnowledgeBasis, RoundProposals } from "./KnowledgeReview"
 import { useProcessView } from "./stands"
+import { ReviewBadge } from "./ReviewBadge"
+import { canDismiss, reviewState } from "./review"
 
 /** 行动方案里有几个动作（或外发没成功）：批准、重试、撤回这些在完整的处理记录里做 */
 export const hasPlanControls = (item: InboxItem) => Boolean(item.action_plan) && !replyDraftAction(item)
@@ -43,7 +47,7 @@ export function ProcessFold({ item, processItem, onOpenMission, open, children, 
 export function References({ notes, refs }: { notes: string[]; refs: BubbleRef[] }) {
   if (!notes.length && !refs.length) return null
   return (
-    <details className="group min-w-0 flex-1 text-xs text-text-muted">
+    <details className="group min-w-14 flex-1 text-xs text-text-muted open:basis-full">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-text-primary [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3 transition-transform group-open:rotate-90" aria-hidden />参考
       </summary>
@@ -75,9 +79,12 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
   align?: "left" | "right"
 }) {
   const reprocess = useReprocessItem()
+  const ignore = useIgnoreItem()
+  const state = reviewState(item)
   const interrupt = useInterruptItem()
   const reply = useReplyItem()
   const [editing, setEditing] = useState(false)
+  const [confirmRetry, setConfirmRetry] = useState(false)
   const [draft, setDraft] = useState("")
   const working = item.status === "queued" || item.status === "processing"
   const failed = item.status === "failed"
@@ -107,7 +114,8 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
         <time dateTime={item.updated_at} className="tabular-nums">{formatTime(item.updated_at)}</time>
       </header>
       <div className={cn("space-y-2 rounded-2xl border px-4 py-3", align === "right" ? "rounded-tr-md" : "rounded-tl-md",
-        failed ? "border-destructive/30 bg-surface" : toYou ? "border-primary/25 bg-surface" : "border-border/60 bg-surface-muted/40")}>
+        state === "unknown" ? "border-violet-400/50 bg-surface" : state === "draft" ? "border-amber-400/50 bg-surface" :
+          state === "failed" ? "border-destructive/30 bg-surface" : toYou ? "border-primary/25 bg-surface" : "border-border/60 bg-surface-muted/40")}>
         {working ? (
           <p role="status" className="flex items-center gap-1.5 text-sm text-text-muted">
             <Loader2 className="size-3.5 animate-spin" aria-hidden />{text || "正在处理…"}
@@ -118,10 +126,10 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
         ) : text ? (
           <div className={cn("text-sm", failed && "text-destructive")}><AgentMarkdown content={text} itemId={item.id} /></div>
         ) : null}
-        <div className="flex items-start gap-1">
+        <div className="flex flex-wrap items-start gap-1">
           <References notes={notes} refs={refs} />
-          <span className={cn("ml-auto shrink-0 self-center text-xs", failed ? "text-destructive" : item.status === "draft" ? "text-primary" : "text-text-muted")}>
-            {item.status === "draft" ? "待你处理" : statusLabel(item.status)}
+          <span className="ml-auto shrink-0 self-center text-xs text-text-muted">
+            {state === "done" ? statusLabel(item.status) : <ReviewBadge state={state} item={item} />}
           </span>
           {working && (
             <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0 text-text-muted" disabled={interrupt.isPending}
@@ -129,9 +137,15 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
               <Square className="size-3" aria-hidden />中断
             </Button>
           )}
-          {failed && !item.action_plan && (
-            <Button size="sm" className="-my-1 ml-1 h-7 shrink-0" loading={reprocess.isPending}
-              onClick={() => reprocess.mutate(vars, { onSuccess: () => toast.success("已重新进入处理队列"), ...done("重跑") })}>
+          {align === "right" && canDismiss(item) && (failed || !planControls) && (
+            <Button variant="ghost" size="sm" className="-my-1 h-7" disabled={reprocess.isPending || ignore.isPending}
+              onClick={() => ignore.mutate(vars, { onSuccess: () => toast.success("已忽略"), ...done("忽略") })}>
+              {failed ? "忽略本条" : "无需回复"}
+            </Button>
+          )}
+          {state === "failed" && !item.action_plan && (
+            <Button size="sm" className="-my-1 ml-1 h-7 shrink-0" loading={reprocess.isPending} disabled={ignore.isPending}
+              onClick={() => setConfirmRetry(true)}>
               <RotateCcw className="size-3" aria-hidden />重跑
             </Button>
           )}
@@ -151,9 +165,18 @@ export function RoundBubble({ item, processItem, signature, agentName, refs = []
             </Button>
           )}
         </div>
+        {confirmRetry && state === "failed" && !item.action_plan && (
+          <RecoveryConfirmation action="reprocess" pending={reprocess.isPending} onCancel={() => setConfirmRetry(false)}
+            onConfirm={() => reprocess.mutate(vars, {
+              onSuccess: () => toast.success("已重新进入处理队列"), ...done("重跑"), onSettled: () => setConfirmRetry(false),
+            })} />
+        )}
+        <KnowledgeBasis item={item} />
+        <DistillDraftButton item={item} />
         <ProcessFold item={item} processItem={processItem} onOpenMission={onOpenMission} open={planControls && (item.status === "draft" || failed)}>
           {planControls ? <AgentBubble item={item} processItem={processItem} onOpenMission={onOpenMission} signature={signature} agentName={agentName} /> : undefined}
         </ProcessFold>
+        <RoundProposals item={item} />
       </div>
     </article>
   )

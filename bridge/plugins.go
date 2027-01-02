@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -149,6 +150,7 @@ type PluginEntry struct {
 	Error              string             `json:"error,omitempty"`
 	Permissions        []PluginPermission `json:"permissions,omitempty"`
 	GrantedPermissions []string           `json:"granted_permissions,omitempty"`
+	Skills             []string           `json:"skills,omitempty"`
 	Triggers           []PluginTrigger    `json:"triggers,omitempty"`
 	Actions            []PluginAction     `json:"actions,omitempty"`
 	Artifacts          []PluginArtifact   `json:"artifacts,omitempty"`
@@ -181,17 +183,21 @@ type PluginSkillRef struct {
 }
 
 type PluginManager struct {
-	mu           sync.Mutex
-	dataDir      string
-	rootDir      string
-	pluginData   string
-	store        *Store
-	catalog      map[string]PluginManifest
-	order        []string
-	galleryURL   string
-	galleryCache []GalleryEntry
-	galleryAt    time.Time
-	memStates    map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
+	mu              sync.Mutex
+	dataDir         string
+	rootDir         string
+	pluginData      string
+	store           *Store
+	catalog         map[string]PluginManifest
+	order           []string
+	galleryURL      string
+	galleryCache    []GalleryEntry
+	galleryAt       time.Time
+	galleryFetching bool
+	galleryNextTry  time.Time
+	galleryClient   *http.Client
+	galleryWG       sync.WaitGroup
+	memStates       map[string]PluginStateRecord // 仅当 store==nil（轻量单测）时使用
 }
 
 func NewPluginManager(dataDir string, store *Store) *PluginManager {
@@ -210,7 +216,7 @@ func NewPluginManager(dataDir string, store *Store) *PluginManager {
 		store:      store,
 		catalog:    catalog,
 		order:      order,
-		galleryURL: strings.TrimSpace(os.Getenv("CC_STAND_PLUGIN_GALLERY_URL")),
+		galleryURL: resolvePluginGalleryURL(),
 		memStates:  map[string]PluginStateRecord{},
 	}
 	_ = pm.migrateLegacyStateFileIfNeeded()
@@ -353,6 +359,19 @@ func officialPluginCatalog() []PluginManifest {
 			Artifacts: []PluginArtifact{{ID: "calendar_event", Name: "日程"}},
 			Page:      &PluginPage{Kind: "builtin", Route: "/plugins/calendar", NavLabel: "日历", NavIcon: "calendar"},
 		},
+		{
+			APIVersion: pluginAPIVersion,
+			ID:         "workspace",
+			Name:       "工作区",
+			Version:    "1.0.0",
+			Category:   "界面",
+			Summary:    "把 Stand、对话和知识库摆在一起。按标签分组，拖动窗格自由拼接。",
+			Author:     "cc-stand 官方",
+			Source:     "本机控制台",
+			Tags:       []string{"分屏", "多窗口", "布局", "官方"},
+			Runtime:    PluginRuntime{Kind: "builtin"},
+			Page:       &PluginPage{Kind: "builtin", Route: "/workspace", NavLabel: "工作区", NavIcon: "workspace"},
+		},
 	}
 }
 
@@ -482,6 +501,19 @@ func pluginActionAllowedByCCBoundary(pluginID, actionID string, boundary *CCBoun
 
 func officialPluginRecipe(id string) string {
 	switch id {
+	case "workspace":
+		return `# 工作区
+
+在插件库的「官方示例」中安装「工作区」，从导航栏打开。
+
+1. 点击「添加窗格」，依次打开一个 Stand、一条对话和一份知识库文档。
+2. 在宽屏上，把文档窗格的标题栏拖到对话窗格的下边缘，上下对照阅读。
+3. 点击「＋」新建标签。把窗格标题栏拖到另一个标签上，松开即可移入。
+
+布局保存在当前浏览器中，刷新后自动恢复。停用或卸载插件会移除导航入口，重新启用或安装后可继续使用原布局。
+
+各窗格沿用原有的访问权限和发送策略。工作区不申请额外权限，也不提供触发器或 Stand 动作。
+`
 	case "todos":
 		return `# 待办（cc-stand 官方插件）
 
@@ -1216,6 +1248,7 @@ func (m *PluginManager) buildEntryLocked(id string, manifest PluginManifest, onD
 		Enabled:            state.Installed && state.Enabled,
 		Permissions:        manifest.Permissions,
 		GrantedPermissions: append([]string(nil), state.GrantedPermissions...),
+		Skills:             manifest.Skills,
 		Triggers:           manifest.Triggers,
 		Actions:            manifest.Actions,
 		Artifacts:          manifest.Artifacts,
