@@ -21,7 +21,7 @@ export function SkippedConversations() {
     <section aria-labelledby={titleId} className="space-y-3 pt-3">
       <header>
         <h2 id={titleId} className="text-sm font-semibold">未自动建立的对话</h2>
-        <p className="mt-0.5 text-xs text-text-muted">里面 @ 你的消息没有处理。要处理就建立它，不受规则阻拦；没建立期间的消息没有另存。</p>
+        <p className="mt-0.5 text-xs text-text-muted">里面 @ 你的消息没有处理，也没有另存。要处理以后的消息就建立它，不受规则阻拦。</p>
       </header>
       {!items.length && <p className="rounded-xl bg-surface-muted/40 px-4 py-3 text-sm text-text-muted">还没有。</p>}
       {skipped.length > 0 && <SkippedGroup title={`规则写明不建立的 ${skipped.length} 个`} items={skipped} />}

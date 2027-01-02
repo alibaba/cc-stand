@@ -165,6 +165,7 @@ export type BatchResult = { id: string; status: "applied" | "unchanged" | "chang
 export type StopResult = { id: string; status: "stopped" | "idle" | "busy" | "not_found" }
 
 const batchLimit = 500
+const tooMany = `一次最多 ${batchLimit} 个对话，请分批`
 const batchKinds = ["pause", "enable", "hold", "start"]
 const revisionOf = (id: string) => db().ccRevisions[id] ?? 0
 
@@ -270,7 +271,11 @@ export function handleConversationRuleRequest(method: string, pathname: string, 
   const path = pathname.startsWith("/api/roadmap/") ? pathname.slice("/api/roadmap".length) : ""
 
   if (path === "/conversation-rules" && method === "GET") return { data: { rules: db().conversationRules } }
-  const known = () => ({ conversations: conversations().map(({ id }) => id), stands: db().stands.map(({ id }) => id) })
+  // 已经存着的规则里引用的对话和 Stand 可能后来没了：不算写错，不然一条失效，整份都改不了
+  const known = () => ({
+    conversations: [...conversations().map(({ id }) => id), ...db().conversationRules.flatMap(rule => rule.except_conversation_ids ?? [])],
+    stands: [...db().stands.map(({ id }) => id), ...db().conversationRules.flatMap(({ admission }) => (admission?.action === "create" && admission.template?.standId) || [])],
+  })
   if (path === "/conversation-rules" && method === "PUT") {
     const rules = body.rules as ConversationRule[]
     const error = rulesError(rules, known())
@@ -290,11 +295,13 @@ export function handleConversationRuleRequest(method: string, pathname: string, 
   if (path === "/conversations/batch-preview") {
     const selection = body.select as BatchSelect
     const error = opError(op) ?? ("ids" in selection ? undefined : whenError(selection.when))
-    return error ? refuse(error) : { data: previewBatch(selection, op) }
+    if (error) return refuse(error)
+    const preview = previewBatch(selection, op)
+    return preview.items.length > batchLimit ? refuse(tooMany) : { data: preview }
   }
   const items = path === "/conversations/batch-apply" ? body.items as { id: string; revision: number }[] : (body.ids as string[]).map(id => ({ id, revision: 0 }))
   const once = items.filter(({ id }, index) => items.findIndex(item => item.id === id) === index)
-  if (once.length > batchLimit) return refuse(`一次最多 ${batchLimit} 个对话，请分批`)
+  if (once.length > batchLimit) return refuse(tooMany)
   if (path === "/conversations/batch-stop") return { data: { items: stopProcesses(once.map(({ id }) => id)) } }
   if (path !== "/conversations/batch-apply") return undefined
   const error = opError(op)

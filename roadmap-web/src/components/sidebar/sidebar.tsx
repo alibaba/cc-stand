@@ -6,7 +6,7 @@ import { toast } from "sonner"
 import { isDemoMode } from "@/demo/transport"
 import { isRoadmapMode } from "@/demo/roadmap/mode"
 import { roadmapSidebarRow } from "@/demo/roadmap/session-triggers/layout"
-import { isNamedStand, useRoadmapView } from "@/demo/roadmap/session-triggers/stands"
+import { dropScriptUi, isNamedStand, useRoadmapView } from "@/demo/roadmap/session-triggers/stands"
 import { useStands } from "@/demo/roadmap/session-triggers/api"
 import { GlobalBadge } from "@/demo/roadmap/session-triggers/CcStand"
 import { NewStandDialog } from "@/demo/roadmap/session-triggers/NewStandDialog"
@@ -203,7 +203,12 @@ export function Sidebar({
   }, [scriptUi])
   // 筛掉、看不见的不算选中
   const selected = (selection ?? []).filter(id => sortedSubs.some(sub => sub.id === id))
-  const toggleSelected = (id: string) => setSelection(selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id])
+  /** 你自己进出多选、改选中的对话 */
+  const select = (ids: string[] | null) => {
+    dropScriptUi("selectedConversations")
+    setSelection(ids)
+  }
+  const toggleSelected = (id: string) => select(selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id])
 
   const stands = useStands()
   // 全局 Stand 排第一（带「全局」），下面是专职 Stand；本对话的 Stand 只在自己的对话里
@@ -502,7 +507,7 @@ export function Sidebar({
             )}
             {unifiedConversations && (
               <button type="button" aria-label="多选对话" title="多选对话" aria-pressed={selection !== null}
-                onClick={() => setSelection(selection ? null : [])}
+                onClick={() => select(selection ? null : [])}
                 className={cn("cursor-pointer rounded p-1 transition-colors hover:bg-surface-muted hover:text-text-primary", selection ? "text-primary" : "text-text-muted")}>
                 <ListChecks className="h-3.5 w-3.5" aria-hidden />
               </button>
@@ -635,7 +640,7 @@ export function Sidebar({
             {sortedSubs.map((sub) => renderSubscriptionRow(sub, MessageSquare))}
           </div>
         </div>
-        {selection && <ConversationBatchBar ids={selected} listed={sortedSubs.map(({ id }) => id)} onSelect={setSelection} onClose={() => setSelection(null)} />}
+        {selection && <ConversationBatchBar ids={selected} listed={sortedSubs.map(({ id }) => id)} onSelect={select} onClose={() => select(null)} />}
       </div>
 
       {/* 北极星用精简的「添加对话」；正式产品仍是添加订阅 */}

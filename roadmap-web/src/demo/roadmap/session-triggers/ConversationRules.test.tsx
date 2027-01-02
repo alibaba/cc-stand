@@ -176,6 +176,24 @@ it("selects conversations in the list without opening them, and only counts the 
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
 })
 
+it("does not reopen what the step opened once you have dealt with it, even after the page comes back", async () => {
+  const user = await openAt(0)
+  const editor = await region("新建规则")
+  const atLeast = editor.getByRole("spinbutton", { name: "人数至少" })
+  await user.clear(atLeast)
+  await user.type(atLeast, "300")
+  await user.click(editor.getByRole("button", { name: "预览" }))
+  await waitFor(() => expect(editor.getByRole("button", { name: "保存" })).toBeEnabled())
+  await user.click(editor.getByRole("button", { name: "保存" }))
+  await screen.findByRole("article", { name: "大群只整理" })
+  act(() => { window.location.hash = `#/subscriptions/${allHandsId}` })
+  await waitFor(() => expect(screen.queryByRole("article", { name: "大群只整理" })).not.toBeInTheDocument())
+  act(() => { window.location.hash = "#/conversation-defaults" })
+  await screen.findByRole("article", { name: "大群只整理" })
+  expect(screen.queryByRole("region", { name: "编辑规则" })).not.toBeInTheDocument()
+  expect(rules()[0].when.any[0].member_count_gte).toBe(300)
+})
+
 const newGroups = (step: number, hash?: string) => openAt(step, hash, "new-groups")
 const names = (list: HTMLElement) => within(list).getAllByRole("listitem").map(item => item.textContent)
 
@@ -278,14 +296,33 @@ it("creates a conversation the rules left out when you ask for it, and mentions 
   expect(panel.queryByText(/按规则「/)).not.toBeInTheDocument()
 })
 
+it("leaves the batch preview closed after you cancel it, and the selection empty after you finish", async () => {
+  const user = await newGroups(5)
+  await user.click(within(await screen.findByRole("dialog", { name: "开始处理" })).getByRole("button", { name: "取消" }))
+  await user.click(screen.getByRole("button", { name: "完成" }))
+  await user.click(screen.getByRole("button", { name: "多选对话" }))
+  expect(screen.queryByRole("checkbox", { checked: true })).not.toBeInTheDocument()
+  await user.click(screen.getByRole("checkbox", { name: /^支付对账群/ }))
+  expect(screen.getByText("已选 1 个")).toBeInTheDocument()
+  expect(screen.queryByRole("dialog", { name: "开始处理" })).not.toBeInTheDocument()
+
+  // 换一页再回来：侧栏重新挂载，剧本的多选不再打开
+  act(() => { window.location.hash = "#/conversation-defaults" })
+  await screen.findByRole("heading", { name: "对话规则" })
+  expect(screen.queryByRole("checkbox", { name: /^支付对账群/ })).not.toBeInTheDocument()
+})
+
 it("lets you open delegated execution on one conversation only", async () => {
   const user = await newGroups(1)
   const policy = () => getDemoState().subscriptions.find(({ id }) => id === paymentGroupIds[0])!.execution_policy
+  const others = () => getDemoState().subscriptions.filter(({ id }) => id !== paymentGroupIds[0]).map(({ id, execution_policy }) => [id, execution_policy])
+  const before = others()
   const toggle = await screen.findByRole("switch", { name: "委托执行" })
   expect(toggle).not.toBeChecked()
   await user.click(toggle)
   await waitFor(() => expect(policy()).toBe("auto"))
   expect(await screen.findByText("按规则「支付群先不处理」建立，你已打开")).toBeInTheDocument()
+  expect(others()).toEqual(before)
   // 只开了这一项：还是先不处理
   expect(roadmapDb.getState().defaultDelegations[paymentGroupIds[0]].senderScope).toBe("none")
   await user.click(screen.getByRole("switch", { name: "委托执行" }))
@@ -343,6 +380,17 @@ it("pauses and holds in bulk as two different things, each with its own preview"
   expect(getDemoState().subscriptions.find(({ id }) => id === "sub-product")?.enabled).toBe(false)
   // 暂停不动「谁发的」
   expect(roadmapDb.getState().defaultDelegations["sub-product"]).toBeUndefined()
+  await user.click(dialog.getByRole("button", { name: "完成" }))
+
+  // 列表只看已启用的：暂停之后从列表里消失，结果还在
+  await user.click(screen.getByRole("button", { name: /筛选/ }))
+  await user.click(screen.getByRole("radio", { name: "已启用" }))
+  await user.click(screen.getByRole("checkbox", { name: /^设计走查小组/ }))
+  await user.click(screen.getByRole("button", { name: "暂停" }))
+  await screen.findByRole("list", { name: "预览" })
+  await user.click(screen.getByRole("button", { name: "暂停 1 个对话" }))
+  await waitFor(() => expect(screen.queryByRole("checkbox", { name: /^设计走查小组/, hidden: true })).not.toBeInTheDocument())
+  expect(names(screen.getByRole("list", { name: "结果" }))).toEqual(["设计走查小组已改"])
 })
 
 it("blocks the draft in debug mode as well, and says which rule it is", async () => {

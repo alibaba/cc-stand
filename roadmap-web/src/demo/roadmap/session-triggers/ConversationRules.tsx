@@ -15,7 +15,7 @@ import {
 import type { RuledConversation, RulePreview } from "./conversation-rules-backend"
 import { ChoiceChips } from "./DelegationFields"
 import { RuleAdmissionFields } from "./RuleAdmissionFields"
-import { useRoadmapView } from "./stands"
+import { dropScriptUi, useRoadmapView } from "./stands"
 
 // 对话规则：一类对话统一怎么办。条件、新对话建不建立、约束和例外在这里改，保存前要先看预览；
 // 命中哪些对话由后端判定，这里只显示。规则里没有执行目标和代码目录。
@@ -56,13 +56,19 @@ export function ConversationRules() {
   const rules = useConversationRules()
   const [editing, setEditing] = useState<{ rule: ConversationRule; previewed: boolean; key: number } | null>(null)
   const open = (editor: { rule: ConversationRule; previewed: boolean }) => setEditing(current => ({ ...editor, key: (current?.key ?? 0) + 1 }))
+  /** 你自己打开一条，不填就是关掉 */
+  const edit = (rule?: ConversationRule) => {
+    dropScriptUi("ruleEditor")
+    if (rule) open({ rule, previewed: false })
+    else setEditing(null)
+  }
   // 剧本这一步要求打开编辑器
   const scriptUi = useRoadmapView((state) => state.scriptUi)
   useEffect(() => {
     if (scriptUi?.ruleEditor) open(scriptUi.ruleEditor)
     else if (scriptUi) setEditing(null)
   }, [scriptUi])
-  const editor = editing && <RuleEditor key={editing.key} initial={editing} rules={rules} onDone={() => setEditing(null)} />
+  const editor = editing && <RuleEditor key={editing.key} initial={editing} rules={rules} onDone={() => edit()} />
   return (
     <section aria-labelledby={titleId} className="space-y-3 pt-3">
       <header className="flex items-end justify-between gap-3">
@@ -70,12 +76,12 @@ export function ConversationRules() {
           <h2 id={titleId} className="text-sm font-semibold">对话规则</h2>
           <p className="mt-0.5 text-xs text-text-muted">一类对话统一怎么办，私聊也能用。约束改了立即生效，停用后不留痕迹；建不建立只管以后的新对话，从上往下看，第一条符合的说了算。</p>
         </div>
-        {!editing && <Button variant="ghost" size="sm" className="shrink-0" onClick={() => open({ rule: newRule(), previewed: false })}>
+        {!editing && <Button variant="ghost" size="sm" className="shrink-0" onClick={() => edit(newRule())}>
           <Plus className="size-3.5" aria-hidden />新建规则
         </Button>}
       </header>
       {rules.map(rule => rule.id === editing?.rule.id ? editor
-        : <RuleCard key={rule.id} rule={rule} rules={rules} onEdit={() => open({ rule, previewed: false })} />)}
+        : <RuleCard key={rule.id} rule={rule} rules={rules} onEdit={() => edit(rule)} />)}
       {!rules.some(({ id }) => id === editing?.rule.id) && editor}
       {!rules.length && !editing && <p className="rounded-xl bg-surface-muted/40 px-4 py-3 text-sm text-text-muted">还没有规则。比如：200 人以上的群，只整理、不外发。</p>}
       {rules.some(({ enabled, admission }) => enabled && admission) && <p className="px-4 text-xs text-text-muted">其余的新对话：按上面的默认规则。</p>}
@@ -215,7 +221,7 @@ function RuleEditor({ initial, rules, onDone }: { initial: { rule: ConversationR
         <Button size="sm" loading={save.isPending} disabled={!draft.name.trim() || !fresh || !preview.isSuccess || preview.isPlaceholderData}
           onClick={() => {
             const saved = { ...draft, name: draft.name.trim() }
-            write(existing ? rules.map(rule => rule.id === saved.id ? saved : rule) : [...rules, saved], "规则已保存，立即生效")
+            write(existing ? rules.map(rule => rule.id === saved.id ? saved : rule) : [...rules, saved], "规则已保存")
           }}>保存</Button>
       </div>
     </section>

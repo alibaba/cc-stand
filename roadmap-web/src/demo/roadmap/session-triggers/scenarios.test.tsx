@@ -82,7 +82,7 @@ it("plays 认识和调教一个 Stand to the end, each step landing on the page 
   expect(script.steps.map(words).join("\n")).not.toMatch(/SOUL|身份/)
 })
 
-it("plays 新建一个 Stand to the end: the duty goes into 工作指南, no CC at first, then the group's 周报 CC", async () => {
+it("plays 新建一个 Stand to the end: the words say where the duty goes, no CC at first, then the group's 周报 CC", async () => {
   const { script, step } = await playScript("new-stand")
   expect(script.steps.map(({ title }) => title)).toEqual(["Stand 列表", "新建", "创建好了", "CC 给它"])
 
@@ -225,11 +225,11 @@ it("plays 新来的群照规矩办 to the end: hold new groups, leave big ones o
   const panel = within(await screen.findByRole("complementary", { name: "对话侧栏" }))
   expect(await panel.findByText("本对话交给它")).toBeInTheDocument()
   expect(panel.getByRole("button", { name: "配置研发 Stand" })).toBeInTheDocument()
-  expect(panel.getByText(/^先不处理：消息照常同步，Stand 不会被唤醒/)).toBeInTheDocument()
+  expect(panel.getByText(/^先不处理：消息照常同步，本对话的 Stand 不会被唤醒，另外加的 CC 照常/)).toBeInTheDocument()
   expect(panel.getByRole("switch", { name: "委托执行" })).not.toBeChecked()
   expect(panel.getByText("按规则「支付群先不处理」建立，默认关闭")).toBeInTheDocument()
   const timeline = within(screen.getByRole("list", { name: "对话时间线" }))
-  expect(timeline.getByText("@林岚 对账接口下周联调，排期帮忙确认一下？")).toBeInTheDocument()
+  expect(await timeline.findByText("@林岚 对账接口下周联调，排期帮忙确认一下？")).toBeInTheDocument()
   expect(timeline.queryByRole("article", { name: "Agent 处理气泡" })).not.toBeInTheDocument()
   expect(rounds(reconciliation)).toEqual([])
 

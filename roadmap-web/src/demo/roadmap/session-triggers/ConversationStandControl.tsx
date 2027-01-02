@@ -356,7 +356,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             </div>
           )}
           {held && defaults.enabled !== false && (
-            <p className="rounded-lg bg-surface-muted/50 px-3 py-2 text-xs text-text-muted">先不处理：消息照常同步，Stand 不会被唤醒。要开始处理，点上面的 Stand 改「谁发的」，或者在对话列表里多选后一起改。</p>
+            <p className="rounded-lg bg-surface-muted/50 px-3 py-2 text-xs text-text-muted">先不处理：消息照常同步，本对话的 Stand 不会被唤醒，另外加的 CC 照常。要开始处理，点上面的 Stand 改「谁发的」，或者在对话列表里多选后一起改。</p>
           )}
           {/* 多选：批量启用或暂停 CC */}
           {rules.length > 1 && (

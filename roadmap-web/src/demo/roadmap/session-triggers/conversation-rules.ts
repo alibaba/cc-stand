@@ -41,7 +41,7 @@ export type MatchAttrs = { kind: ConversationKind; profile: string; title?: stri
 export type MissingAttr = "title" | "member_count"
 export type Match = { result: "hit" | "miss" | "unknown"; clause?: RuleClause; missing: MissingAttr[] }
 
-/** 对话上的只读标记：现在受哪些规则约束；unknown 是因为属性未知而按不外发处理的那几项 */
+/** 对话上的只读标记：现在受哪些规则约束；unknown 是只因为属性未知才按不外发处理的那几项，另有规则明确命中时为空 */
 export type RuleEffects = { no_outbound: boolean; one_shot: boolean; rule_ids: string[]; unknown: MissingAttr[] }
 
 const primaryProfile = "primary"
@@ -76,17 +76,20 @@ export function matchWhen(when: RuleWhen, attrs: MatchAttrs, id?: string): Match
 /** 运行时约束：命中的规则取并集。未知时各往安全的一边：不外发按命中，不常驻按没命中 */
 export function ruleEffects(rules: ConversationRule[], attrs: MatchAttrs, id: string): RuleEffects {
   const effects: RuleEffects = { no_outbound: false, one_shot: false, rule_ids: [], unknown: [] }
+  let certain = false
   for (const rule of rules) {
     if (!rule.enabled || !rule.effects || rule.except_conversation_ids?.includes(id)) continue
     const { result, missing } = matchWhen(rule.when, attrs, id)
     const noOutbound = Boolean(rule.effects.no_outbound) && result !== "miss"
     const oneShot = Boolean(rule.effects.one_shot) && result === "hit"
     if (!noOutbound && !oneShot) continue
+    certain ||= noOutbound && result === "hit"
     effects.no_outbound ||= noOutbound
     effects.one_shot ||= oneShot
     effects.rule_ids.push(rule.id)
     effects.unknown = unique([...effects.unknown, ...missing])
   }
+  if (certain) effects.unknown = []
   return effects
 }
 

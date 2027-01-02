@@ -19,7 +19,7 @@ export function replyDraftAction(item: InboxItem) {
 /** 路线图里用的完整气泡（调试模式、多个动作）：和精简气泡一样，对话规则不让外发时批准不了 */
 export function FullBubble(props: ComponentProps<typeof AgentBubble>) {
   const block = useOutboundBlock(props.item.subscription_id)
-  return <AgentBubble {...props} approveBlock={block && `${block}，这份草稿发不出去。可以忽略它，或者自己写一条直发。`} />
+  return <AgentBubble {...props} approveBlock={block && `${block}，这份草稿发不出去。要发就自己写一条直发。`} />
 }
 
 /** 参考里能跳到调整入口的一条：哪条 CC、Stand 的身份或工作指南…… */

@@ -195,3 +195,9 @@ export const useRoadmapView = create<{
 export function setScriptUi(ui: ScriptUi) {
   useRoadmapView.setState({ scriptUi: ui })
 }
+
+/** 你自己动过之后，剧本这一步对它的要求就作废：页面重新挂载时不再照剧本打开。只改这一份，不通知页面，别的状态不受影响 */
+export function dropScriptUi(key: keyof ScriptUi) {
+  const { scriptUi } = useRoadmapView.getState()
+  if (scriptUi) delete scriptUi[key]
+}

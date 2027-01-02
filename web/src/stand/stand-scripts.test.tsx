@@ -12,7 +12,7 @@ import { noCcText, useStandView } from "./stands"
 import { useStandActivityRange } from "./stand-activity"
 
 // 照路线图的两个剧本在正式页面上走一遍，每一步都要有对应的界面和结果。
-// 剧本文字在 roadmap-web/src/demo/roadmap/session-triggers/scenarios.ts，步骤名一致
+// 剧本文字在 roadmap-web/src/demo/roadmap/session-triggers/scenarios.ts，那边的步骤改了，这里跟着改
 
 const group: Subscription = {
   id: "sub-product", name: "产品共创群", platform: "dingtalkdws", source: { type: "group", target: "cid-1" },
@@ -62,18 +62,21 @@ function backend() {
     throw new ApiError(404, `没有 ${raw}`)
   })
   vi.spyOn(api, "getWithMeta").mockResolvedValue({ etag: '"config-1"', body: { default_proxy_agent: "claude-main", default_execution_agent: "codex-work", agents: { "claude-main": { type: "claudecode" }, "codex-work": { type: "codex" } } } })
-  vi.spyOn(api, "post").mockImplementation(async (_, body) => {
+  // 写错接口的当场报错，不悄悄当成功
+  vi.spyOn(api, "post").mockImplementation(async (path, body) => {
+    if (path !== "/api/tree/nodes") throw new ApiError(404, `没有 ${path}`)
     const { name, agents } = body as { name: string; agents: string }
     files[`${name}/AGENTS.md`] = agents
     stands.push({ id: "weekly", name, path: name, parent_id: "root" })
     return { kind: "stand", name, path: name, id: "weekly", parent_id: "root" }
   })
-  vi.spyOn(api, "patch").mockResolvedValue({})
-  vi.spyOn(api, "put").mockImplementation(async (_, body) => {
+  const patch = vi.spyOn(api, "patch").mockResolvedValue({})
+  vi.spyOn(api, "put").mockImplementation(async (path, body) => {
+    if (!path.startsWith("/api/cc/")) throw new ApiError(404, `没有 ${path}`)
     cc = [...cc, body as CCRule]
     return body
   })
-  return { files }
+  return { files, patch }
 }
 
 function mount(url: string) {
@@ -147,7 +150,7 @@ it("walks 认识和调教一个 Stand", async () => {
 })
 
 it("walks 新建一个 Stand", async () => {
-  const { files } = backend()
+  const { files, patch } = backend()
   const { user, go } = mount("/stands")
 
   // Stand 列表 → 新建：名称、职责、形象，模板可不选
@@ -161,6 +164,7 @@ it("walks 新建一个 Stand", async () => {
 
   // 创建好了：职责写在工作指南第一行、显示在名字下面；还没有 CC
   const page = within(await screen.findByRole("article", { name: "周报 Stand" }))
+  expect(patch).toHaveBeenCalledWith("/api/stands/weekly", { character: "memory" })
   expect(files["周报 Stand/AGENTS.md"]).toMatch(/^# 周报 Stand\n\n汇总群里的周报，整理成一页。\n/)
   expect(page.getByText("汇总群里的周报，整理成一页。")).toBeInTheDocument()
   expect(await page.findByText(noCcText)).toBeInTheDocument()

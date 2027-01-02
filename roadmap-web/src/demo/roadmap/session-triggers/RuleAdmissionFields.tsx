@@ -47,7 +47,7 @@ export function RuleAdmissionFields({ name, rule, onChange, onAddNoOutbound }: {
       <p className="text-xs text-text-muted">{kindHints[kind]}</p>
       {(kind === "hold" || kind === "process") && (
         <div role="group" aria-label="建出来的样子" className="space-y-5 rounded-lg bg-surface p-3">
-          <p className="text-xs text-text-muted">只是建出来时的样子，建好之后各改各的；委托执行一律先关着，要用到那个对话里打开。</p>
+          <p className="text-xs text-text-muted">只是建出来时的样子，建好之后各改各的。自动建立的，委托执行一律先关着，要用到那个对话里打开。</p>
           <DelegationSection step="交给谁">
             <HandlerField name={`${name}-handler`} stands={stands} value={template.standId} onChange={standId => update({ standId })} />
           </DelegationSection>

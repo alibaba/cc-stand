@@ -66,6 +66,16 @@ it("reads back the saved rules, and refuses the whole list when one rule is wron
   expect((await call<{ rules: ConversationRule[] }>("GET", "/api/roadmap/conversation-rules")).data).toEqual(saved.data)
 })
 
+it("keeps the rest of the rules editable after a conversation or Stand one of them mentions is gone", async () => {
+  const stale = quiet({ except_conversation_ids: ["sub-gone"] })
+  const orphan = rule("交给没了的 Stand", { kinds: ["group"], title_contains: ["联调"] }, { admission: { action: "create", template: { standId: "gone" } } })
+  roadmapDb.setState({ conversationRules: [stale, orphan] })
+  expect((await saveRules(stale, { ...orphan, enabled: false }, payment)).status).toBe(200)
+  expect((await saveRules(orphan, payment)).status).toBe(200)
+  // 例外对话已经随那条规则删掉，再写进来就是写错了
+  expect((await saveRules(stale, orphan, payment)).data.error).toMatch(/不存在的对话/)
+})
+
 it("previews hits, unknowns and exceptions apart, without saving", async () => {
   const big = arrive("全员大群", 312)!
   const small = arrive("设计走查小组", 5)!
@@ -143,6 +153,15 @@ it("treats an unknown member count as no-outbound but not as one-shot, and an ex
   expect((await conversation(unsure.id)).rule_effects).toEqual({ no_outbound: false, one_shot: false, rule_ids: [], unknown: [] })
 })
 
+it("does not call it unknown when another rule already forbids outbound for sure", async () => {
+  await saveRules(quiet())
+  const group = arrive("供应商沟通群", undefined)!
+  expect((await conversation(group.id)).rule_effects).toMatchObject({ no_outbound: true, unknown: ["member_count"] })
+  const byName = rule("供应商群只整理", { title_contains: ["供应商"] }, { effects: { no_outbound: true } })
+  await saveRules(quiet(), byName)
+  expect((await conversation(group.id)).rule_effects).toMatchObject({ no_outbound: true, rule_ids: ["大群只整理", "供应商群只整理"], unknown: [] })
+})
+
 it("lists what was not created: ruled out and unknown are told apart, and an unknown is judged again next time", async () => {
   await saveRules(tooBig, payment)
   expect(arrive("全员大群", 312)).toBeUndefined()
@@ -192,6 +211,14 @@ it("creates by the template without waking the Stand, delegated execution off un
   expect(await skipped()).toEqual([])
 })
 
+it("sets up a conversation you add yourself by the matching template, but leaves delegated execution as it was", async () => {
+  await saveRules(payment)
+  const added = (await call<RuledConversation>("POST", "/api/subscriptions", { name: "支付网关群", source: { type: "group", target: "支付网关群", conversation_id: "cid-gateway", profile: "" } })).data
+  expect(roadmapDb.getState().defaultDelegations[added.id]).toMatchObject({ standId: "review", senderScope: "none" })
+  expect(added.execution_policy).toBe("auto")
+  expect(added.created_by_rule).toBeUndefined()
+})
+
 it("previews a batch from a filter, then starts only what was previewed and unchanged since", async () => {
   // 没标题的群在有「支付」这条规则时不会自动建立，所以先建好
   const untitled = arrive(undefined, 18)!
@@ -237,6 +264,16 @@ it("holds and pauses in bulk, never touching the owner's own conversation, execu
   for (const op of [{ kind: "set_execution", target: "pi" }, { kind: "hold", work_dir: "~/code" }, { kind: "start" }, { kind: "start", scope: "none" }]) {
     expect((await batch(op as BatchOp, { ids: ["sub-product"] })).status).toBe(400)
   }
+})
+
+it("refuses a batch over the limit when previewing, not only when applying", async () => {
+  const state = getDemoState()
+  const many = Array.from({ length: 501 }, (_, index) => ({ ...state.subscriptions[0], id: `many-${index}` }))
+  state.subscriptions = [...state.subscriptions, ...many]
+  const ids = many.map(({ id }) => id)
+  const refused = await batch({ kind: "pause" }, { ids })
+  expect([refused.status, refused.data.error]).toEqual([400, "一次最多 500 个对话，请分批"])
+  expect((await batch({ kind: "pause" }, { ids: ids.slice(1) })).data.items).toHaveLength(500)
 })
 
 it("stops background processes without interrupting work or clearing the context", async () => {
