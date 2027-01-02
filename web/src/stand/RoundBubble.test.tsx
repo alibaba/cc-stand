@@ -125,9 +125,11 @@ it.each([
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/reply", { content: "周五下午三点可以" })
 })
 
-it("does not offer to send on in a chat with the Stand, where it sits on the left", () => {
-  mount(<RoundBubble item={round({ status: "pending_reply", reply_draft: "好" })} align="left" />)
+it.each([false, true])("与 Stand 私聊时保留回复，省略「对你说」和转发操作（bare=%s）", bare => {
+  mount(<RoundBubble item={round({ status: "pending_reply", reply_draft: "好" })} align="left" bare={bare} />)
   expect(screen.getByRole("article", { name: "Stand 处理气泡" })).toHaveClass("mr-auto")
+  expect(screen.getByText("好")).toBeVisible()
+  expect(screen.queryByText("对你说")).not.toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "发给对方" })).not.toBeInTheDocument()
 })
 
