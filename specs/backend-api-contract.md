@@ -1524,7 +1524,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 ```
 
 - `GET /api/missions` 按 `updated_at` 倒序，`limit` 默认 25、至多 100，还有下一页时带 `next_offset`。很久没有动静的事项因此排在最后，要找停住的就取到底。
-- 没有来源 CC 的旧事项没有 `origin_cc_id` 和 `assignment`。`assignment.state` 为 `active`、`unconfirmed`（已改派，等本人确认）或 `cc_missing`（来源 CC 已删除，没有 `stand_id`）。`requester` 可能没有。
+- 没有来源 CC 的事项（升级之前建的，和本人用命令行、接口建的）没有 `origin_cc_id` 和 `assignment`。`assignment.state` 为 `active`、`unconfirmed`（已改派，等本人确认）或 `cc_missing`（来源 CC 已删除，没有 `stand_id`）。`requester` 可能没有。
 - `GET /api/missions/{id}` 另有 `ledger`，是最近 50 条经过，按 `seq` 升序；更早的还有时 `ledger_more` 为 true。每条有 `seq`、`kind`、`created_at`、`by`（`stand`、`owner`、`bridge`），按种类另有 `stand_id`、`by_round`、`part`、`text`、`baseline`、`state`、`reason`。`kind` 现有 `followup`、`question`、`pending`、`dismissed`、`follow_changed`、`members_changed`、`state_changed`、`stand_confirmed`、`cleared`，遇到不认识的照常列出。单条正文超过 2000 字会截断。
 - `POST /api/missions/{id}/confirm-stand`：来源 CC 改派之后，本人确认由新的 Stand 接着跟。请求 `{"stand_id":"stand_b"}`，取自 `assignment.stand_id`。CC 这时又换了 Stand、已删除，或者事项没有来源 CC，返回 409 `mission_stand_changed`，重新读取后再让本人决定。重复确认同一个 Stand 不多记。只给本人，带 Agent 身份的请求返回 403，全局 Agent 也一样。
 - `POST /api/missions/{id}/archive` 可带 `reason`：`done` 或 `cancelled`。`POST /api/missions/{id}/reopen` 重新打开。两者重复调用都不多记。`update` 可带 `request_id`，同一个标识换了内容返回 409 `request_id_conflict`。
@@ -1532,7 +1532,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 - `work` 由后端现算，不能写；旧事项也有，别的对话里的参与者没有。`status` 为 `following`（Stand 跟进中）、`waiting`（等对方）或 `ended`。`waiting[].who` 为 `requester`、`member`、`owner`、`external`，只有 `member` 带 `user_id`、`name`。`stopped[].reason` 为 `no_progress`、`listen_stopped`、`end_proposed`，`entry` 是最后一条记录或那条提议，可能没有。`feedback` 是对方最近一次的原话，没有时照实说明台账里还没有。`agent_sent` 为 `yes`、`no`，平台没有标明时不带。`behind` 是摘要写完之后各种类又多了几条，有它就提示摘要可能已落后。
 - 台账各种类的字段：跟进记录有 `text`，可以带 `message`；本人只点了「知道了」或「再等 7 天」时没有 `text`；抄下的旧版另有 `part`（`goal`、`context`、`progress`、`agreed`、`blocked`、`next`）。`question` 有 `expects`、`wait_for`、`text`。`pending` 有 `purpose`（`end`）和可选的 `reason`。`dismissed` 的 `ref` 是它了结的序号；`state_changed` 的 `ref` 是它采纳的提议。`follow_changed` 有 `state`（`on`、`off`）和 `reminder_days`。`members_changed` 有 `state`（`added`、`removed`、`requester`）和 `person`，换发起人时 `message` 是原来那位的来源消息。
 - `POST /api/missions/{id}/update` 可带 `brief`，三部分都可省略，省略的不改；超过 1000 字返回 400 `mission brief is too long`。
-- `POST /api/missions/{id}/note`：`{"text":"..."}`，本人可以不带 `text`，表示看过了，提醒和多听从这时重新算。`/expect`：`{"text":"...","wait_for":{"who":"member","user_id":"u2"}}`。`/drop`：`{"seq":5}`，撤掉一条等待条件。三者返回 `{"mission_id","seq","status"}`，`status` 分别为 `recorded`、`waiting`、`dropped`。
+- `POST /api/missions/{id}/note`：`{"text":"..."}`，本人可以不带 `text`，表示看过了，提醒和多听从这时重新算。`/expect`：`{"text":"...","wait_for":{"who":"member","user_id":"u2"}}`，`text` 超过 300 字会截断。`/drop`：`{"seq":5}`，撤掉一条等待条件。三者返回 `{"mission_id","seq","status"}`，`status` 分别为 `recorded`、`waiting`、`dropped`。
 - 以下只给本人，返回更新后的事项，带 Agent 身份的请求返回 403，全局 Agent 也一样：
   - `/follow`：`{"on":true,"reminder_days":7}`，天数 1 到 365，不填是 7。没有来源 CC 或它已删除时开不了，返回 403 `mission_cc_required`。
   - `/members`：`{"change":"add","user_id":"u2","name":"乙"}`，`change` 为 `add` 或 `remove`。没有 `user_id` 返回 400 `user_id_required`，超过 5 个返回 409 `too_many_members`。

@@ -6,10 +6,16 @@ import type { MissionLedgerEntry, MissionPerson, MissionRecord, MissionStopReaso
 export const MISSION_QUIET_DAYS = 7
 export const DEFAULT_REMINDER_DAYS = 7
 
-export const missionStatusLabel: Record<MissionWork["status"], string> = {
+const missionStatusLabel: Record<MissionWork["status"], string> = {
   following: "Stand 跟进中",
   waiting: "等对方",
   ended: "已结束",
+}
+
+/** 现在怎样。有一样在等本人的就说「等你」，不然看着像在等对方 */
+export function missionStatus(record: MissionRecord) {
+  const status = record.archived_at ? "ended" : record.work?.status ?? "following"
+  return status === "waiting" && record.work?.waiting?.some(wait => wait.who === "owner") ? "等你" : missionStatusLabel[status]
 }
 
 export type MissionAttention = MissionStopReason | "unconfirmed"

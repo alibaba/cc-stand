@@ -6,7 +6,7 @@ import { useSubscriptions } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
 import { statusLabel } from "@/lib/labels"
-import { missionAttention, missionAttentionLabel, missionStatusLabel } from "@/lib/mission"
+import { missionAttention, missionAttentionLabel, missionStatus } from "@/lib/mission"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { useStands } from "@/demo/roadmap/session-triggers/api"
@@ -89,7 +89,7 @@ function MissionList({ subscriptionId, selectedId, onSelect }: {
               {record.id === selectedId ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden /> : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden />}
             </span>
             {record.progress && <span className="mt-1.5 block line-clamp-2 break-words text-xs leading-5 text-text-secondary">{record.progress}</span>}
-            <span className="mt-2 block text-[11px] text-text-muted">{record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"} · {record.participants.length} 个对话 · {missionStatusLabel[record.archived_at ? "ended" : record.work?.status ?? "following"]}{record.follow ? " · 长期跟进" : ""}</span>
+            <span className="mt-2 block text-[11px] text-text-muted">{record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"} · {record.participants.length} 个对话 · {missionStatus(record)}{record.follow ? " · 长期跟进" : ""}</span>
             {missionAttention(record).map(reason => <span key={reason} className="mt-1 block text-[11px] text-warning">{missionAttentionLabel[reason]}</span>)}
           </button>
         ))}

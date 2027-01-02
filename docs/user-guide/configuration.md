@@ -1067,7 +1067,7 @@ cc-stand mission reopen <mission_id>
 指定新的 `request_id` / `--request-id`。超时后重试同一请求应复用原请求 ID。
 
 参与者可读取记录和明确关联的内部往来，包括加入前的记录；其他订阅的完整聊天、事件和专属记忆
-不随 Mission 共享。目标和摘要由发起订阅维护，其他参与者通过内部消息补充事实。
+不随 Mission 共享。目标和摘要由建立事项的那条 CC 维护，其他参与者通过内部消息补充事实。
 每轮 prompt 提供相关记录的有界摘要，完整详情按需查询。任务 working memory 保存在 SQLite JSON
 记录中，长期记忆继续使用现有文件。已有 `todo.md` 保留，不自动解析或迁移。
 

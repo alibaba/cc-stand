@@ -5,7 +5,7 @@
 [事项设计](cross-subscription-mission-design.md)「归属、改派与台账」和「长期跟进」两节。系统提示词多了五条约定，轮次上下文里的事项多了归属、现状和只读标记，`mission` 多了 `note`、`expect`、`reopen`。最高风险 **L2**，目前只完成 L1。
 
 - **L1** 替身 Agent，合成数据，没有外发。
-  - 归属和改派：`TestMissionWritesBelongToOriginCC`、`TestMissionStopsAfterReassignUntilOwnerConfirms`、`TestMissionDelegatedByContinuation`。只给本人的操作：`TestOnlyOwnerConfirmsReassignedStand`、`TestMissionOwnerOperationsRefuseAgents`，全局 Agent 也被拒。
+  - 归属和改派：`TestMissionWritesBelongToOriginCC`、`TestMissionStopsAfterReassignUntilOwnerConfirms`、`TestMissionDelegatedByContinuation`。回信归来源 CC、排队时换人：`TestMissionReplyReturnsToOriginCC`、`TestQueuedStackedRoundFollowsReassignedStand`。只给本人的操作：`TestOnlyOwnerConfirmsReassignedStand`、`TestMissionOwnerOperationsRefuseAgents`，全局 Agent 也被拒。
   - 跟进记录、等待条件、结束提议和停住：`TestMissionNoteAppendsOnce`、`TestMissionWaits`、`TestMissionEndIsProposedWhileFollowing`、`TestMissionStopsShowWithoutWriting`。摘要写得像指令也不起作用：`TestMissionBriefChangesNothingElse`。
   - 恢复：`TestMissionSurvivesCrashAfterEachCommit`、`TestMissionFollowSurvivesCrashAfterEachCommit`；真进程在每一步之后、并发写到一半时被强杀，`tests/ccstand/integration/mission_crash_test.go`。
   - 旧库升级：`TestMissionLedgerSchemaUpgrade`、`TestMissionLedgerUpgradeFailureKeepsV14`。

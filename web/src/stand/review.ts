@@ -50,6 +50,8 @@ export function needsReview(row: InboxRow) {
 
 export function entryState(entry: ActivityEntry): ReviewState {
   if (entry.kind === "reply" && entry.item) return reviewState(entry.item)
+  // 停住的事项等本人看一眼，不是失败
+  if (entry.kind === "mission" && entry.status === "pending") return "unknown"
   // 接力暂停需要处理，但没有待批准的外发草稿。
   return entry.status === "pending" ? "failed" : entry.status
 }

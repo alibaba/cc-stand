@@ -303,6 +303,9 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 		item := newRoundItem(target, nil, nil)
 		item.ID = target.ID + "-internal-" + id
 		item.SubscriptionMessage = message
+		if err := e.bindMissionOrigin(ctx, item); err != nil {
+			return err
+		}
 		result, created, err = e.store.persistSubscriptionMessage(ctx, item, turn.ItemID, turn.Revision, turn.FinalPlanHash)
 		return err
 	}()
@@ -316,6 +319,29 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 	message := publicSubscriptionMessage(*result.SubscriptionMessage)
 	message.Status = result.Status
 	return message, nil
+}
+
+// bindMissionOrigin 把带着事项寄回来源对话的内部消息交给来源 CC：别的 CC 写不了这件事。来源 CC 就是接管 CC 的，
+// 本来就归它；现在用不了，或者不是对话 CC 的（定时、插件、Stand 对话），照旧由范围自己那条通道处理。
+func (e *Engine) bindMissionOrigin(ctx context.Context, item *InboxItem) error {
+	m := item.SubscriptionMessage
+	if m.MissionID == "" {
+		return nil
+	}
+	record, err := e.store.MissionRecord(ctx, m.MissionID)
+	if err != nil || record.OriginCCID == "" || record.OriginSubscriptionID != m.To {
+		return err
+	}
+	rule, found, err := e.store.GetCC(record.OriginCCID)
+	if err != nil {
+		return err
+	}
+	b, _ := e.ccBinding(rule.ID)
+	if found && rule.State == CCStateActive && b.broken == "" && !rule.Takeover &&
+		rule.Source.Kind == CCSourceConversation && rule.Source.Ref == m.To {
+		item.bindTriggeredCC(&rule)
+	}
+	return nil
 }
 
 // subscriptionMessageAuthorized runs under pollMu's config read lease, both at

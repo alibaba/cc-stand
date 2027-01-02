@@ -2,7 +2,7 @@ import { useState } from "react"
 import { missionsStoppedBy } from "@/api/missions"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import { missionStatusLabel } from "@/lib/mission"
+import { missionStatus } from "@/lib/mission"
 import type { MissionRecord } from "@/types/api"
 import { useReassign, useStands, type ReassignChange } from "./api"
 
@@ -42,7 +42,7 @@ function ReassignDialog({ asking: { standId, records }, onCancel, onConfirm }: {
                   onChange={event => setPicked(event.target.checked ? [...picked, record.id] : picked.filter(id => id !== record.id))} />
                 <span className="min-w-0 flex-1">
                   <span className="block break-words">{record.goal}</span>
-                  <span className="block text-xs text-text-muted">{missionStatusLabel[record.work?.status ?? "following"]}{record.follow ? " · 长期跟进" : ""}</span>
+                  <span className="block text-xs text-text-muted">{missionStatus(record)}{record.follow ? " · 长期跟进" : ""}</span>
                 </span>
               </label>
             </li>

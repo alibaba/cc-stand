@@ -26,7 +26,7 @@ type subscriptionCleanupCategory struct {
 
 var subscriptionCleanupCategories = []subscriptionCleanupCategory{
 	{"messages", "聊天记录", "清理本地对话归档并保留同步进度和去重标记。清理前的历史消息不再导入，升级前备份单独保留。"},
-	{"processing", "处理记录", "该订阅的处理轮次、草稿、执行结果、用量，以及它名下事项的经过；共享事项本身和必要的投递安全证据保留。"},
+	{"processing", "处理记录", "该订阅的处理轮次、草稿、执行结果、用量，以及它名下事项的经过；共享事项本身（连同抄下的发起人原话）和必要的投递安全证据保留。"},
 	{"memory", "记忆", "该订阅的本地记忆、归档、Dream 和交接摘要；不修改订阅规则或自定义工作目录。"},
 	{"attachments", "附件", "能确认属于该订阅的本地附件；共享文件与钉钉原始附件保留。"},
 	{"agent_sessions", "Agent 会话", "解除该订阅的本地会话绑定；外部 Agent 自己保存的历史及共享 Execution 会话保留。"},

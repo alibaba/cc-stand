@@ -4,7 +4,7 @@ import { useSubscriptionMessages } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Input, Textarea } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { DEFAULT_REMINDER_DAYS, ledgerText, MISSION_QUIET_DAYS, missionAttention, missionAttentionLabel, missionStatusLabel, waitWho, type MissionAttention } from "@/lib/mission"
+import { DEFAULT_REMINDER_DAYS, ledgerText, MISSION_QUIET_DAYS, missionAttention, missionAttentionLabel, missionStatus, waitWho, type MissionAttention } from "@/lib/mission"
 import { formatTime } from "@/lib/time"
 import type { MissionLedgerEntry, MissionPerson, MissionRecord, MissionWaitWho } from "@/types/api"
 
@@ -38,7 +38,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function MissionStatus({ standName, ...props }: MissionPartProps & { standName: StandName }) {
   const { record } = props
   const marks = [
-    missionStatusLabel[record.archived_at ? "ended" : record.work?.status ?? "following"],
+    missionStatus(record),
     record.follow && "长期跟进",
     record.assignment?.state === "cc_missing" && "没有归属的 CC",
   ].filter(Boolean)
@@ -84,7 +84,7 @@ function Attention({ record, act, busy, standName }: MissionPartProps & { standN
         }
       case "listen_stopped":
         return {
-          text: `还在等对方，也没有开长期跟进。${last(reason)}`,
+          text: `还有在等的事，也没有开长期跟进。${last(reason)}`,
           actions: <>{end}<Button size="sm" variant="ghost" disabled={busy} onClick={() => act("note")}>再等 {MISSION_QUIET_DAYS} 天</Button>
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => act("follow", { on: true })}>开长期跟进</Button></>,
         }

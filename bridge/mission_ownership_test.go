@@ -520,6 +520,86 @@ func TestMissionDelegatedByContinuation(t *testing.T) {
 	}
 }
 
+// 叠加 CC 建的事，拿去问别的对话，回信由它自己的一轮接着办；它暂停了，才照旧由接管 CC 处理。
+func TestMissionReplyReturnsToOriginCC(t *testing.T) {
+	w := newMissionWorld(t)
+	ctx := context.Background()
+	w.e.pollMu.Lock()
+	for i := range w.e.cfg.Subscriptions {
+		w.e.cfg.Subscriptions[i].AllowCrossSubscriptionCoordination = boolPointer(true)
+	}
+	w.e.pollMu.Unlock()
+	side := w.round(w.side, "round-side", missionMessage("m1", "u-jia", "甲", "问下那边兼容性测完没有"))
+	record := side.start("核对兼容性", "")
+	ask := func() string {
+		sent, err := w.e.SendSubscriptionMessage(ctx, SubscriptionMessageRequest{ProxySubscriptionID: side.key, To: "admin", MissionID: record.ID, Content: "兼容性测完没有", RequestID: time.Now().String()}, side.capability, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := w.running(internalItem(t, w.e, sent.ID).ID)
+		back, err := w.e.SendSubscriptionMessage(ctx, SubscriptionMessageRequest{ProxySubscriptionID: asked.key, To: "launch", MissionID: record.ID, InReplyTo: sent.ID, Content: "测完了，没有问题"}, asked.capability, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return internalItem(t, w.e, back.ID).ID
+	}
+	id := ask()
+	if b, state, reason := w.e.beginCCRound("launch", id); state != ccRoundActive || b.rule.ID != w.side.ID {
+		t.Fatalf("reply ran as %q: %v %s", b.rule.ID, state, reason)
+	}
+	reply := w.running(id)
+	if seen, _ := reply.context(record.ID); seen.ReadOnly || seen.SummaryOnly || reply.key == "launch" {
+		t.Fatalf("reply round on %q: %+v", reply.key, seen)
+	}
+	if err := reply.progress(record.ID, "那边测完了，没有问题"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 排着队 CC 才暂停：停下，记成失败给本人看，不能悄悄忽略。
+	side = w.running("round-side")
+	queued := ask()
+	paused := w.side
+	paused.State = CCStatePaused
+	mustPutCCRule(t, w.e.store, paused)
+	w.e.reloadCCs()
+	_, state, reason := w.e.beginCCRound("launch", queued)
+	if state != ccRoundBlocked {
+		t.Fatalf("a paused CC ran the reply: %v", state)
+	}
+	w.e.blockCCRound(queued, reason)
+	if item := w.e.store.ItemSnapshot(queued); item.Status != StatusFailed || item.Error == "" {
+		t.Fatalf("the reply disappeared: %s %q", item.Status, item.Error)
+	}
+	side = w.running("round-side")
+	if item := w.e.store.ItemSnapshot(ask()); item.CCID != "" || item.CCStacked {
+		t.Fatalf("a paused CC took the reply: %+v", item)
+	}
+}
+
+// 还在排队的叠加轮次，CC 换了 Stand 就由新的 Stand 处理，轮次上记的也是它：确认过的事写得进，新建的事归它。
+func TestQueuedStackedRoundFollowsReassignedStand(t *testing.T) {
+	w := newMissionWorld(t)
+	record := w.round(w.side, "round-side", missionMessage("m1", "u-jia", "甲", "复核一下")).start("复核", "")
+	w.round(w.side, "round-queued", missionMessage("m2", "u-jia", "甲", "复核得怎么样了"))
+	rule := w.side
+	rule.StandID = w.other.ID
+	mustPutCCRule(t, w.e.store, rule)
+	w.e.reloadCCs()
+	if _, err := w.confirm(record.ID, w.other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, state, reason := w.e.beginCCRound("launch", "round-queued"); state != ccRoundActive || b.rule.StandID != w.other.ID {
+		t.Fatalf("queued round: %v %s", state, reason)
+	}
+	turn := w.running("round-queued")
+	if err := turn.progress(record.ID, "复核完了"); err != nil {
+		t.Fatal(err)
+	}
+	if own := turn.start("复核里发现的另一件事", ""); own.Assignment.State != mission.StateActive || own.OriginStandID != w.other.ID {
+		t.Fatalf("new mission: %+v", own.Assignment)
+	}
+}
+
 // 别的对话里的参与者看得到写进记录的内容，看不到来源对话里的原话、归属和台账。
 func TestMissionOutsideParticipantSeesNoConversationText(t *testing.T) {
 	w := newMissionWorld(t)

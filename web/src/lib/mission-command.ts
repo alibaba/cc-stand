@@ -1,7 +1,7 @@
 import type { AgentEvent } from "@/types/api"
 import { ccStandArguments } from "./cc-stand-command"
 
-const labels = { start: "创建事项", update: "更新事项", archive: "归档事项", show: "查看事项", list: "查询事项" }
+const labels = { start: "创建事项", update: "更新事项", archive: "归档事项", reopen: "重新打开事项", note: "记一条跟进", expect: "记下在等什么", show: "查看事项", list: "查询事项" }
 type Operation = keyof typeof labels
 
 export interface MissionCommand {
@@ -51,18 +51,21 @@ export function missionCommand(event: AgentEvent): MissionCommand | undefined {
   const args = ccStandArguments(head)
   if (args?.[0] !== "mission" || !Object.hasOwn(labels, args[1])) return
   const operation = args[1] as Operation
-  const requestedId = ["show", "update", "archive"].includes(operation) && /^[\w-]+$/.test(args[2] || "") ? args[2] : undefined
+  const requestedId = !["start", "list"].includes(operation) && /^[\w-]+$/.test(args[2] || "") ? args[2] : undefined
   const output = objectJSON(event.tool_result)
   const result = output?.record && typeof output.record === "object" ? output.record as Record<string, unknown> : output
   const record = result && typeof result.id === "string" && typeof result.goal === "string" && typeof result.origin_subscription_id === "string" && Array.isArray(result.participants) ? result : undefined
+  // 开着长期跟进时，Agent 的归档只记成提议
+  const proposed = output?.reason === "end_proposed"
   const failed = !!event.error || /^(failed|error|cancelled|canceled)$/i.test(event.tool_status || "")
   const returned = event.type === "tool_result"
-  const saved = returned && !failed && record && ["start", "update"].includes(operation)
+  const saved = returned && !failed && (record && ["start", "update"].includes(operation) || output?.status === "recorded" || output?.status === "waiting")
   return {
-    operation, label: labels[operation], command,
+    operation, command,
+    label: proposed ? "提议结束事项" : operation === "expect" && args.includes("--drop") ? "不再等" : labels[operation],
     title: (typeof record?.goal === "string" && record.goal) || (typeof request?.goal === "string" && request.goal) || requestedId || `cc-stand mission ${operation}`,
     recordId: (typeof record?.id === "string" && record.id) || requestedId,
-    outcome: failed ? "命令失败" : saved ? "记录已保存" : returned ? "命令已返回" : "尚无返回结果",
+    outcome: failed ? "命令失败" : saved ? "记录已保存" : proposed ? "等你定" : returned ? "命令已返回" : "尚无返回结果",
   }
 }
 

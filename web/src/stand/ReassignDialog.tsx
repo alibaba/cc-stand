@@ -4,7 +4,7 @@ import type { CCRule } from "@/api/stands"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { errorToast } from "@/lib/error-toast"
-import { missionStatusLabel } from "@/lib/mission"
+import { missionStatus } from "@/lib/mission"
 import type { MissionRecord } from "@/types/api"
 import { useReassignCcRule, useStands } from "./api"
 import type { ConversationTrigger } from "./stands"
@@ -52,7 +52,7 @@ function ReassignDialog({ asking: { rule, records }, onCancel, onConfirm }: { as
                   onChange={event => setPicked(event.target.checked ? [...picked, record.id] : picked.filter(id => id !== record.id))} />
                 <span className="min-w-0 flex-1">
                   <span className="block break-words">{record.goal}</span>
-                  <span className="block text-xs text-text-muted">{missionStatusLabel[record.work?.status ?? "following"]}{record.follow ? " · 长期跟进" : ""}</span>
+                  <span className="block text-xs text-text-muted">{missionStatus(record)}{record.follow ? " · 长期跟进" : ""}</span>
                 </span>
               </label>
             </li>

@@ -171,6 +171,11 @@ describe("在等什么和听谁的", () => {
     await sent(post, "expect", { text: "确认口径", wait_for: { who: "member", user_id: "u2" } })
   })
 
+  it("有一样在等本人的，状态说等你", async () => {
+    show({ work: { status: "waiting", waiting: [{ seq: 3, who: "external", text: "环境恢复", since: "2026-12-03T09:00:00Z", by: "stand" }, { seq: 4, who: "owner", text: "定排期", since: "2026-12-03T09:00:00Z", by: "stand" }] } })
+    expect(await screen.findByLabelText("现在的状态")).toHaveTextContent("等你")
+  })
+
   it("从说过话的人里选：不列自己和只有显示名的，已经是合作方的不能再关注", async () => {
     const post = show()
     const section = await screen.findByRole("region", { name: "听谁的" })
