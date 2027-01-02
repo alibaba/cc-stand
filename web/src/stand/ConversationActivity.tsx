@@ -23,19 +23,24 @@ const kindIcon: Record<ActivityKind, typeof MessageSquare> = { reply: MessageSqu
 type OpenReply = (entry: { inboxId: string; subscriptionId: string }) => void
 type OpenMission = (entry: { missionId: string; subscriptionId: string }) => void
 
-export function ConversationActivity({ subscriptionId, initialKind, onOpenMission, onRevealReply }: {
+export function ConversationActivity({ subscriptionId, initialKind, onOpenMission, onListMissions, onRevealReply }: {
   subscriptionId: string
   initialKind?: ActivityKind
   onOpenMission: (id: string) => void
+  /** 打开这个对话的事项列表；动态里只有没结束的，已结束的到那里找 */
+  onListMissions?: () => void
   onRevealReply?: () => void
 }) {
   const entries = useConversationActivity(subscriptionId)
   const focusRound = useAppStore((state) => state.setFocusedInboxId)
-  return <ActivityList entries={entries} initialKind={initialKind} className="px-4 py-4 sm:px-5"
-    onOpenReply={entry => {
-      focusRound(entry.inboxId)
-      onRevealReply?.()
-    }} onOpenMission={entry => onOpenMission(entry.missionId)} />
+  return <>
+    <ActivityList entries={entries} initialKind={initialKind} className="px-4 py-4 sm:px-5"
+      onOpenReply={entry => {
+        focusRound(entry.inboxId)
+        onRevealReply?.()
+      }} onOpenMission={entry => onOpenMission(entry.missionId)} />
+    {onListMissions && <button type="button" className="mx-4 mb-4 text-xs text-text-secondary hover:text-primary hover:underline sm:mx-5" onClick={onListMissions}>全部事项（含已结束）</button>}
+  </>
 }
 
 /** 动态列表：对话侧栏与全局「动态」页共用。conversationName 存在时注明来自哪个对话；pendingCards 时待你处理用卡片（singleColumn：窄处一列排）。 */

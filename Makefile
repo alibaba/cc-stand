@@ -184,6 +184,7 @@ CC_STAND_BUILD_PACKAGES := \
 	./bridge/dispatch \
 	./bridge/eventinbox \
 	./bridge/heartbeat \
+	./bridge/mission \
 	./bridge/tree \
 	./cmd/cc-stand \
 	./cmd/cc-stand/tui \

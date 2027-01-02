@@ -35,6 +35,8 @@ type Store struct {
 	// enters State, even when loading or saving a full snapshot.
 	messageSources map[string]string
 	archiveEpoch   atomic.Uint64
+	// missionClock 只供测试拨时钟；为空就用 time.Now。
+	missionClock func() time.Time
 	// Durable cleanup admission watermarks; rebuilt from SQLite meta at startup.
 	cleanupCutoffs map[string]time.Time
 	streamCutoffs  map[string]time.Time
@@ -260,10 +262,10 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 		switch version {
 		case sqliteSchemaVersion:
 			// Do not open a sibling development schema with the same version number.
-			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT seq FROM cc_routes LIMIT 0"); err != nil {
+			if _, err := s.db.db.Exec("SELECT id FROM mission_records LIMIT 0; SELECT request_hash, not_before_ms FROM events LIMIT 0; SELECT seq FROM cc_routes LIMIT 0; SELECT seq, handoff_id, event_id, body_digest, round_item_id FROM mission_ledger LIMIT 0"); err != nil {
 				return fmt.Errorf("bridge: state schema incompatible with this build: %w", err)
 			}
-		case sqliteV13SchemaVersion, sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
+		case sqliteV14SchemaVersion, sqliteV13SchemaVersion, sqliteV12SchemaVersion, sqliteV11SchemaVersion, sqliteV10SchemaVersion, sqliteV9SchemaVersion, sqliteV8SchemaVersion, sqliteV7SchemaVersion:
 			// Upgraded below.
 		case sqliteV6SchemaVersion:
 			// Upgraded below, together with older schemas.
@@ -322,7 +324,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 				"bridge: state.db schema_version=%q 不被当前构建支持（需要 %q），拒绝启动；"+
 					"请保留现有文件，并升级到写入该 schema 的版本或从可验证备份恢复", version, sqliteSchemaVersion)
 		}
-		if version != sqliteSchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
+		if version != sqliteSchemaVersion && version != sqliteV14SchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 			if version != sqliteV10SchemaVersion {
 				if version != sqliteV9SchemaVersion {
 					if version != sqliteV8SchemaVersion {
@@ -402,7 +404,7 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 	if err := s.openMessageArchive(cfg, hasMarker); err != nil {
 		return fmt.Errorf("bridge: open message archive: %w", err)
 	}
-	// 新库、JSON 导入与旧库都先经过归档发布，之后才能补齐定时交付，最后建语义匹配记录。
+	// 新库、JSON 导入与旧库都先经过归档发布，之后才能依次补齐定时交付、语义匹配记录和事项台账。
 	version, _, err := s.db.metaGet(metaSchemaVersion)
 	if err != nil {
 		return err
@@ -413,8 +415,14 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 		}
 		version = sqliteV13SchemaVersion
 	}
-	if version != sqliteSchemaVersion {
+	if version == sqliteV13SchemaVersion {
 		if err := s.db.migrateSQLiteV13ToV14(); err != nil {
+			return err
+		}
+		version = sqliteV14SchemaVersion
+	}
+	if version != sqliteSchemaVersion {
+		if err := s.db.migrateSQLiteV14ToV15(); err != nil {
 			return err
 		}
 	}

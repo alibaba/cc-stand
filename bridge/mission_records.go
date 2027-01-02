@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/alibaba/cc-stand/bridge/mission"
 )
 
 // MissionInternalMaxBodyBytes bounds JSON received through the CLI and HTTP APIs.
@@ -30,6 +33,16 @@ type MissionRecord struct {
 	RequestHash           string            `json:"request_hash,omitempty"`
 	Endpoints             map[string]string `json:"endpoints,omitempty"`
 	OriginGlobalAuthority bool              `json:"origin_global_authority,omitempty"`
+
+	// 归属由 bridge 从建事项的那一轮取，建好之后不变。没有来源 CC 的旧事项只看来源对话。
+	OriginCCID    string            `json:"origin_cc_id,omitempty"`
+	OriginStandID string            `json:"origin_stand_id,omitempty"`
+	Requester     *MissionRequester `json:"requester,omitempty"`
+
+	// 长期跟进和关注成员只有本人能改；Brief 是当前工作摘要里由人写的部分，没有任何判断看它。
+	Follow  *mission.Follow  `json:"follow,omitempty"`
+	Members []mission.Person `json:"members,omitempty"`
+	Brief   *mission.Brief   `json:"brief,omitempty"`
 }
 
 // SubscriptionMessage is immutable internal correspondence. Its ID is distinct
@@ -62,8 +75,23 @@ type MissionRecordRequest struct {
 	RequestID           string  `json:"request_id,omitempty"`
 	Scope               string  `json:"scope,omitempty"`
 	IncludeArchived     bool    `json:"include_archived,omitempty"`
+	SourceMessageID     string  `json:"source_message_id,omitempty"` // start：依据的是本轮哪条触发消息
+	Reason              string  `json:"reason,omitempty"`            // archive：done 或 cancelled
 	Offset              int     `json:"offset,omitempty"`
 	Limit               int     `json:"limit,omitempty"`
+
+	Brief     *MissionBriefRequest `json:"brief,omitempty"`      // update
+	Text      string               `json:"text,omitempty"`       // note、expect 的正文
+	MessageID string               `json:"message_id,omitempty"` // note：依据的是本轮哪条触发消息
+	WaitFor   *mission.WaitFor     `json:"wait_for,omitempty"`   // expect
+	Seq       int64                `json:"seq,omitempty"`        // drop：撤第几条
+}
+
+// MissionBriefRequest 整段覆盖摘要里由人写的部分；不带的部分不改。
+type MissionBriefRequest struct {
+	Agreed  *string `json:"agreed,omitempty"`
+	Blocked *string `json:"blocked,omitempty"`
+	Next    *string `json:"next,omitempty"`
 }
 
 type SubscriptionMessageRequest struct {
@@ -81,14 +109,27 @@ type MissionRecordPage struct {
 }
 
 type MissionRecordDetail struct {
-	Record     MissionRecord         `json:"record"`
+	Record     MissionRecordView     `json:"record"`
 	Messages   []SubscriptionMessage `json:"messages"`
 	NextOffset *int                  `json:"next_offset,omitempty"`
+	// Ledger 是最近的经过，按先后排；LedgerMore 表示更早的还有。
+	Ledger     []mission.Entry `json:"ledger"`
+	LedgerMore bool            `json:"ledger_more,omitempty"`
 }
 
 func publicMissionRecord(r MissionRecord) MissionRecord {
 	r.OriginItemID, r.RequestHash, r.Endpoints = "", "", nil
 	r.OriginGlobalAuthority = false
+	if r.Requester != nil {
+		requester := *r.Requester
+		requester.Source = nil
+		r.Requester = &requester
+	}
+	r.Members = slices.Clone(r.Members)
+	if r.Brief != nil {
+		brief := *r.Brief
+		r.Brief = &brief
+	}
 	return r
 }
 
@@ -261,50 +302,6 @@ func (s *Store) createMissionRecord(ctx context.Context, record *MissionRecord, 
 	return record, nil
 }
 
-func (s *Store) updateMissionRecord(ctx context.Context, subID, itemID string, revision int64, req MissionRecordRequest, archive, owner bool) (*MissionRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.missionTurnCurrentLocked(subID, itemID, revision) {
-		return nil, errors.New("stale_turn")
-	}
-	tx, err := s.beginPersistTxLocked()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	r, err := readMissionRecord(ctx, tx, req.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !owner && r.OriginSubscriptionID != subID {
-		return nil, errors.New("mission_origin_required")
-	}
-	if req.Goal != nil {
-		if strings.TrimSpace(*req.Goal) == "" {
-			return nil, errors.New("goal is required")
-		}
-		r.Goal = *req.Goal
-	}
-	if req.Context != nil {
-		r.Context = *req.Context
-	}
-	if req.Progress != nil {
-		r.Progress = *req.Progress
-	}
-	r.UpdatedAt = time.Now().UTC()
-	if archive && r.ArchivedAt == nil {
-		r.ArchivedAt = &r.UpdatedAt
-	}
-	if err := writeMissionRecord(ctx, tx, r); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	s.state.MissionRecords[r.ID] = cloneMissionRecord(r)
-	return r, nil
-}
-
 func (s *Store) persistSubscriptionMessage(ctx context.Context, item *InboxItem, sourceItemID string, revision int64, finalPlanHash string) (*InboxItem, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -435,6 +432,23 @@ func cloneMissionRecord(record *MissionRecord) *MissionRecord {
 	if record.ArchivedAt != nil {
 		at := *record.ArchivedAt
 		c.ArchivedAt = &at
+	}
+	if record.Requester != nil {
+		requester := *record.Requester
+		if requester.Source != nil {
+			source := *requester.Source
+			requester.Source = &source
+		}
+		c.Requester = &requester
+	}
+	if record.Follow != nil {
+		follow := *record.Follow
+		c.Follow = &follow
+	}
+	c.Members = slices.Clone(record.Members)
+	if record.Brief != nil {
+		brief := *record.Brief
+		c.Brief = &brief
 	}
 	return &c
 }

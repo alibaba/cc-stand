@@ -1,7 +1,8 @@
 import { useMemo } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
-import { activityMissions, missionRecordsQuery } from "@/api/missions"
+import { activityMissions, confirmMissionStand, openMissionsQuery } from "@/api/missions"
+import { missionAttention, missionAttentionLabel } from "@/lib/mission"
 import { useInbox, useSubscriptions, useUpdateSubscription } from "@/api/queries"
 import {
   ROOT_STAND_ID, standKeys, useCCDefaults, useCCList, useCreateTreeNode, useDeleteCC, usePatchStand as usePatchStandInfo, usePutCC, usePutCCDefault,
@@ -10,7 +11,7 @@ import {
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
 import { formatTime, toMillis } from "@/lib/time"
-import type { InboxRow, Subscription } from "@/types/api"
+import type { InboxRow, MissionRecord, Subscription } from "@/types/api"
 import { isConversationRound, reviewState } from "./review"
 import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./activity"
 import { routeEntry } from "./routing"
@@ -184,7 +185,7 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
   const missionPage = useQuery({
-    ...(subscriptionIds?.length === 1 ? missionRecordsQuery(subscriptionIds[0]) :
+    ...(subscriptionIds?.length === 1 ? openMissionsQuery(subscriptionIds[0]) :
       { queryKey: ["missions", "list", "activity", "all"], queryFn: activityMissions }),
     staleTime: 60_000,
   }).data
@@ -234,9 +235,12 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
       const subscriptionId = [record.origin_subscription_id, ...record.participants].find(id => inScope.has(id))
       if (!subscriptionId) continue
       seen.add(record.id)
+      // 停住了的事项等本人定，和草稿一样列进待你处理；处理完它自己回到进行中
+      const stopped = missionAttention(record).map(reason => missionAttentionLabel[reason]).join("、")
       missions.push({
-        id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : "active", title: record.goal,
-        detail: record.progress, at: record.updated_at, subscriptionId, standIds: [], target: { missionId: record.id },
+        id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : stopped ? "pending" : "active", title: record.goal,
+        detail: stopped ? `事项停住了：${stopped}` : record.progress, outcome: stopped ? "停住了" : undefined,
+        at: record.updated_at, subscriptionId, standIds: [], target: { missionId: record.id },
       })
     }
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
@@ -480,6 +484,25 @@ export function useSaveCcRule() {
       onSuccess: options?.onSuccess,
       onError: (error) => errorToast(error instanceof Error ? error.message : "保存失败"),
     })
+}
+
+/** 给 CC 换 Stand，换成功了再逐件确认 picked 由新的 Stand 接着跟；哪一件没确认成，它就还停着。
+ *  换人会让发起它的界面卸载，确认放在 mutation 里才不会跟着丢。 */
+export function useReassignCcRule() {
+  const put = usePutCC()
+  const client = useQueryClient()
+  const subscriptions = useSubscriptionList()
+  const reassign = useMutation({
+    mutationFn: async ({ subscriptionId, rule, picked }: { subscriptionId: string; rule: ConversationTrigger; picked: MissionRecord[] }) => {
+      const saved = await put.mutateAsync(triggerToRule(rule, subscriptionId, subscriptions.find(({ id }) => id === subscriptionId)))
+      const failed = await confirmMissionStand(picked, rule.standIds[0])
+      if (failed.length) errorToast(`没确认成，还停着：${failed.map(record => record.goal).join("、")}`)
+      return saved
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: ["missions"] }),
+    onError: (error) => errorToast(error instanceof Error ? error.message : "保存失败"),
+  })
+  return reassign.mutate
 }
 
 export function useRemoveCcRule() {

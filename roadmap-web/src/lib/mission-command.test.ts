@@ -41,6 +41,15 @@ describe("Mission command presentation", () => {
     }
   })
 
+  it("说得出跟进用的命令做了什么，只记成提议的不说已归档", () => {
+    const run = (input: string, output: object) => missionCommand({ ...result, tool_input: `cc-stand mission ${input}`, tool_result: JSON.stringify(output) })
+    expect(run("note mission-a --stdin", { mission_id: "mission-a", seq: 3, status: "recorded" })).toMatchObject({ label: "记一条跟进", recordId: "mission-a", outcome: "记录已保存" })
+    expect(run("expect mission-a --who requester --stdin", { seq: 4, status: "waiting" })).toMatchObject({ label: "记下在等什么", outcome: "记录已保存" })
+    expect(run("expect mission-a --drop 4", { seq: 4, status: "dropped" })).toMatchObject({ label: "不再等", outcome: "命令已返回" })
+    expect(run("archive mission-a --reason done", { seq: 5, status: "accepted", reason: "end_proposed" })).toMatchObject({ label: "提议结束事项", outcome: "等你定" })
+    expect(run("reopen mission-a", { ...record })).toMatchObject({ label: "重新打开事项", recordId: "mission-a" })
+  })
+
   it("recognizes an ACP command title with a subscription context file", () => {
     const invocation = '/demo/cc-stand --context-file /demo/sub/context.json mission show mission-a'
     expect(missionCommand({ ...call, tool_name: invocation, tool_input: undefined })).toMatchObject({ label: "查看事项", recordId: "mission-a", command: invocation })

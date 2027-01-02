@@ -180,7 +180,7 @@ describe("useConversationActivity", () => {
     await waitFor(() => expect(result.current).toHaveLength(2))
     expect(result.current.map(entry => entry.id).sort()).toEqual(["mission-a-only", "reply-mine"])
     expect(get.mock.calls.map(([path]) => path).filter(path => path.startsWith("/api/missions?"))).toEqual([
-      "/api/missions?subscription_id=sub-a&scope=&include_archived=false&offset=0&limit=20",
+      "/api/missions?subscription_id=sub-a&limit=100",
     ])
   })
 })
@@ -202,6 +202,37 @@ describe("usePendingActivityCount", () => {
     const { result } = renderHook(() => usePendingActivityCount("sub-a"), { wrapper })
     // 待审核与失败都需要处理。「对你说」和处理中的轮次不算。
     await waitFor(() => expect(result.current).toBe(2))
+  })
+
+  it("停住的事项也算，和侧栏里的待你处理同一个数", async () => {
+    mockBackend({
+      inbox: [round("draft", { status: "draft" })],
+      missions: { "sub-a": [mission("running"), mission("quiet", { work: { status: "waiting", stopped: [{ reason: "listen_stopped" }] } })] },
+    })
+    const { result } = renderHook(() => usePendingActivityCount("sub-a"), { wrapper })
+    await waitFor(() => expect(result.current).toBe(2))
+  })
+})
+
+describe("停住的事项", () => {
+  it("列进待你处理并写明原因，处理完回到进行中；结束了的不算", async () => {
+    const stopped = { status: "waiting" as const, stopped: [{ reason: "listen_stopped" as const }] }
+    mockBackend({ missions: { "sub-a": [
+      mission("running", { progress: "照常" }),
+      mission("moved", { assignment: { state: "unconfirmed", stand_id: "review", confirmed_stand_id: "own-a" }, work: { status: "following", stopped: [{ reason: "end_proposed" }] } }),
+      mission("quiet", { progress: "问过了", work: stopped }),
+      mission("ended", { archived_at: "2026-12-16T09:00:00Z", work: stopped }),
+      mission("orphan", { assignment: { state: "cc_missing" } }),
+    ] } })
+    const { result } = renderHook(() => useConversationActivity("sub-a"), { wrapper })
+    await waitFor(() => expect(result.current).toHaveLength(5))
+    expect(Object.fromEntries(result.current.map(entry => [entry.id, [entry.status, entry.detail]]))).toEqual({
+      "mission-running": ["active", "照常"],
+      "mission-moved": ["pending", "事项停住了：已改派，等你确认、Stand 提议结束"],
+      "mission-quiet": ["pending", "事项停住了：等了 7 天没有新记录"],
+      "mission-ended": ["done", undefined],
+      "mission-orphan": ["active", undefined],
+    })
   })
 })
 

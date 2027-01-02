@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NewStandDialog } from "./NewStandDialog"
 import { isNamedStand, nextStandCharacter, type Stand } from "./stands"
-import { useConversationStand, usePatchStand, useSaveCcRule, useStands } from "./api"
+import { useReassign } from "./ReassignDialog"
+import { useConversationStand, usePatchStand, useStands } from "./api"
 
 // 本对话的 Stand 还没名字时的身份区：出现在对话的 CC 面板顶部和它自己的页面顶部。
 // 起名字 → 转为正式 Stand（记忆保留）；绑定已有 Stand → 对话换人处理，它隐藏、记忆保留，解除绑定即可回来。
@@ -23,7 +24,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig, f
   const stands = useStands()
   const patchStand = usePatchStand()
   const { takeover } = useConversationStand(stand.conversationId ?? "")
-  const saveRule = useSaveCcRule()
+  const { reassign, dialog } = useReassign(stand.conversationId ?? "")
   const [mode, setMode] = useState<"idle" | "name" | "bind">("idle")
   // 起名时默认沿用它现在的形象
   const [form, setForm] = useState<{ name: string; character: StandCharacter }>(() => ({ name: "", character: stand.character ?? nextStandCharacter(stands) }))
@@ -33,7 +34,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig, f
   const boundId = takeover && takeover.standIds[0] !== stand.id ? takeover.standIds[0] : undefined
   const bound = stands.find(item => item.id === boundId)
   const bind = (standId: string) => {
-    if (takeover && stand.conversationId) saveRule({ subscriptionId: stand.conversationId, rule: { ...takeover, standIds: [standId] } })
+    if (takeover && stand.conversationId) void reassign({ ...takeover, standIds: [standId] })
     setMode("idle")
   }
 
@@ -108,6 +109,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig, f
           </div>
         </div>
       )}
+      {dialog}
     </section>
   )
 }

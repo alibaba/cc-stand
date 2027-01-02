@@ -1,5 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
+import { confirmMissionStand } from "@/api/missions"
+import { errorToast } from "@/lib/error-toast"
+import type { MissionRecord } from "@/types/api"
 import type { StandCharacter } from "@/components/stand-avatar"
 import { isDemoMode } from "../../transport"
 import type { ActivityEntry } from "./activity"
@@ -113,6 +116,26 @@ export const useStartStandSession = () => useRoadmapMutation((standId: string) =
   api.post(`/api/roadmap/stands/${enc(standId)}/sessions`))
 export const useSaveCcRule = () => useRoadmapMutation(({ subscriptionId, rule }: { subscriptionId: string; rule: ConversationTrigger }) =>
   api.put(`/api/roadmap/conversations/${enc(subscriptionId)}/cc/${enc(rule.id)}`, rule))
+/** 换 Stand，换成功了再逐件确认 picked 由新的 Stand 接着跟；没确认成的照旧停着。
+ *  换人会让发起它的界面卸载，确认放在 mutation 里才不会跟着丢。 */
+export function useReassign() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ change, standId, picked }: { change: ReassignChange; standId: string; picked: MissionRecord[] }) => {
+      const base = `/api/roadmap/conversations/${enc(change.subscriptionId)}`
+      if ("rule" in change) await api.put(`${base}/cc/${enc(change.rule.id)}`, change.rule)
+      else await api.put(`${base}/config`, change.config)
+      const failed = await confirmMissionStand(picked, standId)
+      if (failed.length) errorToast(`没确认成，还停着：${failed.map(record => record.goal).join("、")}`)
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: roadmapKey })
+      void client.invalidateQueries({ queryKey: ["missions"] })
+    },
+  }).mutate
+}
+/** 换 Stand 的两种写法：改一条 CC 的「交给谁」，或者改这个对话绑定的 Stand */
+export type ReassignChange = { subscriptionId: string } & ({ rule: ConversationTrigger } | { config: DefaultDelegation })
 export const useRemoveCcRule = () => useRoadmapMutation(({ subscriptionId, ruleId }: { subscriptionId: string; ruleId: string }) =>
   api.delete(`/api/roadmap/conversations/${enc(subscriptionId)}/cc/${enc(ruleId)}`))
 export const useSaveStandConfig = () => useRoadmapMutation(({ subscriptionId, config }: { subscriptionId: string; config: DefaultDelegation }) =>

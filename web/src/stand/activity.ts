@@ -74,9 +74,9 @@ export function useConversationActivity(subscriptionId: string): ActivityEntry[]
   return useActivity(scope).entries
 }
 
-/** 打开对话不会减少待处理数。与动态页、侧栏使用相同口径。 */
+/** 打开对话不会减少待处理数。回复与动态页、侧栏使用相同口径；停住的事项也等本人定，一并算上。 */
 export function usePendingActivityCount(subscriptionId: string): number {
-  return useConversationActivity(subscriptionId).filter(entry => entry.item && needsReview(entry.item)).length
+  return useConversationActivity(subscriptionId).filter(entry => entry.item ? needsReview(entry.item) : entry.kind === "mission" && entry.status === "pending").length
 }
 
 /** 全部对话的动态：同一份条目，只是不按对话筛选 */

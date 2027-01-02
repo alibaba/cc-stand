@@ -31,6 +31,13 @@
     "legacy": true
   },
   {
+    "slug": "long-running",
+    "navTitle": "跟一件几周的事",
+    "description": "让 Stand 跟着一件要做几周的事：长期跟进、谁来叫醒、回复要不要批准分开定，停住了怎么看、怎么处理。",
+    "source": "docs/user-guide/long-running.md",
+    "group": "使用指南"
+  },
+  {
     "slug": "plugins",
     "navTitle": "插件接入",
     "description": "为日历和待办设置触发规则，核对读写权限、触发记录与插件配置。",

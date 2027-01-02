@@ -26,7 +26,7 @@ func recordCommand(t *testing.T, e *Engine, sub, cap, op string, req MissionReco
 }
 func startRecord(t *testing.T, e *Engine, sub, cap string) MissionRecord {
 	t.Helper()
-	return recordCommand(t, e, sub, cap, "start", MissionRecordRequest{Goal: stringPointer("核对发布条件"), Context: stringPointer("仅共享的背景"), RequestID: "launch"}).(MissionRecord)
+	return recordCommand(t, e, sub, cap, "start", MissionRecordRequest{Goal: stringPointer("核对发布条件"), Context: stringPointer("仅共享的背景"), RequestID: "launch"}).(MissionRecordView).MissionRecord
 }
 func sendRecordMessage(t *testing.T, e *Engine, sub, cap, to, mission, body string) SubscriptionMessage {
 	t.Helper()
@@ -240,7 +240,7 @@ func TestMissionRecordArchiveIgnoreInterruptAndPrompt(t *testing.T) {
 	if e.store.ItemSnapshot(item.ID).Status != StatusQueued {
 		t.Fatal("archive changed message execution")
 	}
-	active := recordCommand(t, e, a.ID, cap, "list", MissionRecordRequest{}).(MissionRecordPage)
+	active := recordCommand(t, e, a.ID, cap, "list", MissionRecordRequest{}).(MissionRecordViewPage)
 	if len(active.Records) != 0 {
 		t.Fatal("archive remained in default context")
 	}

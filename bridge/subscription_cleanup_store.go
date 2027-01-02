@@ -698,6 +698,9 @@ FROM todo_intent_index WHERE item_id IN (SELECT id FROM inbox WHERE json_extract
 			return err
 		}
 	}
+	if err := cleanupMissionLedgerTx(tx, sid, job.Cutoff); err != nil {
+		return err
+	}
 	_, err := tx.Exec("DELETE FROM inbox WHERE json_extract(data,'$.subscription_id')=?", sid)
 	return err
 }
@@ -1440,7 +1443,7 @@ func cleanupBackupDB(root *os.Root, path string, job SubscriptionCleanupJob, ref
 	if err := tx.QueryRow("SELECT value FROM meta WHERE key='schema_version'").Scan(&version); err != nil {
 		return err
 	}
-	if version != sqliteSchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
+	if version != sqliteSchemaVersion && version != sqliteV14SchemaVersion && version != sqliteV13SchemaVersion && version != sqliteV12SchemaVersion && version != sqliteV11SchemaVersion {
 		return errors.New("不支持的备份 schema")
 	}
 	if version != sqliteV11SchemaVersion {

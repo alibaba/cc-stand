@@ -3,6 +3,7 @@ import { demoUsage } from "./usage-data"
 import { createSubscription, demoEvent, demoMessage, demoNow, demoSelf, markDemoSent } from "./data"
 import { getDemoState } from "./store"
 import { isRoadmapMode } from "./roadmap/mode"
+import { missionAction, missionDetail, missionView } from "./roadmap/session-triggers/missions"
 import { handleRoadmapRequest, harnessConfig, refreshLastActive, saveHarnessConfig } from "./roadmap/session-triggers/backend"
 
 export const isDemoMode = import.meta.env.MODE === "demo" || window.location.pathname === "/help/demo"
@@ -195,7 +196,7 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
   if (method === "POST" && pathname === "/api/codex/projects/open") return response({ status: "ok", path: body.path })
   if (method === "GET" && pathname === "/api/missions") {
     const subscriptionId = url.searchParams.get("subscription_id")
-    return response({ records: state.missions.filter((entry) => entry.participants.includes(subscriptionId || "")) })
+    return response({ records: state.missions.filter((entry) => entry.participants.includes(subscriptionId || "")).map(missionView) })
   }
   // 路线图：添加对话能一路走到建好——搜人、搜群、置顶给几条示例，建好的对话进演示数据
   if (isRoadmapMode()) {
@@ -306,7 +307,15 @@ export async function demoFetch(path: string, init?: RequestInit): Promise<Respo
   match = pathname.match(/^\/api\/missions\/([^/]+)$/)
   if (match && method === "GET") {
     const record = state.missions.find((entry) => entry.id === decodeURIComponent(match[1]))
-    return record ? response({ record, messages: state.missionHistory[record.id] ?? [] }) : response({ error: "Demo Mission 不存在" }, 404)
+    return record ? response(missionDetail(record)) : response({ error: "Demo Mission 不存在" }, 404)
+  }
+  const missionOp = pathname.match(/^\/api\/missions\/([^/]+)\/([^/]+)$/)
+  if (missionOp && method === "POST") {
+    const record = state.missions.find((entry) => entry.id === decodeURIComponent(missionOp[1]))
+    if (!record) return response({ error: "Demo Mission 不存在" }, 404)
+    const result = missionAction(record, missionOp[2], body)
+    if (!result.status) emitDemoSnapshot(record.origin_subscription_id)
+    return response(result.data, result.status)
   }
 
   return response({ error: `Demo 未覆盖：${method} ${pathname}` }, 404)

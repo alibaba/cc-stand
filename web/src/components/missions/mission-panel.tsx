@@ -1,19 +1,17 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Archive, ArrowUpRight, Check, ChevronRight, Pencil } from "lucide-react"
-import { api } from "@/api/client"
-import { MISSION_PAGE_SIZE, useMissionDetail, useMissionRecords } from "@/api/missions"
+import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronRight, Pencil } from "lucide-react"
+import { MISSION_PAGE_SIZE, useMissionAction, useMissionDetail, useMissionRecords } from "@/api/missions"
 import { useStands } from "@/stand/api"
 import { standChatId } from "@/stand/stands"
 import { useSubscriptions } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
-import { errorToast } from "@/lib/error-toast"
 import { statusLabel } from "@/lib/labels"
+import { missionAttention, missionAttentionLabel, missionStatus } from "@/lib/mission"
 import { formatTime } from "@/lib/time"
 import { cn } from "@/lib/utils"
-import type { MissionRecord } from "@/types/api"
+import { MissionFollowUp, MissionHistory, MissionStatus, type MissionAct } from "./mission-follow"
 
 export type MissionPanelView = { kind: "list" } | { kind: "detail"; id: string }
 
@@ -50,12 +48,12 @@ function MissionList({ subscriptionId, selectedId, onSelect }: {
         </select>
         <label className="flex items-center gap-1.5 text-text-muted">
           <input type="checkbox" checked={archived} onChange={(e) => { setArchived(e.target.checked); setOffset(0) }} />
-          包含已归档
+          包含已结束
         </label>
       </div>
       {list.isPending && <p className="text-xs text-text-muted">加载事项…</p>}
       {list.error && <div role="alert" className="text-xs text-destructive">{list.error.message}<Button size="sm" variant="ghost" onClick={() => list.refetch()}>重试</Button></div>}
-      {list.data?.records.length === 0 && <p className="py-6 text-center text-xs leading-6 text-text-muted">{archived ? "没有符合条件的事项" : "暂无未归档事项，可查看归档记录"}</p>}
+      {list.data?.records.length === 0 && <p className="py-6 text-center text-xs leading-6 text-text-muted">{archived ? "没有符合条件的事项" : "没有进行中的事项，可以勾选已结束的再看"}</p>}
       <div className="space-y-2">
         {list.data?.records.map((record) => (
           <button type="button" key={record.id} onClick={() => onSelect(record.id)} aria-label={`选择事项：${record.goal}`} className={cn("block w-full rounded-md px-2 py-3 text-left transition-colors hover:bg-surface-muted", record.id === selectedId && "bg-primary-soft")}>
@@ -64,7 +62,8 @@ function MissionList({ subscriptionId, selectedId, onSelect }: {
               {record.id === selectedId ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden /> : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden />}
             </span>
             {record.progress && <span className="mt-1.5 block line-clamp-2 break-words text-xs leading-5 text-text-secondary">{record.progress}</span>}
-            <span className="mt-2 block text-[11px] text-text-muted">{record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"} · {record.participants.length} 个对话{record.archived_at ? " · 已归档" : ""}</span>
+            <span className="mt-2 block text-[11px] text-text-muted">{record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"} · {record.participants.length} 个对话 · {missionStatus(record)}{record.follow ? " · 长期跟进" : ""}</span>
+            {missionAttention(record).map(reason => <span key={reason} className="mt-1 block text-[11px] text-warning">{missionAttentionLabel[reason]}</span>)}
           </button>
         ))}
       </div>
@@ -81,31 +80,30 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
   const [progress, setProgress] = React.useState<string | null>(null)
   const detail = useMissionDetail(id, offset)
   const subscriptions = useSubscriptions()
-  const client = useQueryClient()
   const stands = useStands()
   const name = (id: string, standId = standChatId(id)) => standId
     ? stands.find(s => s.id === standId)?.name ?? "Stand"
     : subscriptions.data?.find((sub) => sub.id === id)?.name || id
-  const update = useMutation({
-    mutationFn: ({ operation, body }: { operation: "update" | "archive"; body?: { progress: string } }) => api.post<MissionRecord>(`/api/missions/${encodeURIComponent(id)}/${operation}`, body ?? {}),
-    onSuccess: () => { setProgress(null); client.invalidateQueries({ queryKey: ["missions"] }) },
-    onError: (error) => errorToast(error.message),
-  })
+  const action = useMissionAction(id)
+  const act: MissionAct = (op, body, onSuccess) => action.mutate({ op, body }, { onSuccess })
+  const standName = (standId?: string) => stands.find(s => s.id === standId)?.name ?? "已删除的 Stand"
   const record = detail.data?.record
   if (detail.isPending) return <p className="p-4 text-xs text-text-muted">加载事项详情…</p>
   if (detail.error) return <div role="alert" className="p-4 text-xs text-destructive">{detail.error.message}<Button size="sm" variant="ghost" onClick={() => detail.refetch()}>重试</Button></div>
   if (!record?.participants.includes(subscriptionId)) return <p className="p-4 text-xs text-text-muted">此事项未关联当前订阅，请从关联事项中重新选择。</p>
+  const parts = { record, act, busy: action.isPending }
   return (
     <div data-mission-id={id}>
-      <section className="space-y-3 px-4 pb-6 pt-4">
+      <section className="space-y-3 px-4 pb-4 pt-4">
         <div className="flex items-center justify-between gap-2 text-[11px] text-text-muted">
           <span className="font-mono font-semibold text-primary">Mission</span>
-          <span>{record.archived_at ? "已归档" : record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"}</span>
+          <span>{record.origin_subscription_id === subscriptionId ? "我发起的" : "我参与的"}</span>
         </div>
         <h3 className="break-words text-base font-semibold leading-6">{record.goal}</h3>
         <p className="text-[11px] text-text-muted">{name(record.origin_subscription_id)} 发起 · {formatTime(record.created_at)}</p>
         {record.context && <p className="whitespace-pre-wrap break-words text-xs leading-6 text-text-secondary">{record.context}</p>}
       </section>
+      <MissionStatus {...parts} standName={standName} />
       <section className="space-y-2 px-4 pb-6">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold">最新进展</h3>
@@ -114,12 +112,14 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
         {progress === null ? <p className="whitespace-pre-wrap break-words rounded-md border-l-2 border-violet-400 bg-violet-50/50 px-3 py-2 text-xs leading-6 text-text-secondary dark:bg-primary/10">{record.progress || "尚未记录进展"}</p> : <>
           <Textarea aria-label="进展摘要" rows={4} value={progress} onChange={(e) => setProgress(e.target.value)} className="text-xs" />
           <div className="flex justify-end gap-2">
-            <Button size="sm" variant="ghost" disabled={update.isPending} onClick={() => setProgress(null)}>取消</Button>
-            <Button size="sm" loading={update.isPending} onClick={() => update.mutate({ operation: "update", body: { progress } })}>保存</Button>
+            <Button size="sm" variant="ghost" disabled={action.isPending} onClick={() => setProgress(null)}>取消</Button>
+            <Button size="sm" loading={action.isPending} onClick={() => act("update", { progress }, () => setProgress(null))}>保存</Button>
           </div>
         </>}
         <p className="text-[11px] text-text-muted">更新于 {formatTime(record.updated_at)}</p>
       </section>
+      <MissionFollowUp {...parts} />
+      <MissionHistory {...parts} ledger={detail.data?.ledger ?? []} more={detail.data?.ledger_more} standName={standName} />
       <section className="space-y-2 px-4 pb-6">
         <h3 className="text-xs font-semibold">参与订阅 <span className="ml-1 font-normal text-text-muted">{record.participants.length}</span></h3>
         <div className="space-y-1" aria-label="参与订阅">
@@ -159,9 +159,12 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
           <Button size="sm" variant="ghost" disabled={detail.data?.next_offset === undefined} onClick={() => setOffset(detail.data?.next_offset ?? offset)}>后续往来</Button>
         </div>}
       </section>
-      {!record.archived_at && <div className="border-t border-border p-4">
-        <Button size="sm" variant="ghost" title="归档只整理记录，不会停止已投递的消息" disabled={update.isPending} onClick={() => update.mutate({ operation: "archive" })}><Archive className="h-3 w-3" aria-hidden />归档事项</Button>
-      </div>}
+      <div className="space-y-2 border-t border-border p-4">
+        {record.archived_at
+          ? <Button size="sm" variant="ghost" disabled={action.isPending} onClick={() => act("reopen")}><ArchiveRestore className="h-3 w-3" aria-hidden />重新打开</Button>
+          : <Button size="sm" variant="ghost" disabled={action.isPending} onClick={() => act("archive")}><Archive className="h-3 w-3" aria-hidden />结束事项</Button>}
+        <p className="text-[11px] leading-5 text-text-muted">{record.archived_at ? "重新打开之后，长期跟进要你再开一次。" : "结束不会撤回发出去的消息，也不会停下正在跑的处理。"}</p>
+      </div>
     </div>
   )
 }

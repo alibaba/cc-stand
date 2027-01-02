@@ -16,6 +16,7 @@ const guides = [
   "getting-started.md",
   "architecture.md",
   "configuration.md",
+  "long-running.md",
   "peer-handoff.md",
   "codex-usage.md",
   "deployment.md",

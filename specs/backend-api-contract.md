@@ -1500,6 +1500,47 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | `user_instruction` | `InboxItem` | 控制台追加了干预指令 |
 | `action_plan_reconciled` | `{id:string,executed:boolean}` | 用户核对未知投递并明确记录是否已执行 |
 
+### 事项的归属与台账
+
+- `GET /api/missions` 的 `records[]`、`GET /api/missions/{id}` 的 `record`，以及 `start`、`update`、`archive`、`reopen` 的返回，在原有字段之外都可能带：
+
+```json
+{
+  "origin_cc_id": "cc_release",
+  "origin_stand_id": "stand_a",
+  "requester": {"user_id": "u1", "name": "甲", "source_message_id": "m1", "sent_at": "2026-12-01T17:00:00+08:00", "text": "看下登录报错"},
+  "assignment": {"state": "unconfirmed", "stand_id": "stand_b", "confirmed_stand_id": "stand_a"},
+  "follow": {"since": "2026-12-02T09:00:00Z", "reminder_days": 7},
+  "members": [{"user_id": "u2", "name": "乙"}],
+  "brief": {"agreed": "用下划线", "blocked": "", "next": "等样例", "by": "stand", "by_round": "round_1", "stand_id": "stand_a", "updated_at": "2026-12-05T09:00:00Z", "ledger_seq": 8},
+  "work": {
+    "status": "waiting",
+    "waiting": [{"seq": 5, "who": "requester", "text": "给出样例", "since": "2026-12-03T09:00:00Z", "by": "stand"}],
+    "stopped": [{"reason": "no_progress", "entry": {"seq": 9, "kind": "followup", "created_at": "2026-12-05T10:00:00Z", "by": "stand", "text": "已经催过一次"}}],
+    "feedback": {"seq": 4, "message": {"message_id": "m3", "user_id": "u1", "name": "甲", "sent_at": "2026-12-03T16:00:00+08:00", "agent_sent": "no", "text": "样例下周给"}},
+    "behind": {"followup": 1}
+  }
+}
+```
+
+- `GET /api/missions` 按 `updated_at` 倒序，`limit` 默认 25、至多 100，还有下一页时带 `next_offset`。很久没有动静的事项因此排在最后，要找停住的就取到底。
+- 没有来源 CC 的事项（升级之前建的，和本人用命令行、接口建的）没有 `origin_cc_id` 和 `assignment`。`assignment.state` 为 `active`、`unconfirmed`（已改派，等本人确认）或 `cc_missing`（来源 CC 已删除，没有 `stand_id`）。`requester` 可能没有。
+- `GET /api/missions/{id}` 另有 `ledger`，是最近 50 条经过，按 `seq` 升序；更早的还有时 `ledger_more` 为 true。每条有 `seq`、`kind`、`created_at`、`by`（`stand`、`owner`、`bridge`），按种类另有 `stand_id`、`by_round`、`part`、`text`、`baseline`、`state`、`reason`。`kind` 现有 `followup`、`question`、`pending`、`dismissed`、`follow_changed`、`members_changed`、`state_changed`、`stand_confirmed`、`cleared`，遇到不认识的照常列出。单条正文超过 2000 字会截断。
+- `POST /api/missions/{id}/confirm-stand`：来源 CC 改派之后，本人确认由新的 Stand 接着跟。请求 `{"stand_id":"stand_b"}`，取自 `assignment.stand_id`。CC 这时又换了 Stand、已删除，或者事项没有来源 CC，返回 409 `mission_stand_changed`，重新读取后再让本人决定。重复确认同一个 Stand 不多记。只给本人，带 Agent 身份的请求返回 403，全局 Agent 也一样。
+- `POST /api/missions/{id}/archive` 可带 `reason`：`done` 或 `cancelled`。`POST /api/missions/{id}/reopen` 重新打开。两者重复调用都不多记。`update` 可带 `request_id`，同一个标识换了内容返回 409 `request_id_conflict`。
+- `follow` 没有就是没开长期跟进。`members` 是关注成员，至多 5 个。`brief` 是摘要里由人写的三部分和这一版的出处，没写过就没有；只写过目标或进展时，三部分可能都是空的。
+- `work` 由后端现算，不能写；旧事项也有，别的对话里的参与者没有。`status` 为 `following`（Stand 跟进中）、`waiting`（等对方）或 `ended`。`waiting[].who` 为 `requester`、`member`、`owner`、`external`，只有 `member` 带 `user_id`、`name`。`stopped[].reason` 为 `no_progress`、`listen_stopped`、`end_proposed`，`entry` 是最后一条记录或那条提议，可能没有。`feedback` 是对方最近一次的原话，没有时照实说明台账里还没有。`agent_sent` 为 `yes`、`no`，平台没有标明时不带。`behind` 是摘要写完之后各种类又多了几条，有它就提示摘要可能已落后。
+- 台账各种类的字段：跟进记录有 `text`，可以带 `message`；本人只点了「知道了」或「再等 7 天」时没有 `text`；抄下的旧版另有 `part`（`goal`、`context`、`progress`、`agreed`、`blocked`、`next`）。`question` 有 `expects`、`wait_for`、`text`。`pending` 有 `purpose`（`end`）和可选的 `reason`。`dismissed` 的 `ref` 是它了结的序号；`state_changed` 的 `ref` 是它采纳的提议。`follow_changed` 有 `state`（`on`、`off`）和 `reminder_days`。`members_changed` 有 `state`（`added`、`removed`、`requester`）和 `person`，换发起人时 `message` 是原来那位的来源消息。
+- `POST /api/missions/{id}/update` 可带 `brief`，三部分都可省略，省略的不改；超过 1000 字返回 400 `mission brief is too long`。
+- `POST /api/missions/{id}/note`：`{"text":"..."}`，本人可以不带 `text`，表示看过了，提醒和多听从这时重新算。`/expect`：`{"text":"...","wait_for":{"who":"member","user_id":"u2"}}`，`text` 超过 300 字会截断。`/drop`：`{"seq":5}`，撤掉一条等待条件。三者返回 `{"mission_id","seq","status"}`，`status` 分别为 `recorded`、`waiting`、`dropped`。
+- 以下只给本人，返回更新后的事项，带 Agent 身份的请求返回 403，全局 Agent 也一样：
+  - `/follow`：`{"on":true,"reminder_days":7}`，天数 1 到 365，不填是 7。没有来源 CC 或它已删除时开不了，返回 403 `mission_cc_required`。
+  - `/members`：`{"change":"add","user_id":"u2","name":"乙"}`，`change` 为 `add` 或 `remove`。没有 `user_id` 返回 400 `user_id_required`，超过 5 个返回 409 `too_many_members`。
+  - `/requester`：`{"source_message_id":"m7"}`，取来源对话里这条消息的发送人，找不到返回 404 `source_message_not_found`；或者 `{"user_id":"u3","name":"丙"}`，这时没有来源消息。
+  - `/decline-end`：`{"seq":9}`，取自 `end_proposed` 的 `entry.seq`。已经处理过返回 409 `proposal_settled`。采纳就是调用 `/archive`。
+- 结束会一起关掉长期跟进，重新打开不恢复。事项结束之后，除 `update`、`reopen`、`archive`、`confirm-stand` 之外的写都返回 409 `mission_archived`。
+- Agent 用 `/api/internal/mission/{start,list,show,update,note,expect,drop,archive,reopen}`。`note` 的 `message_id` 只收本轮的触发消息。开着长期跟进时 `archive` 返回 `{"status":"accepted","reason":"end_proposed","seq":9}`，事项没有结束。Stand 建的等待条件同时至多 3 条，超出返回 429 `throttled`；撤本人建的返回 403 `condition_not_own`。清单里的 `work.recent[]` 是最近 5 条跟进记录。`start` 可带 `source_message_id`，不是本轮触发消息时返回 400 `message_not_in_round`；返回的 `same_source_missions[]` 是同一条消息在本对话里已经建过的事项。不是来源 CC 的轮次写，返回 403 `mission_cc_required`；改派之后还没确认，返回 403 `mission_stand_unconfirmed`。给 Agent 的事项不含任何 `user_id`、`by_round` 和 `agent_sent`，`work.stopped` 里只有 `end_proposed`，另有 `read_only`、`summary_only`（只给了标题和发起人，全文用 show）和 `note`。别的对话里的参与者拿不到 `requester`、归属字段和 `ledger`。
+
 ### Stand 接力与自唤醒
 
 接力（Continuation）共用事件收件箱。`send`、`reply`、`wake` 的回执 `kind` 分别为 `delegate`、`result`、`wake`。`id` 使用 `cont_` 前缀，调用方应原样传回。收件箱轮次的 `continuation` 字段记录接力关系。Proxy 只接收 `stand_continuation` 中用于处理和回传的字段。
@@ -1522,6 +1563,8 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 | 日期 | 变更 |
 | --- | --- |
 | 2026-12-29 | 新增文档变化触发 CC（#38）与改稿沉淀入口：`GET`/`POST /api/knowledge/doc-cc`、`PUT`/`DELETE /api/knowledge/doc-cc/{id}`（`CCSource.kind="document"`，`/api/cc` 拒绝写入/修改 `document` 来源，应用内改名/移动同步更新 `source.ref`，事件来源 `document`）；新增 `POST /api/knowledge/distill-draft`（本人改稿后手动触发原 Stand 在控制台对话起草知识修改建议） |
+| 2026-12-28 | 事项新增 `follow`、`members`、`brief`、`work`；新增 `POST /api/missions/{id}/{note,expect,drop,follow,members,requester,decline-end}`；开着长期跟进时 Agent 的 `archive` 只记成提议，返回 `end_proposed` |
+| 2026-12-28 | 事项新增来源 CC、发起人和 `assignment`，详情新增 `ledger`；新增 `POST /api/missions/{id}/confirm-stand`、`/reopen`，`archive` 可带 `reason`；写已有事项只归来源 CC，新增 `mission_cc_required`、`mission_stand_unconfirmed` |
 | 2026-12-28 | 新增资料查阅与修改建议：`/api/internal/knowledge/*`、`/api/knowledge/snapshot`、`/api/knowledge/proposals`、`/api/knowledge/shared`、`/api/knowledge/origin`、`/api/knowledge/recent-changes`、`/api/stands/{id}/knowledge`；`InboxItem` 新增 `knowledge_reads`、`knowledge_proposals`；新增 `knowledge_proposals_changed` 事件；Stand 不能再直接写知识文档 |
 | 2026-12-28 | `POST /api/plugins/{id}/actions/{action}` 在轮次里以当前轮次的 CC 和 Stand 为准；发送策略为 `approval` 时拒绝对外写入 |
 | 2026-12-25 | 新增 `GET /api/plugins/watches`；插件的 `triggers[]` 新增 `command`、`timeout_sec`；日历新增 `after_event`、待办新增 `overdue` 触发器；插件触发的轮次归触发它的 CC（`cc_id`、`stand_id`、`cc_stacked`），消息 id 以 `plugin-event-` 开头 |

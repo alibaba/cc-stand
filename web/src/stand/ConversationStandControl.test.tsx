@@ -8,7 +8,7 @@ import { ApiError, api } from "@/api/client"
 import { CC_ACTION_TYPES, standKeys, type CCRule, type RouteDecision, type StandInfo } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import { useAppStore } from "@/stores/app-store"
-import type { InboxItem, Subscription } from "@/types/api"
+import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
 import { ConversationStandButton, ConversationStandPanel } from "./ConversationStandControl"
 
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
@@ -454,6 +454,127 @@ describe("ConversationStandPanel with the conversation's own unnamed Stand", () 
     expect(banner.getByRole("button", { name: `配置${ownName}` })).not.toHaveTextContent("已交给")
     expect(screen.queryByText(/本对话交给它/)).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "配置评审助手" })).not.toBeInTheDocument()
+  })
+})
+
+describe("换 Stand 时名下还有没结束的事", () => {
+  const open = (id: string, patch: Partial<MissionRecord> = {}): MissionRecord => ({
+    id, origin_subscription_id: "sub-1", origin_cc_id: "cc_take", participants: ["sub-1"], goal: `事项 ${id}`,
+    created_at: "2026-12-16T07:00:00Z", updated_at: "2026-12-16T07:30:00Z",
+    assignment: { state: "active", stand_id: "own-1", confirmed_stand_id: "own-1" }, work: { status: "following" }, ...patch,
+  })
+  /** 事项分两页给，confirm 按事项决定成不成 */
+  function withMissions(setup: ReturnType<typeof backend>, records: MissionRecord[], refuse: string[] = []) {
+    const get = setup.get.getMockImplementation()!
+    setup.get.mockImplementation(async (path) => {
+      if (!path.startsWith("/api/missions?") || !path.includes("scope=originated")) return get(path)
+      return path.includes("offset=0&") ? { records: records.slice(0, 1), next_offset: 1 } : { records: records.slice(1) }
+    })
+    setup.post.mockImplementation(async (path) => {
+      if (refuse.some(id => path.includes(id))) throw new ApiError(409, "mission_stand_changed")
+      return {}
+    })
+    return setup
+  }
+  const bind = async (user: ReturnType<typeof userEvent.setup>) => {
+    const banner = within(await screen.findByRole("region", { name: "本对话的 Stand" }))
+    await user.click(banner.getByRole("button", { name: "绑定已有 Stand" }))
+    await user.click(radio("绑定已有 Stand", "评审助手"))
+    return screen.findByRole("dialog", { name: "换给 评审助手" })
+  }
+
+  it("先列出会停住的事，默认都不勾：换过去就先停着，一件都不确认", async () => {
+    const { put, post } = withMissions(backend(), [
+      open("a", { follow: { since: "2026-12-16T07:00:00Z", reminder_days: 7 } }), open("b"),
+      open("别的 CC", { origin_cc_id: "cc_stack" }), open("旧事项", { origin_cc_id: undefined, assignment: undefined }),
+      // 本来就是评审助手确认过的，换回它不用再确认
+      open("回到确认过的", { assignment: { state: "unconfirmed", stand_id: "own-1", confirmed_stand_id: "review" } }),
+    ])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    const dialog = await bind(user)
+    expect(within(dialog).getAllByRole("listitem").map(item => item.textContent)).toEqual(["事项 aStand 跟进中 · 长期跟进", "事项 bStand 跟进中"])
+    expect(within(dialog).getAllByRole("checkbox").some(box => (box as HTMLInputElement).checked)).toBe(false)
+    expect(put).not.toHaveBeenCalled() // 还没点，什么都没换
+    await user.click(within(dialog).getByRole("button", { name: "换给它" }))
+    expect(await screen.findByRole("button", { name: "配置评审助手" })).toBeInTheDocument()
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it("勾上的换成功之后才逐件确认，发起它的横幅卸载了也不丢；没确认成的说出来", async () => {
+    const { put, post } = withMissions(backend(), [open("a"), open("b"), open("c")], ["/b/"])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    const dialog = await bind(user)
+    await user.click(within(dialog).getByRole("checkbox", { name: "由 评审助手 接着跟：事项 a" }))
+    await user.click(within(dialog).getByRole("checkbox", { name: "由 评审助手 接着跟：事项 b" }))
+    await user.click(within(dialog).getByRole("button", { name: "换给它" }))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("没确认成，还停着：事项 b"))
+    expect(post.mock.calls).toEqual([
+      ["/api/missions/a/confirm-stand", { stand_id: "review" }], ["/api/missions/b/confirm-stand", { stand_id: "review" }],
+    ])
+    expect(put.mock.invocationCallOrder[0]).toBeLessThan(post.mock.invocationCallOrder[0])
+    expect(screen.queryByRole("region", { name: "本对话的 Stand" })).not.toBeInTheDocument()
+  })
+
+  it("取消就不换；没换成功就一件都不确认", async () => {
+    const { put, post } = withMissions(backend(), [open("a")])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(within(await bind(user)).getByRole("button", { name: "取消" }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+    put.mockRejectedValue(new ApiError(400, "stand 不存在"))
+    const dialog = await bind(user)
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "换给它" }))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith("stand 不存在"))
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it("解除绑定也是换 Stand，同样先问", async () => {
+    const bound = { assignment: { state: "active" as const, stand_id: "review", confirmed_stand_id: "review" } }
+    const { put, post } = withMissions(backend({ cc: [boundTake] }), [open("a", bound)])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: "解除绑定" }))
+    const dialog = await screen.findByRole("dialog", { name: `换给 ${ownName}` })
+    expect(put).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "换给它" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/missions/a/confirm-stand", { stand_id: "own-1" }))
+    expect((put.mock.calls[0][1] as CCRule).stand_id).toBe("own-1")
+  })
+
+  it("改叠加 CC 的「交给谁」同样先问；只改要求不问", async () => {
+    const { put, post } = withMissions(backend({ cc: [ownTake, stacked] }), [open("a", { origin_cc_id: "cc_stack", assignment: { state: "active", stand_id: "ops", confirmed_stand_id: "ops" } })])
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    await user.click(await screen.findByRole("button", { name: /交给值班助手/ }))
+    await user.type(screen.getByRole("textbox", { name: "要求" }), "，再加一条")
+    await user.click(saveButton())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    await user.click(await screen.findByRole("button", { name: /交给值班助手/ }))
+    await user.click(screen.getByRole("radio", { name: "评审助手" }))
+    await user.click(saveButton())
+    const dialog = await screen.findByRole("dialog", { name: "换给 评审助手" })
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "换给它" }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/missions/a/confirm-stand", { stand_id: "review" }))
+    expect((put.mock.calls[1][1] as CCRule).stand_id).toBe("review")
+    // 存上了，回到列表
+    expect(await screen.findByRole("button", { name: /交给评审助手/ })).toBeInTheDocument()
+  })
+
+  it("查不到名下的事也照换，但说清楚它们会先停住", async () => {
+    const setup = backend()
+    const get = setup.get.getMockImplementation()!
+    setup.get.mockImplementation(async (path) => {
+      if (path.includes("scope=originated")) throw new ApiError(500, "mission_command_failed")
+      return get(path)
+    })
+    const { user } = mount(<ConversationStandPanel subscription={group} />)
+    const banner = within(await screen.findByRole("region", { name: "本对话的 Stand" }))
+    await user.click(banner.getByRole("button", { name: "绑定已有 Stand" }))
+    await user.click(radio("绑定已有 Stand", "评审助手"))
+    await waitFor(() => expect(setup.put).toHaveBeenCalledTimes(1))
+    expect(errorToast).toHaveBeenCalledWith(expect.stringContaining("先停住"))
   })
 })
 

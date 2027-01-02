@@ -4,6 +4,7 @@ import type {
   DaemonStatus,
   ExecutionSessionInfo,
   InboxItem,
+  MissionLedgerEntry,
   MissionRecord,
   Subscription,
   SubscriptionInternalMessage,
@@ -17,6 +18,7 @@ export interface DemoState {
   executionSessions: ExecutionSessionInfo[]
   missions: MissionRecord[]
   missionHistory: Record<string, SubscriptionInternalMessage[]>
+  missionLedgers: Record<string, MissionLedgerEntry[]>
   config: Config
   settings: GlobalSettings
   daemon: DaemonStatus

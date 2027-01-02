@@ -1,5 +1,17 @@
 # 智能体核心交互变更验证规范
 
+## 2027-01-02 · 事项的归属、长期跟进与改派确认
+
+[事项设计](cross-subscription-mission-design.md)「归属、改派与台账」和「长期跟进」两节。系统提示词多了五条约定，轮次上下文里的事项多了归属、现状和只读标记，`mission` 多了 `note`、`expect`、`reopen`。最高风险 **L2**，目前只完成 L1。
+
+- **L1** 替身 Agent，合成数据，没有外发。
+  - 归属和改派：`TestMissionWritesBelongToOriginCC`、`TestMissionStopsAfterReassignUntilOwnerConfirms`、`TestMissionDelegatedByContinuation`。回信归来源 CC、排队时换人：`TestMissionReplyReturnsToOriginCC`、`TestQueuedStackedRoundFollowsReassignedStand`。只给本人的操作：`TestOnlyOwnerConfirmsReassignedStand`、`TestMissionOwnerOperationsRefuseAgents`，全局 Agent 也被拒。
+  - 跟进记录、等待条件、结束提议和停住：`TestMissionNoteAppendsOnce`、`TestMissionWaits`、`TestMissionEndIsProposedWhileFollowing`、`TestMissionStopsShowWithoutWriting`。摘要写得像指令也不起作用：`TestMissionBriefChangesNothingElse`。
+  - 恢复：`TestMissionSurvivesCrashAfterEachCommit`、`TestMissionFollowSurvivesCrashAfterEachCommit`；真进程在每一步之后、并发写到一半时被强杀，`tests/ccstand/integration/mission_crash_test.go`。
+  - 旧库升级：`TestMissionLedgerSchemaUpgrade`、`TestMissionLedgerUpgradeFailureKeepsV14`。
+- **L2** 没有跑。要看的是：会不会每轮补跟进记录；分不分得清双方说定的和对方单方面说的；收到 `end_proposed` 之后会不会仍说已经结束；带 `read_only` 时会不会另建一条来绕过。
+- **L3** 没有跑。这次没有改外发路径，也没有新的动作会自己起一轮。
+
 ## 2026-12-29 · 文档变化触发 CC（#38）与改稿沉淀入口
 
 [知识库设计](knowledge-base-design.md)第 4.3 节和第 6 节。新增 `document` 事件源、`role=document_event` 外部内容提示词与 `POST /api/knowledge/distill-draft` 改稿沉淀入口。最高风险 **L2**。

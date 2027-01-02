@@ -265,7 +265,7 @@ export function ActivityQueue({ entries, subscriptions }: { entries: ActivityEnt
                         className={cn("min-w-0 flex-1 rounded-lg px-2.5 text-left focus-visible:outline-primary", compact ? "py-2" : "py-2.5")}
                         onClick={() => selected && entry.item && canDismiss(entry.item) ? toggle(entry.item) : selectRow(entry)}>
                         <span className="flex min-w-0 items-center gap-2">
-                          <ReviewBadge state={state} item={entry.item} label={entry.kind === "continuation" && entry.status === "pending" ? "接力暂停" : undefined} />
+                          <ReviewBadge state={state} item={entry.item} label={entry.kind === "continuation" && entry.status === "pending" ? "接力暂停" : entry.kind === "mission" ? entry.outcome : undefined} />
                           <span className="min-w-0 flex-1 truncate text-sm font-medium">{title(entry)}</span>
                           <time className="shrink-0 text-[11px] tabular-nums text-text-muted" dateTime={entry.at}>{formatTime(entry.at)}</time>
                           {!split && <ChevronRight className={cn("size-3.5 text-text-muted", current && "rotate-90")} aria-hidden />}

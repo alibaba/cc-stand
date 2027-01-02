@@ -14,6 +14,7 @@ import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import { ActionsField, OutboundField, outboundLabel, TriggerFields } from "./DelegationFields"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
+import { useReassignDialog } from "./ReassignDialog"
 import { usePendingActivityCount } from "./activity"
 import type { ConversationSideTab } from "./ConversationSidePanel"
 import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta } from "./CcStand"
@@ -101,6 +102,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const stands = useStands()
   const standRounds = useStandRounds()
   const saveRule = useSaveCcRule()
+  const { reassign, dialog: reassignDialog } = useReassignDialog()
   const removeRule = useRemoveCcRule()
   const saveConfig = useSaveStandConfig()
   // 本对话的 Stand：按自己的触发器处理消息（与 CC 叠加，符合条件的都触发）；没有绑定时是占位 Stand（现有产品的行为）
@@ -265,12 +267,18 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                 returnToList()
                 return
               }
-              saveRule({ subscriptionId: subscription.id, rule: {
+              const rule: ConversationTrigger = {
                 ...draft,
                 keywords: draft.condition === "keywords" ? words : [],
                 instruction: draft.instruction?.trim() || undefined,
                 allowedActions: allowed.length === delegationActions.length ? undefined : allowed,
-              } })
+              }
+              const stored = rules.find(item => item.id === draft.id)
+              if (stored && stored.standIds[0] !== draft.standIds[0]) {
+                void reassign({ ccId: rule.id, standId: rule.standIds[0], change: { subscriptionId: subscription.id, rule }, onSaved: () => returnToList(rule.id) })
+                return
+              }
+              saveRule({ subscriptionId: subscription.id, rule })
               returnToList()
             }}>
             {!isDefault && <DelegationSection step="交给谁">
@@ -331,7 +339,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
               {ownStand && defaults.standId && (
                 <div className="pl-[3.125rem] text-xs">
                   <button type="button" className="text-text-secondary hover:text-primary hover:underline"
-                    onClick={() => saveConfig({ subscriptionId: subscription.id, config: { ...defaults, standId: undefined } })}>解除绑定</button>
+                    onClick={() => void reassign({ ccId: defaultDelegationId, standId: ownStand.id, change: { subscriptionId: subscription.id, config: { ...defaults, standId: undefined } } })}>解除绑定</button>
                 </div>
               )}
             </div>
@@ -387,6 +395,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             </button>
           )}
         </>)}
+        {reassignDialog}
       </div>
   )
 

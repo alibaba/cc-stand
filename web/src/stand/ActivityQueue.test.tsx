@@ -98,6 +98,24 @@ describe("动态和对话的审核范围", () => {
     expect(post).toHaveBeenCalledExactlyOnceWith("/api/inbox/batch-dismiss", { ids: ["first", "failure"] })
   })
 
+  it("停住的事项排进需要你处理并写明停住了，全部忽略不带上它", async () => {
+    const { client, user, post } = setup()
+    const stopped: ActivityEntry = {
+      id: "mission-quiet", kind: "mission", status: "pending", outcome: "停住了", title: "对齐字段口径", detail: "事项停住了：很久没有进展",
+      at: now, subscriptionId: "a", standIds: [], target: { missionId: "quiet" },
+    }
+    render(<QueryClientProvider client={client}><ActivityQueue entries={[stopped, ...entries([row("first"), row("done", "ignored")])]} subscriptions={[sub, other]} /></QueryClientProvider>)
+    expect(screen.getByRole("heading", { name: "需要你处理 2" })).toBeInTheDocument()
+    const line = within(screen.getByRole("list", { name: "动态列表" })).getByText("对齐字段口径").closest("button")!
+    expect(line).toHaveTextContent("停住了")
+    const tabs = within(screen.getByRole("group", { name: "动态状态" }))
+    expect(tabs.getByRole("button", { name: "待核对 1" })).toBeInTheDocument()
+    expect(tabs.getByRole("button", { name: "失败 0" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "全部忽略 1" }))
+    await user.click(screen.getByRole("button", { name: "确认忽略 1 条" }))
+    expect(post).toHaveBeenCalledExactlyOnceWith("/api/inbox/batch-dismiss", { ids: ["first"] })
+  })
+
   it("only selects eligible rows and offers retry for confirmed failed plans", async () => {
     const { client, user, post } = setup()
     render(<QueryClientProvider client={client}><ActivityQueue entries={entries(mixed)} subscriptions={[sub, other]} /></QueryClientProvider>)

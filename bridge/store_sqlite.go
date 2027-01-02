@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	sqliteSchemaVersion         = "14"
+	sqliteSchemaVersion         = "15"
+	sqliteV14SchemaVersion      = "14"
 	sqliteV13SchemaVersion      = "13"
 	sqliteV12SchemaVersion      = "12"
 	sqliteV11SchemaVersion      = "11"

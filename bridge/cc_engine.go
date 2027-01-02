@@ -1046,7 +1046,9 @@ func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, st
 	case b.broken != "":
 		return b, ccRoundBlocked, b.broken
 	}
-	if !fixed {
+	// 没有指定 Stand 的叠加轮次，排队时 CC 换了人，就由现在的 Stand 处理，记的也得是它。
+	reassigned := fixed && !item.isTimer() && item.CCVersion == "" && item.Continuation == nil && item.StandID != b.rule.StandID
+	if !fixed || reassigned {
 		if _, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 			i.StandID, i.CCID = b.rule.StandID, b.rule.ID
 		}); err != nil {
@@ -1076,6 +1078,10 @@ func (e *Engine) blockCCRound(itemID, reason string) {
 			// 追问因删除或改派被拒绝时，保留已经交付的私人汇报。
 			if !i.isTimer() || i.Status != StatusPendingReply {
 				i.Status = StatusIgnored
+			}
+			// 别的对话寄来的话不能悄悄没了：记成失败，本人看得见，恢复 CC 之后能重新处理。
+			if i.SubscriptionMessage != nil && i.Continuation == nil && i.CCStacked {
+				i.Status = StatusFailed
 			}
 			i.Error = "CC 不可用：" + reason
 			i.UpdatedAt = time.Now()

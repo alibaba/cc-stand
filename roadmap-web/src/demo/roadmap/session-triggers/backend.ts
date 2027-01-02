@@ -6,7 +6,9 @@ import { createReplyPlan, createRound, demoSelf, markDemoSent } from "../../data
 import { getDemoState } from "../../store"
 import { dingMessageMillis, toMillis } from "@/lib/time"
 import type { ActivityEntry, ActivityStatus } from "./activity"
+import { missionAttention, missionAttentionLabel } from "@/lib/mission"
 import { reviewArtifacts, reviewPreparation } from "./background"
+import { missionView } from "./missions"
 import { defaultPluginStates, pluginCatalog, type PluginId, type PluginState } from "./plugins"
 import { seedKnowledgeDocs, withKnowledgeCc, withRepoDocs, type KnowledgeDoc } from "./knowledge"
 import {
@@ -245,6 +247,12 @@ function saveRules(subscriptionId: string, rules: ConversationTrigger[]) {
   set(({ conversationTriggers }) => ({ conversationTriggers: { ...conversationTriggers, [subscriptionId]: rules } }))
 }
 
+/** 一条 CC 现在交给谁；CC 已经删掉时为空。对话自带的那条用固定的 id */
+export function currentCcStand(subscriptionId: string, ccId: string): string | undefined {
+  if (ccId === defaultDelegationId) return db().defaultDelegations[subscriptionId]?.standId ?? ensureConversationStand(subscriptionId).id
+  return db().conversationTriggers[subscriptionId]?.find(({ id }) => id === ccId)?.standIds[0]
+}
+
 /** 剧本按步骤放上或撤下一条 CC；用户自己建的 CC 不动 */
 export function setScriptRule(subscriptionId: string, rule: ConversationTrigger, present: boolean) {
   const rules = (db().conversationTriggers[subscriptionId] ?? []).filter(({ id }) => id !== rule.id)
@@ -449,10 +457,14 @@ function conversationActivity(subscriptionId: string, missions: MissionRecord[])
       trigger: record?.trigger, target: { inboxId: item.id },
     }
   })
-  const missionEntries: ActivityEntry[] = missions.map(record => ({
-    id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : "active", title: record.goal,
-    detail: record.progress, at: record.updated_at, subscriptionId, standIds: [], target: { missionId: record.id },
-  }))
+  const missionEntries: ActivityEntry[] = missions.map(record => {
+    // 停住了的事项等你定，和草稿一样列进待你处理
+    const stopped = missionAttention(missionView(record)).map(reason => missionAttentionLabel[reason]).join("、")
+    return {
+      id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : stopped ? "pending" : "active", title: record.goal,
+      detail: stopped ? `事项停住了：${stopped}` : record.progress, at: record.updated_at, subscriptionId, standIds: [], target: { missionId: record.id },
+    }
+  })
   // 会前准备由评审 Stand 完成，产出留在「产品评审」对话
   const outputs: ActivityEntry[] = subscriptionId === reviewConversationId ? [
     { id: "output-todo", kind: "todo", status: "pending", title: reviewArtifacts.todo, detail: "会前由你发出", at: outputTime(11),

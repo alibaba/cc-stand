@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/mission"
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
@@ -131,6 +132,12 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 	}
 	defer release()
 	req.ProxySubscriptionID = proxyBindingScope(req.ProxySubscriptionID)
+	reader := missionReader{owner: owner, subID: req.ProxySubscriptionID, item: e.store.ItemSnapshot(turn.ItemID)}
+	// 写错地方的内容要说出来，不能收下又丢掉。
+	if req.Brief != nil && operation != "update" ||
+		(req.Text != "" || req.MessageID != "" || req.WaitFor != nil) && operation != "note" && operation != "expect" {
+		return nil, errors.New("field does not belong to this command")
+	}
 	switch operation {
 	case "start":
 		source, ok := e.subscriptionWithConfigLockHeld(req.ProxySubscriptionID)
@@ -148,6 +155,9 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			return nil, errors.New("mission content is too large")
 		}
 		payloadHash := missionDigest(goal, background)
+		if req.SourceMessageID != "" {
+			payloadHash = missionDigest(goal, background, req.SourceMessageID)
+		}
 		key := req.RequestID
 		if key == "" {
 			key = payloadHash
@@ -155,18 +165,26 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 		now := time.Now().UTC()
 		r := &MissionRecord{ID: "mission_" + missionDigest(source.ID, turn.ItemID, key)[:32], OriginSubscriptionID: source.ID, OriginItemID: turn.ItemID, Participants: []string{source.ID}, Endpoints: map[string]string{source.ID: missionEndpointRef(source)}, Goal: goal, Context: background, RequestHash: payloadHash, CreatedAt: now, UpdatedAt: now}
 		r.OriginGlobalAuthority = source.IsGlobalAgent() && (owner || turn.GlobalAuthority)
-		if item := e.store.ItemSnapshot(turn.ItemID); item != nil {
-			for _, m := range item.AllMessages() {
+		if reader.item != nil {
+			for _, m := range reader.item.AllMessages() {
 				if m.ID != "" {
 					r.SourceMessageIDs = append(r.SourceMessageIDs, m.ID)
 				}
 			}
 		}
+		if err := fillMissionOrigin(r, reader.item, req.SourceMessageID); err != nil {
+			return nil, err
+		}
 		r, err = e.store.createMissionRecord(ctx, r, turn.Revision)
 		if err != nil {
 			return nil, err
 		}
-		return publicMissionRecord(*r), nil
+		view, err := e.missionView(ctx, reader, *r, true)
+		if err != nil {
+			return nil, err
+		}
+		view.SameSource, err = e.store.missionsFromMessage(ctx, r)
+		return view, err
 	case "list", "active":
 		if req.Scope != "" && req.Scope != "originated" && req.Scope != "received" && req.Scope != "participating" {
 			return nil, errors.New("invalid mission scope")
@@ -175,15 +193,19 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 		if err != nil {
 			return nil, err
 		}
-		visible := []MissionRecord{}
+		visible := MissionRecordViewPage{Records: []MissionRecordView{}, NextOffset: page.NextOffset}
 		for _, r := range page.Records {
-			if e.missionRecordAccess(&r, req.ProxySubscriptionID, owner) {
-				visible = append(visible, publicMissionRecord(r))
+			if !e.missionRecordAccess(&r, req.ProxySubscriptionID, owner) {
+				continue
 			}
+			view, err := e.missionView(ctx, reader, r, false)
+			if err != nil {
+				return nil, err
+			}
+			visible.Records = append(visible.Records, view)
 		}
-		page.Records = visible
-		return page, nil
-	case "show", "update", "archive":
+		return visible, nil
+	case "show", "update", "archive", "reopen", "note", "expect", "drop":
 		r, err := e.store.MissionRecord(ctx, req.ID)
 		if err != nil {
 			return nil, err
@@ -199,18 +221,37 @@ func (e *Engine) MissionRecordCommand(ctx context.Context, operation string, req
 			for i := range messages {
 				messages[i] = publicSubscriptionMessage(messages[i])
 			}
-			return MissionRecordDetail{Record: publicMissionRecord(*r), Messages: messages, NextOffset: next}, nil
+			detail := MissionRecordDetail{Messages: messages, NextOffset: next}
+			if detail.Record, err = e.missionView(ctx, reader, *r, true); err != nil {
+				return nil, err
+			}
+			if detail.Ledger, detail.LedgerMore, err = e.missionLedgerView(ctx, reader, *r); err != nil {
+				return nil, err
+			}
+			return detail, nil
 		}
 		for _, v := range []*string{req.Goal, req.Context, req.Progress} {
 			if v != nil && len(*v) > 64000 {
 				return nil, errors.New("mission content is too large")
 			}
 		}
-		updated, err := e.store.updateMissionRecord(ctx, req.ProxySubscriptionID, turn.ItemID, turn.Revision, req, operation == "archive", owner)
+		if req.Reason != "" && (operation != "archive" || req.Reason != mission.ReasonDone && req.Reason != mission.ReasonCancelled) {
+			return nil, errors.New("invalid archive reason")
+		}
+		writer := missionWriter{subID: req.ProxySubscriptionID, itemID: turn.ItemID, revision: turn.Revision, owner: owner}
+		var result *MissionCommandResult
+		updated, err := e.store.mutateMission(ctx, writer, req.ID, func(c *missionChange) (err error) {
+			result, err = c.apply(operation, req)
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
-		return publicMissionRecord(*updated), nil
+		if result != nil {
+			result.MissionID = req.ID
+			return *result, nil
+		}
+		return e.missionView(ctx, reader, *updated, true)
 	default:
 		return nil, errors.New("unknown mission operation")
 	}
@@ -262,6 +303,9 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 		item := newRoundItem(target, nil, nil)
 		item.ID = target.ID + "-internal-" + id
 		item.SubscriptionMessage = message
+		if err := e.bindMissionOrigin(ctx, item); err != nil {
+			return err
+		}
 		result, created, err = e.store.persistSubscriptionMessage(ctx, item, turn.ItemID, turn.Revision, turn.FinalPlanHash)
 		return err
 	}()
@@ -275,6 +319,29 @@ func (e *Engine) SendSubscriptionMessage(ctx context.Context, req SubscriptionMe
 	message := publicSubscriptionMessage(*result.SubscriptionMessage)
 	message.Status = result.Status
 	return message, nil
+}
+
+// bindMissionOrigin 把带着事项寄回来源对话的内部消息交给来源 CC：别的 CC 写不了这件事。来源 CC 就是接管 CC 的，
+// 本来就归它；现在用不了，或者不是对话 CC 的（定时、插件、Stand 对话），照旧由范围自己那条通道处理。
+func (e *Engine) bindMissionOrigin(ctx context.Context, item *InboxItem) error {
+	m := item.SubscriptionMessage
+	if m.MissionID == "" {
+		return nil
+	}
+	record, err := e.store.MissionRecord(ctx, m.MissionID)
+	if err != nil || record.OriginCCID == "" || record.OriginSubscriptionID != m.To {
+		return err
+	}
+	rule, found, err := e.store.GetCC(record.OriginCCID)
+	if err != nil {
+		return err
+	}
+	b, _ := e.ccBinding(rule.ID)
+	if found && rule.State == CCStateActive && b.broken == "" && !rule.Takeover &&
+		rule.Source.Kind == CCSourceConversation && rule.Source.Ref == m.To {
+		item.bindTriggeredCC(&rule)
+	}
+	return nil
 }
 
 // subscriptionMessageAuthorized runs under pollMu's config read lease, both at
@@ -404,12 +471,18 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 		}
 	}
 	seen := map[string]bool{}
-	for _, r := range records {
+	reader := missionReader{subID: sub.ID, item: item}
+	for _, stored := range records {
+		r := MissionRecordView{MissionRecord: stored}
 		if seen[r.ID] || !containsMissionString(r.Participants, sub.ID) || r.Endpoints[sub.ID] != missionEndpointRef(sub) {
 			continue
 		}
 		seen[r.ID] = true
-		r = publicMissionRecord(r)
+		if r, err = e.missionView(ctx, reader, stored, false); err != nil {
+			// 归属读不出来就不带这件事，免得 Agent 当成自己能改的。
+			result.Truncated = true
+			continue
+		}
 		if len(r.Participants) > 16 {
 			r.Participants = r.Participants[:16]
 			result.Truncated = true
@@ -418,9 +491,22 @@ func (e *Engine) missionTurnContextForSubscription(sub dingconfig.SubscriptionCo
 			r.SourceMessageIDs = r.SourceMessageIDs[:8]
 			result.Truncated = true
 		}
-		for _, v := range []*string{&r.Goal, &r.Context, &r.Progress} {
+		fields := []*string{&r.Goal, &r.Context, &r.Progress}
+		if r.Requester != nil {
+			fields = append(fields, &r.Requester.Text)
+		}
+		if r.Work != nil && r.Work.Feedback != nil {
+			fields = append(fields, &r.Work.Feedback.Message.Text)
+		}
+		for _, v := range fields {
 			if len([]rune(*v)) > 1200 {
 				*v = truncatePromptRunes(*v, 1200)
+				result.Truncated = true
+			}
+		}
+		if r.Work != nil {
+			if len(r.Work.Waiting) > 8 {
+				r.Work.Waiting = r.Work.Waiting[:8]
 				result.Truncated = true
 			}
 		}

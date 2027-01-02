@@ -5,11 +5,12 @@ import {
   processMessage, scriptStandDraft, scriptStandId, setScriptRule, setStandChat,
 } from "./backend"
 import { reviewArtifacts } from "./background"
+import { setTrackingMission, trackingMissionId } from "./missions"
 import { roundUri } from "./resources"
-import { groupId, groupReviewRoundIds, groupRoute, prepareBase, processGroupMessage, reviewRoute, setMentionRules } from "./scenario"
+import { groupId, groupReviewRoundIds, groupRoute, mentionRule, prepareBase, processGroupMessage, reviewRoute, setMentionRules } from "./scenario"
 import { globalStandId, reviewStandId, setScriptUi, type ConversationTrigger } from "./stands"
 
-// 场景 3～10 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
+// 场景 3～11 的剧本。每一步由播放器驱动 mock 后端与界面状态，页面只显示结果；场景编号同需求文档。
 
 /** 托付一件事之后的状态：那条 CC 在，周杨的消息已到，三个 Stand 各出了草稿 */
 function afterDelegation() {
@@ -249,6 +250,40 @@ const knowledgeScript = {
   },
 } satisfies RoadmapScript
 
+const trackingRoute = `${groupRoute}?mission=${trackingMissionId}`
+
+const longRunningScript = {
+  id: "long-running",
+  name: "一件事跟几周",
+  subtitle: "场景 11 · 要跟很久的事，隔几周回来也知道到了哪一步",
+  goal: "让一件要做几周的事一直有人跟，停住了会来告诉你。",
+  trigger: "周杨在产品共创群说，登录、注册两页的埋点口径要对几周。",
+  outcome: "说定了什么、在等什么都查得到；结束和换人接手由你定。",
+  track: "roadmap",
+  route: trackingRoute,
+  steps: [
+    { title: "记成一件事", caption: "评审 Stand 把周杨说的记成一件事：谁提的、为了什么。",
+      plot: "这件事由处理那条消息的 CC 负责，别的 CC 只能看。", operation: "在动态里点开这件事。", route: trackingRoute },
+    { title: "开长期跟进", caption: "打开「长期跟进」，7 天没有新记录就提醒你。",
+      plot: "这个开关只有你能动；它不替你批准回复。", operation: "打开开关，天数可以改。", route: trackingRoute },
+    { title: "说定的都记着", caption: "Stand 每次跟进补一条经过，周杨的原话跟在后面；在等的「注册页的字段表」单独列出。",
+      plot: "经过只增不改，隔几周回来从这里看。", operation: "看「在等什么」和「经过」。", route: trackingRoute },
+    { title: "很久没有进展", caption: "八天没有新记录，这件事出现在待你处理里。",
+      plot: "只是提醒，什么都没有自动发生。", operation: "点开它；看过了点「知道了」。", route: `${groupRoute}?side=activity` },
+    { title: "只有你能结束", caption: "周杨说登录页这部分没问题了，Stand 提议结束，等你定。",
+      plot: "认可的是一个阶段，注册页还没做完。", operation: "点「不结束」。", route: trackingRoute },
+    { title: "换人先停", caption: "把这条 CC 换给资料 Stand，这件事先停住，显示「已改派，等你确认」。",
+      plot: "换的时候会列出受影响的事，可以勾「接着跟」，默认不勾。", operation: "在 CC 里把评审 Stand 换成资料 Stand。", route: trackingRoute },
+    { title: "确认接着跟", caption: "你确认之后，资料 Stand 从现有的经过接着跟，不用从头问。",
+      plot: "换回原来的 Stand 不用再确认。", operation: "点「由 资料 Stand 接着跟」。", route: trackingRoute },
+  ],
+  apply(stepIndex: number) {
+    prepareBase({ groupMessage: true })
+    setScriptRule(groupId, stepIndex >= 5 ? { ...mentionRule, standIds: ["research"] } : mentionRule, true)
+    setTrackingMission({ subscriptionId: groupId, ccId: mentionRule.id }, stepIndex)
+  },
+} satisfies RoadmapScript
+
 export const scenarioScripts: RoadmapScript[] = [
-  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript,
+  activityScript, tuneScript, firstContactScript, nameStandScript, launcherScript, newStandScript, prepScript, knowledgeScript, longRunningScript,
 ]
