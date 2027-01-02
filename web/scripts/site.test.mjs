@@ -10,14 +10,15 @@ const docPages = JSON.parse(readFileSync(resolve(import.meta.dirname, "docs-page
 
 const repo = "https://github.com/alibaba/cc-stand"
 
-function openSite(t, path = "", repository) {
+function openSite(t, path = "", repository, github) {
   const { window } = new JSDOM(readFileSync(resolve(site, "index.html"), "utf8"), {
     url: root + path, runScripts: "outside-only",
   })
   const { document } = window
   const themes = []
   const requested = []
-  window.fetch = async url => {
+  window.fetch = async (url, options) => {
+    if (github && url.startsWith("https://api.github.com/")) return github(url, options)
     if (url === "./repository.json" && repository) return { ok: true, json: async () => repository }
     if (url !== "./contributors.json") throw new Error("offline")
     return { ok: true, json: async () => [
@@ -349,6 +350,42 @@ test("社区列出全部贡献者，头像不可用时保留署名和链接", as
   assert.equal(second.getAttribute("aria-label"), "Bao")
   assert.equal(second.href, repo + "/commit/example")
   assert.equal(document.querySelector("header .github").href, repo)
+})
+
+test("开页从 GitHub 读取 Star，跨页按日期绘图，优先于发布快照", async t => {
+  const api = "https://api.github.com/repos/alibaba/cc-stand/stargazers/"
+  const requests = []
+  const github = (url, options) => {
+    requests.push([url, options.cache])
+    if (url === api + "count") return Response.json({ count: 7 })
+    if (url === api + "history?per_page=30&page=1") {
+      return Response.json([{ week: 1798329600, days: [0, 4, 0, 0, 0, 0, 0] }], {
+        headers: { Link: '<https://api.github.com/repositories/1/stargazers/history?per_page=30&page=2>; rel="next"' },
+      })
+    }
+    return Response.json([{ week: 1797724800, days: [0, 0, 0, 0, 0, 0, 3] }])
+  }
+  for (const snapshot of [{ stargazerCount: 1, starHistory: [] }, undefined]) {
+    const { document } = openSite(t, "", snapshot, github)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(document.querySelector(".star-count").textContent, "7 Stars")
+    assert.equal(document.querySelector(".history polyline").getAttribute("points"), "0,4 1,4 2,0")
+    assert.deepEqual(Array.from(document.querySelectorAll(".star-ticks time"), tick => tick.dateTime),
+      ["2026-12-26", "2026-12-27", "2026-12-28"])
+    assert.deepEqual(requests.splice(0), ["count", "history?per_page=30&page=1", "history?per_page=30&page=2"]
+      .map(path => [api + path, "no-cache"]))
+  }
+})
+
+test("GitHub 限流或每日数字与总数不符时保留完整的发布快照", async t => {
+  const starHistory = [{ date: "2026-12-02", count: 2 }, { date: "2026-12-04", count: 3 }]
+  for (const history of [new Response(null, { status: 403 }), Response.json([{ week: 1798329600, days: [1, 2, 0, 0, 0, 0, 0] }])]) {
+    const { document } = openSite(t, "", { stargazerCount: 5, starHistory },
+      url => url.endsWith("/count") ? Response.json({ count: 6 }) : history)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(document.querySelector(".star-count").textContent, "5 Stars")
+    assert.equal(document.querySelector(".history polyline").getAttribute("points"), "0,3 1,3 2,0")
+  }
 })
 
 test("社区趋势图链接到 README 的 Star History，按日期累计，缺失日期持平", async t => {

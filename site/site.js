@@ -266,8 +266,8 @@ function showStarHistory(days, total) {
     for (const tick of ticks.children) tick.textContent = shortDate.format(Date.parse(tick.dateTime))
     dates.textContent = starDates(start, end)
     link.setAttribute("aria-description", en
-      ? "Current stars by UTC date. Use the left and right arrow keys to explore each day."
-      : "按 UTC 日期统计目前仍保留的星标。用左右方向键逐日查看。")
+      ? "Star history by day, as reported by GitHub. Use the left and right arrow keys to explore each day."
+      : "按 GitHub 提供的日期统计星标。用左右方向键逐日查看。")
   }
   updateDates()
   document.addEventListener("site-language", updateDates)
@@ -299,10 +299,37 @@ function showStarHistory(days, total) {
   })
 }
 
-// Pages 构建时同步公开数据，访客不需要单独访问 GitHub API。
-if (document.querySelector("#version")) fetch("./repository.json").then(response => response.json()).then(data => {
-  showStarHistory(data.starHistory, data.stargazerCount)
-  const release = data.latestRelease
+// GitHub 按周倒序返回，周内从星期日开始。只取汇总，不请求用户明细。
+async function liveStars() {
+  const signal = AbortSignal.timeout(5000)
+  async function request(path) {
+    const response = await fetch("https://api.github.com/repos/alibaba/cc-stand/stargazers/" + path, {
+      cache: "no-cache", signal,
+    })
+    if (!response.ok) throw new Error("GitHub " + response.status)
+    return response
+  }
+  async function history() {
+    const days = []
+    for (let page = 1; ; page++) {
+      const response = await request("history?per_page=30&page=" + page)
+      for (const { week, days: counts } of await response.json()) {
+        counts.forEach((count, i) => {
+          if (!count) return
+          const date = new Date((week + i * 86400) * 1000).toISOString().slice(0, 10)
+          days.push({ date, count })
+        })
+      }
+      if (!response.headers.get("Link")?.includes('rel="next"')) break
+    }
+    return days.sort((a, b) => a.date.localeCompare(b.date))
+  }
+  const [total, days] = await Promise.all([request("count").then(r => r.json()), history()])
+  if (days.reduce((sum, day) => sum + day.count, 0) !== total.count) throw new Error("Incomplete star history")
+  return { stargazerCount: total.count, starHistory: days }
+}
+
+function showRelease(release) {
   if (!release) return
   const links = Array.from(document.querySelectorAll("[data-asset]"))
   const assets = links.map(link => release.releaseAssets.nodes.find(asset =>
@@ -311,4 +338,12 @@ if (document.querySelector("#version")) fetch("./repository.json").then(response
   if (!assets.every(Boolean)) return
   links.forEach((link, index) => { link.href = assets[index].downloadUrl })
   document.querySelector("#version").textContent = release.tagName
-}).catch(() => {})
+}
+
+if (document.querySelector("#version")) {
+  const snapshot = fetch("./repository.json").then(response => response.json()).catch(() => null)
+  snapshot.then(data => showRelease(data?.latestRelease))
+  liveStars().catch(() => snapshot).then(data => {
+    if (data) showStarHistory(data.starHistory, data.stargazerCount)
+  })
+}

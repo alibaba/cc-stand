@@ -119,15 +119,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          # GitHub can deny the Actions app access to individual stargazers.
-          # Discard partial pages on failure. The site can still show the public total.
-          if ! gh api --paginate -H 'Accept: application/vnd.github.star+json' 'repos/alibaba/cc-stand/stargazers?per_page=100' \
-            --jq '.[].starred_at[:10]' | jq -Rn '[inputs] | group_by(.) | map({date: .[0], count: length})' > "$RUNNER_TEMP/stars.json"; then
+          gh api graphql -f query='{repository(owner:"alibaba", name:"cc-stand"){stargazerCount latestRelease {tagName releaseAssets(first:40){nodes{name downloadUrl}}}}}' \
+            --jq '.data.repository' > "$RUNNER_TEMP/repository.json"
+          total=$(jq -e '.stargazerCount' "$RUNNER_TEMP/repository.json")
+          # GitHub returns newest weeks first. Each days array starts on Sunday.
+          if ! gh api --paginate --slurp 'repos/alibaba/cc-stand/stargazers/history?per_page=30' |
+            jq -e --argjson total "$total" '
+              [.[][] | .week as $week | .days | to_entries[] | select(.value > 0)
+                | {date: ($week + .key * 86400 | strftime("%Y-%m-%d")), count: .value}]
+              | sort_by(.date) | select((map(.count) | add // 0) == $total)
+            ' > "$RUNNER_TEMP/stars.json"; then
             echo "::warning::Daily star history unavailable. Showing the repository star count only."
             printf '[]\n' > "$RUNNER_TEMP/stars.json"
           fi
-          gh api graphql -f query='{repository(owner:"alibaba", name:"cc-stand"){stargazerCount latestRelease {tagName releaseAssets(first:40){nodes{name downloadUrl}}}}}' \
-            --jq '.data.repository' | jq --slurpfile stars "$RUNNER_TEMP/stars.json" '.starHistory = $stars[0]' > build/release-pages/repository.json
+          jq --slurpfile stars "$RUNNER_TEMP/stars.json" '.starHistory = $stars[0]' \
+            "$RUNNER_TEMP/repository.json" > build/release-pages/repository.json
           # Include co-authors credited in the initial public release.
           query=$(cat <<'GRAPHQL'
             query($endCursor: String) {
