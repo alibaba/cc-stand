@@ -1,4 +1,4 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query"
+import type { QueryClient, QueryFilters } from "@tanstack/react-query"
 
 export const STREAM_REFRESH_INTERVAL_MS = 1_000
 
@@ -11,7 +11,7 @@ export function createEventInvalidator(client: QueryClient) {
   const lastStarted = new WeakMap<object, number>()
   let stopped = false
 
-  function invalidate(filters?: { queryKey: QueryKey }, throttled = false) {
+  function invalidate(filters?: QueryFilters, throttled = false) {
     if (stopped) return
     for (const query of client.getQueryCache().findAll(filters)) {
       const current = pending.get(query.queryHash)

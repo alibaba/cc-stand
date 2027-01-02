@@ -8,6 +8,23 @@ import (
 )
 
 func TestArchiveListDoesNotHoldMutationLockWhileWaitingForReader(t *testing.T) {
+	testConcurrentArchiveMutation(t, func(store *Store) []*InboxItem {
+		return store.ListInboxForSubscriptionIncludingArchived("sub")
+	})
+}
+
+func TestInboxTimelineConcurrentArchiveMutation(t *testing.T) {
+	testConcurrentArchiveMutation(t, func(store *Store) []*InboxItem {
+		page, err := store.inboxTimelinePage(t.Context(), "sub", "", "", 1, func(_, _, _ string, _ uint64) bool { return true })
+		if err != nil {
+			t.Error(err)
+		}
+		return page.Items
+	})
+}
+
+func testConcurrentArchiveMutation(t *testing.T, list func(*Store) []*InboxItem) {
+	t.Helper()
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +46,7 @@ func TestArchiveListDoesNotHoldMutationLockWhileWaitingForReader(t *testing.T) {
 	}
 	waiting := reader.Stats().WaitCount
 	done := make(chan []*InboxItem, 1)
-	go func() { done <- store.ListInboxForSubscriptionIncludingArchived("sub") }()
+	go func() { done <- list(store) }()
 	deadline := time.Now().Add(3 * time.Second)
 	for reader.Stats().WaitCount == waiting {
 		if time.Now().After(deadline) {

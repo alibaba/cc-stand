@@ -56,6 +56,37 @@ describe("startEventStream", () => {
     expect(client.getQueryState(key)?.isInvalidated).toBe(true)
   })
 
+  it.each(["message_received", "inbox_updated"])("%s skips only unrelated timelines", async (name) => {
+    const client = new QueryClient()
+    const watch = (key: string[], timelineSubscription?: string) => {
+      const read = vi.fn(async () => 1)
+      const observer = new QueryObserver(client, {
+        queryKey: key, queryFn: read, initialData: 0, staleTime: Infinity,
+        meta: timelineSubscription ? { timelineSubscription } : undefined,
+      })
+      const stop = observer.subscribe(() => {})
+      return { read, stop }
+    }
+    const matching = watch(["inbox", "a"], "a")
+    const other = watch(["inbox", "b"], "b")
+    const activity = watch(["inbox"])
+    const detail = watch(["inbox", "detail", "round"])
+    const chat = watch(["inbox", "stand-chat", "stand"])
+    const all = [matching, other, activity, detail, chat]
+    try {
+      startEventStream(client)
+      FakeEventSource.latest!.emit(name, { subscription_id: "a", id: "round" })
+      await waitFor(() => expect(client.isFetching()).toBe(0))
+      for (const query of [matching, activity, detail, chat]) expect(query.read).toHaveBeenCalledTimes(1)
+      expect(other.read).not.toHaveBeenCalled()
+      FakeEventSource.latest!.emit(name, {})
+      await waitFor(() => expect(other.read).toHaveBeenCalledTimes(1))
+    } finally {
+      for (const query of all) query.stop()
+      client.clear()
+    }
+  })
+
   it("invalidates queries after reconnect, not on the initial connection", () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(["snapshot"], { revision: 1 })

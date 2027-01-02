@@ -161,7 +161,10 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 }) {
   const messagesQuery = useSubscriptionMessages(subscription.id)
   const refreshMessages = messagesQuery.refetch
-  const inboxQuery = useSubscriptionInbox(subscription.id)
+  const inboxQuery = useSubscriptionInbox(subscription.id, focusedInboxId)
+  const waitingForRounds = inboxQuery.isPending && !inboxQuery.isFetched
+  const loadingTimeline = messagesQuery.isPending || waitingForRounds
+  const timelineReady = messagesQuery.isSuccess && inboxQuery.isSuccess
   const pendingAgentTurns = usePendingAgentTurns(subscription.id)
   const { rules } = useCCList({ source_ref: subscription.id }, {
     enabled: !!bubbleIdentity && !agentOnly,
@@ -180,7 +183,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   const headAt = messagesQuery.dataUpdatedAt
   const head = messagesQuery.data
   const page = tail && (olderMessages.length > 0 || tail.headAt === headAt) ? tail : undefined
-  const hasMore = !!head && (page?.more ?? head.has_more ?? true)
+  const hasMore = !waitingForRounds && !!head && (page?.more ?? head.has_more ?? true)
   const nextBefore = page ? page.before : head?.next_cursor || head?.next_before
   const [olderSyncError, setOlderSyncError] = React.useState<DWSAvailabilityIssue | null>(null)
   const [olderLoadError, setOlderLoadError] = React.useState<string | null>(null)
@@ -306,8 +309,10 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
   }, [loadMore, hasMore, loadingMore])
 
   const { entries, activeItem, queuedMessages, reviewItems } = React.useMemo(() => {
-    const history = allMessages
-    const pending = messagesQuery.data?.pending ?? []
+    // Wait for the initial round snapshot before matching messages to Agent bubbles.
+    // If it fails, keep ordinary messages readable with an explicit retry prompt.
+    const history = waitingForRounds ? [] : allMessages
+    const pending = inboxQuery.data ? messagesQuery.data?.pending ?? [] : []
     const inboxItems = (inboxQuery.data ?? []).filter(
       (i) => i.subscription_id === subscription.id,
     )
@@ -563,7 +568,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 
     queue.sort((a, b) => a.at - b.at)
     return { entries: result, activeItem: active, queuedMessages: queue, reviewItems: items }
-  }, [allMessages, messagesQuery.data, inboxQuery.data, subscription, pendingAgentTurns, rules, bubbleIdentity])
+  }, [allMessages, messagesQuery.data, inboxQuery.data, waitingForRounds, subscription, pendingAgentTurns, rules, bubbleIdentity])
 
   const prevNewestRef = React.useRef<number>(0)
   const isInitialRef = React.useRef(true)
@@ -630,13 +635,32 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
 
   return (
     <div ref={rootRef} className="@container/timeline flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      {inboxQuery.isPending && inboxQuery.isFetched && (
+        <div role="status" className="px-4 py-2 text-xs text-text-muted">正在重新加载处理记录…</div>
+      )}
+      {inboxQuery.isFetchNextPageError && (
+        <div role="alert" className="bg-warning-soft px-4 py-2 text-xs text-warning">更早的处理记录加载失败，请在列表顶部重试。</div>
+      )}
+      {inboxQuery.isError && !inboxQuery.isFetchNextPageError && (
+        <div role="alert" className="flex items-center justify-between gap-2 bg-warning/10 px-4 py-2 text-xs text-warning">
+          <span>{inboxQuery.data ? "处理记录刷新失败，当前显示上次的记录。" : "处理记录加载失败。"}</span>
+          <button
+            type="button"
+            className="shrink-0 underline"
+            disabled={inboxQuery.isFetching}
+            onClick={() => void inboxQuery.refetch()}
+          >
+            重新加载处理记录
+          </button>
+        </div>
+      )}
       {/* 对话流区域 */}
       <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div className={compact ? "mx-auto flex w-full max-w-4xl px-3 py-2" : `flex py-4 ${pageFrame}`}>
           {/* 消息内容 */}
           <div className="min-w-0 flex-1 @min-[520px]/timeline:pr-2">
-            {messagesQuery.isLoading && (
-              <div className="space-y-3">
+            {loadingTimeline && (
+              <div role="status" aria-label="正在加载对话" className="space-y-3">
                 {[0, 1, 2].map((i) => (
                   <div key={i} className="h-12 w-2/3 animate-pulse rounded-lg bg-surface-muted" />
                 ))}
@@ -650,7 +674,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 copyText={messagesLoadError}
               />
             )}
-            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length > 0 && syncError && (
+            {!loadingTimeline && !messagesQuery.isError && entries.length > 0 && syncError && (
               <CopyableError
                 copyText={dwsIssueCopyText(syncError)}
                 className="mb-3 rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning"
@@ -663,7 +687,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 </span>
               </CopyableError>
             )}
-            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length === 0 && syncError && (
+            {!loadingTimeline && !messagesQuery.isError && entries.length === 0 && syncError && (
               <EmptyState
                 icon={AlertTriangle}
                 title="DWS 暂不可用"
@@ -671,7 +695,7 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 copyText={dwsIssueCopyText(syncError)}
               />
             )}
-            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length > 0 && olderWarning && (
+            {!loadingTimeline && !messagesQuery.isError && entries.length > 0 && olderWarning && (
               <CopyableError
                 copyText={olderSyncError ? dwsIssueCopyText(olderSyncError) : olderWarning}
                 className="mb-3 rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning"
@@ -681,10 +705,22 @@ export function Timeline({ subscription, focusedInboxId, onOpenMission, agentOnl
                 <span className="whitespace-pre-wrap break-words">{olderWarning}</span>
               </CopyableError>
             )}
-            {!messagesQuery.isLoading && !messagesQuery.isError && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
+            {timelineReady && !inboxQuery.hasNextPage && entries.length === 0 && queuedMessages.length === 0 && !syncError && (
               <EmptyState icon={MessageSquare} title="还没有消息" description="发条消息，开始对话。" />
             )}
             <ol className="min-w-0 space-y-3" aria-label="对话时间线">
+              {inboxQuery.hasNextPage && (
+                <li className="text-center text-xs text-text-muted">
+                  <button
+                    type="button"
+                    className="px-3 py-2 underline"
+                    disabled={inboxQuery.isFetching}
+                    onClick={() => void inboxQuery.fetchNextPage({ cancelRefetch: false })}
+                  >
+                    {inboxQuery.isFetchingNextPage ? "正在加载更早的处理记录…" : "加载更早的处理记录"}
+                  </button>
+                </li>
+              )}
               <div ref={sentinelRef} className="h-1" />
               {loadingMore && (
                 <li className="flex items-center justify-center gap-2 py-2 text-xs text-text-muted">

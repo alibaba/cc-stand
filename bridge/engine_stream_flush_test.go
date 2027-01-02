@@ -45,6 +45,9 @@ func TestRunAgentTurnFlushesStreamingOutputBeforeTerminal(t *testing.T) {
 			if len(item.Events) == 0 || item.Events[len(item.Events)-1].Type != rec.Type {
 				t.Error("broadcast preceded persistence")
 			}
+			if rec.SubscriptionID != sub.ID || item.Events[len(item.Events)-1].SubscriptionID != "" {
+				t.Error("only the broadcast should carry the subscription scope")
+			}
 			broadcasts = append(broadcasts, rec)
 		}
 	})

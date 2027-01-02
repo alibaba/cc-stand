@@ -76,8 +76,8 @@ async function requestWithMeta<T>(path: string, init?: RequestInit): Promise<Api
 }
 
 export const api = {
-  get<T>(path: string): Promise<T> {
-    return request<T>(path)
+  get<T>(path: string, options?: Pick<RequestInit, "signal">): Promise<T> {
+    return request<T>(path, options)
   },
   /** 同时返回响应 ETag，供配置等带乐观并发的接口使用。 */
   getWithMeta<T>(path: string): Promise<ApiResponseMeta<T>> {

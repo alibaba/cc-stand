@@ -60,7 +60,7 @@ func (e *Engine) appendACPProgress(ctx context.Context, rt *agentRuntime, itemID
 		return errTurnInterrupted
 	}
 	written := false
-	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+	item, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		if i.UserInterrupted || i.Status == StatusSuperseded {
 			return
 		}
@@ -74,7 +74,7 @@ func (e *Engine) appendACPProgress(ctx context.Context, rt *agentRuntime, itemID
 	if !written {
 		return errTurnInterrupted
 	}
-	e.emit("agent_event", rec)
+	e.emitAgentEvent(item.SubscriptionID, rec)
 	return nil
 }
 
@@ -154,7 +154,7 @@ func (e *Engine) claimACPPromptRecovery(ctx context.Context, rt *agentRuntime, i
 		return errTurnInterrupted
 	}
 	var blocked error
-	_, err := e.store.MutateItem(itemID, func(i *InboxItem) {
+	item, err := e.store.MutateItem(itemID, func(i *InboxItem) {
 		switch {
 		case i.UserInterrupted || i.Status == StatusSuperseded:
 			blocked = errTurnInterrupted
@@ -179,7 +179,7 @@ func (e *Engine) claimACPPromptRecovery(ctx context.Context, rt *agentRuntime, i
 		return blocked
 	}
 	// This control has no model/tool error payload and cannot affect failure stats.
-	e.emit("agent_event", rec)
+	e.emitAgentEvent(item.SubscriptionID, rec)
 	return nil
 }
 

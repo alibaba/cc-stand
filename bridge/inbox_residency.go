@@ -16,7 +16,9 @@ import "time"
 // reference the original item, message bodies, events, plans or attempts.
 type inboxSummary struct {
 	inboxActivity
-	Direct bool
+	Direct    bool
+	ParentID  string
+	Unsettled bool
 	// ActivityAt is max(CreatedAt, UpdatedAt, SentAt, newest message time),
 	// precomputed at load/eviction so aggregates never need the message list.
 	ActivityAt time.Time
@@ -26,6 +28,8 @@ func summarizeInboxItem(item *InboxItem) inboxSummary {
 	summary := inboxSummary{
 		inboxActivity: projectInboxActivity(item),
 		Direct:        item.Direct,
+		ParentID:      item.ParentID,
+		Unsettled:     roundHasUnsettledAttempts(item),
 		ActivityAt:    inboxTerminalActivityAt(item),
 	}
 	for _, msg := range item.AllMessages() {

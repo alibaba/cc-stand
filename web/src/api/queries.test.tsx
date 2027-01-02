@@ -57,10 +57,85 @@ import {
   queryKeys,
   useConfig,
   useOverrideSelf,
+  useSubscriptionInbox,
+  useSubscriptionMessages,
   useSyncSubscriptionMessages,
   useUpdateConfig,
   useUpdateSubscription,
 } from "./queries"
+
+it("shares the timeline read, aborts on last unmount and releases its cache after 15 seconds", async () => {
+  vi.useFakeTimers()
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  try {
+    apiGet.mockReset().mockResolvedValueOnce([{ id: "one" }]).mockImplementationOnce(() => new Promise(() => {}))
+    const first = renderHook(() => useSubscriptionInbox("a/b"), { wrapper })
+    const second = renderHook(() => useSubscriptionInbox("a/b"), { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    const key = [...queryKeys.inbox, "a/b"]
+    const snapshot = { pages: [{ items: [{ id: "one" }] }], pageParams: [""] }
+    expect(client.getQueryData(key)).toEqual(snapshot)
+    expect(client.getQueryCache().find({ queryKey: key })?.meta?.timelineSubscription).toBe("a/b")
+    expect(apiGet).toHaveBeenCalledTimes(1)
+    expect(apiGet.mock.calls[0][0]).toBe("/api/inbox?subscription_id=a%2Fb&view=timeline&limit=80")
+    void first.result.current.refetch()
+    const signal = apiGet.mock.calls[1][1].signal as AbortSignal
+    first.unmount()
+    expect(signal.aborted).toBe(false)
+    second.unmount()
+    expect(signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(client.getQueryData(key)).toEqual(snapshot)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(client.getQueryState(key)).toBeUndefined()
+  } finally {
+    client.clear()
+    vi.useRealTimers()
+  }
+})
+
+it("cancels both reads on a fast switch and expires both snapshots together", async () => {
+  vi.useFakeTimers()
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  try {
+    const oldReads: { signal: AbortSignal; finish: () => void }[] = []
+    apiGet.mockReset().mockImplementation((path: string, { signal }: { signal: AbortSignal }) => {
+      const messages = path.includes("/messages")
+      if (path.includes("/old/") || path.includes("subscription_id=old")) {
+        return new Promise(resolve => oldReads.push({ signal, finish: () => resolve(messages ? { messages: [] } : []) }))
+      }
+      return Promise.resolve(messages ? { messages: [{ id: "new-message" }] } : [{ id: "new-round" }])
+    })
+    const view = renderHook((id: string) => ({ messages: useSubscriptionMessages(id), inbox: useSubscriptionInbox(id) }), {
+      wrapper, initialProps: "old",
+    })
+    view.rerender("new")
+    expect(oldReads).toHaveLength(2)
+    expect(oldReads.every(read => read.signal.aborted)).toBe(true)
+    await act(async () => {
+      oldReads.forEach(read => read.finish())
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(client.getQueryData(queryKeys.subscriptionMessages("old"))).toBeUndefined()
+    expect(client.getQueryData([...queryKeys.inbox, "old"])).toBeUndefined()
+    expect(view.result.current.messages.data?.messages[0].id).toBe("new-message")
+    expect(view.result.current.inbox.data?.[0].id).toBe("new-round")
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(client.getQueryState(queryKeys.subscriptionMessages("new"))).toBeUndefined()
+    expect(client.getQueryState([...queryKeys.inbox, "new"])).toBeUndefined()
+  } finally {
+    apiGet.mockReset()
+    client.clear()
+    vi.useRealTimers()
+  }
+})
 
 describe("useOverrideSelf", () => {
   beforeEach(() => {
