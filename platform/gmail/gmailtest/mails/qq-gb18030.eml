@@ -1,0 +1,39 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@qq.example header.s=s1;
+ spf=pass smtp.mailfrom=x@qq.example;
+ dmarc=pass (p=NONE) header.from=qq.example
+From: =?UTF-8?B?546L5b+X?= <wangzhi@qq.example>
+To: alex@team.example
+Subject: =?UTF-8?B?5Zue5aSN77ya5ZCI5ZCM5Yid56i/?=
+Message-ID: <qq-gb18030@qq.example>
+Date: Mon, 07 Dec 2026 09:07:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_NextPart"
+
+--=_NextPart
+Content-Type: text/plain; charset="gb18030"
+Content-Transfer-Encoding: base64
+
+xOO6w6Osus/NrLP1uOXS0b+0uf2jrLXayP3M9dDo0qq4xNK7z8KhowoKzfXWvgoKLS0tLS0tLS0t
+LS0tLS0tLS0tINStyrzTyrz+IC0tLS0tLS0tLS0tLS0tLS0tLQq3orz+yMs6ICJBbGV4IjxhbGV4
+QHRlYW0uZXhhbXBsZT47Creiy83KsbzkOiAyMDI2xOoxMtTCNMjVKNDHxtrO5Skgze3JzzY6MDIK
+ytW8/sjLOiAizfXWviI8d2FuZ3poaUBxcS5leGFtcGxlPjsK1vfM4jogus/NrLP1uOUKCsfrsunK
+1aGj
+
+--=_NextPart
+Content-Type: text/html; charset="gb18030"
+Content-Transfer-Encoding: base64
+
+PG1ldGEgaHR0cC1lcXVpdj0iQ29udGVudC1UeXBlIiBjb250ZW50PSJ0ZXh0L2h0bWw7IGNoYXJz
+ZXQ9R0IxODAzMCI+PGRpdj7E47rDo6y6z82ss/W45dLRv7S5/aOsPGZvbnQgY29sb3I9IiNmZjAw
+MDAiPrXayP3M9TwvZm9udD7Q6NKquMTSu8/CoaM8L2Rpdj48ZGl2Pjxicj48L2Rpdj48ZGl2Ps31
+1r48L2Rpdj48ZGl2PjxpbmNsdWRldGFpbD48ZGl2PiZuYnNwOzwvZGl2PjxkaXYgc3R5bGU9ImZv
+bnQtc2l6ZTogMTJweDtmb250LWZhbWlseTogQXJpYWwgTmFycm93O3BhZGRpbmc6MnB4IDAgMnB4
+IDA7Ij4tLS0tLS0tLS0tLS0tLS0tLS0mbmJzcDvUrcq808q8/iZuYnNwOy0tLS0tLS0tLS0tLS0t
+LS0tLTwvZGl2PjxkaXYgc3R5bGU9ImZvbnQtc2l6ZTogMTJweDtiYWNrZ3JvdW5kOiNlZmVmZWY7
+cGFkZGluZzo4cHg7Ij48ZGl2PjxiPreivP7Iyzo8L2I+Jm5ic3A7IkFsZXgiJmx0O2FsZXhAdGVh
+bS5leGFtcGxlJmd0Ozs8L2Rpdj48ZGl2PjxiPreiy83KsbzkOjwvYj4mbmJzcDsyMDI2xOoxMtTC
+NMjVKNDHxtrO5Skgze3JzzY6MDI8L2Rpdj48ZGl2PjxiPtb3zOI6PC9iPiZuYnNwO7rPzayz9bjl
+PC9kaXY+PC9kaXY+PGRpdj7H67LpytWhozwvZGl2PjwvaW5jbHVkZXRhaWw+PC9kaXY+
+
+--=_NextPart--

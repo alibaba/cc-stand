@@ -1,0 +1,2 @@
+# Mail fixtures preserve MIME CRLF line endings on every platform.
+*.eml -text whitespace=cr-at-eol

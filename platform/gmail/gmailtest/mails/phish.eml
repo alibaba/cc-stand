@@ -1,0 +1,16 @@
+From: PayPal Service <service@paypal-secure.example>
+To: alex@team.example
+Subject: Your account is limited
+Message-ID: <phish@paypal-secure.example>
+Date: Mon, 07 Dec 2026 09:14:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<div style=3D"font-family:Arial"><p>Dear customer, please confirm your acco=
+unt:</p><p><a href=3D"https://login.evil.example/p?x=3D1">https://www.paypa=
+l.com/signin</a></p><p>Or visit <a href=3D"https://paypal.com@evil.example/=
+">our site</a>, or write to <a href=3D"mailto:thief@evil.example">help@payp=
+al.com</a>.</p><p><a href=3D"https://xn--pypal-4ve.example/">paypal help</a=
+> and <a href=3D"https://www.paypal.com/help">www.paypal.com/help</a></p></=
+div>

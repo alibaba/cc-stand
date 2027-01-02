@@ -147,7 +147,7 @@ cc-stand runs DWS locally and does not store your DWS token. If your agent uses 
 
 ### Does it support Slack or Feishu?
 
-DingTalk DWS is the built-in messaging integration. Other services require a [`platform` adapter](docs/architecture.md).
+Yes. The v4.0.0 release includes only DingTalk DWS. Build from `main` to use Feishu with `lark-cli` or Slack with a personal OAuth grant. Slack uses the Web API by default and can also use the Slack CLI. See the [connector setup guide](https://alibaba.github.io/cc-stand/docs/plugins/?lang=en).
 
 ---
 

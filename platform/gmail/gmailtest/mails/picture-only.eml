@@ -1,0 +1,16 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@shop.example header.s=s1;
+ spf=pass smtp.mailfrom=x@shop.example;
+ dmarc=pass (p=NONE) header.from=shop.example
+From: Shop <deals@shop.example>
+To: alex@team.example
+Subject: Only today
+Message-ID: <picture-only@shop.example>
+Date: Mon, 07 Dec 2026 09:15:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<a href=3D"https://shop.example/today"><img src=3D"https://img.shop.example=
+/today.png" width=3D"600" height=3D"400" alt=3D"Everything 20% off, only to=
+day"></a>

@@ -1,0 +1,37 @@
+Authentication-Results: mx.google.com;
+ dkim=pass header.i=@north.example header.s=s1;
+ spf=pass smtp.mailfrom=x@north.example;
+ dmarc=pass (p=NONE) header.from=north.example
+From: Owen Tanaka <owen@north.example>
+To: alex@team.example
+Subject: Re: Audio line
+Message-ID: <gmail-reply@north.example>
+Date: Mon, 07 Dec 2026 09:04:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="0000"
+
+--0000
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Great, thanks. Who sets up the audio line?
+
+On Fri, Dec 4, 2026 at 6:02 PM Alex Gray <alex@team.example> wrote:
+
+> We bring our own desk.
+>
+--0000
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr"><div>Great, <b>thanks</b>. Who sets up the audio line?</di=
+v><div><br></div><div><div dir=3D"ltr" class=3D"gmail_signature" data-smart=
+mail=3D"gmail_signature"><div dir=3D"ltr"><font color=3D"#888888">Owen Tana=
+ka<br>North Sports</font></div></div></div></div><br><div class=3D"gmail_qu=
+ote gmail_quote_container"><div dir=3D"ltr" class=3D"gmail_attr">On Fri, De=
+c 4, 2026 at 6:02&#8239;PM Alex Gray &lt;<a href=3D"mailto:alex@team.exa=
+mple">alex@team.example</a>&gt; wrote:<br></div><blockquote class=3D"gmai=
+l_quote" style=3D"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,20=
+4,204);padding-left:1ex"><div dir=3D"ltr">We bring our own desk.</div></blo=
+ckquote></div>
+--0000--

@@ -144,8 +144,11 @@ h2 { font-size: clamp(28px, 2.6vw, 38px); }
 .integrations > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); }
 #agent-list { margin-top: 14px; }
 .group-name { font-weight: 600; color: var(--ink); }
-.agents { display: grid; gap: 14px 32px; grid-template-columns: repeat(5, max-content); list-style: none; padding: 0; }
-.im, .agents li, .agents a { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.agents, .connectors { list-style: none; padding: 0; }
+.agents { display: grid; gap: 14px 32px; grid-template-columns: repeat(5, max-content); }
+.connectors { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.connector-note { margin-top: 6px; font-size: 13px; color: var(--muted); text-wrap: balance; }
+.connectors li, .agents li, .agents a { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .integrations img, .agent-initial { width: 20px; height: 20px; flex: none; object-fit: contain; }
 .agent-initial {
   display: inline-grid;
@@ -352,7 +355,8 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
   .masthead nav { gap: 22px; font-size: 15px; }
   .integrations { font-size: 13px; }
   .integrations img, .agent-initial { width: 18px; height: 18px; }
-  .im, .agents li, .agents a { gap: 6px; }
+  .connectors li, .agents li, .agents a { gap: 6px; }
+  .connectors { column-gap: 16px; }
   .support-title { font-size: 15px; }
 }
 @media (max-width: 1120px) {
@@ -449,7 +453,6 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
 }
 @media (max-width: 374px) {
   .integrations > div { grid-template-columns: 1fr; gap: 10px; }
-  #im-list { display: flex; gap: 12px; }
   .agents { column-gap: 9px; }
   #demo-playlist button { padding-inline: 5px; font-size: 12px; }
 }
