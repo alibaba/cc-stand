@@ -527,6 +527,29 @@ test("剪贴板不可用时只选中当前命令", t => {
   }
 })
 
+test("窄屏进入理念时保持播放器视口尺寸，正反向滚动均能切幕", t => {
+  const { document } = openSite(t)
+  const win = document.defaultView
+  win.innerWidth = 390
+  win.matchMedia = () => ({ matches: false, addEventListener() {} })
+  win.ResizeObserver = class { observe() {} }
+  const stage = document.querySelector(".story-stage")
+  const box = document.querySelector(".player")
+  stage.style.minHeight = "784px"
+  Object.defineProperty(stage, "offsetHeight", { value: 784 })
+  Object.defineProperty(box.parentElement, "clientWidth", { value: 358 })
+  Object.defineProperty(box, "offsetHeight", { value: 430 })
+  const steps = []
+  box.querySelector("iframe").contentWindow.postMessage = msg => steps.push(msg.index)
+  win.eval(readFileSync(resolve(site, "story.js"), "utf8"))
+  for (const y of [40, 180, 275, 660, 2200, 400, 0]) {
+    win.scrollY = y
+    win.dispatchEvent(new win.Event("scroll"))
+    assert.equal(box.style.width, "")
+  }
+  assert.deepEqual(steps, [0, 1, 5, 0, null])
+})
+
 test("从顶栏或首屏进入生态时只切换画面，不向播放器发出逐幕跳转指令", t => {
   const { document } = openSite(t)
   const win = document.defaultView

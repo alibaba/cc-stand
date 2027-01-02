@@ -409,11 +409,12 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
   .github span { display: none; }
   .resources { font-size: 13px; gap: 9px; }
   .resources .pill { padding: 6px 10px; font-size: 13px; }
-  .intro { display: block; text-align: center; }
+  /* 地址栏收放时保持标题和下载入口的排版，避免改变演示的滚动起点。 */
+  .intro { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 14px; text-align: center; }
   .feature { padding-block: 22px 16px; gap: 10px; }
-  #tagline { font-size: clamp(27px, 8vw, 37px); }
+  #tagline { flex-basis: 100%; font-size: clamp(27px, 8vw, 37px); }
   #tagline:lang(en) { font-size: clamp(24px, 7.9vw, 38px); }
-  .actions { justify-content: center; margin: 14px 0 3px; }
+  .actions { align-self: center; justify-content: center; margin: 0; }
   .actions .pill { font-size: 14px; padding: 8px 14px; }
   .platform-summary { font-size: 12px; margin-top: 0; }
   .support-title { font-size: clamp(15px, 4.2vw, 18px); }
@@ -438,9 +439,6 @@ footer a:not(.brand):hover { text-decoration: underline; text-underline-offset: 
 }
 @media (max-width: 720px) and (max-height: 810px) {
   .player { --scale: .8; height: 490px; }
-  .intro { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 14px; }
-  #tagline { flex-basis: 100%; }
-  .actions, .platform-summary { align-self: center; margin: 0; }
 }
 @media (max-width: 560px) {
   .agents { grid-template-columns: repeat(2, max-content); gap: 12px clamp(10px, 4vw, 20px); }

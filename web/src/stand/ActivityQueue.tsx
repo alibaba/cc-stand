@@ -96,8 +96,11 @@ export function ActivityQueue({ entries, subscriptions }: { entries: ActivityEnt
   }, [split, active, activeId])
   useEffect(() => {
     if (detailPanel.current) detailPanel.current.scrollTop = 0
-    if (!split && active?.id) {
-      list.current?.querySelector('[data-current="true"]')?.scrollIntoView?.({ block: "start" })
+    // 只滚动动态列表，避免行内详情展开时把嵌入演示的页面也拉到选中行。
+    const panel = list.current
+    if (!split && active?.id && panel) {
+      const row = panel.querySelector('[data-current="true"]')
+      if (row) panel.scrollTop += row.getBoundingClientRect().top - panel.getBoundingClientRect().top
     }
   }, [active?.id, split])
   const reset = () => {
