@@ -17,7 +17,7 @@
   const opening = stage.querySelectorAll(".intro, .demo-head, #demo-playlist, .story-actions")
   const manual = matchMedia("(max-height: 560px), (prefers-reduced-motion: reduce)")
   let current = null
-  let origin, lead, stride, storyEnd, width, targetWidth, zoom, dx, dy
+  let origin, lead, stride, storyEnd, stacked, width, targetWidth, zoom, dx, dy
   let lastZoom = -1
 
   function sendFrame() {
@@ -55,8 +55,8 @@
       stage.style.setProperty("--shift", -42 * k + "px")
       stage.style.setProperty("--guide", clamp((k - .55) / .45))
       const scale = 1 + (zoom - 1) * k
-      // 窗口按比例放大，宽屏余下的空间交给应用原有的响应式布局。
-      box.style.width = k ? (width + (targetWidth - width) * k) / scale + "px" : ""
+      // 窄屏只平移，避免每帧改变 iframe 的视口，触发内部应用重排。
+      box.style.width = !stacked && k ? (width + (targetWidth - width) * k) / scale + "px" : ""
       box.style.transform = k ? `translate(${dx * k}px, ${dy * k}px) scale(${scale})` : ""
     }
     const position = Math.max(0, (offset - lead) / stride)
@@ -71,13 +71,16 @@
   function measure() {
     if (manual.matches) return
     const vh = parseFloat(getComputedStyle(stage).minHeight)
-    const overhang = Math.max(0, stage.offsetHeight - vh)
-    // 尺寸按未变换的网格单元计算。窄屏先让首屏标题自然滚出，再固定演示。
+    // 窄屏先按实际行数给章节按钮留出空间，再量首屏需要自然滚出的高度。
     width = box.parentElement.clientWidth
-    const stacked = innerWidth <= 1000
+    stacked = innerWidth <= 1000
+    if (stacked) stage.style.setProperty("--theater-width", width + "px")
     const top = Math.max(86, Math.min(114, vh * .14))
     const bottom = controls.offsetHeight + 18
-    const h = Math.min(vh - top - bottom, box.offsetHeight * (stacked ? 1.1 : 1.32))
+    const available = vh - top - bottom
+    box.style.maxHeight = stacked ? available + "px" : ""
+    const overhang = Math.max(0, stage.offsetHeight - vh)
+    const h = stacked ? box.offsetHeight : Math.min(available, box.offsetHeight * 1.32)
     targetWidth = stacked ? width : Math.min(innerWidth * .8, 1160, Math.max(width, h * 2.02))
     const above = (vh - h + top - bottom) / 2
     zoom = h / box.offsetHeight
@@ -151,7 +154,7 @@
     if (manual.matches) {
       show(null)
       nav.style.removeProperty("--progress")
-      box.style.width = box.style.transform = ""
+      box.style.width = box.style.maxHeight = box.style.transform = ""
     }
     translate()
   }

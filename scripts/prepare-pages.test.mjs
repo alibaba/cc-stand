@@ -91,7 +91,7 @@ test("Pages rejects a mismatched release or a link to an unrelated asset", t => 
   assert.match(render().stderr, /Invalid release URL/)
 })
 
-test("Pages drops partial star history on HTTP 403 and still requires release and contributor data", t => {
+test("Pages aggregates public star dates across pages and drops partial results", t => {
   const cwd = mkdtempSync(join(tmpdir(), "cc-stand-pages-data-"))
   const read = name => JSON.parse(readFileSync(join(cwd, "build/release-pages", name), "utf8"))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -106,13 +106,16 @@ test("Pages drops partial star history on HTTP 403 and still requires release an
   const script = step[1].replace(/^          /gm, "")
   writeFileSync(join(cwd, "gh"), `#!/bin/sh
 case "$*" in
-  *stargazers*)
-    echo 2026-12-01
-    if [ "$FAIL" = stars ]; then echo "HTTP 403" >&2; exit 1; fi
-    printf '2026-12-01\\n2026-12-03\\n' ;;
+  *--paginate*--slurp*'repos/alibaba/cc-stand/stargazers/history?per_page=30')
+    echo '[[{"week":1798329600,"days":[0,1,0,0,0,2,0]}]'
+    case "$FAIL" in
+      stars) echo "HTTP 403" >&2; exit 1 ;;
+      incomplete) echo ']' ;;
+      *) echo ',[{"week":1797724800,"days":[1,0,0,0,0,0,0]}]]' ;;
+    esac ;;
   *latestRelease*)
     [ "$FAIL" != release ] || exit 1
-    echo '{"stargazerCount":3,"latestRelease":{"tagName":"v4.0.0"}}' ;;
+    echo '{"stargazerCount":4,"latestRelease":{"tagName":"v4.0.0"}}' ;;
   *defaultBranchRef*)
     [ "$FAIL" != contributors ] || exit 1
     echo '[{"data":{"repository":{"defaultBranchRef":{"target":{"history":{"nodes":[]}}}}}}]' ;;
@@ -124,11 +127,21 @@ esac
   })
   const complete = run("")
   assert.equal(complete.status, 0, complete.stderr)
-  assert.deepEqual(read("repository.json").starHistory, [{ date: "2026-12-01", count: 2 }, { date: "2026-12-03", count: 1 }])
-  const restricted = run("stars")
-  assert.equal(restricted.status, 0, restricted.stderr)
-  assert.match(restricted.stdout, /::warning::/)
-  assert.deepEqual(read("repository.json"), { stargazerCount: 3, latestRelease: { tagName: "v4.0.0" }, starHistory: [] })
+  const metadata = { stargazerCount: 4, latestRelease: { tagName: "v4.0.0" } }
+  assert.deepEqual(read("repository.json"), {
+    ...metadata,
+    starHistory: [
+      { date: "2026-12-20", count: 1 },
+      { date: "2026-12-28", count: 1 },
+      { date: "2027-01-01", count: 2 },
+    ],
+  })
+  for (const failure of ["stars", "incomplete"]) {
+    const result = run(failure)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /::warning::/)
+    assert.deepEqual(read("repository.json"), { ...metadata, starHistory: [] })
+  }
   assert.notEqual(run("release").status, 0)
   assert.notEqual(run("contributors").status, 0)
 })

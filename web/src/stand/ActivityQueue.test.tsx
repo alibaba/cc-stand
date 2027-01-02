@@ -78,6 +78,23 @@ describe("动态和对话的审核范围", () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it("aligns an inline selection inside the queue without scrolling the embedding page", async () => {
+    const { client, user } = setup()
+    const item = row("first", "ignored")
+    vi.spyOn(api, "get").mockResolvedValue(item)
+    render(<QueryClientProvider client={client}><ActivityQueue entries={entries([item])} subscriptions={[sub]} /></QueryClientProvider>)
+    const rows = screen.getByRole("list", { name: "动态列表" })
+    const panel = rows.parentElement!
+    const button = within(rows).getByRole("button")
+    panel.scrollTop = 20
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 320, 400))
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 180, 320, 60))
+    button.scrollIntoView = vi.fn()
+    await user.click(button)
+    expect(button.scrollIntoView).not.toHaveBeenCalled()
+    expect(panel.scrollTop).toBe(100)
+  })
+
   it("freezes exactly the filtered ids, retains arrivals and never posts a global dismiss", async () => {
     const { client, user, post } = setup()
     const view = (rows: InboxRow[]) => <QueryClientProvider client={client}><ActivityQueue entries={entries(rows)} subscriptions={[sub, other]} /></QueryClientProvider>

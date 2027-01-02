@@ -295,7 +295,10 @@ export function DemoCoachmark({ en }: { en: boolean }) {
 
   React.useEffect(() => {
     if (exploring) return
-    const onPointerDown = (event: PointerEvent) => {
+    const onPointer = (event: PointerEvent) => {
+      // 触屏滚动会以 pointercancel 结束，等手指抬起再处理轻触。
+      const trigger = event.pointerType === "touch" ? "pointerup" : "pointerdown"
+      if (event.type !== trigger) return
       if (document.querySelector(".demo-script-dialog")) return
       const path = event.composedPath()
       if (path.some(node => node instanceof Element && node.closest(".demo-director, .demo-coachmark"))) return
@@ -328,11 +331,13 @@ export function DemoCoachmark({ en }: { en: boolean }) {
     }
     document.addEventListener("click", onClick, true)
     document.addEventListener("keydown", onKey)
-    document.addEventListener("pointerdown", onPointerDown, true)
+    document.addEventListener("pointerdown", onPointer, true)
+    document.addEventListener("pointerup", onPointer, true)
     return () => {
       document.removeEventListener("click", onClick, true)
       document.removeEventListener("keydown", onKey)
-      document.removeEventListener("pointerdown", onPointerDown, true)
+      document.removeEventListener("pointerdown", onPointer, true)
+      document.removeEventListener("pointerup", onPointer, true)
     }
   }, [exploring, step, stepIndex])
 
