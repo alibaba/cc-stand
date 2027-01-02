@@ -51,6 +51,7 @@ function backend() {
       case "/api/cc": return { cc }
       case "/api/subscriptions": return [group]
       case "/api/inbox": return inbox
+      case "/api/inbox/round-1": return inbox[0]
       case "/api/missions": return { records: [] }
       case "/api/continuations": return { entries: [] }
       case "/api/plugins": return { plugins: [{ id: "calendar", name: "日历", installed: true, enabled: true, triggers: [{ id: "before_event", name: "会议开始前" }] }] }
@@ -122,7 +123,7 @@ it("walks 认识和调教一个 Stand", async () => {
   await user.click(standPages().getByRole("link", { name: "动态" }))
   const runs = within(await screen.findByRole("list", { name: "运行记录" }))
   await user.click(runs.getByText("产品共创群"))
-  expect(runs.getByText("今天 16:00 可以进入评审。")).toBeInTheDocument()
+  expect(await runs.findByText("今天 16:00 可以进入评审。")).toBeInTheDocument()
 
   // 知识与技能：固定三份，打开就是工作指南，第一行是职责
   await user.click(standPages().getByRole("link", { name: "知识与技能" }))
