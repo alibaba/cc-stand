@@ -133,8 +133,17 @@ func main() {
 		runInitMemory(os.Args[2:])
 	case "dream":
 		runDream(os.Args[2:])
-	case "tui", "ui":
+	case "tui":
 		runTUI(os.Args[2:])
+	case "ui":
+		// 保留原终端入口及其连接参数。
+		if len(os.Args) == 2 || strings.HasPrefix(os.Args[2], "-") && !cliHelpToken(os.Args[2]) {
+			runTUI(os.Args[2:])
+			return
+		}
+		if err := runUI(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
 	case "status":
 		runStatusCmd(os.Args[2:])
 	case "handoff-id":
@@ -874,6 +883,7 @@ commands:
 
 headless console (client of a running server, no browser needed):
   tui          full-screen console: Inbox / Runtime / Settings (over SSH)
+  ui           查看、发布和操作当前对话的 A2UI 卡片，无参数时打开终端控制台
   status       show server, daemon, dws, and inbox overview
   handoff-id   为当前 Proxy 任务取得稳定请求 ID
   talk         从原 Agent App 发起临时单聊并接收回复

@@ -1,3 +1,4 @@
+import { uiInstruction } from "@/a2ui/instruction"
 import * as React from "react"
 import {
   AlertCircle,
@@ -420,12 +421,12 @@ export function AgentBubble({
     .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
   const allInstructions = React.useMemo(() => {
     const raw = traceItem.instructions ?? []
-    const current = raw.filter((instruction) => !instruction.owner_authored)
+    const current = raw.filter(ins => !ins.owner_authored && !uiInstruction(traceItem, ins.content))
     if (isProactive && msgs[0]?.content) {
       current.unshift({ at: traceItem.created_at, content: msgs[0].content })
     }
     return current
-  }, [traceItem.instructions, traceItem.created_at, isProactive, msgs])
+  }, [traceItem, isProactive, msgs])
   const draft = [item.decision?.reply_draft, item.reply_draft].find((value) => value?.trim()) || ""
   const hasActionPlan = !!item.action_plan
   const lastProxyTextOrResult = React.useMemo(() => {
@@ -1652,7 +1653,7 @@ export function ProcessTrace({ item, processItem, onOpenMission }: { item: Inbox
   const traceItem = processItem ?? item
   const events = React.useMemo(() => mergeMissionCommandEvents(traceItem.events ?? [])
     .filter((event) => event.role !== "user" && (!event.control || isACPProgressEvent(event))), [traceItem.events])
-  const instructions = traceItem.instructions ?? []
+  const instructions = traceItem.instructions?.filter(ins => !uiInstruction(traceItem, ins.content)) ?? []
   if (events.length === 0 && instructions.length === 0) return <p className="text-xs text-text-muted">还没有处理过程。</p>
   return events.length > 0
     ? <InlineEventTrace events={events} instructions={instructions} subscriptionId={traceItem.subscription_id} itemId={traceItem.id} onOpenMission={onOpenMission} />

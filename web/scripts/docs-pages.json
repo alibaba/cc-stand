@@ -45,6 +45,13 @@
     }
   },
   {
+    "slug": "a2ui",
+    "navTitle": "对话交互卡片",
+    "description": "在 Stand 对话中创建和更新 A2UI 卡片，继续填写草稿，回看提交时的题目和答案。",
+    "source": "docs/user-guide/a2ui.md",
+    "group": "使用指南"
+  },
+  {
     "slug": "peer-handoff",
     "navTitle": "外部任务交接",
     "description": "通过 CLI 在 cc-stand 和 task-intake 之间交接任务，核对状态通知、审批策略与联调限制。",

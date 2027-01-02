@@ -153,9 +153,13 @@ func (e *Engine) StandChatItems(ctx context.Context, sessionID string) ([]*Inbox
 	return items, nil
 }
 
+type uiChatInput struct {
+	session, actor, instanceID string
+}
+
 // openStandChatRound 为本人对这个 Stand 说的一句话建一个控制台发起的轮次，记到当前会话上；
 // eventID 是开出它的事件。只由派发器的处理方调用；入口是 StartStandChat（见 events.go）。
-func (e *Engine) openStandChatRound(standID, content string, attachments []platformapi.Attachment, eventID int64) (*InboxItem, error) {
+func (e *Engine) openStandChatRound(standID, content string, attachments []platformapi.Attachment, eventID int64, ui *uiChatInput) (*InboxItem, error) {
 	content = strings.TrimSpace(content)
 	if content == "" && len(attachments) == 0 {
 		return nil, fmt.Errorf("console instruction is empty")
@@ -173,6 +177,9 @@ func (e *Engine) openStandChatRound(standID, content string, attachments []platf
 	chat, err := e.currentStandChat(standID)
 	if err != nil {
 		return nil, err
+	}
+	if ui != nil && ui.session != chat.SessionID {
+		return nil, uiGone()
 	}
 	rule, err := e.ensureStandChatCC(ws, standID)
 	if err != nil {
@@ -193,6 +200,9 @@ func (e *Engine) openStandChatRound(standID, content string, attachments []platf
 		item.ChatSession = chat.SessionID
 		item.SendPolicy = rule.EffectiveSendPolicy()
 		item.EventID = eventID
+		if ui != nil {
+			markUIActor(item, ui.actor, ui.instanceID)
+		}
 	})
 }
 

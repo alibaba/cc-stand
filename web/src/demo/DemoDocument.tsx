@@ -34,7 +34,8 @@ const guideGroups = [
     gettingStarted, readGuide("configuration"),
   ] },
   { name: "功能指南", icon: Layers, items: [
-    readGuide("stand-chat"), readGuide("codex-usage"), readGuide("agent-initiated-conversation", "发起临时单聊"),
+    readGuide("stand-chat"), readGuide("a2ui", "对话交互卡片"), readGuide("codex-usage"),
+    readGuide("agent-initiated-conversation", "发起临时单聊"),
   ] },
   { name: "场景问答", icon: MessagesSquare, items: docPages
     .filter(page => page.group === "场景问答")

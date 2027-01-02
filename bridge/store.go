@@ -418,6 +418,9 @@ func (s *Store) loadLocked(retention time.Duration, cfg *dingconfig.Config) erro
 			return err
 		}
 	}
+	if _, err := s.db.db.Exec(uiSchema); err != nil {
+		return fmt.Errorf("bridge: prepare console surfaces: %w", err)
+	}
 	if s.readStats != nil {
 		s.readStats.startupRowsLoaded = int64(len(st.Inbox) + len(summaries))
 	}

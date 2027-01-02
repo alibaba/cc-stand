@@ -544,7 +544,15 @@ func (e *Engine) subscriptionForItemLocked(item *InboxItem) (dingconfig.Subscrip
 	if !ok {
 		return base, false
 	}
+	if item.UIActor != "" {
+		base.AgentRole, base.OwnerName = dingconfig.AgentRoleStandard, ""
+		base.ExecutionPolicy = dingconfig.ExecutionPolicyDisabled
+		base.AllowCrossSubscriptionCoordination = new(bool)
+	}
 	if item.CCID == "" {
+		if item.UIInstanceID != "" {
+			return base, true
+		}
 		return e.applyCCTakeover(base), true
 	}
 	b, found := e.ccBinding(item.CCID)
@@ -964,6 +972,13 @@ const (
 // 有就打上它的 Stand 和 CC。可用的 CC 会固定到轮次结束。
 func (e *Engine) beginCCRound(subID, itemID string) (ccBinding, ccRoundState, string) {
 	item := e.store.ItemSnapshot(itemID)
+	// 没有绑定 CC 的卡片沿用原订阅，排队期间新建的 CC 不能接收它的输入。
+	if item != nil && item.UIInstanceID != "" && item.CCID == "" {
+		if _, found, err := e.store.TakeoverCC(subID); err != nil || found {
+			return ccBinding{}, ccRoundBlocked, "界面所属对话的接管 CC 已变化"
+		}
+		return ccBinding{}, ccRoundLegacy, ""
+	}
 	// fixed：轮次已经指定了 CC（叠加、点名、语义匹配或接力），不改由当前的接管 CC 处理。
 	fixed := item != nil && (item.CCStacked || item.CCVersion != "" || item.Continuation != nil)
 	ws := e.ccWorkspace()
@@ -1111,6 +1126,13 @@ func (e *Engine) finishCCRound(sub dingconfig.SubscriptionConfig, b ccBinding, i
 }
 
 func ccRoundLogLine(sub dingconfig.SubscriptionConfig, item *InboxItem, now time.Time) string {
+	if item.UIInstanceID != "" {
+		source := "本人操作"
+		if item.UIActor != "" {
+			source = "渲染器回传"
+		}
+		return fmt.Sprintf("- %s 界面%s → %s\n", now.Format("15:04"), source, item.Status)
+	}
 	if item.isTimer() {
 		return fmt.Sprintf("- %s 定时 CC（计划 %s）→ %s\n", now.Format("15:04"), item.TimerDueAt.Format(time.RFC3339), item.Status)
 	}

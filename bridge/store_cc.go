@@ -338,6 +338,12 @@ func (s *Store) DeleteCCBySource(kind, ref string) (int, error) {
 	if _, err := tx.Exec("DELETE FROM cc_sessions WHERE cc_id IN (SELECT id FROM cc WHERE source_kind=? AND source_ref=?)", kind, ref); err != nil {
 		return 0, err
 	}
+	if kind == CCSourceConversation {
+		// 对话里也可以有本人手工创建、没有 CC 的界面。
+		if _, err := tx.Exec("DELETE FROM console_surfaces WHERE scope=?", ref); err != nil {
+			return 0, err
+		}
+	}
 	result, err := tx.Exec("DELETE FROM cc WHERE source_kind=? AND source_ref=?", kind, ref)
 	if err != nil {
 		return 0, err

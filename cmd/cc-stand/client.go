@@ -214,10 +214,15 @@ func doAPIRequestContext(ctx context.Context, client *http.Client, configPath, m
 	}
 	capability := currentTurnCapability()
 	ownerControlAllowed := isLoopbackControlURL(req.URL)
+	// 活动轮次期间，界面的本人读取和写入接受同样的控制凭据。
+	uiRead := method == http.MethodGet && req.URL.Path == "/api/ui/surfaces" &&
+		!hasImplicitProxyContext() && os.Getenv(bridge.ExecIDEnv) == ""
 	if headers[bridge.HistoryExecCapabilityHeader] != "" {
 		if !ownerControlAllowed || capability != "" {
 			return apiResponse{}, fmt.Errorf("execution history requires a local service")
 		}
+	}
+	if uiRead || headers[bridge.HistoryExecCapabilityHeader] != "" {
 		local := *client
 		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &local
@@ -225,7 +230,7 @@ func doAPIRequestContext(ctx context.Context, client *http.Client, configPath, m
 	if capability != "" {
 		req.Header.Set(bridge.ProxyTurnCapabilityHeader, capability)
 		req.Header.Set(bridge.ProxySubscriptionHeader, strings.TrimSpace(os.Getenv(bridge.ProxySubscriptionEnv)))
-	} else if ownerControlAllowed && isMutatingHTTPMethod(method) && headers[bridge.HistoryExecIDHeader] == "" {
+	} else if ownerControlAllowed && (isMutatingHTTPMethod(method) || uiRead) && headers[bridge.HistoryExecIDHeader] == "" {
 		// Owner authority belongs to the human control process and is stripped
 		// from every Agent session. Carry it on ordinary CLI control-plane calls
 		// so they remain usable while a standard Proxy Turn is active.

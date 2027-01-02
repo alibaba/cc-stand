@@ -58,6 +58,9 @@ const (
 	OpKnowledgeShare         Operation = "knowledge.share"                 // 让所有对话都能查到某些资料
 	OpKnowledgeDocCCWrite    Operation = "knowledge.doc_cc.write"          // 配置、修改或删除文档变化 CC
 	OpKnowledgeDistill       Operation = "knowledge.distill"               // 手动触发从改稿更新知识
+	OpUIRead                 Operation = "ui.read"                         // 本人查看界面
+	OpUIEmit                 Operation = "ui.emit"                         // 本人发布界面
+	OpUIAction               Operation = "ui.action"                       // 本人提交界面操作
 
 	// 配置与规则：本人，或带全局管理身份的 Agent 轮次。
 	OpConfigWrite               Operation = "config.write"
@@ -111,6 +114,9 @@ var policies = map[Operation]Policy{
 	OpKnowledgeShare:         OwnerOnly,
 	OpKnowledgeDocCCWrite:    OwnerOnly,
 	OpKnowledgeDistill:       OwnerOnly,
+	OpUIRead:                 OwnerOnly,
+	OpUIEmit:                 OwnerOnly,
+	OpUIAction:               OwnerOnly,
 
 	OpConfigWrite:               OwnerOrGlobalAgent,
 	OpGlobalSettingsWrite:       OwnerOrGlobalAgent,
