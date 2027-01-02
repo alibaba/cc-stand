@@ -136,8 +136,8 @@ describe("useAllActivity", () => {
     ])
     // 全局列表按对话各查一次
     expect(get.mock.calls.map(([path]) => path).filter(path => path.startsWith("/api/missions?")).sort()).toEqual([
-      "/api/missions?subscription_id=sub-a&scope=&include_archived=false&offset=0&limit=20",
-      "/api/missions?subscription_id=sub-b&scope=&include_archived=false&offset=0&limit=20",
+      "/api/missions?subscription_id=sub-a&limit=100",
+      "/api/missions?subscription_id=sub-b&limit=100",
     ])
   })
 
@@ -177,7 +177,7 @@ describe("useConversationActivity", () => {
     await waitFor(() => expect(result.current).toHaveLength(2))
     expect(result.current.map(entry => entry.id).sort()).toEqual(["mission-a-only", "reply-mine"])
     expect(get.mock.calls.map(([path]) => path).filter(path => path.startsWith("/api/missions?"))).toEqual([
-      "/api/missions?subscription_id=sub-a&scope=&include_archived=false&offset=0&limit=20",
+      "/api/missions?subscription_id=sub-a&limit=100",
     ])
   })
 })
@@ -199,6 +199,28 @@ describe("usePendingActivityCount", () => {
     const { result } = renderHook(() => usePendingActivityCount("sub-a"), { wrapper })
     // 只有等你批准的草稿算；「对你说」（pending_reply）是 Stand 给你的回话
     await waitFor(() => expect(result.current).toBe(1))
+  })
+})
+
+describe("停住的事项", () => {
+  it("列进待你处理并写明原因，处理完回到进行中；结束了的不算", async () => {
+    const stopped = { status: "waiting" as const, stopped: [{ reason: "listen_stopped" as const }] }
+    mockBackend({ missions: { "sub-a": [
+      mission("running", { progress: "照常" }),
+      mission("moved", { assignment: { state: "unconfirmed", stand_id: "review", confirmed_stand_id: "own-a" }, work: { status: "following", stopped: [{ reason: "end_proposed" }] } }),
+      mission("quiet", { progress: "问过了", work: stopped }),
+      mission("ended", { archived_at: "2026-12-16T09:00:00Z", work: stopped }),
+      mission("orphan", { assignment: { state: "cc_missing" } }),
+    ] } })
+    const { result } = renderHook(() => useConversationActivity("sub-a"), { wrapper })
+    await waitFor(() => expect(result.current).toHaveLength(5))
+    expect(Object.fromEntries(result.current.map(entry => [entry.id, [entry.status, entry.detail]]))).toEqual({
+      "mission-running": ["active", "照常"],
+      "mission-moved": ["pending", "事项停住了：已改派，等你确认、Stand 提议结束"],
+      "mission-quiet": ["pending", "事项停住了：等了 7 天没有新记录"],
+      "mission-ended": ["done", undefined],
+      "mission-orphan": ["active", undefined],
+    })
   })
 })
 

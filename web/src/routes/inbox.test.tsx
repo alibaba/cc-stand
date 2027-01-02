@@ -33,10 +33,15 @@ vi.mock("@/stand/ConversationStandControl", () => ({
   ),
   ConversationStandPanel: ({ initialRuleId }: { initialRuleId?: string }) => <p>CC 面板{initialRuleId ? `：${initialRuleId}` : ""}</p>,
 }))
-vi.mock("@/stand/ConversationActivity", () => ({ ConversationActivity: () => <p>动态列表</p> }))
+vi.mock("@/stand/ConversationActivity", () => ({
+  ConversationActivity: ({ onListMissions }: { onListMissions: () => void }) => <><p>动态列表</p><button type="button" onClick={onListMissions}>全部事项</button></>,
+}))
 vi.mock("@/components/sidebar/sidebar", () => ({ Sidebar: () => null }))
 vi.mock("@/components/timeline/timeline", () => ({ Timeline: () => <p>时间线</p> }))
-vi.mock("@/components/missions/mission-panel", () => ({ MissionPanelBody: () => <p>事项详情</p> }))
+vi.mock("@/components/missions/mission-panel", () => ({
+  MissionPanelBody: ({ view, onSelect }: { view: { kind: string }; onSelect: (id: string) => void }) =>
+    view.kind === "list" ? <button type="button" onClick={() => onSelect("ended")}>事项列表</button> : <p>事项详情</p>,
+}))
 vi.mock("@/components/inbox/cross-org-notice", () => ({
   CrossOrgAuthorizeBar: () => null,
   ExternalOrgBadge: () => <span>外部组织</span>,
@@ -89,6 +94,19 @@ describe("InboxPage", () => {
     useSearch.mockReturnValue({ mission: "linked" })
     view.rerender(<InboxPage />)
     expect(screen.getByText("事项详情")).toBeVisible()
+  })
+
+  it("从动态进到全部事项，点开一件，返回都回到动态", async () => {
+    const user = userEvent.setup()
+    useSearch.mockReturnValue({ side: "activity" })
+    renderInbox()
+    await user.click(screen.getByRole("button", { name: "全部事项" }))
+    await user.click(screen.getByRole("button", { name: "返回动态" }))
+    await user.click(screen.getByRole("button", { name: "全部事项" }))
+    await user.click(screen.getByRole("button", { name: "事项列表" }))
+    expect(screen.getByText("事项详情")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "返回动态" }))
+    expect(screen.getByText("动态列表")).toBeVisible()
   })
 
   it("shows the conversation with only the CC capsule in its title row", () => {

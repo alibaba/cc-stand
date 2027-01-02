@@ -1000,7 +1000,7 @@ cc-stand mission reopen <mission_id>
 
 `mission note` 一条条追加查到了什么、约定了什么，写过的不改；`--message` 指明依据的是本轮哪条触发消息，原话会一起留下。`mission expect` 记下在等谁的什么，`--who` 可以是 `requester`（发起人）、`member`（关注成员，加 `--name`）、`owner`（你）或 `external`（对话之外的事）；Stand 建的同时最多 3 条，不会自己过期，也不会因此发消息。`brief` 是当前工作摘要里由人写的三部分，每次整段覆盖，旧版留在 `ledger` 里；它只供阅读，不会触发任何动作。`mission show` 的 `work` 是系统从经过里算出来的现状。
 
-开着长期跟进的事，Stand 的 `mission archive` 只记成提议，返回 `end_proposed`，由你决定要不要结束。长期跟进、关注成员和发起人只有你能改，Agent 改不了。
+开着长期跟进的事，Stand 的 `mission archive` 只记成提议，返回 `end_proposed`，由你决定要不要结束。长期跟进、关注成员和发起人只有你能改，Agent 改不了。在哪里开、停住了怎么处理，见[跟一件几周的事](./long-running.md)。
 
 把这条 CC 改交给另一个 Stand 之后，它名下没结束的事会先停下：新的 Stand 只能读，等你确认由它接着跟。换回原来的 Stand 不用确认。
 
@@ -1023,7 +1023,7 @@ cc-stand mission reopen <mission_id>
 等待联系人回复时释放执行资源；后续真实消息触发后，由模型根据记录继续处理。
 阶段反馈不需要机械确认。周期提醒仍使用 `schedule`，原 CC 一次性跟进可用 `continuation wake`。
 
-控制台“事项”页支持按订阅查看“我发起的 / 我参与的”、摘要和内部往来；实际执行操作复用 Inbox。
+控制台在对话右侧的「动态」里列出这个对话没结束的事项，停住的排在「待你处理」；「全部事项（含已结束）」按“我发起的 / 我参与的”筛选。实际执行操作复用 Inbox。
 账号本人可使用本地 CLI 控制记录，`--subscription <id>` 指定发起订阅。
 本机 owner CLI 需要服务和 CLI 都设置独立的 `CC_STAND_OWNER_CONTROL_TOKEN`；不把它配置在
 Agent 环境或日志里。Agent 使用当前 Turn capability，不能通过请求正文自称 owner。

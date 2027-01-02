@@ -24,6 +24,14 @@
     "legacy": true
   },
   {
+    "slug": "long-running",
+    "navTitle": "跟一件几周的事",
+    "description": "让 Stand 跟着一件要做几周的事：长期跟进、谁来叫醒、回复要不要批准分开定，停住了怎么看、怎么处理。",
+    "source": "docs/user-guide/long-running.md",
+    "group": "使用指南",
+    "legacy": true
+  },
+  {
     "slug": "plugins",
     "navTitle": "插件接入",
     "description": "查看 cc-stand 支持的 Agent 和消息平台，了解插件类型、实例、账号的关系及各自的能力边界。",

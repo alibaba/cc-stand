@@ -4,8 +4,9 @@ import { cn } from "@/lib/utils"
 import { StandAvatar, StandCharacterPicker, type StandCharacter } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { nextStandCharacter, type Stand } from "./stands"
-import { useConversationStand, usePatchStand, useSaveStandConfig, useStands } from "./api"
+import { defaultDelegationId, nextStandCharacter, type Stand } from "./stands"
+import { useConversationStand, usePatchStand, useStands } from "./api"
+import { useReassignDialog } from "./ReassignDialog"
 
 // 占位 Stand 的页面顶部：它是这个对话「默认 Stand 的位置」。
 // 起名字 → 转为正式 Stand（记忆保留）；绑定已有 Stand → 默认位置换人，占位隐藏、记忆保留，选回它即可恢复。
@@ -19,7 +20,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig }:
   const stands = useStands()
   const patchStand = usePatchStand()
   const defaults = useConversationStand(stand.conversationId ?? "")?.config
-  const saveConfig = useSaveStandConfig()
+  const { reassign, dialog } = useReassignDialog()
   const [mode, setMode] = useState<"idle" | "name" | "bind">("idle")
   // 起名时默认沿用它现在的形象
   const [form, setForm] = useState<{ name: string; character: StandCharacter }>(() => ({ name: "", character: stand.character ?? nextStandCharacter(stands) }))
@@ -89,7 +90,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig }:
               <span className="min-w-0 flex-1 truncate text-sm">{candidate.name}</span>
               <input type="radio" name={`${id}-bind`} className="size-4 accent-primary" checked={boundId === candidate.id}
                 onChange={() => {
-                  saveConfig({ subscriptionId: stand.conversationId!, config: { ...defaults, standId: candidate.id } })
+                  void reassign({ ccId: defaultDelegationId, standId: candidate.id, change: { subscriptionId: stand.conversationId!, config: { ...defaults, standId: candidate.id } } })
                   setMode("idle")
                 }} />
             </label>
@@ -97,6 +98,7 @@ export function PlaceholderStandBanner({ stand, compact = false, onOpenConfig }:
           <div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => setMode("idle")}>取消</Button></div>
         </div>
       )}
+      {dialog}
     </section>
   )
 }

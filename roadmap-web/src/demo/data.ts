@@ -224,9 +224,13 @@ export function createDemoState(): DemoState {
     },
     executionSessions: [execution],
     missionHistory: {},
+    missionLedgers: {},
     missions: [{
       id: "mission-login-review",
       origin_subscription_id: product.id,
+      // 由这个群自己的 Stand 建的：给对话换 Stand 时会问要不要接着跟
+      origin_cc_id: "default",
+      origin_stand_id: `conversation-${product.id}`,
       participants: [product.id],
       goal: "确认新版登录页评审安排",
       context: "来自产品共创群的评审确认，需要结合视觉走查和工程检查。",

@@ -87,9 +87,11 @@ export function startEventStream(queryClient: QueryClient): () => void {
   source.addEventListener("cc_routing", () => {
     invalidate({ queryKey: standKeys.cc }, true)
   })
+  // 改派、删除 CC 会改变它名下事项的归属
   source.addEventListener("cc_changed", () => {
     invalidate({ queryKey: standKeys.cc })
     invalidate({ queryKey: standKeys.stands })
+    invalidate({ queryKey: ["missions"] })
   })
   source.addEventListener("plugins_changed", () => {
     invalidate({ queryKey: standKeys.plugins })

@@ -1322,6 +1322,7 @@ Server-Sent Events。前端应打开一个长连接，用于刷新控制台状�
 }
 ```
 
+- `GET /api/missions` 按 `updated_at` 倒序，`limit` 默认 25、至多 100，还有下一页时带 `next_offset`。很久没有动静的事项因此排在最后，要找停住的就取到底。
 - 没有来源 CC 的旧事项没有 `origin_cc_id` 和 `assignment`。`assignment.state` 为 `active`、`unconfirmed`（已改派，等本人确认）或 `cc_missing`（来源 CC 已删除，没有 `stand_id`）。`requester` 可能没有。
 - `GET /api/missions/{id}` 另有 `ledger`，是最近 50 条经过，按 `seq` 升序；更早的还有时 `ledger_more` 为 true。每条有 `seq`、`kind`、`created_at`、`by`（`stand`、`owner`、`bridge`），按种类另有 `stand_id`、`by_round`、`part`、`text`、`baseline`、`state`、`reason`。`kind` 现有 `followup`、`question`、`pending`、`dismissed`、`follow_changed`、`members_changed`、`state_changed`、`stand_confirmed`、`cleared`，遇到不认识的照常列出。单条正文超过 2000 字会截断。
 - `POST /api/missions/{id}/confirm-stand`：来源 CC 改派之后，本人确认由新的 Stand 接着跟。请求 `{"stand_id":"stand_b"}`，取自 `assignment.stand_id`。CC 这时又换了 Stand、已删除，或者事项没有来源 CC，返回 409 `mission_stand_changed`，重新读取后再让本人决定。重复确认同一个 Stand 不多记。只给本人，带 Agent 身份的请求返回 403，全局 Agent 也一样。

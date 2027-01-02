@@ -79,7 +79,7 @@ export function InboxPage() {
   const delegationBack = React.useRef<(() => void) | null>(null)
   const [delegationEditing, setDelegationEditing] = React.useState(false)
   const sideBack = side === "delegation" && delegationEditing ? { label: "返回CC 列表", run: () => delegationBack.current?.() }
-    : side === "missions" && missionPanel?.kind === "detail" ? { label: "返回动态", run: () => setMissionPanel(null) }
+    : side === "missions" && missionPanel ? { label: "返回动态", run: () => setMissionPanel(null) }
     : { label: "返回对话", run: () => setSide(null) }
 
   // 动态可以只看某一类；从别处打开时回到全部
@@ -122,10 +122,11 @@ export function InboxPage() {
                   onReturnToList={rule ? () => {
                     void navigate({ to: "/subscriptions/$subscriptionId", params: { subscriptionId: subscription.id }, search: { mission, side: sideParam }, replace: true })
                   } : undefined} />
-              ) : missionPanel?.kind === "detail" ? (
+              ) : missionPanel ? (
                 <MissionPanelBody subscriptionId={subscription.id} view={missionPanel} selectedId={visibleRecord?.id} onSelect={openMission} />
               ) : (
-                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
+                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission}
+                  onListMissions={() => setMissionPanel({ kind: "list" })} />
               )}
             </ConversationSidePanel>
           )}

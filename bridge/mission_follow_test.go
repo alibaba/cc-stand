@@ -16,6 +16,7 @@ import (
 
 	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/mission"
+	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
 )
 
@@ -867,5 +868,64 @@ func TestMissionFollowSurvivesCrashAfterEachCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.e.store.missionClock = nil
+	}
+}
+
+// 定时 CC 的一轮没有谁发来的消息：它建的事项归这条 CC，发起人空着等本人指明，也不能拿定时的提示冒充对方的话。
+func TestMissionFromTimerRoundHasNoRequester(t *testing.T) {
+	w := newMissionWorld(t)
+	due := time.Now().Add(time.Hour).Truncate(time.Second)
+	timer := mustPutCCRule(t, w.e.store, CCRule{
+		ID: "cc-timer", StandID: w.other.ID, Folder: "项目", Prompt: "看看发布卡在哪",
+		Source: CCSource{Kind: CCSourceTimer, Ref: "launch"},
+		When:   CCWhen{Schedule: &dingconfig.CCSchedule{OnceAt: due.Format(time.RFC3339)}},
+	})
+	w.e.reloadCCs()
+	fireTimer(t, w.e, timer, due)
+	rounds := w.e.store.ListInbox()
+	if len(rounds) != 1 || !rounds[0].isTimer() {
+		t.Fatalf("timer rounds: %+v", rounds)
+	}
+	turn := w.running(rounds[0].ID)
+	record := turn.start("跟发布", "")
+	if record.OriginCCID != timer.ID || record.OriginStandID != w.other.ID || record.Requester != nil || record.Assignment.State != mission.StateActive {
+		t.Fatalf("timer mission: %+v", record)
+	}
+	prompt := rounds[0].Message.ID
+	turn.fails("note", MissionRecordRequest{ID: record.ID, Text: "对方说好了", MessageID: prompt}, "message_not_in_round")
+	turn.fails("expect", MissionRecordRequest{ID: record.ID, Text: "回话", WaitFor: &mission.WaitFor{Who: mission.WaitRequester}}, "requester_missing")
+	goal := "另一件"
+	if _, err := turn.do("start", MissionRecordRequest{Goal: &goal, SourceMessageID: prompt}); err == nil || err.Error() != "message_not_in_round" {
+		t.Fatalf("a timer prompt became a source message: %v", err)
+	}
+	turn.result("note", MissionRecordRequest{ID: record.ID, Text: "构建还没过"})
+	if entries := w.ledger(record.ID); len(entries) != 1 || entries[0].Message != nil {
+		t.Fatalf("ledger: %+v", entries)
+	}
+	// 本人指明之后，等的就是这个人。
+	w.ownerDo("requester", record.ID, MissionOwnerRequest{UserID: "u-jia", Name: "甲"})
+	turn.expect(record.ID, "确认回滚方案")
+}
+
+// 没有长期跟进会自己醒来这回事：要过几天再看一眼，由来源 CC 约一次唤醒。唤醒的那一轮带着这件事，记得进去。
+func TestMissionOriginCCWritesAfterItsOwnWake(t *testing.T) {
+	w := newMissionWorld(t)
+	ctx := context.Background()
+	turn := w.round(w.origin, "round-1", missionMessage("m1", "u-jia", "甲", "这几周一起把口径对完"))
+	record := turn.start("对口径", "")
+	w.ownerDo("follow", record.ID, MissionOwnerRequest{On: boolPointer(true)})
+	wake, err := w.e.SubmitContinuation(ctx, "wake", ContinuationRequest{ProxySubscriptionID: turn.key, MissionID: record.ID, After: "48h", Content: "看看样例给了没有"}, turn.capability, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.e.deliverContinuationWakes(ctx, time.Now().Add(49*time.Hour))
+	woken := w.running(internalItem(t, w.e, wake.ID).ID)
+	if seen, _ := woken.context(record.ID); woken.item.CCID != w.origin.ID || seen.ReadOnly || seen.SummaryOnly {
+		t.Fatalf("woken round: cc=%s %+v", woken.item.CCID, seen)
+	}
+	woken.result("note", MissionRecordRequest{ID: record.ID, Text: "样例还没给"})
+	entries := w.ledger(record.ID)
+	if last := entries[len(entries)-1]; last.Text != "样例还没给" || last.ByRound != woken.item.ID {
+		t.Fatalf("ledger: %+v", entries)
 	}
 }

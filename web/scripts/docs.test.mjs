@@ -16,6 +16,7 @@ const guides = [
   "getting-started.md",
   "architecture.md",
   "configuration.md",
+  "long-running.md",
   "peer-handoff.md",
   "codex-usage.md",
   "deployment.md",
@@ -123,7 +124,7 @@ test("Pages publishes one readable article at each canonical URL and preserves t
   execFileSync(process.execPath, [renderer, output])
   assert.ok(!existsSync(resolve(root, "docs")))
   const offline = readFileSync(output, "utf8")
-  assert.equal(offline.match(/<article>/g).length, 8)
+  assert.equal(offline.match(/<article>/g).length, 9)
   assert.doesNotMatch(offline, /cc-stand-docs-theme/)
   execFileSync(process.execPath, [renderer, output, "--pages"])
   assert.ok(readFileSync(output, "utf8") === offline, "--pages changed the offline edition")

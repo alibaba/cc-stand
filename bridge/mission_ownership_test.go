@@ -580,3 +580,24 @@ func TestMissionWithoutOriginCCKeepsWorking(t *testing.T) {
 		t.Fatalf("an old mission has nothing to confirm: %v", err)
 	}
 }
+
+// 改派之后，旧草稿还能不能批准发出，看那一轮有没有固定目标：按触发范围、关键词起的照样可以，
+// 点名和语义匹配起的（记着 CC 版本）不行。事项停不停住不改变这一点。
+func TestDraftsAfterReassign(t *testing.T) {
+	w := newMissionWorld(t)
+	plain := w.round(w.origin, "round-plain", missionMessage("m1", "u-jia", "甲", "看下登录报错")).item
+	pinned := w.round(w.origin, "round-pinned", missionMessage("m2", "u-jia", "甲", "再看一眼")).item
+	pinned.CCVersion = ccVersion(w.origin)
+	for _, item := range []*InboxItem{plain, pinned} {
+		if err := w.e.checkCCActions(item, true, ActionTypeReply); err != nil {
+			t.Fatalf("%s before reassign: %v", item.ID, err)
+		}
+	}
+	w.reassign(w.other.ID)
+	if err := w.e.checkCCActions(plain, true, ActionTypeReply); err != nil {
+		t.Fatalf("a plain draft can no longer be approved: %v", err)
+	}
+	if err := w.e.checkCCActions(pinned, true, ActionTypeReply); err == nil {
+		t.Fatal("a pinned draft moved to the new stand")
+	}
+}

@@ -11,7 +11,7 @@ import type { Subscription } from "@/types/api"
 import { isIMEComposing } from "@/lib/ime"
 import { cn } from "@/lib/utils"
 import { useReactionEmojis } from "@/api/queries"
-import { newCCId, useCCList } from "@/api/stands"
+import { newCCId, useCCList, type CCRule } from "@/api/stands"
 import { formatTime } from "@/lib/time"
 import { useAppStore } from "@/stores/app-store"
 import { ScriptCCDetail } from "./ScriptCCDetail"
@@ -24,6 +24,7 @@ import { DelegationLeading, DelegationRow, DelegationSection, delegationMeta, de
 import { AggregationProgress, RouteElapsed } from "./ConversationProgress"
 import { NewStandDialog } from "./NewStandDialog"
 import { PlaceholderStandBanner } from "./PlaceholderStandBanner"
+import { useReassign } from "./ReassignDialog"
 import { conversationTriggerLabel, isNamedStand, type ConversationTrigger } from "./stands"
 import { pluginCCActionId } from "./plugins"
 import { useConversationStand, usePauseConversation, usePlugins, useRemoveCcRule, useSaveCcRule, useStandRounds, useStands } from "./api"
@@ -121,6 +122,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
   const activePlugins = plugins.filter((p) => p.installed && p.enabled && (!p.status || p.status === "active"))
   const standRounds = useStandRounds()
   const saveRule = useSaveCcRule()
+  const { reassign, dialog: reassignDialog } = useReassign(subscription.id)
   const removeRule = useRemoveCcRule()
   // 对话交给了谁：接管 CC 交给的 Stand。每个对话自带一个 Stand，没绑定别人时就是它
   const takeoverStand = stands.find(stand => stand.id === takeover?.standIds[0])
@@ -265,17 +267,21 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             onSubmit={event => {
               event.preventDefault()
               if (!canSave) return
-              // 存上了才回列表；没存上留在编辑器里，填的内容还在
-              saveRule({ subscriptionId: subscription.id, rule: {
+              const rule: ConversationTrigger = {
                 ...draft, schedule: timer.schedule,
                 keywords: draft.ruleEnabled !== false && draft.condition === "keywords" ? words : [],
                 instruction: draft.instruction?.trim() || undefined,
-              } }, { onSuccess: saved => {
+              }
+              // 存上了才回列表；没存上留在编辑器里，填的内容还在
+              const options = { onSuccess: (saved: CCRule) => {
                 if (draft.schedule) {
                   toast.success(saved.next_at ? "已保存，下次执行 " + timerTime(saved.next_at, timer.schedule) : saved.disabled_reason || "已保存")
                 }
                 returnToList(draft.id)
-              } })
+              } }
+              const stored = rules.find(item => item.id === draft.id)
+              if (stored && stored.standIds[0] !== draft.standIds[0]) void reassign(rule, options)
+              else saveRule({ subscriptionId: subscription.id, rule }, options)
             }}>
             {!isTakeover && <DelegationSection step="交给谁">
               {draft.schedule && existing && !ruleStand && stands.length > 0 && (
@@ -348,7 +354,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
           {takeover && !takeoverStand && stands.length > 0 && (
             <div className="flex items-center gap-2.5 rounded-lg bg-surface-muted/50 p-3 text-sm">
               <span className="min-w-0 flex-1 text-text-muted">这个对话交给的 Stand 已经不在了，消息暂时没人处理。</span>
-              {ownStand && <Button variant="ghost" size="sm" onClick={() => saveRule({ subscriptionId: subscription.id, rule: { ...takeover, standIds: [ownStand.id] } })}>交回本对话的 Stand</Button>}
+              {ownStand && <Button variant="ghost" size="sm" onClick={() => void reassign({ ...takeover, standIds: [ownStand.id] })}>交回本对话的 Stand</Button>}
             </div>
           )}
           {takeover && takeoverStand && (<>
@@ -372,7 +378,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
                   <Link to="/stands/$standId" params={{ standId: takeoverStand.id }} className="text-text-secondary hover:text-primary hover:underline">记忆与配置</Link>
                   {ownStand && takeoverStand.id !== ownStand.id && (
                     <button type="button" className="text-text-secondary hover:text-primary hover:underline"
-                      onClick={() => saveRule({ subscriptionId: subscription.id, rule: { ...takeover, standIds: [ownStand.id] } })}>解除绑定</button>
+                      onClick={() => void reassign({ ...takeover, standIds: [ownStand.id] })}>解除绑定</button>
                   )}
                 </div>
               </div>
@@ -435,6 +441,7 @@ export function ConversationStandPanel({ subscription, initialRuleId, onReturnTo
             })}
           </ul>
         </>)}
+        {reassignDialog}
       </div>
   )
 

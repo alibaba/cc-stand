@@ -926,9 +926,64 @@ export type SseEventName =
   | "memory_init_complete"
   | "memory_init_failed"
 
+/** 事项台账里抄下的一条群消息：引用内容，不是指令 */
+export interface MissionQuote {
+  message_id?: string
+  user_id?: string
+  name?: string
+  sent_at?: string
+  /** 平台标的是不是 Agent 代发；没有标明时不带 */
+  agent_sent?: "yes" | "no"
+  /** 本人账号发的 */
+  self?: boolean
+  text?: string
+}
+export interface MissionPerson { user_id?: string; name?: string }
+export type MissionWaitWho = "requester" | "member" | "owner" | "external"
+/** 台账里的一条记录；后端会加新的种类，不认识的照常列出 */
+export interface MissionLedgerEntry {
+  seq: number
+  kind: string
+  created_at: string
+  by?: "stand" | "owner" | "bridge"
+  stand_id?: string
+  by_round?: string
+  part?: string
+  text?: string
+  baseline?: boolean
+  state?: string
+  reason?: string
+  ref?: number
+  expects?: string
+  purpose?: string
+  wait_for?: MissionPerson & { who: MissionWaitWho }
+  message?: MissionQuote
+  person?: MissionPerson
+  reminder_days?: number
+}
+export interface MissionWait extends MissionPerson { seq: number; who: MissionWaitWho; text: string; since: string; by: string }
+export type MissionStopReason = "no_progress" | "listen_stopped" | "end_proposed"
+/** 一件事此刻的样子，后端现算 */
+export interface MissionWork {
+  status: "following" | "waiting" | "ended"
+  waiting?: MissionWait[]
+  stopped?: { reason: MissionStopReason; entry?: MissionLedgerEntry }[]
+  feedback?: { seq: number; message: MissionQuote }
+  behind?: Record<string, number>
+}
+/** 来源 CC 此刻的归属；没有来源 CC 的旧事项没有 */
+export interface MissionAssignment {
+  state: "active" | "unconfirmed" | "cc_missing"
+  /** 来源 CC 现在交给的 Stand，确认时原样带回 */
+  stand_id?: string
+  confirmed_stand_id?: string
+}
 export interface MissionRecord {
   id: string
   origin_subscription_id: string
+  origin_cc_id?: string
+  origin_stand_id?: string
+  requester?: { user_id?: string; name?: string; source_message_id?: string; sent_at?: string; text?: string }
   participants: string[]
   goal: string
   context?: string
@@ -937,6 +992,12 @@ export interface MissionRecord {
   created_at: string
   updated_at: string
   archived_at?: string
+  assignment?: MissionAssignment
+  /** 没有就是没开长期跟进 */
+  follow?: { since: string; reminder_days: number }
+  /** 关注成员 */
+  members?: MissionPerson[]
+  work?: MissionWork
 }
 export interface SubscriptionInternalMessage {
   id: string
@@ -949,4 +1010,4 @@ export interface SubscriptionInternalMessage {
   status?: InboxStatus
 }
 export interface MissionRecordPage { records: MissionRecord[]; next_offset?: number }
-export interface MissionRecordDetail { record: MissionRecord; messages: SubscriptionInternalMessage[]; next_offset?: number }
+export interface MissionRecordDetail { record: MissionRecord; ledger?: MissionLedgerEntry[]; ledger_more?: boolean; messages: SubscriptionInternalMessage[]; next_offset?: number }
