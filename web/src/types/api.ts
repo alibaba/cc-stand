@@ -418,6 +418,14 @@ export interface ActionAttempt {
 
 // InboxItem 是一个处理轮次（round）：聚合窗内的一批消息共享一次
 // proxy 决策和至多一次 execution。message 为首条消息（兼容旧数据）。
+export interface KnowledgeRead {
+  path: string
+  /** 没有表示当时没能记下版本，回看不了 */
+  commit_sha?: string
+  version_at: string
+  partial?: boolean
+}
+
 export interface InboxItem {
   /** 后端验证的 Agent App 临时对话出站记录；不属于 YAML 订阅。 */
   talk_id?: string
@@ -429,6 +437,10 @@ export interface InboxItem {
   subscription: string
   /** 这一轮由哪个 Stand 按哪条 CC 处理 */
   stand_id?: string
+  /** 这一轮查过的资料和当时的版本，只给本人看 */
+  knowledge_reads?: KnowledgeRead[]
+  /** 这一轮提的资料修改建议 */
+  knowledge_proposals?: string[]
   cc_id?: string
   cc_stacked?: boolean
   /** 定时 CC 的原计划时刻，追问和执行回传沿用同一时刻。 */
@@ -478,7 +490,25 @@ export interface InboxItem {
   exec_results?: ExecResultEvent[]
   action_plan?: ActionPlan
   action_attempts?: ActionAttempt[]
+  action_plan_history?: Array<{ plan: ActionPlan; replaced_at: string }>
 }
+
+/** 全局动态的只读投影。preview 和 message.content 是摘要，不能用于编辑或批准。 */
+export type InboxRow = Pick<InboxItem,
+  "id" | "revision" | "subscription_id" | "subscription" | "status" | "created_at" | "updated_at" |
+  "sent_at" | "stand_id" | "cc_id" | "timer_due_at" | "triggered_message_ids" | "send_policy"> & {
+  message: Pick<DingMessage, "id" | "sender" | "content">
+  preview?: string
+  script?: boolean
+  no_reply?: boolean
+  plan_id?: string
+  action_count?: number
+  delivery_state?: BlockedInboxEntry["delivery_state"]
+  can_dismiss?: boolean
+  internal_continuation?: boolean
+} & Pick<InboxItem,
+  // 对话时间线、旧版 server 和 demo 返回完整轮次，同一套筛选也适用。
+  "chat_session" | "script_result" | "decision" | "continuation" | "reply_draft" | "action_plan" | "action_attempts">
 
 /** 阻塞汇总条目：failed 或 attempt 处于 unknown/sending/不可确认的轮次。 */
 export interface BlockedInboxEntry {

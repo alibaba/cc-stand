@@ -1,4 +1,5 @@
 import { ReviewBasis } from "./review-basis"
+import { RecoveryConfirmation, type RecoveryAction } from "./recovery-confirmation"
 import { useState } from "react"
 import { AlertTriangle, CheckCircle2, ListChecks, Loader2, MessageSquare, PencilLine, RotateCcw, Trash2, X } from "lucide-react"
 import type {
@@ -12,6 +13,7 @@ import type {
   TodoReminder,
 } from "@/types/api"
 import { cn } from "@/lib/utils"
+import { CopyButton } from "@/components/ui/copy-button"
 import { Textarea } from "@/components/ui/input"
 
 interface ActionPlanPreviewProps {
@@ -24,6 +26,7 @@ interface ActionPlanPreviewProps {
   onConfirmNotExecuted?: () => void
   pendingAction?: "approve" | "reject" | "retry" | "confirm_executed" | "confirm_not_executed"
   onEditReply?: (action: ActionPlanAction, content: string) => Promise<void>
+  onEditingChange?: (editing: boolean) => void
   onRecall?: (action: ActionPlanAction, attempt: ActionAttempt) => void
   recallingActionID?: string
 }
@@ -38,6 +41,7 @@ export function ActionPlanPreview({
   onConfirmNotExecuted,
   pendingAction,
   onEditReply,
+  onEditingChange,
   onRecall,
   recallingActionID,
 }: ActionPlanPreviewProps) {
@@ -45,14 +49,13 @@ export function ActionPlanPreview({
   const [editContent, setEditContent] = useState("")
   const [savingReply, setSavingReply] = useState(false)
   const attemptsByID = new Map(attempts.map((attempt) => [attempt.action_id, attempt]))
-  const hasUnknown = attempts.some(
-    (attempt) => attempt.delivery_uncertain === true || attempt.status === "unknown" || attempt.status === "sending",
-  )
+  const hasUnknown = attempts.some(attempt => attempt.delivery_uncertain || attempt.status === "unknown")
+  const sending = attempts.some(attempt => attempt.status === "sending" || attempt.recall_status === "recalling")
   const hasFailure = attempts.some((attempt) => attempt.status === "failed" || attempt.status === "partial_failed")
   const replyOnly = plan.actions.length === 1 && plan.actions[0].type === "reply"
   const HeadingIcon = replyOnly ? MessageSquare : ListChecks
-  const isPending = pendingAction !== undefined || savingReply
-  const canApprove = !hasUnknown && !hasFailure && attempts.some((attempt) => attempt.status === "pending")
+  const isPending = pendingAction !== undefined || savingReply || Boolean(editingActionID)
+  const canApprove = !hasUnknown && !sending && !hasFailure && attempts.some((attempt) => attempt.status === "pending")
   const saveReply = async (action: ActionPlanAction) => {
     const content = editContent.trim()
     if (!onEditReply || !content || content === action.content?.trim()) return
@@ -61,6 +64,9 @@ export function ActionPlanPreview({
       await onEditReply(action, content)
       setEditingActionID(undefined)
       setEditContent("")
+      onEditingChange?.(false)
+    } catch {
+      // 调用方提示原因。保留用户输入，避免失败时清掉编辑框。
     } finally {
       setSavingReply(false)
     }
@@ -73,7 +79,7 @@ export function ActionPlanPreview({
           <HeadingIcon className="h-3.5 w-3.5 text-primary" aria-hidden />
           {replyOnly ? "回复草稿" : `行动方案 · ${plan.actions.length} 项`}
         </p>
-        {!replyOnly && <span className="font-mono text-[10px] text-text-subtle">{plan.plan_id}</span>}
+        {!replyOnly && <span className="max-w-[45%] truncate font-mono text-[10px] text-text-subtle" title={plan.plan_id}>{plan.plan_id}</span>}
       </div>
 
       <ol className="space-y-2">
@@ -88,7 +94,9 @@ export function ActionPlanPreview({
             editing={editingActionID === action.action_id}
             editContent={editContent}
             saving={savingReply}
-            onStartEdit={onEditReply && action.type === "reply" && attemptsByID.get(action.action_id)?.status === "pending" ? () => {
+            onStartEdit={onEditReply && !isPending && !hasUnknown && !sending && attempts.every(step => step.status === "pending") &&
+              action.type === "reply" && attemptsByID.get(action.action_id)?.status === "pending" ? () => {
+              onEditingChange?.(true)
               setEditingActionID(action.action_id)
               setEditContent(action.content ?? "")
             } : undefined}
@@ -97,6 +105,7 @@ export function ActionPlanPreview({
             onCancel={() => {
               setEditingActionID(undefined)
               setEditContent("")
+              onEditingChange?.(false)
             }}
           />
         ))}
@@ -122,18 +131,18 @@ export function ActionPlanPreview({
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
           </PlanButton>
         )}
-        {hasFailure && !hasUnknown && onRetry && (
-          <PlanButton label="重试失败步骤" pending={pendingAction === "retry"} disabled={isPending} onClick={onRetry}>
+        {hasFailure && !hasUnknown && !sending && onRetry && (
+          <PlanButton key={plan.plan_id} recovery="retry" label="重试失败步骤" pending={pendingAction === "retry"} disabled={isPending} onClick={onRetry}>
             <RotateCcw className="h-3.5 w-3.5" aria-hidden />
           </PlanButton>
         )}
-        {hasUnknown && onConfirmExecuted && (
-          <PlanButton label="已核对并继续" pending={pendingAction === "confirm_executed"} disabled={isPending} onClick={onConfirmExecuted} muted>
+        {hasUnknown && !sending && onConfirmExecuted && (
+          <PlanButton key={plan.plan_id + "/executed"} recovery="executed" label="已核对并继续" pending={pendingAction === "confirm_executed"} disabled={isPending} onClick={onConfirmExecuted} muted>
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
           </PlanButton>
         )}
-        {hasUnknown && onConfirmNotExecuted && (
-          <PlanButton label="确认未执行后重试" pending={pendingAction === "confirm_not_executed"} disabled={isPending} onClick={onConfirmNotExecuted}>
+        {hasUnknown && !sending && onConfirmNotExecuted && (
+          <PlanButton key={plan.plan_id + "/not-executed"} recovery="retryUnknown" label="确认未执行后重试" pending={pendingAction === "confirm_not_executed"} disabled={isPending} onClick={onConfirmNotExecuted}>
             <RotateCcw className="h-3.5 w-3.5" aria-hidden />
           </PlanButton>
         )}
@@ -175,6 +184,7 @@ function ActionCard({
       <div className="flex items-center gap-2 text-[11px]">
         <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary-soft font-mono text-[9px] font-semibold text-primary">{index + 1}</span>
         <span className="font-medium text-text-secondary">{actionTypeLabel(action.type)}</span>
+        {action.type === "reply" && !editing && action.content && <CopyButton text={action.content} />}
         {onStartEdit && (
           <button
             type="button"
@@ -182,9 +192,9 @@ function ActionCard({
             title="编辑回复"
             disabled={saving}
             onClick={onStartEdit}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface-muted hover:text-text-primary disabled:opacity-50"
+            className="inline-flex h-7 items-center justify-center gap-1 rounded px-1.5 text-xs text-primary hover:bg-surface-muted disabled:opacity-50"
           >
-            <PencilLine className="h-3.5 w-3.5" aria-hidden />
+            <PencilLine className="h-3.5 w-3.5" aria-hidden />编辑
           </button>
         )}
         <span className={cn("ml-auto font-medium", attemptTone(attempt?.status))}>{attemptLabel(attempt?.status)}</span>
@@ -356,11 +366,22 @@ function substepLabel(status: ActionSubstep["status"]): string {
   return ({ pending: "待执行", sending: "执行中", sent: "完成", failed: "失败", unknown: "待核对", skipped: "跳过" } as Record<string, string>)[status]
 }
 
-function PlanButton({ label, pending, disabled, onClick, muted, children }: { label: string; pending: boolean; disabled: boolean; onClick: () => void; muted?: boolean; children: React.ReactNode }) {
-  return (
-    <button type="button" aria-label={label} disabled={disabled} onClick={onClick} className={cn("inline-flex h-7 items-center justify-center gap-1.5 rounded px-2 text-xs font-semibold transition-colors disabled:pointer-events-none disabled:opacity-50", muted ? "text-text-muted hover:bg-surface-muted hover:text-text-primary" : "text-primary hover:bg-primary/8")}>
+function PlanButton({ label, pending, disabled, onClick, muted, recovery, children }: {
+  label: string
+  pending: boolean
+  disabled: boolean
+  onClick: () => void
+  muted?: boolean
+  recovery?: RecoveryAction
+  children: React.ReactNode
+}) {
+  const [confirm, setConfirm] = useState(false)
+  return <>
+    <button type="button" aria-label={label} disabled={disabled} onClick={recovery ? () => setConfirm(true) : onClick} className={cn("inline-flex h-7 items-center justify-center gap-1.5 rounded px-2 text-xs font-semibold transition-colors disabled:pointer-events-none disabled:opacity-50", muted ? "text-text-muted hover:bg-surface-muted hover:text-text-primary" : "text-primary hover:bg-primary/8")}>
       {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : children}
       {label}
     </button>
-  )
+    {confirm && recovery && !disabled && <RecoveryConfirmation action={recovery} pending={false}
+      onCancel={() => setConfirm(false)} onConfirm={() => { setConfirm(false); onClick() }} />}
+  </>
 }

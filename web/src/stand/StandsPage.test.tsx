@@ -5,13 +5,13 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { ApiError, api } from "@/api/client"
-import type { CCRule, StandInfo } from "@/api/stands"
+import { standKeys, type CCRule, type StandInfo } from "@/api/stands"
 import { errorToast } from "@/lib/error-toast"
 import type { InboxItem, Subscription } from "@/types/api"
 import { StandsPage } from "./StandsPage"
 import { standActivityDateLabel } from "./StandActivityCalendar"
 import { useStandActivityRange } from "./stand-activity"
-import { useStandView } from "./stands"
+import { noCcText, useStandView } from "./stands"
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/error-toast", () => ({ errorToast: vi.fn() }))
@@ -89,6 +89,7 @@ function backend({ cc = rules, items = inbox, standInfos = stands }: { cc?: CCRu
     if (url.pathname === "/api/cc") return { cc: state.cc }
     if (url.pathname === "/api/subscriptions") return subscriptions
     if (url.pathname === "/api/inbox") return items
+    if (url.pathname.startsWith("/api/inbox/")) return items.find(item => item.id === decodeURIComponent(url.pathname.slice(11)))
     if (url.pathname === "/api/missions") return { records: [] }
     if (url.pathname === "/api/execution-sessions") return []
     if (url.pathname === "/api/prompt-profiles") return promptProfiles
@@ -126,6 +127,8 @@ function backend({ cc = rules, items = inbox, standInfos = stands }: { cc?: CCRu
   return { state, get, patch, post, put, remove }
 }
 
+let client: QueryClient
+
 function mount(url: string) {
   const rootRoute = createRootRoute()
   const page = (path: string) => createRoute({ getParentRoute: () => rootRoute, path, component: StandsPage })
@@ -140,7 +143,7 @@ function mount(url: string) {
     createRoute({ getParentRoute: () => rootRoute, path: "/knowledge", component: () => <p>知识库页面</p> }),
   ])
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [url] }) })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
   return { router, user: userEvent.setup() }
 }
@@ -509,20 +512,149 @@ describe("Stand overview tab", () => {
     expect(metric("运行")).toHaveTextContent("0次")
   })
 
+  describe("while the CCs are still being read", () => {
+    const findFollowing = async () => within(await screen.findByRole("region", { name: /CC 给它的事/ }))
+    const opsRule: CCRule = { id: "cc_ops", stand_id: "ops", folder: "发布群", state: "active", source: { kind: "conversation", ref: "sub-2" }, when: { trigger_scope: "others", trigger_keywords: ["周报"] } }
+
+    /** /api/cc 什么时候回、回什么由用例决定；对话 CC 和插件规则都在这一次读取里 */
+    function holdCc() {
+      const { get } = backend()
+      const answer = get.getMockImplementation()!
+      const requests: { resolve: (cc: CCRule[]) => void; reject: (error: Error) => void }[] = []
+      get.mockImplementation((path) => path !== "/api/cc" ? answer(path)
+        : new Promise((resolve, reject) => requests.push({ resolve: cc => resolve({ cc }), reject })))
+      return requests
+    }
+
+    it("shows a placeholder until the list is back, then says there is no CC", async () => {
+      const requests = holdCc()
+      mount("/stands/ops")
+
+      const following = await findFollowing()
+      expect(following.getByRole("status")).toHaveTextContent("读取中…")
+      // 对话名、插件都读到了，CC 还没回来，仍然不说
+      await waitFor(() => expect(api.get).toHaveBeenCalledWith("/api/subscriptions"))
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+
+      requests[0].resolve(rules)
+      expect(await following.findByText(noCcText)).toBeInTheDocument()
+      expect(following.queryByRole("status")).not.toBeInTheDocument()
+    })
+
+    it("reports a failed read with 重试 instead of saying there is no CC, and lists the CCs once a retry succeeds", async () => {
+      const requests = holdCc()
+      const { user } = mount("/stands/ops")
+
+      const following = await findFollowing()
+      requests[0].reject(new ApiError(500, "数据库忙"))
+      expect(await following.findByRole("alert")).toHaveTextContent("读取失败：数据库忙")
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+
+      await user.click(following.getByRole("button", { name: "重试" }))
+      await waitFor(() => expect(requests).toHaveLength(2))
+      expect(following.getByRole("status")).toHaveTextContent("读取中…")
+      expect(following.queryByRole("alert")).not.toBeInTheDocument()
+
+      // 再失败一次还是报错，不会变成「没有 CC」
+      requests[1].reject(new ApiError(500, "还是忙"))
+      expect(await following.findByRole("alert")).toHaveTextContent("读取失败：还是忙")
+      await user.click(following.getByRole("button", { name: "重试" }))
+      await waitFor(() => expect(requests).toHaveLength(3))
+      requests[2].resolve([...rules, opsRule])
+      expect(await following.findByRole("link")).toHaveTextContent("包含关键词：周报")
+      expect(following.queryByRole("alert")).not.toBeInTheDocument()
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+    })
+
+    it("does not carry one Stand's list, error or empty note over to the next Stand", async () => {
+      const requests = holdCc()
+      const { user } = mount("/stands/review")
+      const open = async (name: string) => user.click((await findStandList()).getByRole("link", { name }))
+
+      // 慢请求：还没回来就换到另一个 Stand
+      expect((await findFollowing()).getByRole("status")).toBeInTheDocument()
+      await open("值班助手")
+      await screen.findByRole("article", { name: "值班助手" })
+      expect((await findFollowing()).getByRole("status")).toBeInTheDocument()
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+
+      // 回来的结果按现在打开的 Stand 算：评审助手的 CC 不出现在值班助手这里
+      requests.at(-1)!.resolve(rules)
+      expect(await screen.findByText(noCcText)).toBeInTheDocument()
+      expect((await findFollowing()).queryByRole("link")).not.toBeInTheDocument()
+
+      // 换回评审助手：列表是它自己的，值班助手那句不跟过来
+      await open("评审助手")
+      await screen.findByRole("article", { name: "评审助手" })
+      expect((await findFollowing()).getAllByRole("link")).toHaveLength(2)
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+    })
+
+    it("does not repeat an earlier 没有 CC while it is read again, for example after a CC was just added", async () => {
+      const requests = holdCc()
+      const { user } = mount("/stands/ops")
+      const open = async (name: string) => user.click((await findStandList()).getByRole("link", { name }))
+      await findFollowing()
+      requests[0].resolve(rules)
+      await screen.findByText(noCcText)
+      await open("评审助手")
+      await screen.findByRole("article", { name: "评审助手" })
+      await waitFor(() => expect(requests).toHaveLength(2))
+      requests[1].resolve(rules)
+      await waitFor(() => expect(client.isFetching({ queryKey: standKeys.cc })).toBe(0))
+
+      await open("值班助手")
+      await screen.findByRole("article", { name: "值班助手" })
+      await waitFor(() => expect(requests).toHaveLength(3))
+      expect((await findFollowing()).getByRole("status")).toHaveTextContent("读取中…")
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+      requests[2].resolve([...rules, opsRule])
+      expect(await (await findFollowing()).findByRole("link")).toHaveTextContent("包含关键词：周报")
+    })
+
+    it("takes the 没有 CC note back when a refresh fails, but keeps a list it has already read", async () => {
+      const requests = holdCc()
+      const { user } = mount("/stands/ops")
+      const following = await findFollowing()
+      requests[0].resolve(rules)
+      await following.findByText(noCcText)
+
+      void client.invalidateQueries({ queryKey: standKeys.cc })
+      await waitFor(() => expect(requests).toHaveLength(2))
+      requests[1].reject(new ApiError(500, "数据库忙"))
+      expect(await following.findByRole("alert")).toHaveTextContent("读取失败：数据库忙")
+      expect(screen.queryByText(/暂时不会处理消息/)).not.toBeInTheDocument()
+      await user.click(following.getByRole("button", { name: "重试" }))
+      await waitFor(() => expect(requests).toHaveLength(3))
+      expect(await following.findByRole("status")).toHaveTextContent("读取中…")
+      requests[2].resolve([...rules, opsRule])
+      await following.findByRole("link")
+
+      void client.invalidateQueries({ queryKey: standKeys.cc })
+      await waitFor(() => expect(requests).toHaveLength(4))
+      requests[3].reject(new ApiError(500, "数据库忙"))
+      await waitFor(() => expect(client.isFetching({ queryKey: standKeys.cc })).toBe(0))
+      expect(following.getByRole("link")).toHaveTextContent("包含关键词：周报")
+      expect(following.queryByRole("alert")).not.toBeInTheDocument()
+    })
+  })
+
   it("shows this Stand's pending drafts as cards and its latest activity, naming the conversation", async () => {
     backend()
     const { user, router } = mount("/stands/review")
 
     const pending = within(await screen.findByRole("region", { name: "待你处理" }))
     expect(pending.getByRole("heading", { name: "待你处理 · 1" })).toBeInTheDocument()
-    expect(pending.getByRole("button", { name: /周五前给结论/ })).toHaveTextContent("产品评审群 · 评审助手")
-    expect(pending.getByRole("button", { name: "发送" })).toBeInTheDocument()
+    expect(await pending.findByText("周五前给结论")).toBeInTheDocument()
+    expect(pending.getByText("产品评审群")).toBeVisible()
+    expect(pending.getByText("评审助手")).toBeVisible()
+    expect(pending.getByRole("button", { name: "批准发送" })).toBeInTheDocument()
     // 对话自己起草的那条不算它的
     expect(screen.queryByText("对话自己起草的")).not.toBeInTheDocument()
     const recent = within(screen.getByRole("region", { name: "最近" })).getAllByRole("listitem")
     expect(recent.map(row => row.textContent)).toEqual([expect.stringContaining("已同步给大家"), expect.stringContaining("消息 review-ignored"), expect.stringContaining("昨天的回复")])
 
-    await user.click(pending.getByRole("button", { name: /周五前给结论/ }))
+    await user.click(pending.getByRole("button", { name: "打开对话" }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/subscriptions/sub-1"))
   })
 })

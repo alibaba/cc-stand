@@ -1,7 +1,11 @@
 import type { CCDefault, CCDefaultKind, CCRule, TreeEntry } from "@/api/stands"
+import { canDismiss, reviewState } from "@/stand/review"
 import type { InboxItem, Subscription } from "@/types/api"
-import { demoEvent, demoMessage, demoNow, demoSelf, demoTakeover, markDemoSent } from "./data"
+import { createRound, demoEvent, demoNow, demoSelf, demoTakeover, markDemoSent } from "./data"
+import { approveExhibitTodo } from "./eventTodos"
+import { semanticCcRouting } from "./conceptChat"
 import { getDemoState } from "./store"
+import { registrationScript, scenarios, syncPersonalTodo } from "./scenarios"
 import type { DemoState } from "./types"
 
 let activeDesignCase = new URLSearchParams(location.search).get("case")
@@ -69,7 +73,6 @@ function promptProfiles() {
 
 function createTurn(state: DemoState, subscription: Subscription, content: string): InboxItem {
   const itemId = `demo-local-${Date.now()}`
-  const message = demoMessage(itemId, demoSelf.name, content)
   const rule = takeoverOf(state, subscription.id)
   return {
     id: itemId,
@@ -81,20 +84,53 @@ function createTurn(state: DemoState, subscription: Subscription, content: strin
     status: "processing",
     created_at: demoNow(),
     updated_at: demoNow(),
-    message,
-    messages: [message],
-    triggered_message_ids: [message.id],
+    // 时间线在 messages 为空时还会读取 message。私下交代只在 instructions 展示。
+    message: { id: "", open_message_id: "", content: "" },
+    messages: [],
+    triggered_message_ids: [],
     source: clone(subscription.source),
     mode: subscription.mode,
     send_policy: subscription.send_policy,
     control_only: true,
     console_origin: true,
-    decision: { action: "execute", reasoning: "本地 Demo 已受理。", task: content },
-    instructions: [],
+    decision: { action: "execute", reasoning: "本地 Demo 已受理。" },
+    instructions: content ? [{ at: demoNow(), content, owner_authored: true }] : [],
     events: [demoEvent("text", "本地 Demo 已接收请求，不会调用真实 Agent。", { done: false })],
     exec_results: [],
     action_attempts: [],
   }
+}
+
+function privateInstruction(state: DemoState, subscription: Subscription, content: string) {
+  const id = subscription.id
+  const latest = state.inbox.at(-1)
+  // 手动提交也走原剧本的拟稿步骤，跳过编辑、批准和发送步骤。
+  if (id === "sub-registration" && !latest) {
+    registrationScript.steps[1].apply(state)
+    const draft = state.inbox[0]
+    draft.instructions![0].content = content
+    return draft
+  }
+  if (latest?.subscription_id === id && latest.status === "processing" && !latest.instructions?.length) {
+    const script = scenarios.find(scene => "sub-" + scene.id === id && latest.id === scene.id + "-0")
+    const step = script?.steps.findIndex(frame => frame.focus === "instruction") ?? -1
+    if (script && step >= 0 && script.steps[step + 1]?.draft) {
+      script.steps[step].apply(state)
+      script.steps[step + 1].apply(state)
+      latest.instructions![0].content = content
+      latest.updated_at = demoNow()
+      return latest
+    }
+  }
+  const active = state.inbox.find(item => item.subscription_id === id && !item.cc_stacked && item.status === "processing")
+  if (active) {
+    active.updated_at = demoNow()
+    active.instructions = [...(active.instructions ?? []), { at: active.updated_at, owner_authored: true, content }]
+    return active
+  }
+  const entry = createTurn(state, subscription, content)
+  state.inbox.push(entry)
+  return entry
 }
 
 const takeoverOf = (state: DemoState, subscriptionId: string) => state.cc.find((rule) => rule.takeover && rule.source.ref === subscriptionId)
@@ -170,9 +206,9 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   const body = json(init?.body) as Record<string, string>
   const { pathname } = url
 
-  if (method === "GET" && pathname === "/api/status") return response({ app: "cc-stand", pid: 8420, version: "2.6.8", commit: "demo-script", build_time: demoNow(), data_dir: "~/Demo/cc-stand", server_addr: "demo.local", config_path: "~/Demo/cc-stand.yaml", registered_agents: ["qwen", "codex"], agent_plugins: [{ type: "qwen", display_name: "Qwen" }, { type: "codex", display_name: "Codex" }], platform_plugins: [{ type: "dingtalkdws", display_name: "钉钉 DWS" }], platform_instances: [{ name: "dingtalkdws", type: "dingtalkdws", display_name: "钉钉 DWS", directory: true }] })
+  if (method === "GET" && pathname === "/api/status") return response({ app: "cc-stand", pid: 8420, version: "4.0.0", commit: "demo-script", build_time: demoNow(), data_dir: "~/Demo/cc-stand", server_addr: "demo.local", config_path: "~/Demo/cc-stand.yaml", registered_agents: ["qwen", "codex"], agent_plugins: [{ type: "qwen", display_name: "Qwen" }, { type: "codex", display_name: "Codex" }], platform_plugins: [{ type: "dingtalkdws", display_name: "钉钉 DWS" }], platform_instances: [{ name: "dingtalkdws", type: "dingtalkdws", display_name: "钉钉 DWS", directory: true }] })
   if (method === "GET" && pathname === "/api/self") return response(demoSelf)
-  if (method === "GET" && pathname === "/api/version/check") return response({ current_version: "2.6.8", latest_version: "2.6.8", manifest_url: "demo://manifest", has_update: false, runtime_owner: "standalone", web_source: "embedded" })
+  if (method === "GET" && pathname === "/api/version/check") return response({ current_version: "4.0.0", latest_version: "4.0.0", manifest_url: "demo://manifest", has_update: false, runtime_owner: "standalone", web_source: "embedded" })
   if (method === "GET" && pathname === "/api/config") return response(state.config, 200, { ETag: '"demo-config"' })
   if (method === "PUT" && pathname === "/api/config") { Object.assign(state.config, body); return response(state.config, 200, { ETag: '"demo-config-next"' }) }
   if (method === "GET" && pathname === "/api/v1/settings") return response({ ok: true, data: state.settings })
@@ -180,11 +216,28 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/prompt-profiles") return response(promptProfiles())
   if (method === "GET" && pathname === "/api/reaction-emojis") return response({ random_value: "random", emojis: ["👍", "✅", "👀"] })
   if (method === "GET" && pathname === "/api/subscriptions") return response(state.subscriptions)
+  if (method === "GET" && pathname === "/api/continuations") return response({ entries: [] })
   if (method === "GET" && pathname === "/api/inbox") {
     const subscriptionId = url.searchParams.get("subscription_id")
     return response(state.inbox.filter((entry) => !subscriptionId || entry.subscription_id === subscriptionId))
   }
   if (method === "GET" && pathname === "/api/inbox/blocked") return response([])
+  if (method === "POST" && pathname === "/api/poll-once") return response({ new_messages: 0 })
+  if (method === "POST" && (pathname === "/api/inbox/batch-dismiss" || pathname === "/api/inbox/batch-retry")) {
+    const dismiss = pathname.endsWith("batch-dismiss")
+    const ids = Array.isArray(body.ids) ? [...new Set<string>(body.ids)] : []
+    const results = ids.map(id => {
+      const item = state.inbox.find(entry => entry.id === id)
+      if (!item || !canDismiss(item) || (!dismiss && (!item.action_plan || reviewState(item) !== "failed"))) {
+        return { id, ok: false, reason: "此演示轮次不支持该操作" }
+      }
+      if (dismiss) item.status = "ignored"
+      else markDemoSent(item)
+      item.updated_at = demoNow()
+      return { id, ok: true }
+    })
+    return response({ [dismiss ? "dismissed" : "retried"]: results.filter(result => result.ok).length, results })
+  }
   if (method === "GET" && pathname === "/api/execution-sessions") return response(state.executionSessions)
   if (method === "GET" && pathname === "/api/daemon/status") return response(state.daemon)
   if (method === "POST" && pathname === "/api/daemon/start") { state.daemon = { running: true, pid: 8420 }; return response({ status: "ok" }) }
@@ -200,13 +253,46 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
   if (method === "GET" && pathname === "/api/dws/active-profiles") return response([{ profile: "", organization: "示例科技", account: demoSelf.name, primary: true, current: true }])
   if (method === "GET" && pathname === "/api/missions") {
     const subscriptionId = url.searchParams.get("subscription_id")
-    return response({ records: state.missions.filter((entry) => entry.participants.includes(subscriptionId || "")) })
+    return response({ records: state.missions.filter((entry) => !subscriptionId || entry.participants.includes(subscriptionId)) })
   }
-  if (method === "GET" && pathname === "/api/plugins") return response({ plugins: [] })
+  const todos = state.todoDemo
+  if (method === "GET" && pathname === "/api/plugins") return response({ plugins: todos ? [todos.plugin] : [] })
+  if (todos) {
+    if (method === "GET" && pathname === "/api/plugins/watches") return response({ watches: [] })
+    if (pathname === "/api/plugins/todos") {
+      if (method === "GET") {
+        const done = url.searchParams.get("done")
+        return response({ tasks: todos.tasks.filter(task => !done || done === "all" || String(task.done) === done) })
+      }
+      if (method === "PUT") {
+        const plugin = todos.plugin
+        if (Array.isArray(body.stand_ids)) plugin.stand_ids = body.stand_ids
+        if (body.reset_stand_ids) plugin.stand_ids = null
+        if (typeof body.enabled === "boolean") {
+          plugin.enabled = body.enabled
+          plugin.status = body.enabled ? "active" : "disabled"
+        }
+        return response(plugin)
+      }
+      if (method === "POST") {
+        const task = { id: `todo-${Date.now()}`, title: body.title, due_at: body.due_at, done: false }
+        todos.tasks.push(task)
+        return response(task, 201)
+      }
+    }
+    const update = pathname.match(/^\/api\/plugins\/todos\/([^/]+)\/done$/)
+    if (method === "POST" && update) {
+      const task = todos.tasks.find(entry => entry.id === decodeURIComponent(update[1]))
+      if (!task) return response({ error: "没有找到这条待办。" }, 404)
+      task.done = Boolean(body.done)
+      return response({ ok: true, id: task.id, done: task.done })
+    }
+  }
+  if (method === "POST" && pathname === "/api/cc/timer/preview" && body.once_at) return response({ next_at: body.once_at })
   if (method === "GET" && pathname === "/api/stands") return response({ stands: standViews(state) })
   if (method === "GET" && pathname === "/api/cc") {
     const { source_kind, source_ref, stand_id, takeover } = Object.fromEntries(url.searchParams)
-    return response({ cc: state.cc.filter((rule) => (!source_kind || rule.source.kind === source_kind)
+    return response({ ...semanticCcRouting(state), cc: state.cc.filter((rule) => (!source_kind || rule.source.kind === source_kind)
       && (!source_ref || rule.source.ref === source_ref)
       && (!stand_id || rule.stand_id === stand_id) && (!takeover || !!rule.takeover === (takeover === "true"))) })
   }
@@ -263,6 +349,11 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
         state.folders.push(created)
         return response(treeEntry(state, created))
       }
+      if (body.kind === "file") {
+        if (created in state.files) return response({ error: "tree: already exists" }, 409)
+        state.files[created] = { content: "", modified_at: demoNow() }
+        return response(treeEntry(state, created))
+      }
       const stand = { id: `stand-${Date.now().toString(36)}`, name: body.name, path: created, parent_id: parentStand(state, created) }
       state.stands.push(stand)
       state.files[joinPath(created, "AGENTS.md")] = { content: body.agents || `# ${body.name}\n`, modified_at: demoNow() }
@@ -277,6 +368,24 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
       return response(relocate(state, body.path, moved))
     }
   }
+  if (method === "POST" && pathname === "/api/knowledge/import") {
+    const { target, files: sent } = json(init?.body) as { target: string; files: { path: string; content: string }[] }
+    const files = sent.map((file) => ({ ...file, path: joinPath(target, file.path) }))
+    const imported = files.filter((file) => !(file.path in state.files))
+    for (const file of imported) state.files[file.path] = { content: file.content, modified_at: demoNow() }
+    return response({ imported: imported.map((file) => file.path), skipped: files.filter((file) => !imported.includes(file)).map((file) => ({ path: file.path, reason: "exists" })) })
+  }
+  if (method === "POST" && ["/api/knowledge/open", "/api/knowledge/remove", "/api/knowledge/unremove"].includes(pathname)) return response({ error: "演示里不能打开本地文件，也不能删除" }, 409)
+  // 演示里不记版本，历史总是空的。
+  if (method === "GET" && pathname === "/api/knowledge/history") return response({ path: url.searchParams.get("path"), versioned: true, versions: [] })
+  if (method === "GET" && pathname === "/api/knowledge/shared") return response({ refs: [], auto_send: false })
+  if (method === "GET" && pathname === "/api/knowledge/origin") return response({ created: null, updated: null })
+  if (method === "GET" && pathname === "/api/knowledge/recent-changes") return response({ changes: {} })
+  if (method === "GET" && pathname === "/api/knowledge/proposals") return response({ proposals: [] })
+  if (method === "GET" && pathname === "/api/knowledge/doc-cc") return response({ cc: [], statuses: [] })
+  if (pathname === "/api/knowledge/doc-cc" || pathname.startsWith("/api/knowledge/doc-cc/")) return response({ error: "演示里不支持修改文档变化触发" }, 409)
+  if (method === "POST" && pathname === "/api/knowledge/distill-draft") return response({ status: "queued", stand_id: "root", item_id: `demo-distill-${Date.now()}` })
+  if (method === "GET" && /^\/api\/stands\/[^/]+\/knowledge$/.test(pathname)) return response({ docs: [], refs: [], shared: [], auto_send: false })
   if (method === "GET" && pathname === "/api/search/person") return response([])
   if (method === "GET" && pathname === "/api/search/group") return response([])
   if (method === "GET" && pathname === "/api/conversations/top") return response([])
@@ -290,11 +399,37 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (method === "GET" && action === "messages" && activeDesignCase === "loading-skeleton") return new Promise<Response>(() => {})
     if (method === "GET" && action === "messages" && activeDesignCase === "history-error") return response({ error: "演示：历史消息加载失败，请重试。" }, 500)
     if (method === "GET" && action === "messages") return response({ ...state.messages[subscriptionId], pending: state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["queued", "processing", "draft"].includes(entry.status)) })
+    if (method === "POST" && action === "messages/sync") return response({ subscription_id: subscriptionId, new_messages: 0 })
+    if (method === "POST" && action === "init-memory") {
+      const result = { subscription_id: subscriptionId, status: "completed", message_count: state.messages[subscriptionId]?.messages.length ?? 0 }
+      if (!body.async) return response(result)
+      const source = activeSource
+      setTimeout(() => source?.emit("memory_init_complete", result), 500)
+      return response({ subscription_id: subscriptionId, status: "started" })
+    }
     if (method === "POST" && action === "agent") {
-      const entry = createTurn(state, subscription, body.content || "空消息")
-      state.inbox.push(entry)
-      state.messages[subscriptionId].messages.push(entry.message)
-      return response(entry, 201)
+      return response(privateInstruction(state, subscription, body.content || "空消息"), 201)
+    }
+    if (method === "POST" && action === "send") {
+      const content = body.content?.trim()
+      if (!content) return response({ error: "请输入直发内容" }, 400)
+      const item = createRound(state, subscription, `demo-direct-${Date.now()}`, demoSelf.name, content, 0)
+      item.message.conversation_id = subscription.source.conversation_id
+      item.triggered_message_ids = []
+      item.direct = true
+      item.reply_draft = content
+      markDemoSent(item)
+      // 只取消该对话里还没开始的自动回复，其他对话和本人主动交办的轮次不受影响。
+      for (const pending of state.inbox) {
+        if (pending.subscription_id !== subscriptionId || pending.status !== "queued" || pending.cc_stacked ||
+          pending.console_origin || pending.owner_command || pending.instructions?.length) continue
+        pending.status = "ignored"
+        pending.decision = { action: "ignore", reasoning: "本人已直发回复。" }
+        pending.updated_at = item.updated_at
+      }
+      state.messages[subscriptionId].messages.push(item.message)
+      state.inbox.push(item)
+      return response(item, 201)
     }
   }
 
@@ -365,7 +500,11 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (method === "GET") return response(stored)
     const rule = method === "PUT" ? { ...(json(init?.body) as CCRule), id } : undefined
     if (rule) {
-      if (!state.stands.some((stand) => stand.id === rule.stand_id) || !state.subscriptions.some((entry) => entry.id === rule.source?.ref)) return response({ error: "cc: unknown stand or source" }, 400)
+      const sourceExists = rule.source?.kind === "plugin"
+        ? todos?.plugin.triggers?.some(trigger => rule.source.ref === `${todos.plugin.id}:${trigger.id}`)
+        : state.subscriptions.some(entry => entry.id === rule.source?.ref)
+      if (!state.stands.some((stand) => stand.id === rule.stand_id) || !sourceExists) return response({ error: "cc: unknown stand or source" }, 400)
+      if (rule.source.kind === "timer") rule.next_at = rule.when?.schedule?.once_at
       // 每个对话只有一条接管 CC：换人处理是用它的 id 整体替换。
       const takeover = takeoverOf(state, rule.source.ref)
       if (rule.takeover && takeover && takeover.id !== id) return response({ error: "cc: takeover already exists" }, 409)
@@ -383,7 +522,20 @@ export async function fetchResponse(path: string, init?: RequestInit): Promise<R
     if (!entry) return response({ error: "Demo 轮次不存在" }, 404)
     const action = match[2]
     if (method === "GET" && !action) return response(entry)
-    if (method === "POST" && action === "approve") markDemoSent(entry)
+    if (method === "POST" && action === "approve") {
+      if (todos && entry.id === "exhibit-todo") approveExhibitTodo(state, entry)
+      else {
+        markDemoSent(entry)
+        syncPersonalTodo(state, entry)
+      }
+    }
+    if (method === "POST" && (action === "action-plan/retry" || action === "action-plan/reconcile")) {
+      if (reviewState(entry) !== (action === "action-plan/retry" ? "failed" : "unknown")) {
+        return response({ error: "演示轮次状态已变化" }, 409)
+      }
+      entry.action_attempts?.forEach(step => { step.delivery_uncertain = false })
+      markDemoSent(entry)
+    }
     if (method === "POST" && action === "reply") { entry.reply_draft = body.content; markDemoSent(entry) }
     if (method === "POST" && action === "action-plan/reply") {
       const reply = entry.action_plan?.actions.find((item) => item.action_id === body.action_id)
@@ -455,7 +607,9 @@ export function emitDemoSnapshot() {
   // 每一幕都从头搭数据，自由操作时改过的 Stand、CC 和知识库一并复原。
   activeSource.emit("tree_changed", {})
   activeSource.emit("cc_changed", {})
-  const subscription_id = getDemoState().inbox.at(-1)?.subscription_id ?? "sub-zhou"
+  activeSource.emit("plugins_changed", {})
+  // 多幕共用同一个对话。即使本帧只有群消息、还没有 Stand 轮次，也刷新所在对话。
+  const subscription_id = location.hash.match(/^#\/subscriptions\/([^?#]+)/)?.[1] ?? getDemoState().inbox.at(-1)?.subscription_id
   activeSource.emit("inbox_updated", { subscription_id })
   activeSource.emit("agent_event", { type: "demo_state", subscription_id })
   activeSource.emit("execution_completed", {})

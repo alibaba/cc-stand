@@ -1,7 +1,7 @@
 import { useMemo } from "react"
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/api/client"
-import { confirmMissionStand, openMissionsQuery } from "@/api/missions"
+import { activityMissions, confirmMissionStand, openMissionsQuery } from "@/api/missions"
 import { missionAttention, missionAttentionLabel } from "@/lib/mission"
 import { useInbox, useSubscriptions, useUpdateSubscription } from "@/api/queries"
 import {
@@ -11,7 +11,8 @@ import {
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { errorToast } from "@/lib/error-toast"
 import { formatTime, toMillis } from "@/lib/time"
-import type { InboxItem, MissionRecord, Subscription } from "@/types/api"
+import type { InboxRow, MissionRecord, Subscription } from "@/types/api"
+import { isConversationRound, reviewState } from "./review"
 import type { ActivityEntry, ActivityStatus, ContinuationActivity } from "./activity"
 import { routeEntry } from "./routing"
 import { defaultToTrigger, ruleToTrigger, triggerToDefault, triggerToRule } from "./cc"
@@ -25,7 +26,7 @@ import type { CalendarEvent, PluginEntry, PluginWatchStatus, TodoTask } from "./
 const noStands: Stand[] = []
 const noRecord = {}
 const noSubscriptions: Subscription[] = []
-const noInbox: InboxItem[] = []
+const noInbox: InboxRow[] = []
 const noContinuations: ContinuationActivity[] = []
 
 // 本对话的 Stand 还没有名字：从一组叫法与形象里按对话 id 固定挑一个，同一对话始终一致
@@ -126,23 +127,21 @@ export function useStandRounds(): Record<string, StandRound> {
       rounds[item.id] = {
         standIds: [standId], ruleId: item.cc_id ?? "", subscriptionId: item.subscription_id, at: item.created_at,
         // 定时 CC 可能已改期或删除，历史轮次保留当时的计划点。
-        trigger: item.timer_due_at ? `${item.script_result ? "脚本" : "定时"} · ${formatTime(item.timer_due_at)}` : rule ? conversationTriggerLabel(rule) : "",
+        trigger: item.timer_due_at ? `${item.script || item.script_result ? "脚本" : "定时"} · ${formatTime(item.timer_due_at)}` : rule ? conversationTriggerLabel(rule) : "",
       }
     }
     return rounds
   }, [inbox, allRules, stands])
 }
 
-function replyStatus(item: InboxItem): ActivityStatus {
-  // 待你处理只算等你批准的草稿；「对你说」是 Stand 给你的回话，看过就行
-  if (item.status === "draft") return "pending"
-  if (item.status === "queued" || item.status === "processing") return "active"
-  if (item.status === "failed") return "failed"
-  return "done"
+function replyStatus(item: InboxRow): ActivityStatus {
+  const state = reviewState(item)
+  return state === "draft" || state === "unknown" ? "pending" : state
 }
 
 /** 回复类动态的标题直接用内容：草稿或已发出的回复；没有回复时用处理说明 */
-function replyTitle(item: InboxItem) {
+function replyTitle(item: InboxRow) {
+  if (item.preview) return item.preview
   const reply = item.action_plan?.actions.find(action => action.type === "reply")
   return item.reply_draft || (reply && "content" in reply ? String(reply.content ?? "") : "") || item.decision?.reasoning || item.message.content
 }
@@ -169,7 +168,7 @@ function continuationEntry(continuation: ContinuationActivity): ActivityEntry {
 }
 
 /** 插件触发器开的轮次，正文来自外部 */
-function isPluginRound(item: InboxItem) {
+function isPluginRound(item: InboxRow) {
   return Boolean(item.message.id?.startsWith("plugin-event-"))
 }
 
@@ -185,8 +184,11 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
   const subscriptions = useSubscriptionList()
   const scope = subscriptionIds ?? subscriptions.map(({ id }) => id)
   const scopeKey = scope.join("\n")
-  const missionPages = useQueries({ queries: scope.map(id => ({ ...openMissionsQuery(id), staleTime: 60_000 })) })
-  const missionsKey = missionPages.map(page => page.dataUpdatedAt).join(",")
+  const missionPage = useQuery({
+    ...(subscriptionIds?.length === 1 ? openMissionsQuery(subscriptionIds[0]) :
+      { queryKey: ["missions", "list", "activity", "all"], queryFn: activityMissions }),
+    staleTime: 60_000,
+  }).data
   return useMemo(() => {
     const inScope = new Set(scope)
     const routes: ActivityEntry[] = []
@@ -219,29 +221,31 @@ export function useActivity(subscriptionIds?: string[]): { entries: ActivityEntr
     // 接力与真正需要审批的回复是不同的记录，不能让内部交办产生发送按钮。
     // 插件触发的轮次不属于任何对话，只列在全局动态里。
     const replies: ActivityEntry[] = inbox.filter(item => (inScope.has(item.subscription_id) || !subscriptionIds && isPluginRound(item))
-      && (!item.continuation || item.action_plan || item.reply_draft && !item.continuation.return_id)).map(item => ({
-      id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item),
-      outcome: item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
-      at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.action_plan?.plan_id,
+      && isConversationRound(item)).map(item => ({
+      id: `reply-${item.id}`, kind: "reply", status: replyStatus(item), title: replyTitle(item), item,
+      outcome: item.no_reply || item.status === "ignored" && item.decision?.action === "ignore" ? "无需回复" : undefined,
+      at: item.sent_at ?? item.updated_at, subscriptionId: item.subscription_id, planId: item.plan_id ?? item.action_plan?.plan_id,
       standIds: rounds[item.id]?.standIds ?? [], trigger: rounds[item.id]?.trigger || undefined, target: { inboxId: item.id },
       pluginEvent: isPluginRound(item) ? item.message.content : undefined,
     }))
     const seen = new Set<string>()
-    const missions: ActivityEntry[] = missionPages.flatMap((page, index) => (page.data?.records ?? [])
-      .filter((record: MissionRecord) => !seen.has(record.id) && seen.add(record.id))
-      .map((record: MissionRecord): ActivityEntry => {
-        // 停住了的事项等本人定，和草稿一样列进待你处理；处理完它自己回到进行中
-        const stopped = missionAttention(record).map(reason => missionAttentionLabel[reason]).join("、")
-        return {
-          id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : stopped ? "pending" : "active", title: record.goal,
-          detail: stopped ? `事项停住了：${stopped}` : record.progress,
-          at: record.updated_at, subscriptionId: scope[index], standIds: [], target: { missionId: record.id },
-        }
-      }))
+    const missions: ActivityEntry[] = []
+    for (const record of missionPage?.records ?? []) {
+      if (seen.has(record.id)) continue
+      const subscriptionId = [record.origin_subscription_id, ...record.participants].find(id => inScope.has(id))
+      if (!subscriptionId) continue
+      seen.add(record.id)
+      // 停住了的事项等本人定，和草稿一样列进待你处理；处理完它自己回到进行中
+      const stopped = missionAttention(record).map(reason => missionAttentionLabel[reason]).join("、")
+      missions.push({
+        id: `mission-${record.id}`, kind: "mission", status: record.archived_at ? "done" : stopped ? "pending" : "active", title: record.goal,
+        detail: stopped ? `事项停住了：${stopped}` : record.progress, outcome: stopped ? "停住了" : undefined,
+        at: record.updated_at, subscriptionId, standIds: [], target: { missionId: record.id },
+      })
+    }
     // 两类时间的时区写法不同（事项是 UTC，轮次是本机时区），按时刻比，不按字符串比
     return { entries: [...replies, ...missions, ...continuationEntries, ...routes].sort((a, b) => toMillis(b.at) - toMillis(a.at)) }
-    // scope、missionPages 每次渲染都是新数组，用内容做依赖
-  }, [inbox, rounds, rules, scopeKey, missionsKey, dataUpdatedAt, continuations, subscriptionIds === undefined])
+  }, [inbox, rounds, rules, scopeKey, missionPage, dataUpdatedAt, continuations, subscriptionIds === undefined])
 }
 
 /** 新建 Stand：在 parent（不传为根目录）下建一个带 .stand/ 的目录，工作指南写进名字、职责和模板，再存形象 */
@@ -275,13 +279,17 @@ export function usePatchStand() {
 
 const noPlugins: PluginEntry[] = []
 /** 插件列表（官方内置 + 本地已装 + 社区 Gallery），支持按 stars 或 updated 排序 */
-export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+export function usePluginCatalog(sortBy: "stars" | "updated" = "stars") {
   const path = sortBy === "updated" ? "/api/plugins?sort=updated" : "/api/plugins"
   return useQuery({
     queryKey: [...standKeys.plugins, sortBy] as const,
     queryFn: () => api.get<{ plugins: PluginEntry[] }>(path),
     staleTime: 10_000,
-  }).data?.plugins ?? noPlugins
+  })
+}
+
+export function usePlugins(sortBy: "stars" | "updated" = "stars"): PluginEntry[] {
+  return usePluginCatalog(sortBy).data?.plugins ?? noPlugins
 }
 
 export function usePluginRecipe(pluginId: string | null, enabled: boolean) {

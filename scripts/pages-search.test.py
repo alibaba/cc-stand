@@ -21,26 +21,26 @@ class SearchTest(unittest.TestCase):
             root = Path(directory)
             for name in ['index.html', 'help.html', 'docs.html', 'google-test.html', 'contributors.json']:
                 (root / name).write_text('first')
-            guides = [route for route in search.pages() if route.startswith('docs/')]
+            guides = [route for route in search.pages() if route != 'docs/' and route.startswith('docs/')]
             documents = json.loads(search.DOCS.read_text(encoding='utf-8'))
             self.assertEqual(guides, ['docs/' + item['slug'] + '/' for item in documents])
             self.assertIn('docs/getting-started/', guides)
-            for route in [*guides, 'docs/unlisted/']:
+            for route in ['docs/', 'gallery/', *guides, 'docs/unlisted/']:
                 (root / route).mkdir(parents=True)
                 (root / route / 'index.html').write_text('first')
             initial = search.build(root)
-            self.assertEqual(search.changed({}, initial), ['', 'docs.html', 'help.html', *guides])
+            self.assertEqual(search.changed({}, initial), ['', 'docs/', 'help.html', 'gallery/', *guides])
             self.assertEqual(search.changed(initial, search.build(root)), [])
             (root / 'releases').mkdir()
             (root / 'releases/index.html').write_text('v1')
-            (root / 'docs.html').write_text('second')
+            (root / 'docs/index.html').write_text('second')
             current = search.build(root)
-            self.assertEqual(search.changed(initial, current), ['docs.html', 'releases/'])
+            self.assertEqual(search.changed(initial, current), ['docs/', 'releases/'])
             self.assertEqual(json.loads((root / search.MANIFEST).read_text()), current)
             xml = ET.parse(root / 'sitemap.xml')
             self.assertEqual(xml.findall('.//{*}loc')[0].tag, '{http://www.sitemaps.org/schemas/sitemap/0.9}loc')
             self.assertEqual([node.text for node in xml.findall('.//{*}loc')],
-                             [BASE + route for route in ['', 'docs.html', 'help.html', 'releases/', *guides]])
+                             [BASE + route for route in ['', 'docs/', 'help.html', 'gallery/', 'releases/', *guides]])
             (root / guides[0] / 'index.html').write_text('second')
             updated = search.build(root)
             self.assertEqual(search.changed(current, updated), [guides[0]])

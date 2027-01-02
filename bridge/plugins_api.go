@@ -431,11 +431,9 @@ func (s *Server) handlePluginTodos(r *http.Request) (any, error) {
 			return map[string]any{"tasks": merged}, nil
 		}
 		var doneFilter *bool
-		if doneParam == "true" {
-			v := true
-			doneFilter = &v
-		} else if doneParam == "false" {
-			v := false
+		switch doneParam {
+		case "true", "false":
+			v := doneParam == "true"
 			doneFilter = &v
 		}
 		tasks, err := s.engine.ListTodos(ctx, "", doneFilter, 1, size)

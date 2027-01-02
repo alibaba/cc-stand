@@ -16,8 +16,7 @@
 <p align="center">
   <a href="https://alibaba.github.io/cc-stand/">Website</a> ·
   <a href="https://alibaba.github.io/cc-stand/#demo">Interactive demo</a> ·
-  <a href="https://alibaba.github.io/cc-stand/docs/getting-started/">Docs</a> ·
-  <a href="https://alibaba.github.io/cc-stand/help.html?doc=README">Help center</a> ·
+  <a href="https://alibaba.github.io/cc-stand/docs/?lang=en">Docs</a> ·
   <strong>English</strong> · <a href="./README.md">中文</a>
 </p>
 
@@ -44,41 +43,41 @@ cc-stand is an open-source personal AI assistant for DingTalk. Through the offic
 
 Follow these three steps to review your first DingTalk reply in the console.
 
-### 1. Launch the console
+### 1. Choose how to start
 
-You’ll need Node.js, a personal DingTalk account, and a signed-in agent such as Claude Code, Codex, or Qoder. The launcher supports macOS, Linux, and Windows.
+Have a personal DingTalk account and a signed-in agent such as Codex or Claude Code ready. For Skill or CLI, install [Node.js](https://nodejs.org/) with npm and npx.
 
-**Run with npx** to download the binary for your platform and open the console.
+**Upgrading from 3.x? Stop the service and back up the entire data directory first.** Older releases cannot open the migrated database. See [upgrade and rollback](https://alibaba.github.io/cc-stand/docs/deployment/?lang=en#更新与回滚).
 
-```bash
-npx cc-stand
-```
+#### Skill · Ask your agent to set up cc-stand
 
-**Install globally with npm** to run `cc-stand` from any directory.
+Run this in your project to install the [skill from GitHub](skills/cc-stand/SKILL.md). Then ask your agent in the same project to “Use cc-stand to set up the local WebUI and share the URL. Leave the background service stopped.”
 
 ```bash
-npm install -g cc-stand
-cc-stand
+npx skills add alibaba/cc-stand --skill cc-stand
 ```
 
-If your team uses [GitHub Packages](https://github.com/alibaba/cc-stand/pkgs/npm/cc-stand#readme), follow the authentication instructions there before installing `@alibaba/cc-stand`.
+This installs instructions only. If your agent was missed, append `--agent codex claude-code` to select both. Run `npx skills update cc-stand` to update an existing installation. [View on skills.sh](https://skills.sh/alibaba/cc-stand/cc-stand)
 
-If npm can’t find the package, [download the prebuilt binary for your platform](https://github.com/alibaba/cc-stand/releases/latest), extract the archive, and run the executable.
+#### CLI · Run from a terminal
 
-**Build from source** on macOS or Linux with Git, GNU Make, Go 1.25+, and Node.js 24 with npm.
+On macOS, Windows or Linux, this command fetches the 4.x launcher from [public npm](https://www.npmjs.com/package/cc-stand), downloads the binary for your platform and starts the console and background service. Keep the terminal open.
 
 ```bash
-git clone https://github.com/alibaba/cc-stand.git
-cd cc-stand
-make build CC_STAND_SKIP_BUNDLED_DWS=1
-./cc-stand server --addr 127.0.0.1:8420 --open
+npx cc-stand@4
 ```
 
-Running without arguments starts the console and the background service. The source example starts the local console alone so you can review your subscriptions first.
+If you normally use another registry, run `npx --registry=https://registry.npmjs.org/ cc-stand@4`. You can also [install globally or build from source](https://alibaba.github.io/cc-stand/docs/getting-started/?lang=en#其他安装方式) or get the standalone CLI from [GitHub Releases](https://github.com/alibaba/cc-stand/releases/latest).
+
+#### Desktop · Open the macOS app
+
+[Download 4.0.0 for macOS](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg) · [SHA-256 checksum](https://github.com/alibaba/cc-stand/releases/download/v4.0.0/cc-stand-4.0.0-macos-universal.dmg.sha256)
+
+The universal app supports Apple Silicon and Intel. Open the DMG and drag cc-stand to Applications. Apple has not notarized this build. If macOS blocks it, use the CLI above.
 
 ### 2. Connect DingTalk and check your subscriptions
 
-Leave the terminal running. In the [local console](http://127.0.0.1:8420), open **Settings → DWS 可用性** to install DWS and sign in. Check the defaults in **Agent Profile** and **默认订阅**. New direct messages and group mentions are enabled by default.
+If you started the CLI, keep the terminal open. In the [local console](http://127.0.0.1:8420), open **Settings → DWS 可用性** to install DWS and sign in. Check the defaults in **Agent Profile** and **默认订阅**. New direct messages and group mentions are enabled by default.
 
 ### 3. Review your first draft
 
@@ -94,7 +93,7 @@ If the background service is stopped, select **启动 daemon** on the home page.
 
 | Component | Requirement | Notes |
 |---|---|---|
-| **OS** | macOS / Linux / Windows | Prebuilt binaries support x64 and arm64. The source build commands above cover macOS and Linux |
+| **OS** | macOS / Linux / Windows | Prebuilt binaries support x64 and arm64. The source build guide covers macOS and Linux |
 | **DingTalk & DWS CLI** | Personal DingTalk account + `dws auth login` | cc-stand invokes the configured `dws` binary and never reads, copies, or persists your DWS tokens |
 | **AI Agent CLI** | At least 1 supported local agent CLI | Authenticate or set API keys in the native agent CLI beforehand |
 
@@ -136,7 +135,7 @@ Give the agent context, tone preferences, or an example of your writing in the c
 
 ### Can I use it in HR or operations without coding?
 
-Yes. Initial setup involves running a terminal command and signing in to DingTalk and one agent. After that, you can review, edit, and approve drafts in the web console. Try the [interactive demo](https://alibaba.github.io/cc-stand/#demo) to practice with sample conversations.
+Yes. Use the macOS app or ask your agent to set up the console with the skill. Sign in to DingTalk and one agent. After that, you can review, edit, and approve drafts in the web console. Try the [interactive demo](https://alibaba.github.io/cc-stand/#demo) to practice with sample conversations.
 
 ### Do I need to install multiple AI agents?
 

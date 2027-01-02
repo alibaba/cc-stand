@@ -109,12 +109,15 @@ describe("InboxPage", () => {
     expect(screen.getByText("动态列表")).toBeVisible()
   })
 
-  it("shows the conversation with only the CC capsule in its title row", () => {
+  it("keeps the CC controls and conversation actions within reach", () => {
     renderInbox()
     const title = screen.getByRole("heading", { name: "测试群", level: 1 })
     const row = within(title.parentElement!)
     expect(row.getByRole("group", { name: "CC" })).toBeInTheDocument()
-    // 标题行里除了 CC 胶囊没有别的按钮：对话怎么处理只在 CC 里配
+    const tools = within(screen.getByRole("group", { name: "当前对话操作" }))
+    expect(tools.getByRole("button", { name: "拉取消息" })).toBeInTheDocument()
+    expect(tools.getByRole("button", { name: "初始化记忆" })).toBeInTheDocument()
+    expect(tools.getByRole("button", { name: "全部忽略" })).toBeDisabled()
     expect(row.getAllByRole("button").map(button => button.textContent)).toEqual(["打开 CC", "打开动态"])
     expect(screen.getByText("时间线")).toBeInTheDocument()
     expect(screen.queryByRole("complementary", { name: "对话侧栏" })).not.toBeInTheDocument()
@@ -132,12 +135,15 @@ describe("InboxPage", () => {
     expect(screen.getByRole("heading", { name: "我自己", level: 1 })).toBeInTheDocument()
   })
 
-  it("opens CC and 动态 from the capsule in a side panel with just those two tabs", async () => {
+  it("opens CC, 动态 and 订阅配置 in the same side panel", async () => {
     const user = userEvent.setup()
     renderInbox()
     await user.click(screen.getByRole("button", { name: "打开 CC" }))
     const side = within(screen.getByRole("complementary", { name: "对话侧栏" }))
-    expect(side.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["CC", "动态"])
+    expect(side.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["CC", "动态", "订阅配置"])
+    await user.click(side.getByRole("tab", { name: "订阅配置" }))
+    expect(side.getByRole("button", { name: "暂停订阅" })).toBeInTheDocument()
+    await user.click(side.getByRole("button", { name: "管理 CC 规则" }))
     expect(side.getByText("CC 面板")).toBeInTheDocument()
 
     await user.click(side.getByRole("tab", { name: "动态" }))

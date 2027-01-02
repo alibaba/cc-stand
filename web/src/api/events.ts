@@ -76,6 +76,9 @@ export function startEventStream(queryClient: QueryClient): () => void {
     invalidate({ queryKey: standKeys.ccList({}) }, true)
     invalidate({ queryKey: standKeys.stands })
   })
+  source.addEventListener("knowledge_proposals_changed", () => {
+    invalidate({ queryKey: standKeys.proposals })
+  })
   source.addEventListener("cc_trigger_pending", (event) => {
     try {
       const { subscription_id } = JSON.parse((event as MessageEvent).data)

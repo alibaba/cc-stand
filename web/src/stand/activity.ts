@@ -1,4 +1,6 @@
 import { useMemo } from "react"
+import type { InboxRow } from "@/types/api"
+import { needsReview } from "./review"
 import { useActivity } from "./api"
 
 // 动态：Stand 做了什么、在做什么、在等你什么。对话侧栏、全局动态页、各处动态看的是同一份，只是筛选不同。
@@ -44,6 +46,8 @@ export type ActivityEntry = {
   trigger?: string
   /** 回复草稿的行动方案 id：在动态里直接发送时用 */
   planId?: string
+  /** 只读的轮次摘要，路由即使关联到同一条消息也不带回复操作。 */
+  item?: InboxRow
   /** 插件触发的轮次：触发它的外部内容。它不属于任何对话，没有可跳转的页面，在动态里展开看 */
   pluginEvent?: string
   target: { inboxId: string } | { missionId: string } | { continuation: ContinuationActivity }
@@ -70,9 +74,9 @@ export function useConversationActivity(subscriptionId: string): ActivityEntry[]
   return useActivity(scope).entries
 }
 
-/** 这个对话里待你处理的件数：处理了（发送、无需回复、批准）才减少，看一眼不算 */
+/** 打开对话不会减少待处理数。回复与动态页、侧栏使用相同口径；停住的事项也等本人定，一并算上。 */
 export function usePendingActivityCount(subscriptionId: string): number {
-  return useConversationActivity(subscriptionId).filter(entry => entry.status === "pending").length
+  return useConversationActivity(subscriptionId).filter(entry => entry.item ? needsReview(entry.item) : entry.kind === "mission" && entry.status === "pending").length
 }
 
 /** 全部对话的动态：同一份条目，只是不按对话筛选 */

@@ -4,8 +4,10 @@ import { Activity, AlertTriangle, ChevronDown, ListFilter, MessageSquare, Plus, 
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { sidebarRow } from "@/stand/layout"
+import { needsReview } from "@/stand/review"
+import { useStands as useStandInfos } from "@/api/stands"
 import { useStands } from "@/stand/api"
-import { isNamedStand, useSidebarLayout } from "@/stand/stands"
+import { isNamedStand, noCcText, useSidebarLayout, type Stand } from "@/stand/stands"
 import { ResizeHandle, SidebarWidthHandle } from "./resize-handle"
 import { GlobalBadge } from "@/stand/CcStand"
 import { NewStandDialog } from "@/stand/NewStandDialog"
@@ -21,7 +23,6 @@ import {
 } from "@/api/queries"
 import type { DWSAvailabilityIssue, Subscription } from "@/types/api"
 import {
-  isOpenItem,
   isVisibleSendPolicyFilter,
   matchesSubscriptionQuery,
 } from "@/lib/labels"
@@ -46,16 +47,17 @@ const sidebarLinkIconClass = "size-4 shrink-0 text-text-muted group-data-[status
 type ConversationTypeFilter = "all" | "user" | "group"
 type SubscriptionStateFilter = "all" | "active" | "paused"
 
-function UnreadCount({ count, active }: { count: number; active: boolean }) {
+function ReviewCount({ count, active }: { count: number; active: boolean }) {
   if (count <= 0) return null
   return (
     <span
       className={cn(
-        "inline-flex h-4 min-w-4 items-center justify-center rounded px-1 font-mono text-[10px] font-medium leading-none tabular-nums",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-[11px] font-medium leading-none tabular-nums",
         active
-          ? "bg-primary/15 text-primary"
-          : "bg-surface-muted text-text-subtle group-hover/row:bg-border",
+          ? "bg-amber-200 text-amber-950 dark:bg-amber-400/25 dark:text-amber-200"
+          : "bg-amber-100/80 text-amber-900 dark:bg-amber-400/15 dark:text-amber-200",
       )}
+      title={`${count} 条待处理`}
     >
       {count > 99 ? "99+" : count}
     </span>
@@ -181,6 +183,9 @@ export function Sidebar({
 
   // 全局 Stand 排第一（带「全局」），下面是专职 Stand；还没起名的本对话的 Stand 只在自己的对话里
   const stands = useStands().filter(stand => stand.global || isNamedStand(stand))
+  // 第二行：职责，没写就是 CC 数。刷新失败时留着上次的列表，但不再说哪个 Stand 没有 CC
+  const { isError: standsFailed } = useStandInfos()
+  const standNote = (stand: Stand) => stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : standsFailed ? "CC 加载失败" : noCcText)
   const [standsCollapsed, setStandsCollapsedState] = React.useState(() => localStorage.getItem("cc-stand-sidebar-stands-collapsed") === "1")
   const setStandsCollapsed = (collapsed: boolean) => {
     localStorage.setItem("cc-stand-sidebar-stands-collapsed", collapsed ? "1" : "0")
@@ -201,7 +206,7 @@ export function Sidebar({
   const handleSubClick = (subId: string) => {
     const subItems = itemsBySub.get(subId) ?? []
     const matchingItems = subItems
-      .filter(isOpenItem)
+      .filter(needsReview)
       .sort((a, b) => toMillis(b.updated_at) - toMillis(a.updated_at))
 
     if (matchingItems.length === 0) {
@@ -243,7 +248,7 @@ export function Sidebar({
     const active = params.subscriptionId === sub.id
     const disabled = sub.enabled === false
     const isSelf = !!sub.owner_name
-    const badgeCount = (itemsBySub.get(sub.id) ?? []).filter(isOpenItem).length
+    const badgeCount = (itemsBySub.get(sub.id) ?? []).filter(needsReview).length
     const latestMs = lastActiveMs(sub)
     const name = sub.name || sub.source.target
     const unresolvedIssue = unresolvedBySub.get(sub.id)
@@ -324,7 +329,7 @@ export function Sidebar({
               </TooltipContent>
             </Tooltip>
           )}
-          <UnreadCount count={badgeCount} active={active} />
+          <ReviewCount count={badgeCount} active={active} />
           {!isSelf && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -417,6 +422,7 @@ export function Sidebar({
         >
           <Activity className={sidebarLinkIconClass} aria-hidden />
           动态
+          <span className="ml-auto"><ReviewCount count={items.filter(needsReview).length} active={false} /></span>
         </Link>
       </nav>
 
@@ -446,9 +452,7 @@ export function Sidebar({
                 <StandAvatar name={stand.name} character={stand.character} className="size-9" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{stand.name}</span>{stand.global && <GlobalBadge />}</span>
-                  <span className="block truncate text-[11px] text-text-subtle">
-                    {stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : "还没有 CC")}
-                  </span>
+                  <span title={standNote(stand)} className="block truncate text-[11px] text-text-subtle">{standNote(stand)}</span>
                 </span>
               </Link>
             ))}

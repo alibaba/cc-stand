@@ -197,6 +197,10 @@ type InboxItem struct {
 	ActionPlan          *ActionPlan        `json:"action_plan,omitempty"`
 	ActionAttempts      []ActionAttempt    `json:"action_attempts,omitempty"`
 	ActionPlanHistory   []ActionPlanRecord `json:"action_plan_history,omitempty"`
+	// KnowledgeReads 是这一轮查过的资料和当时的版本，审批草稿时给本人看，不随回复发送。
+	KnowledgeReads []KnowledgeRead `json:"knowledge_reads,omitempty"`
+	// KnowledgeProposals 是这一轮提的资料修改建议的 id；建议本身和它的状态在版本库里。
+	KnowledgeProposals []string `json:"knowledge_proposals,omitempty"`
 	// ActionPlanApproved records the operator decision separately from the
 	// immutable, model-authored plan payload. In particular, approval must not
 	// rewrite ContinueTurn after the card has been presented for review.

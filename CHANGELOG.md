@@ -25,12 +25,17 @@
 - **已接收、还没处理的消息不再因重启丢失**：消息在聚合窗或等待触发的上下文里时进程退出，下次启动会
   重新交给对话处理（6 小时内接收的）。
 
-⚠️ **状态库升级到第 10 版**（新增 `events` 表）。升级后的 `state.db` 不能再被旧版本打开；需要回退时
-请先备份 `state.db`。
+⚠️ **升级前请先停服并备份完整数据目录**。状态库会依次迁移到第 14 版，包含第 10 版新增的 `events` 表。
+旧版无法直接打开升级后的 `state.db`。回退时需一起恢复升级前的数据、二进制和 Web 资源，
+详见[部署指南](docs/user-guide/deployment.md#升级到语义匹配-schema-14)。
 
 对 Agent 适配器的影响：叠加 CC 会话的 `CC_STAND_PROXY_SUBSCRIPTION_ID` 带通道后缀
 （`<对话 id>~cc:<CC id>`），绑定文件为 `tool-context.<CC id>.json`；`cc-stand` 命令原样带回即可，
 不需要解析。对话自己的会话不变。
+
+### ⚠️ Antigravity 迁移至官方 `agy acp`，不再支持仅提供 `agy -p` 的旧版 CLI
+
+Antigravity 适配器现在通过 `agy acp` 在标准输入输出上运行 ACP v1，移除旧的 `agy -p` + `--conversation` 调用方式。升级前请先确认本机 CLI 支持 `agy acp`（执行 `agy acp --help` 检查）；旧版仅支持 `agy -p` 的 CLI 升级后将无法运行，且出错时不会回退到打印模式。升级后旧托管会话首次运行会建立新的模型上下文，订阅历史、记忆与业务执行记录保持不变。
 
 ### 修复 SSE 经反向代理被缓冲
 

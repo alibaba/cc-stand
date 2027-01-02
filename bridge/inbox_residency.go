@@ -12,18 +12,11 @@ package bridge
 import "time"
 
 // inboxSummary is the lightweight projection kept for rounds whose full body
-// stays archived in SQLite. It carries exactly what aggregate readers need
-// (last-active computation, direct-send guard) plus enough identity to
-// rehydrate on demand. Message bodies, events, plans and attempts are
-// deliberately absent.
+// stays archived in SQLite. The display preview is bounded and does not
+// reference the original item, message bodies, events, plans or attempts.
 type inboxSummary struct {
-	ID             string
-	SubscriptionID string
-	Status         InboxStatus
-	Direct         bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	SentAt         *time.Time
+	inboxActivity
+	Direct bool
 	// ActivityAt is max(CreatedAt, UpdatedAt, SentAt, newest message time),
 	// precomputed at load/eviction so aggregates never need the message list.
 	ActivityAt time.Time
@@ -31,17 +24,9 @@ type inboxSummary struct {
 
 func summarizeInboxItem(item *InboxItem) inboxSummary {
 	summary := inboxSummary{
-		ID:             item.ID,
-		SubscriptionID: item.SubscriptionID,
-		Status:         item.Status,
-		Direct:         item.Direct,
-		CreatedAt:      item.CreatedAt,
-		UpdatedAt:      item.UpdatedAt,
-		ActivityAt:     inboxTerminalActivityAt(item),
-	}
-	if item.SentAt != nil {
-		sentAt := *item.SentAt
-		summary.SentAt = &sentAt
+		inboxActivity: projectInboxActivity(item),
+		Direct:        item.Direct,
+		ActivityAt:    inboxTerminalActivityAt(item),
 	}
 	for _, msg := range item.AllMessages() {
 		if msg.CreateTimeUnixMilli > 0 {

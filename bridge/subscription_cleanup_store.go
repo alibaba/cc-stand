@@ -910,11 +910,19 @@ func validateCleanupSQLitePaths(dataDir string, snapshots ...map[string]os.FileI
 	return nil
 }
 
-// cleanupParent pins every directory component separately and verifies its
+func cleanupParent(root *os.Root, path string) (*os.Root, string, error) {
+	// 保留清理操作原有的反斜杠限制。迁移读取的路径由 filepath.Join 在本机生成。
+	if strings.Contains(path, "\\") {
+		return nil, "", errors.New("不安全的清理路径")
+	}
+	return openLocalParent(root, path)
+}
+
+// openLocalParent pins every directory component separately and verifies its
 // inode. os.Root bounds traversal; Lstat + SameFile refuses symlink aliases
 // even when they point to a different subscription inside the data directory.
-func cleanupParent(root *os.Root, path string) (*os.Root, string, error) {
-	if !filepath.IsLocal(path) || path == "." || strings.Contains(path, "\\") || filepath.Clean(path) != path {
+func openLocalParent(root *os.Root, path string) (*os.Root, string, error) {
+	if !filepath.IsLocal(path) || path == "." || filepath.Clean(path) != path {
 		return nil, "", errors.New("不安全的清理路径")
 	}
 	parts := strings.Split(path, string(filepath.Separator))
@@ -953,6 +961,10 @@ func cleanupReadFile(root *os.Root, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer parent.Close()
+	return readRegularFile(parent, name)
+}
+
+func readRegularFile(parent *os.Root, name string) ([]byte, error) {
 	info, err := parent.Lstat(name)
 	if err != nil {
 		return nil, err

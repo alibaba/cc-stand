@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,6 +99,15 @@ func (e *Engine) SetPluginManager(pm *PluginManager) {
 	e.plugins.Store(pm)
 }
 
+// SetVersions 为 Engine 装配知识库版本库，供文档变化 CC 核对资料范围与修订。
+func (e *Engine) SetVersions(v *tree.Versions) {
+	e.versions.Store(v)
+}
+
+func (e *Engine) knowledgeVersions() *tree.Versions {
+	return e.versions.Load()
+}
+
 func (e *Engine) ccWorkspace() tree.Workspace {
 	e.ccs.mu.RLock()
 	defer e.ccs.mu.RUnlock()
@@ -151,6 +162,7 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 	stacked := map[string][]string{}
 	semantic := map[string][]string{}
 	if ws != nil && e.store != nil {
+		e.recoverPendingCCRelocation(ws)
 		rules, err := e.store.ListCC(CCFilter{SourceKind: CCSourceConversation})
 		if err != nil {
 			// 读不到就让已知的 CC 全部停下，不能当成「没有 CC」放回旧体系。
@@ -166,8 +178,8 @@ func (e *Engine) loadCCs() (standGone, chatGone []string) {
 		// 整批 CC 对着同一份 Stand 快照解析，树只扫一遍。
 		view := ccTreeView(ws)
 		chatGone = e.loadStandChatCCs(view, byCC)
-		// 插件和定时轮次按 CC ID 找配置，不参与消息匹配。分开加载，单个来源损坏不影响其他来源。
-		for _, kind := range []string{CCSourcePlugin, CCSourceTimer, CCSourceScript} {
+		// 插件、文档和定时轮次按 CC ID 找配置，不参与消息匹配。分开加载，单个来源损坏不影响其他来源。
+		for _, kind := range []string{CCSourcePlugin, CCSourceDoc, CCSourceTimer, CCSourceScript} {
 			triggered, err := e.store.ListCC(CCFilter{SourceKind: kind})
 			if err != nil {
 				slog.Warn("cc: load trigger rules", "kind", kind, "error", err)
@@ -294,6 +306,10 @@ func resolveCC(ws tree.View, rule CCRule) ccBinding {
 	return b
 }
 
+func initialCCMemory(folder string) string {
+	return "# " + filepath.Base(folder) + "\n\n这类事情的长期记录：结论、约定、待跟进。\n"
+}
+
 // initCCFolder 第一次用到工作子目录时建好它，并放一份空的 MEMORY.md 和 memory/。
 func initCCFolder(workDir, folder string) error {
 	if err := os.MkdirAll(filepath.Join(workDir, "memory"), 0o755); err != nil {
@@ -301,8 +317,7 @@ func initCCFolder(workDir, folder string) error {
 	}
 	memoryPath := filepath.Join(workDir, "MEMORY.md")
 	if _, err := os.Stat(memoryPath); errors.Is(err, os.ErrNotExist) {
-		body := "# " + filepath.Base(folder) + "\n\n这类事情的长期记录：结论、约定、待跟进。\n"
-		return dingconfig.WriteFileAtomic(memoryPath, []byte(body), 0o644)
+		return dingconfig.WriteFileAtomic(memoryPath, []byte(initialCCMemory(folder)), 0o644)
 	} else if err != nil {
 		return err
 	}
@@ -322,6 +337,150 @@ func (item *InboxItem) inheritCCRoute(origin *InboxItem) {
 	if origin.isTimer() {
 		item.TimerDueAt, item.SendPolicy, item.Source = origin.TimerDueAt, origin.SendPolicy, origin.Source
 		item.ScriptResult, item.ScriptHitEventID = origin.ScriptResult, origin.ScriptHitEventID
+	}
+}
+
+// relocateCCFolders 用 move 把树里的一项从 from 改名或移动到 to，用着它（或它里面的目录）的 CC 一起改过去。
+// CC 按名字记着工作子目录，不跟过去的话，重读时会在旧名字下建一个空的，这类事以前的记忆就断了。
+// 返回改过的 CC；跟不过去的在动文件之前拒绝。Stand 自己被移动时不用管：工作子目录是相对它的。
+func (e *Engine) relocateCCFolders(ws tree.Workspace, from, to string, move, undo func() error) ([]string, error) {
+	moved, err := e.relocateCCFoldersLocked(ws, from, to, move, undo)
+	for _, id := range moved {
+		e.discardCCSession(id)
+	}
+	return moved, err
+}
+
+func (e *Engine) relocateCCFoldersLocked(ws tree.Workspace, from, to string, move, undo func() error) (moved []string, err error) {
+	// 挡住重读和补建 CC：它们会在改到一半时按旧名字把目录建回来。
+	e.ccs.ensureMu.Lock()
+	defer e.ccs.ensureMu.Unlock()
+	e.ccs.reloadMu.Lock()
+	defer e.ccs.reloadMu.Unlock()
+	if e.store == nil {
+		return nil, move()
+	}
+	refuse := func(msg string) ([]string, error) {
+		return nil, httpError{status: http.StatusUnprocessableEntity, msg: msg}
+	}
+	inside := func(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+	stands, err := ws.Stands()
+	if err != nil {
+		return nil, err
+	}
+	standByID := make(map[string]tree.Stand, len(stands))
+	for _, st := range stands {
+		standByID[st.ID] = st
+	}
+	var moves []CCFolderMove
+	expectedIDs := make(map[string]bool)
+	for _, kind := range []string{"", CCSourceChat} {
+		rules, err := e.store.ListCC(CCFilter{SourceKind: kind})
+		if err != nil {
+			return nil, err
+		}
+		for _, rule := range rules {
+			stand, ok := standByID[rule.StandID]
+			if !ok || inside(stand.Path, from) {
+				continue
+			}
+			if folder := path.Join(stand.Path, rule.Folder); inside(folder, from) {
+				if kind == CCSourceChat {
+					return refuse("这是和 Stand 对话用的目录，位置是固定的")
+				}
+				e.ccs.mu.RLock()
+				_, busy := e.ccs.pinned[rule.ID]
+				e.ccs.mu.RUnlock()
+				if busy {
+					return refuse("有对话正在用这个目录处理消息，等它处理完再试")
+				}
+				next := to + strings.TrimPrefix(folder, from)
+				if stand.Path != "" && !inside(next, stand.Path) {
+					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能移到它外面")
+				}
+				nextFolder := strings.TrimPrefix(strings.TrimPrefix(next, stand.Path), "/")
+				if _, err := ws.Abs(rule.StandID, nextFolder); err != nil {
+					return refuse("这是「" + stand.Name + "」处理对话用的目录，不能放到这里")
+				}
+				moves = append(moves, CCFolderMove{
+					ID:         rule.ID,
+					StandID:    rule.StandID,
+					FromFolder: rule.Folder,
+					ToFolder:   nextFolder,
+					Version:    ccVersion(rule),
+				})
+				expectedIDs[rule.ID] = true
+			}
+		}
+	}
+	if len(moves) == 0 {
+		return nil, move()
+	}
+	if err := e.store.SavePendingCCRelocation(PendingCCRelocation{From: from, To: to, Moves: moves}); err != nil {
+		return nil, err
+	}
+	if err := move(); err != nil {
+		_ = e.store.ClearPendingCCRelocation()
+		return nil, err
+	}
+	verifyNoNew := func(all []CCRule) error {
+		for _, rule := range all {
+			if expectedIDs[rule.ID] {
+				continue
+			}
+			stand, ok := standByID[rule.StandID]
+			if !ok || inside(stand.Path, from) {
+				continue
+			}
+			if folder := path.Join(stand.Path, rule.Folder); inside(folder, from) {
+				return fmt.Errorf("%w: new cc %s targets %s", ErrCCFolderConflict, rule.ID, from)
+			}
+		}
+		return nil
+	}
+	moved, err = e.store.RelocateCCFolders(moves, time.Now(), verifyNoNew)
+	if err != nil {
+		undoErr := undo()
+		if undoErr == nil {
+			_ = e.store.ClearPendingCCRelocation()
+		}
+		return nil, errors.Join(err, undoErr)
+	}
+	return moved, nil
+}
+
+// recoverPendingCCRelocation 在重读 CC 并初始化目录前检查上次是否残留未提交的目录迁移：
+// 若磁盘已经移到 to 且 from 已不在，则在事务内幂等补齐所有受影响 CC 的 Folder，避免 initCCFolder 按旧名重建空目录。
+func (e *Engine) recoverPendingCCRelocation(ws tree.Workspace) {
+	if e.store == nil || ws == nil {
+		return
+	}
+	pending, err := e.store.PendingCCRelocation()
+	if err != nil {
+		slog.Warn("cc: read pending folder relocation", "error", err)
+		return
+	}
+	if pending == nil {
+		return
+	}
+	_, _, fromErr := ws.LocalPath(pending.From)
+	_, _, toErr := ws.LocalPath(pending.To)
+	if errors.Is(fromErr, tree.ErrNotFound) && toErr == nil {
+		recovery := make([]CCFolderMove, len(pending.Moves))
+		for i, m := range pending.Moves {
+			m.Version = ""
+			recovery[i] = m
+		}
+		updated, recErr := e.store.RelocateCCFolders(recovery, time.Now(), nil)
+		if recErr != nil {
+			slog.Warn("cc: recover pending folder relocation", "from", pending.From, "to", pending.To, "error", recErr)
+			return
+		}
+		slog.Info("cc: recovered pending folder relocation", "from", pending.From, "to", pending.To, "updated", len(updated))
+		return
+	}
+	if clearErr := e.store.ClearPendingCCRelocation(); clearErr != nil {
+		slog.Warn("cc: clear stale pending folder relocation", "error", clearErr)
 	}
 }
 
@@ -457,7 +616,7 @@ func (e *Engine) ccStandPrompt(sub dingconfig.SubscriptionConfig, command string
 	if b.rule.Source.Kind == CCSourceChat && !hasSendTarget(sub) {
 		// 没有连接任何消息平台账号的 Stand 对话：明说不能对外发送，免得 Agent 反复提交被拒绝的动作。
 		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：这个对话里不能对外发送消息、表情或待办，提交这类动作会被拒绝。本人要求对外发送时，直接告诉本人需要先在控制台连接消息平台（例如登录钉钉）。")
-	} else if b.rule.Source.Kind == CCSourcePlugin && !hasSendTarget(sub) {
+	} else if (b.rule.Source.Kind == CCSourcePlugin || b.rule.Source.Kind == CCSourceDoc) && !hasSendTarget(sub) {
 		base = buildCCStandPrompt(b, "现在没有连接任何消息平台的账号：不能对外发送消息、表情或待办，提交这类动作会被拒绝。需要对外发送时，在输出里告诉本人先在控制台连接消息平台（例如登录钉钉）。")
 	} else {
 		base = buildCCStandPrompt(b)
@@ -538,6 +697,8 @@ func buildCCStandPrompt(b ccBinding, notes ...string) string {
 		fmt.Fprintf(&sb, "这是本人在控制台里直接和 Stand「%s」说话（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这次对话的上下文。直接输出就是给本人的答复；只有本人在这一轮明确要求对外发送时才提交动作，提交后要等本人批准才会发出。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.Source.Kind == CCSourcePlugin {
 		fmt.Fprintf(&sb, "这是插件触发器交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
+	} else if b.rule.Source.Kind == CCSourceDoc {
+		fmt.Fprintf(&sb, "这是知识库文档变化触发交给 Stand「%s」的事（CC `%s`），不属于任何钉钉对话：上文的订阅只提供账号和平台设置，它的消息不是这件事的上下文。直接输出的内容会留给本人查看。身份、安全和发送边界仍以上文为准；怎么做事以下面为准。\n\n", b.stand.Name, b.rule.ID)
 	} else if b.rule.scheduled() {
 		fmt.Fprintf(&sb, "定时 CC `%s` 由 Stand「%s」处理。默认直接向本人汇报。仅在定时规则或本人本轮指令明确要求且当前权限允许时执行对外动作。\n\n", b.rule.ID, b.stand.Name)
 	} else if b.rule.Takeover {

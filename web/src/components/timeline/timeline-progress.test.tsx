@@ -6,6 +6,7 @@ import { startEventStream, stopEventStream } from "@/api/events"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { AgentEvent, InboxItem, Subscription } from "@/types/api"
 import { Timeline } from "./timeline"
+import { useAppStore } from "@/stores/app-store"
 import { AggregationProgress } from "@/stand/ConversationProgress"
 
 vi.mock("@/components/composer/composer", () => ({ UnifiedComposer: () => <div>输入框</div> }))
@@ -108,6 +109,24 @@ it("shows scoped routing and conversation waiting above the composer until each 
   emit("inbox_created")
   await waitFor(() => expect(progress).not.toBeInTheDocument(), { timeout: 2200 })
   expect(api.post).not.toHaveBeenCalled()
+})
+
+it("工作区同一对话打开两次，首次定位待处理消息只滚动当前窗格", async () => {
+  current = { ...current, status: "failed", error: "合成任务失败" }
+  client.setQueryData(["inbox", subscription.id], [current])
+  const focused = useAppStore.getState().focusedInboxId
+  const { container } = render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} compact onOpenMission={vi.fn()} bubbleIdentity={() => undefined} />
+    <Timeline subscription={subscription} compact onOpenMission={vi.fn()} bubbleIdentity={() => undefined} />
+  </TooltipProvider></QueryClientProvider>)
+  const buttons = await screen.findAllByRole("button", { name: "失败 1 条，点击定位" })
+  const rows = container.querySelectorAll<HTMLElement>('[data-round="agent"]')
+  expect(rows).toHaveLength(2)
+  rows.forEach(row => { row.scrollIntoView = vi.fn() })
+  fireEvent.click(buttons[1])
+  expect(rows[1].scrollIntoView).toHaveBeenCalledTimes(1)
+  expect(rows[0].scrollIntoView).not.toHaveBeenCalled()
+  expect(useAppStore.getState().focusedInboxId).toBe(focused)
 })
 
 it("聚合倒计时按截止时间刷新，重新触发时延长，到期不再显示聚合", () => {

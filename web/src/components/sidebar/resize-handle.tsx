@@ -12,7 +12,8 @@ export function ResizeHandle({ orientation, label, onResize, onReset, className 
 }) {
   const last = React.useRef<number | null>(null)
   const vertical = orientation === "vertical"
-  const pos = (event: React.PointerEvent) => vertical ? event.clientX : event.clientY
+  // 对指针坐标取整，避免每一步位移单独取整后累积误差。
+  const pos = (event: React.PointerEvent) => Math.round(vertical ? event.clientX : event.clientY)
   return (
     <div
       role="separator"

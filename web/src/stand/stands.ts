@@ -114,6 +114,9 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
   return standCharacters.find(item => !taken.has(item)) ?? standCharacters[stands.length % standCharacters.length]
 }
 
+/** 一条 CC 都没有的 Stand：概览和侧栏说同一句。这是断言，读到了、确实没有才能说 */
+export const noCcText = "还没有 CC 给它，它暂时不会处理消息。到对话的 CC 面板里添加。"
+
 export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
 export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "ruleEnabled" | "smartEnabled" | "schedule" | "raw">) {
@@ -191,6 +194,7 @@ export const useOpenDocs = create<{
   setHeight: (height: number | null) => void
   add: (path: string) => void
   close: (path: string) => void
+  removePrefix: (gone: string) => void
   closeAll: () => void
   rebase: (from: string, to: string) => void
   setCollapsed: (collapsed: boolean) => void
@@ -201,10 +205,40 @@ export const useOpenDocs = create<{
   setHeight: (height) => set({ height }),
   add: (path) => { if (!get().paths.includes(path)) set({ paths: [...get().paths, path] }) },
   close: (path) => set({ paths: get().paths.filter(item => item !== path) }),
+  removePrefix: (gone) => set({ paths: get().paths.filter(item => item !== gone && !item.startsWith(`${gone}/`)) }),
   closeAll: () => set({ paths: [] }),
-  rebase: (from, to) => set({ paths: get().paths.map(item => item === from ? to : item.startsWith(`${from}/`) ? to + item.slice(from.length) : item) }),
+  rebase: (from, to) => set({ paths: [...new Set(get().paths.map(item => item === from ? to : item.startsWith(`${from}/`) ? to + item.slice(from.length) : item))] }),
   setCollapsed: (collapsed) => set({ collapsed }),
 }), { name: "cc-stand-open-docs", storage: createJSONStorage(() => sessionStorage) }))
+
+/** 知识库里没保存就切走的内容；base 是动笔时的那一版 */
+export type KnowledgeDraft = { content: string; base: { content: string; etag?: string } }
+
+/** 按窗口记，刷新后还在；保存、取消或删掉文档时清掉 */
+export const useKnowledgeDrafts = create<{
+  drafts: Record<string, KnowledgeDraft>
+  keep: (path: string, draft: KnowledgeDraft | null) => void
+  removePrefix: (gone: string) => void
+  rebase: (from: string, to: string) => void
+}>()(persist((set, get) => ({
+  drafts: {},
+  keep: (path, draft) => {
+    const { [path]: old, ...rest } = get().drafts
+    if (draft) set({ drafts: { ...rest, [path]: draft } })
+    else if (old) set({ drafts: rest })
+  },
+  removePrefix: (gone) => set({ drafts: Object.fromEntries(Object.entries(get().drafts).filter(([path]) => path !== gone && !path.startsWith(`${gone}/`))) }),
+  rebase: (from, to) => set({ drafts: Object.fromEntries(Object.entries(get().drafts).map(([path, draft]) =>
+    [path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path, draft])) }),
+}), {
+  name: "cc-stand-knowledge-drafts",
+  storage: createJSONStorage(() => ({
+    getItem: (name) => sessionStorage.getItem(name),
+    removeItem: (name) => sessionStorage.removeItem(name),
+    // 存不下时只留在内存里，不能让打字报错
+    setItem: (name, value) => { try { sessionStorage.setItem(name, value) } catch { sessionStorage.removeItem(name) } },
+  })),
+}))
 
 /** 知识库目录树展开了哪些文件夹：切走再回来保持原样。按窗口记。 */
 export const useKnowledgeTreeView = create<{

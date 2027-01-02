@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
+import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Puzzle, Sun } from "lucide-react"
 import { useNavLayout, useStandView, useTabMemory } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
@@ -19,6 +19,7 @@ type NavItem = typeof NAV[number]
 const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
   todos: ListTodo,
   calendar: CalendarDays,
+  workspace: PanelsTopLeft,
 }
 
 /** 记下当前页属于哪个 tab；返回某个 tab 上次停的那一页（没有就是它的首页）。顶栏和左侧一列共用 */
@@ -93,7 +94,7 @@ export function Header() {
           <span className="hidden sm:inline">Stand</span>
         </Link>
 
-        <nav className="flex items-center gap-1 max-[379px]:gap-0" aria-label="主导航">
+        <nav className="flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&>*]:shrink-0 max-[379px]:gap-0" aria-label="主导航">
           {core.map(tab)}
           {/* 核心之后是分隔线、装了的插件、添加插件 */}
           <span aria-hidden className="mx-1 h-5 w-px bg-border" />
@@ -122,13 +123,19 @@ export function Header() {
   )
 }
 
+function subscribeToViewport(onChange: () => void) {
+  window.addEventListener("resize", onChange)
+  return () => window.removeEventListener("resize", onChange)
+}
+
 /** 主导航的另一种摆法：左侧一列。核心是 Stand、对话、知识库；插件在分隔线下面；底部留给全局工具（设置）。
  * 窄体（默认）只有图标，宽体图标和名字横排。 */
 export function NavRail() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const stands = useStands()
   const lastStandId = useStandView((state) => state.lastStandId)
-  const wide = useNavLayout((state) => state.wide)
+  const canExpand = React.useSyncExternalStore(subscribeToViewport, () => window.innerWidth >= 512)
+  const wide = useNavLayout((state) => state.wide) && canExpand
   const setWide = useNavLayout((state) => state.setWide)
   const lastStand = stands.find(({ id }) => id === lastStandId)
   const inStands = pathname === "/stands" || pathname.startsWith("/stands/")
@@ -182,10 +189,10 @@ export function NavRail() {
         title={`${currentTheme.label}（点按切换到${nextTheme.label}）`} className={cn(bottomButton, "mt-auto")}>
         <currentTheme.icon className="size-4" aria-hidden />
       </button>
-      <button type="button" onClick={() => setWide(!wide)} aria-label={wide ? "收窄导航" : "展开导航"} title={wide ? "收窄" : "展开"}
+      {canExpand && <button type="button" onClick={() => setWide(!wide)} aria-label={wide ? "收窄导航" : "展开导航"} title={wide ? "收窄" : "展开"}
         className={bottomButton}>
         <Toggle className="size-4" aria-hidden />
-      </button>
+      </button>}
     </nav>
   )
 }

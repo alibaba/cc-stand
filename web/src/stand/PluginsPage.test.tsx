@@ -93,6 +93,7 @@ function mountPlugins(plugins: PluginEntry[], cc: CCRule[] = [], watches: Plugin
     createRoute({ getParentRoute: () => rootRoute, path: "/plugins" }),
     createRoute({ getParentRoute: () => rootRoute, path: "/plugins/todos" }),
     createRoute({ getParentRoute: () => rootRoute, path: "/plugins/calendar" }),
+    createRoute({ getParentRoute: () => rootRoute, path: "/workspace" }),
   ]
   const router = createRouter({
     routeTree: rootRoute.addChildren(routes),
@@ -153,6 +154,69 @@ describe("PluginsPage Gallery", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开步骤" }))
     expect(screen.getByText(/cc-stand-plugin/)).toBeInTheDocument()
   })
+})
+
+const workspacePlugin: PluginEntry = {
+  id: "workspace", name: "工作区", official: true, builtin: true, page: "/workspace",
+  installed: false, enabled: false, status: "available",
+}
+
+it("工作区作为纯页面插件安装，不要求额外授权", async () => {
+  const post = vi.spyOn(api, "post").mockResolvedValue({})
+  mountPlugins([workspacePlugin])
+  fireEvent.click(await screen.findByRole("button", { name: "查看插件 工作区" }))
+  fireEvent.click(await screen.findByRole("button", { name: "安装并确认授权" }))
+  expect(await screen.findByText("无需额外授权")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "同意并安装" }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith("/api/plugins/workspace/install", { granted_permissions: [] }))
+})
+
+it("停用后，已安装列表和插件详情都隐藏工作区入口", async () => {
+  mountPlugins([{ ...workspacePlugin, installed: true, status: "disabled" }])
+  const card = within(await screen.findByRole("article", { name: "工作区" }))
+  expect(card.queryByRole("link", { name: "打开" })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "查看插件 工作区" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.queryByRole("link", { name: "打开工作区" })).not.toBeInTheDocument()
+})
+
+it("工作区可直接打开，无需配置 Stand，卸载时说明保留本机布局", async () => {
+  mountPlugins([{ ...workspacePlugin, installed: true, enabled: true, status: "active" }])
+  const card = within(await screen.findByRole("article", { name: "工作区" }))
+  expect(card.getByRole("link", { name: "打开" })).toHaveAttribute("href", "/workspace")
+  expect(card.queryByText("哪些 Stand 能用")).not.toBeInTheDocument()
+  fireEvent.click(card.getByRole("button", { name: "卸载" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByText(/当前浏览器会保留布局/)).toBeVisible()
+  expect(dialog.queryByRole("checkbox")).not.toBeInTheDocument()
+})
+
+it("按声明的能力显示 Stand 授权，内置纯页面插件只移除导航入口", async () => {
+  const active = { installed: true, enabled: true, status: "active" } as const
+  mountPlugins([
+    { ...active, id: "board", name: "看板", builtin: true, page: "/plugins/board" },
+    { ...active, id: "writer", name: "写作", skills: ["skills/SKILL.md"] },
+    { ...active, id: "export", name: "导出", actions: [{ id: "csv", name: "生成 CSV" }] },
+  ])
+  for (const name of ["写作", "导出"]) {
+    const card = within(await screen.findByRole("article", { name }))
+    expect(await card.findByText("哪些 Stand 能用")).toBeVisible()
+  }
+  const board = within(screen.getByRole("article", { name: "看板" }))
+  expect(board.queryByText("哪些 Stand 能用")).not.toBeInTheDocument()
+  fireEvent.click(board.getByRole("button", { name: "卸载" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByText(/当前浏览器会保留布局/)).toBeVisible()
+  expect(dialog.queryByRole("checkbox")).not.toBeInTheDocument()
+})
+
+it("外部纯页面插件仍可在卸载时清理数据目录", async () => {
+  mountPlugins([{ ...communityPlugin, page: "/plugins/app/people-graph", installed: true, enabled: true, status: "active" }])
+  const card = within(await screen.findByRole("article", { name: communityPlugin.name }))
+  expect(card.queryByText("哪些 Stand 能用")).not.toBeInTheDocument()
+  fireEvent.click(card.getByRole("button", { name: "卸载" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByRole("checkbox", { name: /同时清除插件数据目录/ })).toBeEnabled()
 })
 
 const scriptPlugin: PluginEntry = {

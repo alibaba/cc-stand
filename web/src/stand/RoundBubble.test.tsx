@@ -77,7 +77,9 @@ it("opens every process when 外观 says 展开", () => {
 
 it("keeps the reply draft's process folded too", () => {
   mount(<DraftBubble item={round({ status: "draft", action_plan: { plan_id: "p2", actions: [{ action_id: "a1", type: "reply", content: "周五" }] } } as Partial<InboxItem>)} />)
-  expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "批准发送" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "无需回复" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument()
   expect(screen.getByText("处理过程 round-1")).not.toBeVisible()
 })
 
@@ -88,6 +90,8 @@ it("says why a round failed and offers 重跑 right there", async () => {
   expect(screen.getByText("失败")).toBeInTheDocument()
   expect(screen.getByText("处理过程 round-1")).not.toBeVisible()
   await user.click(screen.getByRole("button", { name: "重跑" }))
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "确认重新处理" }))
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/reprocess", undefined)
 })
 
@@ -129,7 +133,7 @@ it("does not offer to send on in a chat with the Stand, where it sits on the lef
 
 it("puts the full record inside, opened, when you have to approve several actions or a send failed", () => {
   const view = mount(<RoundBubble item={round({ status: "draft", action_plan: plan } as Partial<InboxItem>)} />)
-  expect(screen.getByText("待你处理")).toBeInTheDocument()
+  expect(screen.getByText("待审核")).toBeInTheDocument()
   expect(screen.getByText("完整处理记录 round-1")).toBeVisible()
   cleanup()
   void view

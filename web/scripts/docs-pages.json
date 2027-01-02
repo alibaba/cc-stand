@@ -2,10 +2,17 @@
   {
     "slug": "getting-started",
     "navTitle": "入门指南",
-    "description": "在 macOS、Linux 或 Windows 上启动 cc-stand，登录钉钉 DWS 和本机 Agent，用一条单聊消息验证首份待审批草稿。",
+    "description": "启动 cc-stand，连接钉钉和本机 Agent。在单聊里设置 CC 边界，核对第一份回复草稿。",
     "source": "docs/user-guide/getting-started.md",
     "group": "使用指南",
     "legacy": true
+  },
+  {
+    "slug": "stand-chat",
+    "navTitle": "与 Stand 单独对话",
+    "description": "把材料交给选定的替身，接着追问，或用新对话换个话题。了解浮标和完整对话如何衔接。",
+    "source": "docs/user-guide/stand-chat.md",
+    "group": "使用指南"
   },
   {
     "slug": "architecture",
@@ -18,7 +25,7 @@
   {
     "slug": "configuration",
     "navTitle": "配置指南",
-    "description": "配置 cc-stand 的 YAML 文件、Agent 实例、钉钉账号和消息订阅规则，选择哪些回复需要本人确认。",
+    "description": "更正替身记忆、编辑工作指南，配置账号和消息规则，选择哪些动作需本人确认。",
     "source": "docs/user-guide/configuration.md",
     "group": "使用指南",
     "legacy": true
@@ -28,16 +35,21 @@
     "navTitle": "跟一件几周的事",
     "description": "让 Stand 跟着一件要做几周的事：长期跟进、谁来叫醒、回复要不要批准分开定，停住了怎么看、怎么处理。",
     "source": "docs/user-guide/long-running.md",
-    "group": "使用指南",
-    "legacy": true
+    "group": "使用指南"
   },
   {
     "slug": "plugins",
     "navTitle": "插件接入",
-    "description": "查看 cc-stand 支持的 Agent 和消息平台，了解插件类型、实例、账号的关系及各自的能力边界。",
+    "description": "为日历和待办设置触发规则，核对读写权限、触发记录与插件配置。",
     "source": "docs/user-guide/plugins.md",
     "group": "使用指南",
-    "legacy": true
+    "legacy": true,
+    "demo": {
+      "anchor": "把答应的事记成待办",
+      "example": "personal-todo",
+      "exampleZh": "在单聊里建待办并确认完成",
+      "exampleEn": "Create and complete a task from chat"
+    }
   },
   {
     "slug": "peer-handoff",
@@ -95,21 +107,33 @@
   {
     "slug": "dingtalk-personal-assistant",
     "navTitle": "个人钉钉接入 AI",
-    "description": "用个人钉钉账号接入 Claude Code 或 Codex，无需添加群机器人。跟着步骤生成草稿并在发送前确认。",
+    "description": "用自己的单聊试一次「交给 Stand」，核对草稿，修改后再决定是否发送。",
     "source": "docs/user-guide/dingtalk-personal-assistant.md",
-    "group": "场景问答"
+    "group": "场景问答",
+    "demo": {
+      "anchor": "两条通知一句回复",
+      "example": "registration",
+      "exampleZh": "两条报名通知，一句回复",
+      "exampleEn": "Review and send the reply"
+    }
   },
   {
     "slug": "group-mentions",
     "navTitle": "只处理指定群的 @ 消息",
-    "description": "配置钉钉群的订阅范围、提及条件和发送审批，用两种消息验证 cc-stand 何时起草回复。",
+    "description": "在群聊的 CC 里限定发送人和提及条件，用两条消息验证何时起草回复。",
     "source": "docs/user-guide/group-mentions.md",
-    "group": "场景问答"
+    "group": "场景问答",
+    "demo": {
+      "anchor": "群里谁来接什么时候接",
+      "example": "group-support",
+      "exampleZh": "群聊中的 @ 答疑",
+      "exampleEn": "Respond to a group mention"
+    }
   },
   {
     "slug": "dws-diagnostics",
     "navTitle": "登录后没收到消息",
-    "description": "钉钉 DWS 已登录却没触发回复时，按账号、订阅、触发条件和运行状态逐项排查。",
+    "description": "从群聊原消息和动态记录入手，排查钉钉连接、CC 触发条件和 Agent 处理结果。",
     "source": "docs/user-guide/dws-diagnostics.md",
     "group": "场景问答"
   },

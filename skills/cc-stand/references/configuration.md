@@ -6,7 +6,6 @@ cc-stand 只读取 YAML。优先通过运行中 WebUI 或 `cc-stand config edit`
 
 ```bash
 cc-stand config path
-cc-stand config show
 ```
 
 路径解析顺序：
@@ -35,7 +34,7 @@ WebUI 整份配置保存使用 ETag / If-Match。HTTP 409 表示另一页面已�
 
 ## Agent 类型与角色
 
-当前 `cmd/cc-stand` 编译入口注册：`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`openclaw`、`opencode`、`qoder`、`pi`、`qwenwork`。以当前二进制的 `cc-stand status --json` 为最终准则。
+4.0 编译入口支持 `antigravity`、`claudecode`、`codex`、`cursor`、`deepseek`、`hermes`、`kimi`、`openclaw`、`opencode`、`pi`、`qoder`、`qoderclicn`、`qwen`、`qwenwork` 和 `traecli`。这些类型都可用于消息处理或任务执行。核对运行中服务的 `registered_agents`、`cc-stand agent list` 与实际 CLI 登录情况。可用能力因构建和所选传输协议而异。
 
 ```yaml
 agents:
@@ -53,11 +52,11 @@ agents:
 ```
 
 - `cc-stand agent set-default <type>` 同时修改默认 proxy 和 execution；保留其余模板字段，不覆盖订阅显式选择。
-- Hermes 只允许 execution。配置到 proxy 或执行 `agent set-default hermes` 会被校验拒绝。
+- Antigravity 使用 `agy acp`。用 `agy acp --help` 检查版本，旧 CLI 需升级。`options.antigravity_bin` 优先于 `options.agy_bin`。
 - Codex 支持模板与订阅级 `model` 覆盖；`reasoning_effort`、`expose_in_codex_app` 放在 `options`。
 - `cc-stand doctor` 按实际配置逐个构造并检查 Agent，不再只看 Claude；显式二进制路径可能位于 PATH 外仍然有效。
 
-Hermes 使用 one-shot `hermes -z`，完成轮次后从 usage 回读 session ID，并在下一轮尝试 `--resume`；Bridge 每轮仍重建 bootstrap，避免续链失效时变成零上下文。它以 yolo 运行，没有交互审批通道，文件系统隔离仍需 OS sandbox。
+Hermes 使用 `hermes acp`，支持多轮会话与加载恢复。发现外部会话还要求 provider 支持 ACP `session/list`。
 
 Hermes 默认继承父进程环境。只要出现 `env_allowlist`，就切换为 deny-by-default：只保留最小进程环境、列出的变量和 Bridge 注入的 `CC_STAND_*`。空列表也会启用收紧模式。`env` 是明文赋值，不要写凭证：
 
@@ -75,6 +74,14 @@ agents:
 ```
 
 改写 `HOME` 不是安全边界；同一 OS 用户仍可通过绝对路径读取真实 home。
+
+## 语义匹配
+
+在「全局设置 → Agent」分别核对 `subscription_proxy`、`execution` 和 `semantic_matcher`。初始语义匹配配置复制消息处理的类型和模型，之后独立保存。`default_router_agent` 指向选用的配置名。
+
+- Codex、Claude Code 和 Pi 可使用独立无工具会话。若当前 Agent 不支持，选择兼容配置或仅用于语义匹配的 `type: api_only`。后者不能用于消息处理或执行。
+- 在 CC 中核对发送人和匹配方式。勾选规则匹配和语义匹配时，两种方式任一命中即可。规则命中优先。此处与同一规则内部叠加的关键词、结构化条件不同。
+- 先确认模型可处理相应内容和费用。API 密钥由用户在受控界面填写，勿写入对话、示例、日志或命令历史。检查「动态 → 语义匹配」，分清未命中、执行异常与正在聚合。
 
 ## Prompt、规则与会话切换
 
@@ -207,7 +214,7 @@ subscriptions:
     allow_cross_subscription_coordination: true
 ```
 
-订阅显式值优先，否则继承全局默认。它只授权创建 Mission，不替代目标订阅的 `allow_extended_send`、`send_policy` 或免责声明。结果不明时 Mission 不自动重发，未订阅联系人也不会自动创建。
+普通订阅显式值优先，未指定时继承全局默认。全局管理角色具备主动协调资格。该开关控制主动跨订阅协作，不改变目标的 `allow_extended_send`、`send_policy` 或免责声明。向来源回传不会授予继续委托第三方的权限。详见[接力与协作](usage.md)。
 
 本机 operator 使用 `cc-stand mission list/show` 时，为 server 与 CLI 设置同一个至少 32 字符的 `CC_STAND_OWNER_CONTROL_TOKEN`。该 token 不写入 YAML、data dir 或日志，并从 Agent session 环境中清除。它只区分普通 harness 和本地 operator，不替代 OS 用户或 sandbox 隔离。
 

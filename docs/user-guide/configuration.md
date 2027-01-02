@@ -3,6 +3,17 @@
 cc-stand 只使用 YAML 配置。推荐先运行 `cc-stand init-config` 生成与当前版本一致的完整文件，
 再通过 WebUI 或文本编辑器修改，避免从旧示例复制已经迁移的字段。
 
+## 更正记忆与编辑工作指南
+
+群友说「照做了，怎么知道恢复了？」要是小岚把这件事记成了「已验证」，先对照原话更正记录，再告诉它下次怎样回答。
+
+1. 在 Stand 列表里选负责这次答复的「小岚」，打开「知识与技能」。先看「长期记忆」，再到「记忆」下找当天的记录。若这里显示「还没有」，可以跳过更正，直接编辑工作指南。
+2. **核对事实。** 只有当记录确实有误时，才点「更多 → 更正内容」，把这处改为「已恢复，尚未验证」，点「保存」。
+3. **决定以后怎么答。** 在「工作指南 → 编辑」中保留原有要求，补上一句「回答操作问题时，最后给一步能验证结果的办法」，点「保存」。
+4. 重新打开当天记录和工作指南，分别检查事实和要求。下次小岚起草回复时，看看有没有给出可操作的验证办法，例如「请群友 @ 你发条测试消息，看看新消息有没有进来」，再决定是否发送。
+
+这些记忆和工作指南属于当前 Stand。「关于你」由所有 Stand 共用，给小岚的专属要求写在它自己的工作指南里。
+
 ## 配置路径
 
 默认解析顺序：
@@ -119,11 +130,31 @@ runtime:
   handoff_wait: 10m
 ```
 
+## 在动态页审核回复
+
+打开「动态」，点「待审核」查看需要你决定的草稿。列表用文字、图标和颜色区分状态。
+黄色是待审核，紫色是需要核对投递结果，红色是失败，蓝色是进行中。已发送、已忽略等记录在「已处理」里。
+还可以按对话、Stand、类型和发送策略缩小范围。
+
+- 选中草稿，核对原消息、收件对话和完整行动方案。「编辑」后保存只会更新草稿，还需要点击「批准发送」。
+  一个方案里有多项操作时，批准或忽略都作用于整组。只想略过一条回复时，点「无需回复」。
+- 「全部忽略」只处理当前筛选下可忽略的草稿和明确失败的记录，包括尚未滚动到的部分。
+  确认框会列出范围和数量，打开后新来的记录不会加入。只想处理几条时，用「多选」和「忽略所选」。
+  忽略会结束这些轮次，保留历史，不会发送消息、撤回已执行的动作或清除待核对和进行中的记录。
+- 「同步消息」会立即检查所有已启用的订阅，即使列表筛选了某个对话也一样。
+  新消息按已有规则处理，自动发送的订阅可能直接回复。只想补齐单个对话的历史时，用对话里的「拉取消息」。
+
+## 在对话里处理消息
+
+点输入框上方的「待审核」「待核对」或「失败」可以定位对应消息，再点一次跳到同类下一条。
+对话顶部的「全部忽略」只作用于当前对话。「初始化记忆」可选择近 7、14 或 30 天，确认后在后台执行，
+保留原有记忆巩固设置。「CC」用于管理规则，「动态」用于查看本对话的处理记录，
+「订阅配置」可查看发送策略、暂停或恢复订阅。
+
 ## 手动拉取对话消息
 
-在 WebUI 对话详情页，点击「初始化记忆」右侧的「拉取消息」，即可立即同步当前对话的
-最新消息，无需等待后台定时扫描。拉取期间按钮显示「拉取中」，完成后提示本次新增条数
-或「暂无新消息」，并刷新时间线；失败时显示原因，可再次点击重试。
+在对话顶部点击「拉取消息」，即可立即同步当前对话的最新消息，无需等待后台定时扫描。
+完成后提示本次新增条数或「本对话已是最新」，并刷新时间线。失败时显示原因，可再次点击重试。
 
 该操作仅更新当前对话的本地消息缓存，不初始化记忆、不做梦、不唤醒 Agent，也不发送消息。
 暂停订阅或停止 daemon 后仍可手动拉取；启用订阅的新消息后续仍按原触发规则和发送策略处理。
@@ -251,6 +282,7 @@ platforms:
 
 | Agent | 当前 transport / 跨轮方式 | External Execution |
 | --- | --- | --- |
+| Antigravity | `agy acp`，多轮复用同一会话，进程重启后按 ID 恢复 | 否 |
 | Claude Code | 持久 `stream-json` stdio；已知 ID 用 `--resume` | 是；只展示 transcript 中工作目录明确匹配的会话 |
 | Codex | App Server stdio；Desktop owner 通过 IPC 续接 | 是 |
 | Cursor | `cursor-agent acp`；持久 session 与 load 恢复 | 否 |
@@ -272,7 +304,7 @@ Qoder 仅在 provider 宣告 ACP `session/fork` 时支持分叉。OpenClaw 当�
 完整能力边界、ACP-first 接入规范和原生 transport 例外见
 [Agent 接入现状与 ACP-first 规范](../agent-adapter-integration.md)。
 
-Cursor、DeepSeek、Hermes、OpenCode、OpenClaw 和 Qoder 共用 ACP 会话实现，均可配置为 Proxy 与 Execution；DeepSeek 的真实模型 L2 尚未完成。
+Antigravity、Cursor、DeepSeek、Hermes、Kimi、OpenCode、OpenClaw、Qoder（含 CN）和 Trae CLI 共用 ACP 会话实现，均可配置为 Proxy 与 Execution。DeepSeek 的真实模型 L2 尚未完成。
 同一连接中的下一轮会使用原会话；连接关闭后，cc-stand 用已保存的 provider session ID 恢复。
 旧 Hermes one-shot 和旧 OpenCode prompt contract 下的 managed 会话会在下次执行时新建 provider
 上下文，订阅消息历史、memory 和业务 Execution 记录仍保留。恢复出错会明确失败，不自动重放任务。
@@ -295,6 +327,25 @@ Cursor 的 `session/set_model` 只有在 initialize 声明
 `clientCapabilities._meta.parameterizedModelPicker` 后才可用，adapter 固定携带该声明；自动权限
 仅批准 ACP 的 `allow_once`。CLI 未提供 session 删除命令，provider session 的删除需在 Cursor
 原生界面操作。
+
+### Antigravity
+
+先运行 `agy acp --help` 确认 CLI 支持 ACP。如需登录，运行 `agy acp --login`。
+将所需角色的 `type` 设为 `antigravity`。cc-stand 默认查找 `agy`，也支持原有的
+`options.antigravity_bin` 和 `options.agy_bin`。两者同时设置时，前者优先。
+
+```yaml
+agents:
+  execution:
+    type: antigravity
+    options:
+      agy_bin: /path/to/agy
+```
+
+`model` 留空沿用 Antigravity 的选择，也可填写当前账号可用的模型 ID，包括
+`agy models` 列出的带推理档位的 ID。旧版仅支持 `agy -p` 的 CLI 需要升级。
+从旧版 cc-stand 升级后，原托管会话首次使用时会新建模型上下文，订阅历史和记忆保留。
+Antigravity 中已预授权的工具可以直接运行。要让工具向 cc-stand 请求许可，请先检查 CLI 的权限规则。
 
 ### DeepSeek Harness
 
@@ -698,6 +749,8 @@ cc-stand subs edit <id> --clear-trigger-match
 设计取舍与失败方向见 `docs/trigger-matcher-design.md`。
 
 `source.type` 只能是 `user` 或 `group`，并且必须提供 `target` 或 `target_open_id`。
+在「添加对话」里搜索并选择人或群后，「名称」只用于显示。群聊的 `target` 保存群会话 ID，
+单聊的 `target` 和 `target_open_id` 分别保存用户 ID 和 OpenID。只有 OpenID 时，`target` 留空。
 新订阅先保持 `approval`；群聊应缩小触发范围，并为不同业务使用独立 session 和知识上下文。
 多组织场景中，secondary 群的 `source.profile` 会保存稳定 corpId。旧版本创建且缺少该字段的
 secondary 群，在采集结果能唯一证明所属组织时会自动补全；订阅 ID、规则、历史消息、Inbox、
@@ -1137,6 +1190,12 @@ Plan 引用历史动作的稳定本地标识 `target_item_id + target_plan_id + 
 “已撤回”。结果不确定时显示“撤回结果待核对”，系统不会自动重试，应先在钉钉确认后再人工对账。
 
 ## 钉钉待办
+
+登录钉钉并启用待办插件，确认小岚可以使用它。在报名对话中，给负责处理的 CC 开放「待办」，把外发设为「请求批准」。
+
+1. 在输入框写「给我加一条个人待办，周五 17:00 前提交报名材料，不用回复小满」，点「交给 Stand」。
+2. **先看整组行动方案。** 确认只有「创建待办」，执行人是自己，标题和截止时间正确。只想试到这里，点「整组忽略」，不会写入。
+3. 想实际创建时，点「批准并执行」。等执行成功，在「待办 → 待完成」核对同一条记录。勾选完成会更新本人的钉钉待办，完成后可在「已完成」找到它。
 
 Proxy 通过 `cc-stand act` 提议待办，bridge 优先使用当前消息 profile 对应的 DWS 待办能力。执行人
 引用有三种：`self` 表示当前账号本人，`message_sender` 表示指定消息的发送者，`contact_query`

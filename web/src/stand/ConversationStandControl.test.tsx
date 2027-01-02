@@ -80,7 +80,7 @@ function backend({ routing, deadlines = {}, cc = [ownTake], inbox = [], subscrip
     }
     if (path === "/api/subscriptions") return state.subscriptions
     if (path.startsWith("/api/subscriptions/")) return state.subscriptions.find(({ id }) => id === path.slice("/api/subscriptions/".length))
-    if (path === "/api/inbox") return inbox
+    if (path === "/api/inbox?view=activity") return inbox
     if (path.startsWith("/api/missions?")) return { records: [] }
     if (path === "/api/reaction-emojis?platform=dingtalkdws") return { random_value: "random", emojis: ["赞", "收到"] }
     if (path === "/api/prompt-profiles") return { roles: [], risks: [], defaults: { role: "general", risk: "balanced" }, hard_boundaries: [] }
