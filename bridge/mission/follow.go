@@ -266,7 +266,8 @@ func (l Ledger) CheckDrop(seq int64, by string) error {
 }
 
 // Listening 判断这件事还在不在多听的范围里：开着长期跟进一直听；没开的，有没满足的等待条件，并且最近
-// 有过新记录才听。stopped 表示本来该听、太久没有新记录停了。事项结束没有、来源 CC 能不能接着办由调用方另查。
+// 有过新记录才听。stopped 表示本来该听、太久没有新记录停了。没有 @ 的消息现在还没有谁去听，眼下只用它算停没停。
+// 事项结束没有、来源 CC 能不能接着办由调用方另查。
 func (l Ledger) Listening(follow *Follow, now time.Time) (listening, stopped bool) {
 	if follow != nil {
 		return true, false

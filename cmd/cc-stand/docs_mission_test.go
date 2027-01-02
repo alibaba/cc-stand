@@ -13,9 +13,13 @@ func TestGuideMissionCommandsExist(t *testing.T) {
 	t.Parallel()
 	command := regexp.MustCompile("cc-stand mission ([a-z]+)([^`\n]*)")
 	option := regexp.MustCompile(`--[a-z-]+`)
-	guides, err := filepath.Glob(filepath.Join("..", "..", "docs", "user-guide", "*.md"))
-	if err != nil {
-		t.Fatal(err)
+	var guides []string
+	for _, dir := range []string{filepath.Join("docs", "user-guide"), filepath.Join("web", "scripts", "docs-en")} {
+		found, err := filepath.Glob(filepath.Join("..", "..", dir, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		guides = append(guides, found...)
 	}
 	seen := 0
 	for _, path := range guides {
@@ -62,4 +66,6 @@ func TestLongRunningGuideMatchesConsole(t *testing.T) {
 		"全部事项（含已结束）",
 	)...)
 	requireUserGuideText(t, "README.md", "(./long-running.md)")
+	requireFileText(t, filepath.Join("..", "..", "web", "scripts", "docs-en", "long-running.md"),
+		append(append(labels, buttons...), "**Long-term follow-up does not make the Stand watch the chat.**", "全部事项（含已结束）")...)
 }
