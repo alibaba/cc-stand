@@ -10,7 +10,7 @@ import { errorToast } from "@/lib/error-toast"
 import { cn } from "@/lib/utils"
 import type { Config, DefaultSubscriptionRule, SendPolicy } from "@/types/api"
 import { DelegationSection } from "./CcStand"
-import { ActionsField, OutboundField, TriggerFields, outboundLabel } from "./DelegationFields"
+import { ActionsField, HandlerField, OutboundField, TriggerFields, outboundLabel, type NewConversationHandler } from "./DelegationFields"
 import { conversationTriggerLabel, delegationActions, type TemplateKind, type TemplateRule } from "./stands"
 import { useSaveTemplateHandler, useSaveTemplateRule, useStands, useTemplateHandlers, useTemplateRules } from "./api"
 
@@ -22,9 +22,6 @@ const templates: { kind: TemplateKind; title: string }[] = [
   { kind: "direct", title: "新私聊" },
   { kind: "group_mentions", title: "新群聊" },
 ]
-
-/** 交给谁：undefined = 新对话自带的 Stand；"none" = 先不交给 Stand */
-type Handler = string | undefined
 
 export function DefaultDelegationTemplates() {
   const config = useConfig()
@@ -75,7 +72,7 @@ function TemplateCard({ kind, title, config, handler, rule, saved }: (typeof tem
 
 function TemplateEditor({ kind, title, config, handler, rule, saved, onDone }: (typeof templates)[number] & {
   config: Config
-  handler: Handler
+  handler: NewConversationHandler
   rule: TemplateRule
   saved?: DefaultSubscriptionRule
   onDone: () => void
@@ -96,8 +93,6 @@ function TemplateEditor({ kind, title, config, handler, rule, saved, onDone }: (
     reaction: rule.reaction,
     allowedActions: rule.allowedActions ?? delegationActions.map(({ value }) => value),
   }))
-  // 候选：全局与专职 Stand；本对话的 Stand 由首项「新对话的 Stand」代表；最后一项只建对话、不处理
-  const candidates = stands.filter(stand => !stand.placeholder)
   const passive = form.handler === "none"
 
   function save() {
@@ -130,18 +125,7 @@ function TemplateEditor({ kind, title, config, handler, rule, saved, onDone }: (
       </header>
       {form.enabled && <>
         <DelegationSection step="交给谁">
-          <div className="space-y-0.5">
-            {[{ id: undefined as Handler, name: "新对话的 Stand", character: "core" as const, hint: "每个新对话自带一个，未命名，只服务这个对话", placeholder: true },
-              ...candidates.map(stand => ({ id: stand.id as Handler, name: stand.name, character: stand.character, hint: "", placeholder: false })),
-              { id: "none" as Handler, name: "先不交给 Stand", character: "core" as const, hint: "只建立对话，不处理", placeholder: true }].map(option => (
-              <label key={option.id ?? "conversation"} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-surface-muted">
-                <StandAvatar name={option.name} character={option.character} placeholder={option.placeholder} className={cn("size-8", option.id === "none" && "opacity-40")} />
-                <span className="min-w-0 flex-1 truncate text-sm">{option.name}{option.hint && <span className="ml-1.5 text-xs text-text-muted">{option.hint}</span>}</span>
-                <input type="radio" name={`${id}-handler`} className="size-4 accent-primary" checked={form.handler === option.id}
-                  onChange={() => setForm({ ...form, handler: option.id })} />
-              </label>
-            ))}
-          </div>
+          <HandlerField name={`${id}-handler`} stands={stands} allowNone value={form.handler} onChange={handler => setForm({ ...form, handler })} />
         </DelegationSection>
         {!passive && <>
           <DelegationSection step="触发器">

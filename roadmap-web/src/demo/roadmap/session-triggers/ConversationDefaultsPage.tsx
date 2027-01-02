@@ -1,9 +1,11 @@
 import { ConfigConflictBanner } from "@/components/config-conflict-banner"
 import { Sidebar } from "@/components/sidebar/sidebar"
+import { ConversationRules } from "./ConversationRules"
 import { DefaultDelegationTemplates } from "./DefaultDelegationTemplates"
+import { SkippedConversations } from "./SkippedConversations"
 import { roadmapPage, roadmapTitle } from "./layout"
 
-// 默认规则页：只放新私聊、新群聊两份默认 CC。消息轮询间隔挪回了设置；跨会话协作不再单独设开关——
+// 默认规则页：新私聊、新群聊两份默认 CC，下面是按一类对话设的对话规则，和没有自动建立的对话。消息轮询间隔挪回了设置；跨会话协作不再单独设开关——
 // 专职 Stand 本来就跨对话，去别的对话发消息由 CC 边界的「主动发消息」按条管。
 export function ConversationDefaultsPage() {
   return (
@@ -17,6 +19,8 @@ export function ConversationDefaultsPage() {
           </header>
           <ConfigConflictBanner />
           <DefaultDelegationTemplates />
+          <ConversationRules />
+          <SkippedConversations />
         </div>
       </section>
     </div>

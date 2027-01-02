@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
 // 北极星的「添加对话」：选平台（只有一个时不显示）、找人 / 群 / 我置顶的，选中后只填名称。
-// 建好的对话按新私聊 / 新群聊的默认规则处理，要改到对话的 cc-stand 面板里改。正式产品仍用 AddSubscriptionDialog。
+// 建好的对话按对话规则、没有符合的按新私聊 / 新群聊的默认规则处理，要改到对话的 cc-stand 面板里改。正式产品仍用 AddSubscriptionDialog。
 
 type Kind = "person" | "group" | "top"
 type Candidate = { key: string; label: string; detail: string; source: SubscriptionSource }
@@ -172,9 +172,9 @@ export function AddConversationDialog({ open, onOpenChange }: { open: boolean; o
               <span>名称</span>
               <Input value={name} onChange={event => setName(event.target.value)} />
             </label>
-            {/* 怎么处理：按默认规则，建好后在对话的 cc-stand 面板里改 */}
+            {/* 怎么处理：按对话规则或默认规则，建好后在对话的 cc-stand 面板里改；写着不建立的规则不拦手动添加 */}
             <Link to="/conversation-defaults" onClick={() => close(false)} className="block text-xs text-text-secondary hover:text-primary">
-              按{isGroup ? "新群聊" : "新私聊"}的默认规则处理 ›
+              有符合的对话规则就照它的写法建，没有就按{isGroup ? "新群聊" : "新私聊"}的默认规则 ›
             </Link>
             <label className="flex items-center gap-2 text-sm text-text-secondary">
               <input type="checkbox" className="size-4 accent-primary" checked={readRecent} onChange={event => setReadRecent(event.target.checked)} />

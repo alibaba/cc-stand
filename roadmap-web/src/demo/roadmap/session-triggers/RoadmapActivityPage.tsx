@@ -4,6 +4,7 @@ import { Sidebar } from "@/components/sidebar/sidebar"
 import { useAppStore } from "@/stores/app-store"
 import { useAllActivity } from "./activity"
 import { ActivityList } from "./ConversationActivity"
+import { SkippedConversationsHint } from "./SkippedConversations"
 import { roadmapPage, roadmapTitle } from "./layout"
 
 // 全局「动态」：全部对话里 Stand 做的一切，与对话侧栏的动态是同一份条目，只是不按对话筛选。
@@ -22,6 +23,7 @@ export function RoadmapActivityPage() {
           <header className="mb-6">
             <h1 id="roadmap-activity-title" className={roadmapTitle}>动态</h1>
           </header>
+          <SkippedConversationsHint />
           <ActivityList entries={entries} conversationName={conversationName} pendingCards
             onOpenReply={({ inboxId, subscriptionId }) => {
               focusRound(inboxId)

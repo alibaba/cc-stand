@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils"
 import { useAppStore } from "@/stores/app-store"
 import { activityKinds, activityStatusLabel, useConversationActivity, type ActivityEntry, type ActivityKind } from "./activity"
 import { ConversationMark } from "./CcStand"
+import { useOutboundBlock } from "./ConversationRuleMarks"
 import { useStands } from "./api"
 import type { Stand } from "./stands"
 
@@ -162,6 +163,7 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
   const approve = useApproveItem()
   const ignore = useIgnoreItem()
   const client = useQueryClient()
+  const blocked = useOutboundBlock(entry.subscriptionId)
   const target = entry.target
   const inboxId = "inboxId" in target ? target.inboxId : undefined
   const done = { onSuccess: () => client.invalidateQueries({ queryKey: ["roadmap"] }) }
@@ -176,11 +178,12 @@ function ActivityCard({ entry, onOpenReply, onOpenMission, conversationName }: {
         <span className="line-clamp-4 text-sm">{entry.title}</span>
         {entry.detail && <span className="text-xs text-text-secondary">{entry.detail}</span>}
       </EntryLink>
+      {inboxId && entry.kind === "reply" && blocked && <p className="text-xs text-warning">{blocked}。可以忽略，或者到对话里自己写。</p>}
       {inboxId && entry.kind === "reply" && (
         <div className="flex justify-end gap-1">
           <Button variant="ghost" size="sm" disabled={ignore.isPending}
-            onClick={() => ignore.mutate({ id: inboxId, subscriptionId: entry.subscriptionId }, done)}>无需回复</Button>
-          <Button size="sm" disabled={approve.isPending}
+            onClick={() => ignore.mutate({ id: inboxId, subscriptionId: entry.subscriptionId }, done)}>{blocked ? "忽略" : "无需回复"}</Button>
+          <Button size="sm" disabled={approve.isPending || !!blocked}
             onClick={() => approve.mutate({ id: inboxId, subscriptionId: entry.subscriptionId, body: { plan_id: entry.planId } }, done)}>发送</Button>
         </div>
       )}

@@ -1,12 +1,13 @@
 import { createStore } from "zustand/vanilla"
 import { createJSONStorage, persist } from "zustand/middleware"
-import type { Config, DingMessage, InboxItem, MissionRecord } from "@/types/api"
+import type { Config, DingMessage, InboxItem, MissionRecord, Subscription } from "@/types/api"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
 import { createReplyPlan, createRound, demoSelf, markDemoSent } from "../../data"
 import { getDemoState } from "../../store"
 import { dingMessageMillis, toMillis } from "@/lib/time"
 import type { ActivityEntry, ActivityStatus } from "./activity"
 import { reviewArtifacts, reviewPreparation } from "./background"
+import { noOutboundReason, ruleEffects, type ConversationRule, type MatchAttrs, type MissingAttr, type RuleEffects } from "./conversation-rules"
 import { defaultPluginStates, pluginCatalog, type PluginId, type PluginState } from "./plugins"
 import { seedKnowledgeDocs, withKnowledgeCc, withRepoDocs, type KnowledgeDoc } from "./knowledge"
 import {
@@ -23,7 +24,34 @@ const researchStandId = "research"
 /** 剧本「新对话开箱即用」里新来的私聊 */
 export const newConversationId = "sub-new"
 
-type Db = {
+/** 没有自动建立的对话：被规则挡下的，或者属性未知判不了的。只记属性，不记消息内容 */
+export type SkippedConversation = MatchAttrs & {
+  conversation_id: string
+  name: string
+  /** skip：规则写明不建立；unknown：停在这条规则，缺 missing 里的属性 */
+  reason: "skip" | "unknown"
+  rule_id: string
+  rule_name: string
+  missing: MissingAttr[]
+  first_seen_at: string
+  last_seen_at: string
+  times: number
+}
+
+/** 和演示对话一起重新生成的部分，不存下来 */
+type ConversationState = {
+  /** 平台给的名字和人数；没有记录的，名字取对话来源，人数未知 */
+  matchAttrs: Record<string, Pick<MatchAttrs, "title" | "member_count">>
+  skippedConversations: SkippedConversation[]
+  /** 自动建立时照的是哪条对话规则；手动添加的、照默认规则建立的没有 */
+  createdByRule: Record<string, { id: string; name: string; at: string }>
+  /** 接管 CC 改过几次：批量应用时和预览对不上就不覆盖 */
+  ccRevisions: Record<string, number>
+  /** 后台进程已经结束的对话；处理下一条消息时再起，上下文标识一直留着 */
+  processClosed: Record<string, boolean>
+}
+
+type Db = ConversationState & {
   stands: Stand[]
   conversationTriggers: Record<string, ConversationTrigger[]>
   defaultDelegations: Record<string, DefaultDelegation>
@@ -39,9 +67,11 @@ type Db = {
   plugins: Record<PluginId, PluginState>
   /** 知识库的文档：正文、出处、CC 给了哪些 Stand */
   knowledgeDocs: KnowledgeDoc[]
+  /** 对话规则，有先后：准入看第一条命中的，约束取并集 */
+  conversationRules: ConversationRule[]
 }
 
-type Snapshot = Pick<Db, "stands" | "conversationTriggers" | "harnessConfig" | "defaultDelegations" | "templateHandlers" | "templateRules" | "plugins" | "knowledgeDocs">
+type Snapshot = Pick<Db, "conversationRules" | "stands" | "conversationTriggers" | "harnessConfig" | "defaultDelegations" | "templateHandlers" | "templateRules" | "plugins" | "knowledgeDocs">
 type LegacyConversationTrigger = Pick<ConversationTrigger, "condition" | "keywords"> & { standId: string }
 type LegacyStand = Stand & { settings?: { instructions?: string; executionRules?: string; replyRules?: string } }
 
@@ -84,8 +114,12 @@ function seedStands(): Stand[] {
   ]
 }
 
+const emptyConversationState = (): ConversationState => ({ matchAttrs: {}, skippedConversations: [], createdByRule: {}, ccRevisions: {}, processClosed: {} })
+
 export function seedDb(): Db {
   return {
+    ...emptyConversationState(),
+    conversationRules: [],
     stands: seedStands(),
     conversationTriggers: {
       // 「有人 @ 我时」那条由剧本「托付一件事」第 1 步放上
@@ -111,8 +145,8 @@ export const roadmapDb = createStore<Db>()(persist(() => seedDb(), {
   name: "cc-stand-roadmap-review",
   version: 1,
   storage: createJSONStorage(() => sessionStorage),
-  partialize: ({ stands, conversationTriggers, harnessConfig, defaultDelegations, templateHandlers, templateRules, plugins, knowledgeDocs }): Snapshot =>
-    ({ stands, conversationTriggers, harnessConfig, defaultDelegations, templateHandlers, templateRules, plugins, knowledgeDocs }),
+  partialize: ({ stands, conversationTriggers, harnessConfig, defaultDelegations, templateHandlers, templateRules, plugins, knowledgeDocs, conversationRules }): Snapshot =>
+    ({ conversationRules, stands, conversationTriggers, harnessConfig, defaultDelegations, templateHandlers, templateRules, plugins, knowledgeDocs }),
   merge: (persisted, current) => {
     const { activeStandId, thread: _thread, round: _round, ...saved } = persisted as Omit<Partial<Snapshot>, "conversationTriggers"> & {
       conversationTriggers?: Record<string, ConversationTrigger[] | LegacyConversationTrigger>
@@ -251,24 +285,36 @@ export function setScriptRule(subscriptionId: string, rule: ConversationTrigger,
   saveRules(subscriptionId, present ? [rule, ...rules] : rules)
 }
 
-/** 演示数据重新生成时，旧的处理记录随之作废 */
+/** 剧本按步骤放上或撤下一条对话规则；用户自己建的规则不动 */
+export function setScriptConversationRule(rule: ConversationRule, present: boolean) {
+  set(({ conversationRules }) => ({ conversationRules: [...(present ? [rule] : []), ...conversationRules.filter(({ id }) => id !== rule.id)] }))
+}
+
+/** 演示数据重新生成时，旧的处理记录和对话上的状态随之作废 */
 export function resetRounds() {
-  set({ standRounds: {} })
+  set({ standRounds: {}, ...emptyConversationState() })
 }
 
 // ── 剧本用的操作：每个剧本只改自己的演示对象，切换剧本时先复原 ──
 
 const scriptRuleIds = ["mentions", "mentions-research", "weekly"]
+export const scriptQuietRuleId = "script-quiet-groups"
+export const scriptPaymentRuleId = "script-payment-groups"
+export const scriptBigGroupRuleId = "script-big-groups"
+const scriptConversationRuleIds = [scriptQuietRuleId, scriptPaymentRuleId, scriptBigGroupRuleId]
 export const scriptStandId = "script-weekly"
+export const scriptDevStandId = "script-dev"
+const scriptStandIds = [scriptStandId, scriptDevStandId]
 export const scriptStandName = "群聊对接 Stand"
 const scriptBinding = { subscriptionId: reviewConversationId, standId: researchStandId }
 
-/** 复原各个剧本留下的痕迹：剧本放上的 CC、剧本建的 Stand、剧本起的名字、剧本做的绑定 */
+/** 复原各个剧本留下的痕迹：剧本放上的 CC 和对话规则、剧本建的 Stand、剧本起的名字、剧本做的绑定 */
 export function resetScriptState() {
-  set(({ conversationTriggers, stands, defaultDelegations }) => ({
+  set(({ conversationTriggers, conversationRules, stands, defaultDelegations }) => ({
+    conversationRules: conversationRules.filter(({ id }) => !scriptConversationRuleIds.includes(id)),
     conversationTriggers: Object.fromEntries(Object.entries(conversationTriggers)
       .map(([id, rules]) => [id, rules.filter(rule => !scriptRuleIds.includes(rule.id))])),
-    stands: stands.filter(({ id }) => id !== scriptStandId).map(stand => stand.id.startsWith("conversation-") && stand.name === scriptStandName
+    stands: stands.filter(({ id }) => !scriptStandIds.includes(id)).map(stand => stand.id.startsWith("conversation-") && stand.name === scriptStandName
       ? { ...stand, name: placeholderNames[seeded(stand.conversationId ?? "", placeholderNames.length)], placeholder: true, description: conversationStandDescription,
         knowledge: renameInstructions(stand.knowledge, scriptStandName, placeholderNames[seeded(stand.conversationId ?? "", placeholderNames.length)]) }
       : stand),
@@ -295,10 +341,10 @@ export function bindScriptConversation() {
 /** 剧本「新建一个 Stand」表单里填的内容；建出来的 Stand 就用这一份 */
 export const scriptStandDraft = { name: "周报 Stand", description: "汇总群里的周报，整理成一页。", character: "memory" as StandCharacter }
 
-/** 剧本建的专职 Stand */
-export function ensureScriptStand() {
-  if (db().stands.some(({ id }) => id === scriptStandId)) return
-  const base = { id: scriptStandId, ...scriptStandDraft, lastActiveAt: new Date().toISOString() }
+/** 剧本建的专职 Stand：周报 Stand，或者对话规则里交给的研发 Stand */
+export function ensureScriptStand(id = scriptStandId, draft = scriptStandDraft) {
+  if (db().stands.some(stand => stand.id === id)) return
+  const base = { id, ...draft, lastActiveAt: new Date().toISOString() }
   set(({ stands }) => ({ stands: [...stands, { ...base, knowledge: defaultStandKnowledge(base) }] }))
 }
 
@@ -310,12 +356,61 @@ export function setStandChat(standId: string, chat: NonNullable<Stand["chat"]>) 
   updateStand(standId, stand => ({ ...stand, chat: stamped, ...(stamped.length ? { lastActiveAt: stamped[stamped.length - 1].at } : {}) }))
 }
 
+// ── 对话规则的约束与接管 CC ──────────────────────────────
+
+/** 「我自己」：给 Stand 下指令的通道，规则不命中它，批量也不改它 */
+export const isSelfConversation = ({ source }: Subscription) => source.type !== "group" && source.target_open_id === demoSelf.openId
+
+export function matchAttrsOf({ id, source }: Subscription): MatchAttrs {
+  return { title: source.target, ...db().matchAttrs[id], kind: source.type === "group" ? "group" : "direct", profile: source.profile ?? "" }
+}
+
+/** 这个对话现在受哪些规则约束：每次现算，不写进 CC，规则一改就生效 */
+export function conversationEffects(subscription: Subscription): RuleEffects {
+  return ruleEffects(isSelfConversation(subscription) ? [] : db().conversationRules, matchAttrsOf(subscription), subscription.id)
+}
+
+/** 受「不外发」约束时说明是哪条规则；拦的是 Stand 和程序，本人自己写的不经过这里 */
+export function outboundBlock(subscriptionId: string): string | undefined {
+  const subscription = getDemoState().subscriptions.find(({ id }) => id === subscriptionId)
+  return subscription && noOutboundReason(db().conversationRules, conversationEffects(subscription))
+}
+
+export const templateKindOf = ({ source }: Pick<Subscription, "source">): TemplateKind => source.type === "group" ? "group_mentions" : "direct"
+
+/** 接管 CC（本对话的 Stand，或绑定的 Stand）实际按什么跑：对话里改过的优先，其余跟默认规则 */
+export function takeoverOf(subscription: Subscription) {
+  const kind = templateKindOf(subscription)
+  const template = getDemoState().config.runtime.default_subscriptions?.[kind]
+  const defaults = db().defaultDelegations[subscription.id] ?? {}
+  // 没单独改过的，按默认规则：私聊默认收到新消息时，群聊默认有人 @ 我时
+  const own = { ...templateRuleDefaults[kind], ...definedOnly(db().templateRules?.[kind] ?? {}), ...definedOnly(defaults) }
+  // 默认规则选了「先不交给 Stand」：只建对话，不处理
+  const passive = template?.first_match === "create_passive" && !defaults.standId && defaults.enabled === undefined && defaults.senderScope === undefined
+  return {
+    standId: defaults.standId ?? db().templateHandlers[kind] ?? ensureConversationStand(subscription.id).id,
+    enabled: defaults.enabled !== false,
+    condition: own.condition ?? "all", keywords: own.keywords ?? [], senderScope: passive ? "none" as const : own.senderScope ?? "others" as const,
+    allowedActions: own.allowedActions,
+    sendPolicy: defaults.sendPolicy ?? template?.send_policy ?? subscription.send_policy,
+  }
+}
+
+/** 写接管 CC：页面上单个改、批量改和照模板建都走这里，每次记一个新版本 */
+export function saveTakeover(subscriptionId: string, config: DefaultDelegation) {
+  set(({ defaultDelegations, ccRevisions }) => ({
+    defaultDelegations: { ...defaultDelegations, [subscriptionId]: config },
+    ccRevisions: { ...ccRevisions, [subscriptionId]: (ccRevisions[subscriptionId] ?? 0) + 1 },
+  }))
+}
+
 // ── 消息到达后的处理 ─────────────────────────────────────
 
 // 各 Stand 独立起草时的演示内容；只参考这个对话里的上下文
 function draftFor(standId: string, subscriptionId: string) {
   if (subscriptionId === newConversationId) return { reasoning: "新私聊，按默认规则先回应。", reply: "你好，消息已收到，林岚看过后回复你。", basis: "默认规则（私聊）" }
   if (standId === reviewStandId) return { reasoning: "参考当前对话中的走查结果，可以直接答复。", reply: "新版登录页已完成走查，今天 16:00 可以进入评审，我会在会前同步会议链接。", basis: "当前对话中的走查结果" }
+  if (standId === scriptDevStandId) return { reasoning: "对方在追问排期，先回应进展。", reply: "对账接口的排期我今天和研发核一下，下班前回复你。", basis: "本对话里的消息" }
   if (standId === researchStandId) return { reasoning: "找到了与评审相关的资料，整理后回复。", reply: "相关资料：登录页走查记录（两处间距问题已修复）、今天 16:00 的评审日程。", basis: "登录页走查记录与评审日历" }
   return { reasoning: "符合本对话的 Stand 的触发器；只参考这个对话里的内容。", reply: "收到，我确认一下评审安排后回复你。", basis: "仅当前对话的上下文" }
 }
@@ -330,26 +425,22 @@ export function processMessage(subscriptionId: string, message: DingMessage): bo
   // 固定行为：私聊里你已经亲自回复了这条消息之后的对话，Stand 不再接手（现有产品里是默认开启的开关，仅单聊生效）
   const messageAt = dingMessageMillis(message)
   if (target.source.type !== "group" && (state.messages[subscriptionId]?.messages ?? []).some(other => other.is_self && dingMessageMillis(other) > messageAt)) return false
-  const templateKind: TemplateKind = target.source.type === "group" ? "group_mentions" : "direct"
-  const template = state.config.runtime.default_subscriptions?.[templateKind]
   const content = message.content.toLowerCase()
   const fromSelf = Boolean(message.is_self)
   const hits = (trigger: Partial<Pick<ConversationTrigger, "condition" | "keywords" | "senderScope">>) => {
     const scope = trigger.senderScope ?? "others"
+    if (scope === "none") return false
     if (scope === "others" ? fromSelf : scope === "me" ? !fromSelf : false) return false
     if (trigger.condition === "mention") return content.includes(`@${demoSelf.name}`)
     if (trigger.condition === "keywords") return (trigger.keywords ?? []).some(keyword => content.includes(keyword.toLowerCase()))
     return true
   }
   const matched = (db().conversationTriggers[subscriptionId] ?? []).filter(rule => rule.enabled && hits(rule))
-  const defaults = db().defaultDelegations[subscriptionId] ?? {}
   // 本对话的 Stand（或绑定的 Stand）也按自己的触发器判断；触发是叠加的
-  const handlerId = defaults.standId ?? db().templateHandlers[templateKind] ?? ensureConversationStand(subscriptionId).id
-  // 本对话没单独改过的，按默认规则：私聊默认收到新消息时，群聊默认有人 @ 我时
-  const own = { ...templateRuleDefaults[templateKind], ...definedOnly(db().templateRules?.[templateKind] ?? {}), ...definedOnly(defaults) }
-  // 默认规则选了「先不交给 Stand」：只建对话，不处理
-  const passive = template?.first_match === "create_passive" && !defaults.standId && defaults.enabled === undefined
-  const ownHits = defaults.enabled !== false && !passive && hits(own)
+  const own = takeoverOf(target)
+  const ownHits = own.enabled && hits(own)
+  // 不外发按对话算：接管 CC 和每一条 CC 都只整理，照常处理
+  const blocked = outboundBlock(subscriptionId)
 
   // 每个被触发的 Stand 各自独立处理：一个 Stand 一轮，同一 Stand 被多条 CC 命中时合成一轮
   type Run = { standId: string; trigger: string; ruleId: string; canReply: boolean; policy: string | undefined }
@@ -365,12 +456,12 @@ export function processMessage(subscriptionId: string, message: DingMessage): bo
       } else runs.push({ standId, trigger: conversationTriggerLabel(rule), ruleId: rule.id, canReply, policy })
     }
   }
-  if (ownHits && !runs.some(run => run.standId === handlerId)) runs.push({
-    standId: handlerId,
-    trigger: conversationTriggerLabel({ condition: own.condition ?? "all", keywords: own.keywords ?? [], senderScope: own.senderScope }),
+  if (ownHits && !runs.some(run => run.standId === own.standId)) runs.push({
+    standId: own.standId,
+    trigger: conversationTriggerLabel(own),
     ruleId: defaultDelegationId,
     canReply: own.allowedActions ? own.allowedActions.includes("reply") : true,
-    policy: defaults.sendPolicy ?? template?.send_policy ?? target.send_policy,
+    policy: own.sendPolicy,
   })
   if (!runs.length) return false
 
@@ -384,14 +475,14 @@ export function processMessage(subscriptionId: string, message: DingMessage): bo
     round.messages = [message]
     round.triggered_message_ids = [message.id]
     const draft = draftFor(run.standId, subscriptionId)
-    if (run.canReply) {
+    if (run.canReply && !blocked) {
       round.decision = { action: "reply", reasoning: draft.reasoning }
       createReplyPlan(round, draft.reply)
       if (round.action_plan) round.action_plan.actions[0].review_basis = draft.basis
       round.status = "draft"
       if (run.policy !== "approval") markDemoSent(round)
     } else {
-      round.decision = { action: "ignore", reasoning: "边界不允许回复，已整理这条消息的要点。" }
+      round.decision = { action: "ignore", reasoning: `${blocked ?? "边界不允许回复"}，已整理这条消息的要点。` }
       round.status = "ignored"
     }
     state.inbox = [...state.inbox.filter(({ id }) => id !== roundId), round]
@@ -400,15 +491,17 @@ export function processMessage(subscriptionId: string, message: DingMessage): bo
   const messages = state.messages[subscriptionId]
   if (messages) messages.pending = state.inbox.filter((entry) => entry.subscription_id === subscriptionId && ["queued", "processing", "draft"].includes(entry.status))
   rounds[message.id] = { standIds: runs.map(run => run.standId), trigger: runs[0].trigger, ruleId: runs[0].ruleId, subscriptionId, at }
-  set(({ standRounds }) => ({ standRounds: { ...standRounds, ...rounds } }))
+  // 不常驻的对话处理完就结束进程；其余的留着等下一条
+  const { one_shot } = conversationEffects(target)
+  set(({ standRounds, processClosed }) => ({ standRounds: { ...standRounds, ...rounds }, processClosed: { ...processClosed, [subscriptionId]: one_shot } }))
   return true
 }
 
-/** 批准某一轮的草稿并发出 */
+/** 批准某一轮的草稿并发出；受「不外发」约束的对话批准了也不发 */
 export function approveRound(subscriptionId: string, roundId: string) {
   const state = getDemoState()
   const round = state.inbox.find(({ id }) => id === roundId)
-  if (!round || round.status !== "draft") return
+  if (!round || round.status !== "draft" || outboundBlock(subscriptionId)) return
   markDemoSent(round)
   const messages = state.messages[subscriptionId]
   if (messages) messages.pending = messages.pending.filter(({ id }) => id !== roundId)
@@ -533,7 +626,7 @@ export function handleRoadmapRequest(method: string, pathname: string, params: U
       return { data: { ok: true } }
     }
     if (method === "PUT" && action === "/config") {
-      set(({ defaultDelegations }) => ({ defaultDelegations: { ...defaultDelegations, [subscriptionId]: body as DefaultDelegation } }))
+      saveTakeover(subscriptionId, body as DefaultDelegation)
       return { data: body }
     }
     const rule = action.match(/^\/cc\/([^/]+)$/)

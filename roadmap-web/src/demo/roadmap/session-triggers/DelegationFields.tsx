@@ -1,12 +1,14 @@
 import type { SendPolicy } from "@/types/api"
 import { SEND_POLICY_OPTIONS, sendPolicyLabel } from "@/lib/labels"
+import { StandAvatar } from "@/components/stand-avatar"
 import { Input } from "@/components/ui/input"
-import { delegationActions, senderScopeLabels, type ConversationTrigger, type DelegationAction, type SenderScope } from "./stands"
+import { cn } from "@/lib/utils"
+import { delegationActions, senderScopeLabels, type ConversationTrigger, type DelegationAction, type SenderScope, type Stand } from "./stands"
 
-// CC 编辑器里的共享字段：对话 CC、默认 CC 与默认规则用同一套控件。
+// CC 编辑器里的共享字段：对话 CC、默认 CC、默认规则与对话规则用同一套控件。
 
 /** 横排的单选块：一行几个，选中的高亮；单选框只给读屏和键盘 */
-function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
+export function ChoiceChips<T extends string | undefined>({ name, label, options, value, onChange }: {
   name: string
   label: string
   options: { value: T; label: string }[]
@@ -24,6 +26,36 @@ function ChoiceChips<T extends string | undefined>({ name, label, options, value
           </label>
         ))}
       </div>
+    </div>
+  )
+}
+
+/** 新对话交给谁：undefined 是新对话自带的 Stand，"none" 是先不交给 Stand */
+export type NewConversationHandler = string | undefined
+
+/** 新对话交给谁：默认规则与对话规则的模板共用。allowNone 时多一项「先不交给 Stand」 */
+export function HandlerField({ name, stands, value, onChange, allowNone = false }: {
+  name: string
+  stands: Stand[]
+  value: NewConversationHandler
+  onChange: (value: NewConversationHandler) => void
+  allowNone?: boolean
+}) {
+  // 候选：全局与专职 Stand；本对话的 Stand 由首项「新对话的 Stand」代表
+  const options = [
+    { id: undefined as NewConversationHandler, name: "新对话的 Stand", character: "core" as const, hint: "每个新对话自带一个，未命名，只服务这个对话", placeholder: true },
+    ...stands.filter(stand => !stand.placeholder).map(stand => ({ id: stand.id as NewConversationHandler, name: stand.name, character: stand.character, hint: "", placeholder: false })),
+    ...(allowNone ? [{ id: "none" as NewConversationHandler, name: "先不交给 Stand", character: "core" as const, hint: "只建立对话，不处理", placeholder: true }] : []),
+  ]
+  return (
+    <div className="space-y-0.5">
+      {options.map(option => (
+        <label key={option.id ?? "conversation"} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-surface-muted">
+          <StandAvatar name={option.name} character={option.character} placeholder={option.placeholder} className={cn("size-8", option.id === "none" && "opacity-40")} />
+          <span className="min-w-0 flex-1 truncate text-sm">{option.name}{option.hint && <span className="ml-1.5 text-xs text-text-muted">{option.hint}</span>}</span>
+          <input type="radio" name={name} className="size-4 accent-primary" checked={value === option.id} onChange={() => onChange(option.id)} />
+        </label>
+      ))}
     </div>
   )
 }
@@ -73,10 +105,13 @@ const reactionOptions = [
 ]
 
 /** 触发器：CC 规则与本对话的 Stand 共用——什么消息、谁发的、触发时贴表情。 */
-export function TriggerFields({ name, group, value, onChange }: {
+export function TriggerFields({ name, group, value, onChange, senderless = false }: {
   name: string
   group: boolean
-  value: Pick<ConversationTrigger, "condition" | "senderScope" | "reaction"> & { keywords: string }
+  /** condition 不填：还没选，按出厂的来 */
+  value: Partial<Pick<ConversationTrigger, "condition" | "senderScope" | "reaction">> & { keywords: string }
+  /** 先不处理时不问谁发的 */
+  senderless?: boolean
   onChange: (value: Partial<Pick<ConversationTrigger, "condition" | "senderScope" | "reaction">> & { keywords?: string }) => void
 }) {
   const conditions = [
@@ -86,15 +121,16 @@ export function TriggerFields({ name, group, value, onChange }: {
   ]
   return (
     <div className="space-y-3">
-      <ChoiceChips name={`${name}-condition`} label="什么消息" options={conditions} value={value.condition}
+      <ChoiceChips<ConversationTrigger["condition"] | undefined> name={`${name}-condition`} label="什么消息" options={conditions} value={value.condition}
         onChange={condition => onChange({ condition })} />
       {value.condition === "keywords" && <label className="flex items-center gap-2 text-xs text-text-secondary">
         <span className="w-14 shrink-0">关键词</span>
         <Input value={value.keywords} onChange={event => onChange({ keywords: event.target.value })} placeholder="例如：评审，会议安排" required />
       </label>}
-      <ChoiceChips name={`${name}-sender`} label="谁发的" value={value.senderScope ?? "others"}
-        options={(Object.keys(senderScopeLabels) as SenderScope[]).map(scope => ({ value: scope, label: senderScopeLabels[scope] }))}
-        onChange={scope => onChange({ senderScope: scope === "others" ? undefined : scope })} />
+      {!senderless && <ChoiceChips name={`${name}-sender`} label="谁发的" value={value.senderScope ?? "others"}
+        options={(Object.keys(senderScopeLabels) as SenderScope[]).filter(scope => scope !== "none" || value.senderScope === "none")
+          .map(scope => ({ value: scope, label: senderScopeLabels[scope] }))}
+        onChange={scope => onChange({ senderScope: scope === "others" ? undefined : scope })} />}
       <label className="flex items-center gap-2 text-xs text-text-secondary">
         <span className="w-14 shrink-0">贴表情</span>
         <select aria-label="触发时贴表情" value={value.reaction ?? ""} onChange={event => onChange({ reaction: event.target.value || undefined })}

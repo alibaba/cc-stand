@@ -18,6 +18,8 @@ interface ActionPlanPreviewProps {
   plan: ActionPlan
   attempts: ActionAttempt[]
   onApprove?: () => void
+  /** 现在不能批准的原因，例如路线图里对话规则不让外发；写明原因，批准按钮不可用 */
+  approveBlock?: string
   onReject?: () => void
   onRetry?: () => void
   onConfirmExecuted?: () => void
@@ -32,6 +34,7 @@ export function ActionPlanPreview({
   plan,
   attempts,
   onApprove,
+  approveBlock,
   onReject,
   onRetry,
   onConfirmExecuted,
@@ -111,6 +114,7 @@ export function ActionPlanPreview({
         </div>
       )}
 
+      {canApprove && approveBlock && <p className="rounded-md bg-warning-soft px-2.5 py-1.5 text-xs text-warning">{approveBlock}</p>}
       <div className="flex flex-wrap justify-end gap-1.5 pt-0.5">
         {canApprove && onReject && (
           <PlanButton label={replyOnly ? "无需回复" : "整组忽略"} pending={pendingAction === "reject"} disabled={isPending} onClick={onReject} muted>
@@ -118,7 +122,7 @@ export function ActionPlanPreview({
           </PlanButton>
         )}
         {canApprove && onApprove && (
-          <PlanButton label={replyOnly ? "发送" : "批准并执行"} pending={pendingAction === "approve"} disabled={isPending} onClick={onApprove}>
+          <PlanButton label={replyOnly ? "发送" : "批准并执行"} pending={pendingAction === "approve"} disabled={isPending || !!approveBlock} onClick={onApprove}>
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
           </PlanButton>
         )}

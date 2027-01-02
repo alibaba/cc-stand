@@ -2,6 +2,8 @@ import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import type { SendPolicy } from "@/types/api"
 import { standCharacters, type StandCharacter } from "@/components/stand-avatar"
+import type { ConversationRule, RuleClause } from "./conversation-rules"
+import type { BatchOp } from "./conversation-rules-backend"
 
 // Stand 与 CC 的数据模型：页面与 mock 后端共用。数据由 mock 后端（backend.ts）持有，页面经 /api/roadmap/* 读写（api.ts）。
 
@@ -112,7 +114,8 @@ export function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>
 }
 
-export type SenderScope = "others" | "all" | "me"
+/** none：先不处理，消息照常同步但不触发 */
+export type SenderScope = "others" | "all" | "me" | "none"
 
 /** 本对话的 Stand 的配置：与 CC 用同一套触发器、要求与边界；standId 为绑定的已有 Stand。 */
 export type DefaultDelegation = Partial<Pick<ConversationTrigger, "condition" | "keywords" | "senderScope" | "reaction" | "enabled" | "instruction" | "allowedActions" | "sendPolicy">> & { standId?: string }
@@ -136,7 +139,7 @@ export function nextStandCharacter(stands: Pick<Stand, "character">[]) {
   return standCharacters.find(item => !taken.has(item)) ?? standCharacters[stands.length % standCharacters.length]
 }
 
-export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己" }
+export const senderScopeLabels: Record<SenderScope, string> = { others: "他人", all: "所有人", me: "仅自己", none: "暂不触发" }
 
 export function conversationTriggerLabel(trigger: Pick<ConversationTrigger, "condition" | "keywords" | "senderScope">) {
   const what = trigger.condition === "mention" ? "有人 @ 我时"
@@ -159,11 +162,20 @@ export const useRoadmapNav = create<{ rail: boolean; wide: boolean; setRail: (ra
   setWide: (wide) => set({ wide }),
 }), { name: "cc-stand-roadmap-nav" }))
 
-/** 剧本这一步要求的界面状态：浮标开着、切到哪个 Stand，新建 Stand 对话框开着 */
+/** 多选对话时打开的对话框：按条件选，或者一种修改的预览 */
+export type BatchDialogState = { filter: RuleClause } | { preview: BatchOp }
+
+/** 剧本这一步要求的界面状态：浮标开着、切到哪个 Stand，新建 Stand 对话框开着，规则编辑器开着，对话列表在多选 */
 export type ScriptUi = {
   launcherOpen?: boolean; launcherStandId?: string; newStandOpen?: boolean
   /** 新建表单里预先填好的内容 */
   newStandDraft?: { name: string; description: string; character: StandCharacter }
+  /** 规则编辑器里预先填好的规则；previewed 表示已经点过预览 */
+  ruleEditor?: { rule: ConversationRule; previewed: boolean }
+  /** 对话列表在多选，选了这几个 */
+  selectedConversations?: string[]
+  /** 多选时打开哪个对话框 */
+  batchDialog?: BatchDialogState
 }
 
 /** 界面状态：最近看过的 Stand（顶部 Stand 入口回到它）、剧本要求的界面状态。不属于后端数据。 */
@@ -182,4 +194,10 @@ export const useRoadmapView = create<{
 /** 剧本设定这一步的界面状态；每一步都设，换步骤时上一步的状态随之收起 */
 export function setScriptUi(ui: ScriptUi) {
   useRoadmapView.setState({ scriptUi: ui })
+}
+
+/** 你自己动过之后，剧本这一步对它的要求就作废：页面重新挂载时不再照剧本打开。只改这一份，不通知页面，别的状态不受影响 */
+export function dropScriptUi(key: keyof ScriptUi) {
+  const { scriptUi } = useRoadmapView.getState()
+  if (scriptUi) delete scriptUi[key]
 }
