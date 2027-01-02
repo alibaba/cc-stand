@@ -10,6 +10,14 @@ A type selects the protocol. An instance names a connection. The subscription se
 
 Choose an agent already built into cc-stand, sign in through its own CLI and select the configured instance in your subscription. See the setup guides for [Pi](./pi.md) and [QwenWork](./qwenwork.md). A new agent adapter is a Go package that requires registration and a rebuild.
 
+## Workspace plugin {#工作区插件}
+
+When you need to view several items side by side, install **Workspace** from **Add plugin → Official examples**. Once installed and enabled, **Workspace** appears in the navigation bar; disabling or uninstalling removes the entry.
+
+Open a Stand, a conversation and a note from your knowledge base in the same tab. Drag a pane title bar to split or move it to another tab, double-click the title bar to maximize or restore, and use the undo action if you close a pane by mistake. On narrow screens, tap the pane title to switch views.
+
+Layouts are stored in the current browser and reuse existing permissions. Closing a pane does not delete the linked resource, and reinstalling restores the layout. Unsent messages and unsaved document edits are not saved inside the layout.
+
 ## Event triggers in 4.0 {#40-用户级插件触发器}
 
 A user plugin lives under `<data_dir>/plugins/<id>/`. Calendar rules can fire before an event starts or after it ends. Task rules can fire near a due date or after it passes. Open the plugin's trigger configuration to inspect why a rule did not fire.

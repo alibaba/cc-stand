@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#fbfaf6">
   <title data-en="Plugin Gallery · cc-stand">插件画廊 · cc-stand</title>
-  <meta name="description" content="查看 cc-stand 4.0 日历、待办和工作区的界面、使用指南与授权范围。工作区为开发分支预览。" data-en="Explore Calendar, To-dos and the Workspace development preview in cc-stand 4.0, with screenshots, guides and permissions.">
+  <meta name="description" content="查看 cc-stand 4.0 官方与社区插件的界面、使用指南与授权范围。" data-en="Explore official and community plugins for cc-stand 4.0, with screenshots, guides and permissions.">
   <link rel="icon" href="../brand/mark.svg" type="image/svg+xml">
   <script>
     // 绘制前应用用户主动选择的深色主题。
@@ -14,8 +14,9 @@
     } catch { /* 禁用存储时仍可在本页切换。 */ }
   </script>
   <link rel="stylesheet" href="../site.css?v=4.0.18">
-  <link rel="stylesheet" href="./gallery.css?v=4.0.17">
+  <link rel="stylesheet" href="./gallery.css?v=4.0.18">
   <script src="../site.js?v=4.0.16" defer></script>
+  <script src="./gallery.js?v=4.0.1" defer></script>
 </head>
 <body>
   <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -86,16 +87,28 @@
       <article id="workspace" aria-labelledby="workspace-title">
         <div class="plugin-heading">
           <h2 id="workspace-title"><svg aria-hidden="true"><use href="#i-workspace"/></svg><span data-en="Workspace">工作区</span></h2>
-          <a class="link" rel="external" href="https://github.com/alibaba/cc-stand/blob/da812474de343eb69cf522719a62727f3c1ffc0e/docs/user-guide/plugins.md#工作区插件" data-en="Guide (Chinese)">工作区指南</a>
+          <a class="link" href="../docs/plugins/#工作区插件" data-en="Workspace guide">工作区指南</a>
         </div>
         <picture>
           <source media="(max-width: 560px)" srcset="../plugins/workspace-mobile.webp" width="780" height="1220">
           <img src="../plugins/workspace.webp" width="1792" height="1120" alt="工作区示例，摄影展群聊与报名笔记" data-alt-en="Workspace preview with the photo exhibition chat and registration notes">
         </picture>
-        <p data-en="Development preview. Open a chat beside a note from your knowledge base, or add a Stand in another pane. On a phone, tap the pane title to switch.">开发分支预览。在同一标签里并排查看对话和知识库笔记，也能单独打开 Stand 窗格。手机上点窗格标题切换。</p>
+        <p data-en="Open a chat beside a note from your knowledge base, or add a Stand in another pane. On a phone, tap the pane title to switch.">在同一标签里并排查看对话和知识库笔记，也能单独打开 Stand 窗格。手机上点窗格标题切换。</p>
         <p class="permissions" data-en="Workspace uses existing permissions. The layout is saved in this browser.">沿用原有权限，无需额外授权。布局保存在当前浏览器。</p>
       </article>
     </div>
+
+    <section id="community-plugins" class="community-plugins" aria-labelledby="community-plugins-title">
+      <div class="community-heading">
+        <div>
+          <h2 id="community-plugins-title" data-en="Community plugins">社区插件</h2>
+          <p class="intro-note" data-en="Public repositories tagged with cc-stand-plugin are indexed automatically. Listing does not install or run any plugin.">带有 <code>cc-stand-plugin</code> Topic 的公开 GitHub 仓库会自动收录；收录本身不会安装或执行任何插件。</p>
+        </div>
+        <a class="link" href="../docs/plugins/" data-en="Plugin docs">插件文档</a>
+      </div>
+      <div class="community-list" id="community-plugin-list" hidden></div>
+      <p class="community-empty" id="community-plugin-empty" data-en="No community plugins indexed yet. Add the cc-stand-plugin topic to your GitHub repository with plugin.yaml and RECIPE.md to appear here and in the console.">暂未收录社区插件。在公开 GitHub 仓库中放置 plugin.yaml 与 RECIPE.md 并添加 cc-stand-plugin Topic，即可同步出现在这里与本地控制台。</p>
+    </section>
   </main>
 </body>
 </html>
