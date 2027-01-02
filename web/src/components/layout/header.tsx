@@ -1,6 +1,7 @@
+import * as React from "react"
 import { Link, useRouterState } from "@tanstack/react-router"
-import { BookOpen, Inbox, LibraryBig, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Puzzle, Sun } from "lucide-react"
-import { useNavLayout, useStandView } from "@/stand/stands"
+import { BookOpen, CalendarDays, Inbox, LibraryBig, ListTodo, Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Puzzle, Sun } from "lucide-react"
+import { useNavLayout, useStandView, useTabMemory } from "@/stand/stands"
 import { usePlugins, useStands } from "@/stand/api"
 import { cn } from "@/lib/utils"
 import type { Theme } from "@/lib/theme"
@@ -15,10 +16,37 @@ const NAV = [
 ]
 type NavItem = typeof NAV[number]
 
+const PLUGIN_ICONS: Record<string, typeof Puzzle> = {
+  todos: ListTodo,
+  calendar: CalendarDays,
+  workspace: PanelsTopLeft,
+}
+
+/** 记下当前页属于哪个 tab；返回某个 tab 上次停的那一页（没有就是它的首页）。顶栏和左侧一列共用 */
+function useTabTargets(items: NavItem[]) {
+  const location = useRouterState({ select: (state) => state.location })
+  const last = useTabMemory((state) => state.last)
+  const remember = useTabMemory((state) => state.remember)
+  const current = items.find(({ match }) => match(location.pathname))
+  React.useEffect(() => {
+    if (current) remember(current.to, location.pathname, location.search as Record<string, unknown>)
+  }, [current, location.pathname, location.search, remember])
+  return (item: NavItem) => {
+    const saved = last[item.to]
+    return saved && item.match(saved.pathname) ? { to: saved.pathname, search: saved.search } : { to: item.to, search: {} }
+  }
+}
+
 /** 导航分两组：核心（对话、知识库）和插件（装了、启用着、带页面的）；顶栏和左侧一列共用 */
 function useNavGroups() {
-  const plugins: NavItem[] = usePlugins().filter(({ installed, enabled, page }) => installed && enabled && page)
-    .map(({ name, page }) => ({ to: page as string, label: name, icon: Puzzle, match: (p: string) => p === page || p.startsWith(`${page}/`) }))
+  const plugins: NavItem[] = usePlugins()
+    .filter(({ installed, enabled, page, status }) => installed && enabled && page && (!status || status === "active"))
+    .map(({ id, name, page, nav_icon }) => ({
+      to: page as string,
+      label: name,
+      icon: PLUGIN_ICONS[nav_icon ?? id] ?? Puzzle,
+      match: (p: string) => p === page || p.startsWith(`${page}/`),
+    }))
   return { core: NAV, plugins }
 }
 
@@ -30,10 +58,11 @@ export function Header() {
   // 左上角图标即 Stand 入口，位于 Stand 页面时显示为选中。
   const inStands = pathname === "/stands" || pathname.startsWith("/stands/")
   const { core, plugins } = useNavGroups()
-  const tab = ({ to, label, icon: Icon, match }: NavItem) => (
+  const target = useTabTargets([...core, ...plugins])
+  const tab = (nav: NavItem) => { const { to, label, icon: Icon, match } = nav; return (
     <Link
       key={to}
-      to={to}
+      {...target(nav)}
       aria-label={label}
       aria-current={match(pathname) ? "page" : undefined}
       className={cn(
@@ -46,7 +75,7 @@ export function Header() {
       <Icon className="size-4" aria-hidden />
       <span className="hidden min-[480px]:inline">{label}</span>
     </Link>
-  )
+  ) }
 
   return (
     <header className="shrink-0 bg-surface">
@@ -65,12 +94,12 @@ export function Header() {
           <span className="hidden sm:inline">Stand</span>
         </Link>
 
-        <nav className="flex items-center gap-1 max-[379px]:gap-0" aria-label="主导航">
+        <nav className="flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&>*]:shrink-0 max-[379px]:gap-0" aria-label="主导航">
           {core.map(tab)}
           {/* 核心之后是分隔线、装了的插件、添加插件 */}
           <span aria-hidden className="mx-1 h-5 w-px bg-border" />
           {plugins.map(tab)}
-          <Link to="/plugins" aria-label="添加插件" title="添加插件" aria-current={pathname === "/plugins" ? "page" : undefined}
+          <Link to="/plugins" activeOptions={{ exact: true }} aria-label="添加插件" title="添加插件" aria-current={pathname === "/plugins" ? "page" : undefined}
             className={cn("grid size-8 place-items-center rounded-md transition-colors duration-150",
               pathname === "/plugins" ? "bg-primary-soft text-primary" : "text-text-muted hover:bg-surface-muted hover:text-text-primary")}>
             <Plus className="size-4" aria-hidden />
@@ -94,13 +123,19 @@ export function Header() {
   )
 }
 
+function subscribeToViewport(onChange: () => void) {
+  window.addEventListener("resize", onChange)
+  return () => window.removeEventListener("resize", onChange)
+}
+
 /** 主导航的另一种摆法：左侧一列。核心是 Stand、对话、知识库；插件在分隔线下面；底部留给全局工具（设置）。
  * 窄体（默认）只有图标，宽体图标和名字横排。 */
 export function NavRail() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const stands = useStands()
   const lastStandId = useStandView((state) => state.lastStandId)
-  const wide = useNavLayout((state) => state.wide)
+  const canExpand = React.useSyncExternalStore(subscribeToViewport, () => window.innerWidth >= 512)
+  const wide = useNavLayout((state) => state.wide) && canExpand
   const setWide = useNavLayout((state) => state.setWide)
   const lastStand = stands.find(({ id }) => id === lastStandId)
   const inStands = pathname === "/stands" || pathname.startsWith("/stands/")
@@ -110,15 +145,16 @@ export function NavRail() {
     wide ? "w-full gap-2.5 px-3 text-sm" : "w-10 justify-center",
     current ? "bg-primary-soft font-medium text-primary" : "text-text-secondary hover:bg-surface-muted hover:text-text-primary",
   )
+  const { core, plugins } = useNavGroups()
+  const target = useTabTargets([...core, ...plugins])
   // 窄体只放图标，名字在悬停提示和读屏里
-  const navLink = ({ to, label, icon: Icon, match }: typeof NAV[number]) => (
-    <Link key={to} to={to} aria-current={match(pathname) ? "page" : undefined} aria-label={label} title={wide ? undefined : label} className={item(match(pathname))}>
+  const navLink = (nav: NavItem) => { const { to, label, icon: Icon, match } = nav; return (
+    <Link key={to} {...target(nav)} aria-current={match(pathname) ? "page" : undefined} aria-label={label} title={wide ? undefined : label} className={item(match(pathname))}>
       <Icon className="size-5 shrink-0" aria-hidden />
       {wide && label}
     </Link>
-  )
+  ) }
   // 装了、启用着、带页面的插件才在侧栏占图标；末尾「＋」打开插件页
-  const { core, plugins } = useNavGroups()
   const inPlugins = pathname === "/plugins"
   const Toggle = wide ? PanelLeftClose : PanelLeftOpen
   // 顶栏的主题三选一放不进一列，这里用一个按钮轮换：浅色 → 跟随系统 → 暗色
@@ -144,7 +180,7 @@ export function NavRail() {
       {core.map(navLink)}
       <div aria-hidden className={cn("my-1 h-px shrink-0 bg-border", wide ? "mx-3" : "w-8")} />
       {plugins.map(navLink)}
-      <Link to="/plugins" aria-current={inPlugins ? "page" : undefined} aria-label="添加插件" title={wide ? undefined : "添加插件"} className={item(inPlugins)}>
+      <Link to="/plugins" activeOptions={{ exact: true }} aria-current={inPlugins ? "page" : undefined} aria-label="添加插件" title={wide ? undefined : "添加插件"} className={item(inPlugins)}>
         <Plus className="size-5 shrink-0" aria-hidden />
         {wide && "添加插件"}
       </Link>
@@ -153,10 +189,10 @@ export function NavRail() {
         title={`${currentTheme.label}（点按切换到${nextTheme.label}）`} className={cn(bottomButton, "mt-auto")}>
         <currentTheme.icon className="size-4" aria-hidden />
       </button>
-      <button type="button" onClick={() => setWide(!wide)} aria-label={wide ? "收窄导航" : "展开导航"} title={wide ? "收窄" : "展开"}
+      {canExpand && <button type="button" onClick={() => setWide(!wide)} aria-label={wide ? "收窄导航" : "展开导航"} title={wide ? "收窄" : "展开"}
         className={bottomButton}>
         <Toggle className="size-4" aria-hidden />
-      </button>
+      </button>}
     </nav>
   )
 }

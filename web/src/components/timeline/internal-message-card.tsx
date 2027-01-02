@@ -1,17 +1,22 @@
 import type { ReactNode } from "react"
 import { ArrowUpRight } from "lucide-react"
+import { useStands } from "@/stand/api"
+import { standChatId } from "@/stand/stands"
 import { useSubscriptions } from "@/api/queries"
 import type { InboxItem } from "@/types/api"
 import { AgentInputBar } from "./agent-input-bar"
 
 export function InternalMessageCard({ item, onOpenMission, annotation }: { item: InboxItem; onOpenMission: (id: string) => void; annotation?: ReactNode }) {
   const subscriptions = useSubscriptions()
+  const stands = useStands()
   const message = item.subscription_message
   if (!message) return null
   const source = subscriptions.data?.find((s) => s.id === message.from)
+  const standId = message.from_stand_id || standChatId(message.from)
+  const sender = standId ? stands.find(s => s.id === standId)?.name ?? "Stand" : source?.name || message.from
   return (
     <AgentInputBar
-      sender={source?.name || message.from}
+      sender={sender}
       kind="内部消息"
       at={message.created_at}
       content={message.content}

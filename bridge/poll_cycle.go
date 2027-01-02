@@ -63,37 +63,6 @@ func cycleSubscriptionIndexByID(cfg *dingconfig.Config, id string) int {
 	return -1
 }
 
-// dispatchAuthorized re-reads the live subscription right before enqueue,
-// proactive round or reaction side effects. The cycle routed on its snapshot;
-// a concurrent config save may have deleted, disabled or re-routed the
-// subscription in the meantime. Fenced messages stay persisted and seen with
-// the cursor already converged, so the next cycle does not replay them.
-func (e *Engine) dispatchAuthorized(cycle *pollCycle, subID string) bool {
-	if snapshot, ok := cycleSubscriptionByID(cycle.cfg, subID); ok && e.talkOwnsSource(snapshot) {
-		return false
-	}
-	e.pollMu.RLock()
-	live, ok := e.subscriptionWithConfigLockHeld(subID)
-	e.pollMu.RUnlock()
-	if !ok || !live.IsEnabled() {
-		return false
-	}
-	snap, ok := cycleSubscriptionByID(cycle.cfg, subID)
-	if !ok {
-		// Created and committed within this cycle (default discovery or group
-		// command); the live read above is authoritative.
-		return true
-	}
-	if snap.Platform != live.Platform ||
-		snap.Source.Type != live.Source.Type ||
-		snap.Source.Target != live.Source.Target ||
-		snap.Source.TargetOpenID != live.Source.TargetOpenID ||
-		snap.Source.Profile != live.Source.Profile {
-		return false
-	}
-	return true
-}
-
 // commitConfigIncrement applies one narrow, additive config mutation: clone
 // live, mutate, validate, persist, then publish to memory and broadcast.
 // Persistence happens before publication, so a failed save leaves the runtime
@@ -133,13 +102,12 @@ func (e *Engine) commitConfigIncrementPersisted(mutate func(next *dingconfig.Con
 	if persist == nil {
 		persist = e.saveConfig
 	}
-	if persist != nil {
-		if err := persist(next); err != nil {
-			e.pollMu.Unlock()
-			return err
-		}
+	if err := e.store.persistLearnedSources(e.cfg, next, false, persist); err != nil {
+		e.pollMu.Unlock()
+		return err
 	}
 	*e.cfg = *next
+	e.store.publishArchiveSources(next)
 	e.publishPlatforms(candidates)
 	snapshot := e.cfg.Clone()
 	e.subscriptionSourcesDirty = false

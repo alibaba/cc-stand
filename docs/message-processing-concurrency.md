@@ -1,5 +1,19 @@
 # 消息处理与并发架构
 
+## 按 CC 独立聚合与本人引导
+
+对话进度按 CC 分开显示。语义匹配展示已用时间，聚合展示剩余时间。worker 在设置滚动计时器时同步记录截止时间，按会话查询 CC 时只返回仍在计时的触发通道（`aggregate_until_ms`，按 CC ID 索引的 Unix 毫秒）。下一条命中重新计时。等待其他轮次、表情或写入重试时不推算聚合时长。此快照仅供显示，前端倒计时结束不触发派发，也不改变计时或恢复策略。
+
+处理键为对话和通道的组合。纯规则叠加 CC 仍按单条消息独立开轮，接管通道仍由原有 worker 汇集消息。仅启用语义匹配的叠加 CC 在自己通道聚合命中输入，包括直接规则命中。模型耗时计入窗口。背景是只读材料，无关输入不进入该 CC、不推进 revision、不打断执行。
+
+再次命中时只对同一绑定的自动消息轮次追加输入，按适配器能力选择 steer 或安全重入。等待补充按原通道查找，不能借用默认对话的等待轮次。显式点名和独立结果回投不接受额外通道的自动消息插入。本人操作「调整方向」按目标和版本单独核验，适用于不同来源的在办任务，接力轮次除外。最终计划不可改写，审批和工具回执的先后顺序仍由原状态机保证。
+
+哪些轮次不并入新输入由 `blocksAutomaticInput` 统一判断：接力轮次、点名交办，以及没有经过匹配的叠加 CC 轮次。
+
+### Stand 接力
+
+接力到达时在目标处理键上排独立轮次。即使目标是接管 CC，收到的普通 IM 也不会并入接力轮、打断接力或领养到它的 Action Plan。同一通道上的语义命中和点名交办同样另开轮次，接力轮次也不作为可引导的在办任务提供给控制台。新输入另开轮按原队列执行。原地 steer、等待中的 `reply --continue` 与到点自唤醒的语义相互独立。执行结果和进度轮必须保留原 CC 和内部回传限制，但不重复认领原内部消息。详见[接力设计](stand-continuation-design.md)。
+
 ### 2026-08-05：stale Turn 控制信号收敛（L2）
 
 隐式 `reply/act` 的 revision/plan CAS 失败仍严格拒绝旧动作，且不创建 ActionPlan、ActionAttempt 或
@@ -29,6 +43,19 @@ interrupted/aborted/cancelled 终态时才累计连续异常；初次尝试后�
 Round 可见失败。合法消息/人工引导不设这个上限；stale fence 只累计上述独立、持久化的 superseded
 control 计数。预期重入只把旧 turn 已看到的消息/引导端点标为 delivered，新追加输入仍留在游标之后
 供下一 turn 投递；provider 异常本身不推进这些游标。三类重入互不消耗对方预算。
+
+### 2026-12-19：处理键与事件入口（L1，待 L3）
+
+轮次的入口和排队键见 [事件收件箱、派发器与处理键](event-pipeline-design.md)。对本文的影响只有键的含义：
+
+- 本文里「订阅 Mailbox」「每个订阅一个 worker」的「订阅」指**处理键**：范围键（对话的 id，或一个 Stand 对话的
+  范围）加可选的通道。范围自己的通道上处理键就是对话的 id，本文其余内容逐字成立；叠加 CC 各有一条通道，
+  和对话自己的轮次并行。同一处理键上仍然只有一个活跃 Proxy turn。
+- `CC_STAND_PROXY_SUBSCRIPTION_ID` 的值是处理键。Turn Context resolver 用它找到发起调用的那条通道的
+  `activeProxy`，再按那个轮次找会话核对 capability；不扫描同一对话上的其他通道。
+- 新轮次由派发器的处理方开出，事件源不直接调用 worker。消息在 pending 上下文里时，事件收件箱里有一行
+  `held` 的事件，进程退出后下次启动会重新放回 worker。
+- revision CAS、capability 栅栏、Action Plan 关口、人工操作优先均未改动。
 
 ## 状态
 
@@ -318,7 +345,7 @@ flowchart LR
 
 | 资源 | 并发键 | 同键行为 | 不同键行为 |
 |---|---|---|---|
-| Proxy session | `subscription_id` | 最多一个活跃 turn | 可并行 |
+| Proxy session | 处理键（对话自己的通道上即 `subscription_id`） | 最多一个活跃 turn | 可并行 |
 | Execution session | `workspace + session_id` | 最多一个活跃 run | 可并行 |
 | Round 状态 | `subscription_id + round_id` | Mailbox 串行提交 | 不同订阅可并行 |
 | 钉钉发送 | `dws_identity + conversation_id` | 顺序发送、revision 校验 | 可并行 |
@@ -565,8 +592,8 @@ system prompt 的稳定规则：
 
 这种分层让 Agent 自主理解群聊语义，但不把身份、并发和副作用正确性交给提示词碰运气。
 
-控制台默认排队、显式引导的原子迁移与重复操作规则见
-[控制台消息排队与显式引导](console-queue-guidance-design.md)。
+控制台发送时优先引导同路活动轮次，未能转入时继续排队。原子迁移与重复操作规则见
+[控制台消息排队与引导](console-queue-guidance-design.md)。
 
 ## 人工操作的优先级
 

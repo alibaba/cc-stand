@@ -10,81 +10,12 @@ import (
 	"time"
 
 	"github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 // SVIP-3 定向测试：全局并发闸（FIFO 排队不丢）与空闲 session 回收
 //（超龄 kill，下条消息 resume 重建）。
-
-func TestSessionGateGrantsFIFOOrder(t *testing.T) {
-	gate := newSessionGate(1)
-	if err := gate.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	order := make(chan int, 3)
-	var started sync.WaitGroup
-	for i := 1; i <= 3; i++ {
-		started.Add(1)
-		go func(n int) {
-			started.Done()
-			if err := gate.acquire(context.Background()); err != nil {
-				t.Error(err)
-				return
-			}
-			order <- n
-			gate.release()
-		}(i)
-		// 保证入队顺序确定：等待上一个 waiter 已挂起。
-		time.Sleep(10 * time.Millisecond)
-	}
-	started.Wait()
-	gate.release()
-	for want := 1; want <= 3; want++ {
-		select {
-		case got := <-order:
-			if got != want {
-				t.Fatalf("grant order got %d, want %d (FIFO)", got, want)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("waiter %d never granted", want)
-		}
-	}
-}
-
-func TestSessionGateCancelWhileQueued(t *testing.T) {
-	gate := newSessionGate(1)
-	if err := gate.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancelled := make(chan error, 1)
-	go func() { cancelled <- gate.acquire(ctx) }()
-	time.Sleep(10 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-cancelled:
-		if err == nil {
-			t.Fatal("cancelled acquire returned nil")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("cancelled acquire did not return")
-	}
-	// 取消不能吞掉槽位：下一个 waiter 仍能拿到授权。
-	done := make(chan struct{})
-	go func() {
-		if err := gate.acquire(context.Background()); err != nil {
-			t.Error(err)
-		}
-		close(done)
-	}()
-	time.Sleep(10 * time.Millisecond)
-	gate.release()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("slot lost to cancelled waiter")
-	}
-}
 
 // newGateTestEngine 构造双订阅引擎，便于并发跑两个 turn。
 func newGateTestEngine(t *testing.T, agent agentruntime.Agent) *Engine {
@@ -142,7 +73,7 @@ func TestSessionGateSerializesConcurrentTurns(t *testing.T) {
 		return "ok"
 	}}}}
 	engine := newGateTestEngine(t, agent)
-	engine.sessionGate = newSessionGate(1)
+	engine.sessionGate = dispatch.NewGate(1)
 
 	runTurn := func(sub dingconfig.SubscriptionConfig, item string) error {
 		prompt := buildDirectiveOnlyProxyTurnInput(sub, "test_turn", item)

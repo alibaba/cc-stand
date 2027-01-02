@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { StandAvatar } from "@/components/stand-avatar"
 import { useInbox } from "@/api/queries"
-import type { InboxItem } from "@/types/api"
+import type { InboxRow } from "@/types/api"
 import { statusLabel } from "@/lib/labels"
 import { StandActivityCalendar, standActivityRangeLabel } from "./StandActivityCalendar"
 import { standRunCount, standRuns, standWorkInRange, useStandActivityRange } from "./stand-activity"
@@ -12,7 +12,7 @@ import { pageBody } from "./layout"
 import { GlobalBadge } from "./CcStand"
 import { isNamedStand } from "./stands"
 
-const noInbox: InboxItem[] = []
+const noInbox: InboxRow[] = []
 
 export function StandStatusOverview() {
   const [today] = useState(() => new Date())

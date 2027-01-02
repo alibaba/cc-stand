@@ -110,8 +110,8 @@ func (e *Engine) talkMessenger(origin TalkOrigin) (agentruntime.Agent, agentrunt
 	// options; a missing override alongside an explicit one is ambiguous too.
 	opts := map[string]any{"work_dir": origin.WorkDir}
 	var inherited map[string]any
-	for _, candidate := range cfg.Agents {
-		if candidate.Type != origin.AgentType {
+	for name, candidate := range cfg.Agents {
+		if candidate.Type != origin.AgentType || cfg.RouterOnly(name) {
 			continue
 		}
 		selected := map[string]any{}
@@ -712,6 +712,10 @@ func (e *Engine) actionPlanOwnerLocked(item *InboxItem) (dingconfig.Subscription
 		return e.talkActionOwnerLocked(t)
 	}
 	sub, ok := e.subscriptionForItemLocked(item)
+	// 暂停触发不撤销本人批准已有草稿的能力，但不能把旧草稿投递到另一个账号或会话。
+	if item.isTimer() && !item.sameRoundSource(sub.Source) {
+		return sub, false
+	}
 	if ok && e.talkOwnsSource(sub) {
 		return sub, false
 	}

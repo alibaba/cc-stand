@@ -1,53 +1,30 @@
 ---
 name: cc-stand
-description: 安装、升级、配置、使用和排查 cc-stand 个人数字替身工作台，面向个人工作消息流、多 Agent 和多消息平台。Use for npm/npx 与内置 DWS、WebUI/TUI/桌面或 launchd、DWS profile/授权、Agent 与 Prompt、订阅与 Action Plan、跨订阅协作、Memory/Dream，以及 Inbox、投递、更新、锁和日志故障。
-version: 0.2.0
+description: 安装、升级、配置、使用和排查 cc-stand 4.0 个人 AI 替身。适用于公网 npm 和 npx、从 3.x 保留数据升级、WebUI、TUI、桌面和 launchd、钉钉 DWS 登录、Stand 对话与 CC 规则、动态待审核与全部忽略、同步消息、知识库、Agent 和 Prompt、订阅、接力、记忆与 Dream、投递和服务故障。
+metadata:
+  version: "4.0.0"
 ---
 
-# cc-stand 使用与运维
+# cc-stand 4.0
 
-cc-stand 是面向个人工作消息流的多 Agent、多消息平台的个人数字替身工作台。
+先分清用户是要安装软件、管理本机服务、审核消息，还是只想了解用法。仅解释时无需运行命令。操作前确认实际版本、运行方式、配置文件和数据目录。以正在运行的服务、对应版本的命令帮助和 [GitHub 用户指南](https://github.com/alibaba/cc-stand/tree/v4.0.0/docs/user-guide) 为准。
 
-当前内置钉钉 DWS，监听用户选择的群聊和单聊，由 subscription proxy 判断如何处理，必要时把工程任务交给 execution Agent，再由 bridge 按当前订阅策略生成草稿或执行 Action Plan。其他消息平台需实现并验证适配器后接入。
+## 选择操作
 
-先判断任务类型，只读取需要的 reference。具体命令、配置字段或恢复动作必须以对应 reference 和当前安装版本的 `cc-stand --help` / `cc-stand status --json` 为准。
+- **安装、配置 WebUI 或升级**。先读[安装与恢复](references/install.md)。安装 Skill 只提供操作指南。优先从公网 npm 用 `npx --registry=https://registry.npmjs.org/ cc-stand@4.0.0` 启动，无需全局安装。该命令同时启动后台服务。只要 WebUI 时加 `server --addr 127.0.0.1:8420`，验证页面后返回用户能访问的地址。已有 3.x 时先停服并备份完整数据目录。不要让旧版打开 4.0 升级过的数据库。
+- **待审核、清理状态、拉取消息、Stand 或 CC**。先读[工作台操作](references/workbench.md)。进入「动态 → 待审核」处理草稿。「全部忽略」会结束选定范围内可忽略的轮次，执行前核对范围和数量。「同步消息」可能触发自动外发。
+- **订阅、规则、TUI、行动方案或协作**。读[使用说明](references/usage.md)。新增对话先选择「请求批准」。编辑 Prompt 前先用 `show` 读源文，保留现有要求，修改后用 `preview` 核对。预设会替换当前层，预览不能写回源文。
+- **Agent、语义匹配或 YAML**。读[配置参考](references/configuration.md)。先查 `cc-stand agent list` 和运行中服务的注册类型，区分消息处理、任务执行与语义匹配。优先使用对应字段的编辑入口，遇到保存冲突先重新读取。
+- **登录、漏消息、卡在投递、迁移失败或页面版本不一致**。读[故障排查](references/troubleshooting.md)。先检查服务和安装归属。严格只读时避开自动安装依赖的启动器和可能写入数据的 `doctor`。
 
-## 安全与恢复不变量
+## 操作边界
 
-- 不读取、复制、打印、迁移或保存 DWS token、cookie、原始认证输出、私聊正文、员工标识或 Agent API key；引用日志和状态前先脱敏。
-- DWS 登录和凭据归 DWS 所有。行为授权会扩大真实业务能力，必须在展示目标 profile、影响和实际命令后由用户确认；健康检查不得静默授权。
-- execution Agent 只能返回任务结果。回复、附件、表情、撤回和待办写入必须进入 bridge 的 Action Plan 与目标订阅 `send_policy`，不能直接调用 DWS 绕过。
-- 投递状态为 `unknown` / `sending` 时先到钉钉核对，不能盲目重试。不要通过删除 `state.json`、SQLite、cursor、memory checkpoint 或整个 data dir 触发重放。
-- WebUI 默认只绑定回环地址。对外暴露前说明个人消息控制面的风险，并使用可信网络、VPN、反向代理鉴权、SSH 隧道或受控端口映射。
-- 修改 Prompt 或配置时只改用户指定的层和字段，保留并发冲突；不要用整份旧配置覆盖服务端新状态。
+- 单个数据目录只由一套服务管理。保留用户原有配置、订阅、工作目录、记忆和发送策略。为本机配置 WebUI 时显式绑定回环地址，不为排障放开公网访问。
+- DWS 管理登录凭据。不要读取、迁移或输出 token、cookie、认证原文、私聊正文或 API key。只报告脱敏摘要。扩大授权前先让用户核对组织、账号、命令和影响。
+- 在钉钉对话内，消息处理 Agent 提出行动，任务执行 Agent 只返回结果。发送、附件、表情、撤回和待办写入都走 bridge 的权限与审批链路。安装、试用和排障不得附带真实发送。
+- `unknown` 或 `sending` 先核对钉钉实际结果，不盲目重发。不要删除状态库、游标、记忆或检查点来触发重放。
+- 只有用户明确要求的操作才更改本机状态。试运行先限定单个对话和 CC。直接发给联系人、整组批准、批量忽略与恢复自动发送前，核对用户授权的对象和范围。
 
-## 工作流选择
+## 验收
 
-- 安装、升级、匿名统计、DWS bootstrap/离线安装、首次登录、启动 WebUI、macOS launchd、Desktop、容器或自定义进程管理：读取 [安装、部署与升级](references/install.md)。
-- 日常使用、首次引导、WebUI/TUI、订阅与 Fork、Prompt 工作台、默认订阅、Action Plan、发送策略、「我自己」、`/cc-stand`、跨订阅协作、Memory/Dream：读取 [使用说明](references/usage.md)。
-- YAML 路径、Agent 模板、Hermes/Codex 选项、Prompt source/规则、Inbox 保留、投递重试、跨订阅开关或其他精确字段：读取 [配置参考](references/configuration.md)。
-- DWS、Agent、消息游标、投递对账、阻塞 Inbox、待办、Dream、配置冲突、leak registry、页面版本、端口、锁、Windows 和日志故障：读取 [故障排查](references/troubleshooting.md)。
-
-任务跨多个区域时，只加载相关 reference；例如“升级后 Prompt 不生效”依次读取安装、使用和排障，不必加载无关 YAML 细节。
-
-## 默认动作
-
-- 安装或运行：确认安装归属，执行一次 cc-stand 命令触发 bootstrap，随后验证 `cc-stand doctor` 和 `/healthz`；返回实际 WebUI 地址和下一步 DWS 登录动作。
-- 登录或授权 DWS：优先使用 WebUI 的 DWS 可用性区域；命令行只作无头环境或排障备选。`cc-stand dws status --json` 查询运行中后端实际上下文，比单独的 `dws auth status` 更权威。
-- 修改 Prompt：先 `show` 当前可编辑 source；预设会替换该层，先保留用户内容。保存后用 `preview` 核对最终编译结果，绝不把只读预览写回 source。新的订阅级微调优先改 `execution_rules` / `reply_rules`。需求类长程任务的 Proxy 层骨架可用 `cc-stand prompt preset --role handoff --risk <档>` 载入，Execution 层仍须单独粘贴执行规则。
-- 切换 Agent：先看 `cc-stand status --json` 的已注册类型和 `cc-stand doctor` 的逐 Agent 检查。Hermes 只能作为 execution，不能用 `agent set-default hermes`。
-- 恢复失败动作：区分明确失败、结果不明和卡在发送中；只对明确失败使用重试，结果不明先人工对账。
-- 升级：按当前 runtime owner 使用对应更新方式，同时更新二进制和受管理 Web 资源；保留配置、消息、memory 和状态目录。
-
-## 交付前验证
-
-安装、升级或运行类任务至少确认：
-
-```bash
-cc-stand doctor
-curl -fsS http://127.0.0.1:8420/healthz
-```
-
-配置、Prompt 或订阅修改后，重新读取目标字段并运行 `cc-stand doctor`；Prompt 变更再运行相应 `prompt preview`。恢复投递动作后同时核对本地 Action Plan 状态和钉钉实际结果。
-
-只回答概念问题时无需操作用户机器；答案依赖本机版本或状态时先做只读确认，不要猜。
+安装或升级后分别检查 CLI 版本、实际服务地址的 `/healthz`、CLI 与服务构建、Daemon、DWS 和所选 Agent。明确区分已安装、已启动、已登录和有权执行。用户只要 CLI 时不额外启动监听。配置改动重新读取目标字段，审批和投递分别验证。返回真实结果、未验证项和需要用户亲自完成的登录步骤。

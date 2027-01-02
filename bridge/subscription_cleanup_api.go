@@ -25,12 +25,12 @@ type subscriptionCleanupCategory struct {
 }
 
 var subscriptionCleanupCategories = []subscriptionCleanupCategory{
-	{"messages", "聊天记录", "本地消息缓存；保留同步进度和去重标记，清理前的历史消息不再重新导入。"},
+	{"messages", "聊天记录", "清理本地对话归档并保留同步进度和去重标记。清理前的历史消息不再导入，升级前备份单独保留。"},
 	{"processing", "处理记录", "该订阅的处理轮次、草稿、执行结果及用量；共享事项和必要的投递安全证据保留。"},
 	{"memory", "记忆", "该订阅的本地记忆、归档、Dream 和交接摘要；不修改订阅规则或自定义工作目录。"},
 	{"attachments", "附件", "能确认属于该订阅的本地附件；共享文件与钉钉原始附件保留。"},
 	{"agent_sessions", "Agent 会话", "解除该订阅的本地会话绑定；外部 Agent 自己保存的历史及共享 Execution 会话保留。"},
-	{"backups", "备份", "受管理且格式可识别的备份中，该订阅的关联数据；不删除整份共享备份。"},
+	{"backups", "备份", "清理可确认归属的备份数据，包括已校验的升级前消息文件。保留无法确认归属的文件。"},
 }
 
 type subscriptionCleanupPreview struct {
@@ -77,7 +77,7 @@ func (s *Server) ConfirmSubscriptionCleanupShutdown() error {
 
 func (s *Server) authorizeSubscriptionCleanup(r *http.Request) error {
 	denied := httpError{status: http.StatusForbidden, msg: "清理记录仅允许本人通过本机同源控制台或本机 owner 凭据操作"}
-	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" {
+	if r.Header.Get(ProxyTurnCapabilityHeader) != "" || r.Header.Get(ProxySubscriptionHeader) != "" || r.Header.Get(HistoryExecItemHeader) != "" || r.Header.Get(HistoryExecIDHeader) != "" || r.Header.Get(HistoryExecCapabilityHeader) != "" {
 		return denied
 	}
 	if r.Header.Get(OwnerControlTokenHeader) != "" {

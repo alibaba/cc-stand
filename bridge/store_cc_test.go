@@ -30,6 +30,7 @@ func TestCCSchemaOnFreshAndMigratedStore(t *testing.T) {
 		t.Fatalf("fresh store should have cc table: %v", err)
 	}
 	// 退回第 7 版：去掉 CC 表，版本号改回 7，重开后应自动升到第 8 版。
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP TABLE cc; DROP TABLE cc_sessions; UPDATE meta SET value='7' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestCCSchemaOnFreshAndMigratedStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	v, _, err := s.db.metaGet(metaSchemaVersion)
 	if err != nil || v != sqliteSchemaVersion {
 		t.Fatalf("schema version = %q, %v", v, err)
@@ -54,7 +55,7 @@ func TestCCPutListDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	t0 := time.UnixMilli(1000)
 	a, err := s.PutCC(mustNormalize(t, testCC("cc_a", "sub_a")), t0)
 	if err != nil {
@@ -105,7 +106,7 @@ func TestCCOneTakeoverPerConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	first := testCC("cc_1", "sub_a")
 	first.Takeover = true
 	if _, err := s.PutCC(mustNormalize(t, first), time.Now()); err != nil {
@@ -135,7 +136,7 @@ func TestCCSessionDroppedWhenStandChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	rule, err := s.PutCC(mustNormalize(t, testCC("cc_1", "sub_a")), time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +195,7 @@ func TestRenameCCSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	takeover := testCC("cc_1", "sub-old")
 	takeover.Takeover = true
 	for _, c := range []CCRule{takeover, testCC("cc_2", "sub-old"), testCC("cc_3", "sub-other")} {
@@ -220,7 +221,7 @@ func TestCCEmptyAllowedActionsSurvivesStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	quiet := testCC("cc_quiet", "sub_a")
 	quiet.Boundary = &CCBoundary{AllowedActions: []string{}}
 	open := testCC("cc_open", "sub_a")

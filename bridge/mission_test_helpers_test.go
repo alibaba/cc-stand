@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
@@ -137,36 +136,6 @@ func testProxyRuntimeKey(t *testing.T, engine *Engine, subID, itemID string) str
 		}
 	}
 	return ccSessionKey(takeover.rule.ID)
-}
-
-func missionStoreFixture(id string, workStatus MissionWorkStatus) *MissionAggregate {
-	now := time.Date(2026, 8, 3, 10, 0, 0, 0, time.UTC)
-	requested := int64(0)
-	if workStatus == MissionWorkPending {
-		requested = 1
-	}
-	return &MissionAggregate{
-		Mission: Mission{
-			ID: id, Ref: "ref-" + id, Topic: "确认口径",
-			OriginSubscriptionID: "source-sub",
-			OriginEndpointRef: missionEndpointRef(dingconfig.SubscriptionConfig{
-				ID: "source-sub", Platform: "dingtalkdws", AgentRole: dingconfig.AgentRoleStandard,
-				Source: dingconfig.SourceConfig{Type: "user", Target: "requester", Profile: "corp-test"},
-			}),
-			OriginItemID: "source-round", OriginRevision: 2,
-			OriginMessageIDs: []string{"source-message"}, RequesterDisplayName: "请求人",
-			Brief: MissionBrief{
-				Goal: "确认口径并形成结论", Deliverable: "结论回复",
-				CompletionCriteria:    []string{"A 口径已确认"},
-				KnownResponsibilities: []MissionKnownResponsibility{{PersonQuery: "A", Responsibility: "确认口径", ExpectedEvidence: "A 的回复"}},
-				RelevantContext:       "已有查询结果",
-			},
-			SourceEvidenceRefs: []string{"execution:query-1"},
-			BeginIntentKey:     "source-sub:source-round:intent", BeginPayloadHash: "hash-1",
-			Status: MissionStatusActive, Revision: 1, CreatedAt: now, UpdatedAt: now,
-		},
-		Work: MissionCoordinatorWork{Status: workStatus, RequestedRevision: requested, UpdatedAt: now},
-	}
 }
 
 func newReplayHTTPServer(t *testing.T, server *Server) *httptest.Server {

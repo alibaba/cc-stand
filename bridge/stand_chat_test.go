@@ -205,7 +205,7 @@ func TestStandChatRoundRunsInTheStand(t *testing.T) {
 
 	item := f.say(t, "帮我看看这个方案", StatusPendingReply)
 	if item.StandID != f.stand.ID || item.CCID != ccID || item.CCID == takeover.ID || !item.ConsoleOrigin || !item.CCStacked ||
-		item.ChatSession != chat.SessionID || item.SubscriptionID != "sub-self" || item.SendPolicy != dingconfig.SendPolicyApproval ||
+		item.ChatSession != chat.SessionID || item.SubscriptionID != standChatScopeID(f.stand.ID) || item.SendPolicy != dingconfig.SendPolicyApproval ||
 		item.ReplyDraft != "Stand 的答复" || len(item.AllMessages()) != 0 {
 		t.Fatalf("chat round = %+v", item)
 	}
@@ -413,25 +413,24 @@ func TestStandChatBusyAndAuthorization(t *testing.T) {
 	rec = standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"第二句"}`, ownerOrigin)
 	requireStandAPIStatus(t, rec, http.StatusOK)
 	second := decodeStandAPIResponse[InboxItem](t, rec)
-	time.Sleep(100 * time.Millisecond)
-	if queued := f.store.ItemSnapshot(second.ID); queued.Status != StatusQueued || f.agent.promptCount() != 1 {
-		t.Fatalf("second round while busy = %s, prompts %d; want queued behind the first", queued.Status, f.agent.promptCount())
+	if second.Status != StatusSuperseded || second.SteeredTo != first.ID {
+		close(release)
+		t.Fatalf("Stand 自动引导回执 = %s / %q", second.Status, second.SteeredTo)
 	}
 	if items := f.get(t).Items; len(items) != 2 || items[0].ID != first.ID || items[1].ID != second.ID {
 		t.Fatalf("chat while busy = %+v", items)
 	}
 
-	// 这时「我自己」对话来了消息：不并进对话轮次，等它们跑完由「我自己」的接管 CC 处理
+	// 这时「我自己」对话来了消息：不并进对话轮次，由「我自己」的接管 CC 在它自己的队列上处理
 	self, _ := f.engine.rawSubscription("sub-self")
 	f.engine.EnqueueMessage(self, testMessage("m-self", "记一下明天开会"))
 	time.Sleep(100 * time.Millisecond)
 
 	close(release)
-	if done := f.waitItem(t, first.ID, StatusPendingReply); done.ReplyDraft != "第一轮答复" || len(done.AllMessages()) != 0 {
-		t.Fatalf("first round = %+v", done)
-	}
-	if done := f.waitItem(t, second.ID, StatusPendingReply); done.ReplyDraft != "第二轮答复" || done.ChatSession != session || len(done.AllMessages()) != 0 {
-		t.Fatalf("second round = %+v", done)
+	done := f.waitItem(t, first.ID, StatusPendingReply)
+	if done.ReplyDraft != "第二轮答复" || done.ChatSession != session || len(done.AllMessages()) != 0 ||
+		len(done.Instructions) != 2 || done.Instructions[1].Content != "第二句" {
+		t.Fatalf("引导后轮次 = %+v", done)
 	}
 	waitFor(t, roundTestTimeout, func() bool { return f.self.promptCount() == 1 }, "the self conversation message to reach its own agent")
 	drainEngine(f.engine)
@@ -444,7 +443,8 @@ func TestStandChatBusyAndAuthorization(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, f.chatPath("/new"), "", ownerOrigin), http.StatusOK)
 }
 
-// 各种聊不了的情况：Stand 不存在 404；没有「我自己」对话时能看不能说（409）；没接 workspace 503。
+// 各种聊不了的情况：Stand 不存在 404；没接 workspace 503。没有「我自己」对话（没连任何消息平台）不算：
+// Stand 的对话是独立的范围，照样能说、能得到答复。
 func TestStandChatUnavailable(t *testing.T) {
 	f := newStandChatFixture(t, false)
 	handler := f.server.Handler()
@@ -459,15 +459,21 @@ func TestStandChatUnavailable(t *testing.T) {
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodGet, f.chatPath("/new"), "", nil), http.StatusMethodNotAllowed)
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, f.chatPath("/other"), "", nil), http.StatusNotFound)
 
-	// 没有「我自己」对话
+	// 没有「我自己」对话：这一轮记在 Stand 对话自己的范围上，由这个 Stand 的 Agent 处理
+	f.agent.behaviors = answering("在的")
 	chat := f.get(t)
 	rec := standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"在吗"}`, ownerOrigin)
-	requireStandAPIStatus(t, rec, http.StatusConflict)
-	if message := decodeStandAPIResponse[map[string]string](t, rec)["error"]; message != ErrStandChatNoSelf.Error() {
-		t.Fatalf("no self conversation error = %q", message)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	said := decodeStandAPIResponse[InboxItem](t, rec)
+	if said.SubscriptionID != standChatScopeID(f.stand.ID) || said.ChatSession != chat.SessionID || said.StandID != f.stand.ID {
+		t.Fatalf("chat round without a self conversation = %+v", said)
 	}
-	if len(f.store.ListInbox()) != 0 || f.agent.promptCount() != 0 {
-		t.Fatal("rejected chat created a round")
+	if done := f.waitItem(t, said.ID, StatusPendingReply); done.ReplyDraft != "在的" {
+		t.Fatalf("chat round without a self conversation ended as %+v", done)
+	}
+	drainEngine(f.engine)
+	if f.agent.promptCount() != 1 || f.self.promptCount() != 0 {
+		t.Fatalf("prompts: stand %d, default agent %d; want the stand's own agent", f.agent.promptCount(), f.self.promptCount())
 	}
 	rec = standAPIRequest(handler, http.MethodPost, f.chatPath("/new"), "", ownerOrigin)
 	requireStandAPIStatus(t, rec, http.StatusOK)
@@ -672,7 +678,7 @@ func TestStandChatSurvivesRenameAndRestart(t *testing.T) {
 	}
 }
 
-// Stand 没了，它的对话记录和对话 CC 跟着清掉；「我自己」对话删掉不留下坏掉的东西，重启照常。
+// Stand 没了，它的对话记录和对话 CC 跟着清掉；「我自己」对话删掉不影响各 Stand 的对话，重启照常。
 func TestStandChatCleanup(t *testing.T) {
 	f := newStandChatFixture(t, true)
 	f.agent.behaviors = answering("好的")
@@ -707,15 +713,18 @@ func TestStandChatCleanup(t *testing.T) {
 		t.Fatal("chat cc of the removed stand remains")
 	}
 
-	// 删掉「我自己」：对话 CC 不指着它，留着；能看不能说；重启照常
+	// 删掉「我自己」：对话 CC 不指着它，留着；Stand 的对话是独立的范围，照样能说；重启照常
 	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodDelete, "/api/subscriptions/sub-self", "", ownerOrigin), http.StatusOK)
 	if _, found, _ := f.store.GetCC(ccID); !found {
 		t.Fatal("deleting the self conversation removed the stand's chat cc")
 	}
-	requireStandAPIStatus(t, standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"还在吗"}`, ownerOrigin), http.StatusConflict)
+	again := f.say(t, "还在吗", StatusPendingReply)
+	if again.SubscriptionID != standChatScopeID(f.stand.ID) || again.ReplyDraft != "好的" || again.Source.Target != "" {
+		t.Fatalf("chat round after the self conversation is gone = %+v", again)
+	}
 	f.restart(t, false)
 	handler = f.server.Handler()
-	if chat := f.get(t); len(chat.Items) != 1 || chat.Items[0].ID != item.ID {
+	if chat := f.get(t); len(chat.Items) != 2 || chat.Items[0].ID != item.ID || chat.Items[1].ID != again.ID {
 		t.Fatalf("chat after the self conversation is gone = %+v", chat)
 	}
 
@@ -757,7 +766,11 @@ func TestStandChatInstructionStaysInTheChat(t *testing.T) {
 	if running := f.store.ItemSnapshot(console.ID); len(running.Instructions) != 1 {
 		t.Fatalf("chat instruction leaked into the self conversation round: %+v", running.Instructions)
 	}
-	// 排队的对话输入也不能并进「我自己」正在跑的轮次
+	// 等 Stand 收尾，确保只有「我自己」在跑，新的对话输入不能并进那一轮。
+	waitFor(t, roundTestTimeout, func() bool {
+		item := f.store.ItemSnapshot(first.ID)
+		return item.Status != StatusProcessing && item.DeliveredInstrCount == 2
+	}, "the appended instruction to be handled in its chat round")
 	rec = standAPIRequest(handler, http.MethodPost, f.chatPath(""), `{"content":"排队的一句"}`, ownerOrigin)
 	requireStandAPIStatus(t, rec, http.StatusOK)
 	queued := decodeStandAPIResponse[InboxItem](t, rec)
@@ -766,10 +779,6 @@ func TestStandChatInstructionStaysInTheChat(t *testing.T) {
 	close(release)
 	f.waitItem(t, console.ID, StatusPendingReply)
 	f.waitItem(t, queued.ID, StatusPendingReply)
-	waitFor(t, roundTestTimeout, func() bool {
-		item := f.store.ItemSnapshot(first.ID)
-		return item.Status != StatusProcessing && item.DeliveredInstrCount == 2
-	}, "the appended instruction to be handled in its chat round")
 	drainEngine(f.engine)
 	if f.self.promptCount() != 1 || f.agent.promptCount() != 3 || !strings.Contains(strings.Join(f.agent.prompts, "\n"), "再补一句") {
 		t.Fatalf("appended instruction should go to the stand's agent only: self %d stand %d", f.self.promptCount(), f.agent.promptCount())
@@ -850,6 +859,7 @@ func TestStandChatStore(t *testing.T) {
 	}
 
 	// 退回第 8 版：去掉这张表和索引，重开后自动升上来，CC 还在
+	removeV12ArchiveForLegacyFixture(t, s)
 	if _, err := s.db.db.Exec("DROP INDEX idx_inbox_chat_session; DROP TABLE stand_chats; UPDATE meta SET value='8' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
@@ -881,5 +891,212 @@ func TestStandChatStore(t *testing.T) {
 	}
 	if raw, _ := json.Marshal(InboxItem{}); strings.Contains(string(raw), "chat_session") {
 		t.Fatal("rounds outside a chat must not carry chat_session")
+	}
+}
+
+// 各 Stand 的对话各走各的队列：一个 Stand 在跑长任务时，另一个 Stand 的对话和「我自己」对话照常处理；
+// 两个对话同时在跑时，各自的 CLI 回调按自己的绑定值解析到自己的轮次。
+func TestStandChatsDoNotWaitForEachOther(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	other := &stubAgent{}
+	otherType := fmt.Sprintf("stub-chat-other-%d", time.Now().UnixNano())
+	registerTestAgent(t, otherType, func(map[string]any) (agentruntime.Agent, error) { return other, nil })
+	product, err := f.ws.CreateStand("", "产品", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if product, err = f.ws.UpdateStand(product.ID, tree.StandPatch{ProxyAgent: &otherType}); err != nil {
+		t.Fatal(err)
+	}
+	releaseReview, releaseProduct := make(chan struct{}), make(chan struct{})
+	f.agent.behaviors = []stubBehavior{{respond: func(string) string { <-releaseReview; return "评审的答复" }}}
+	other.behaviors = []stubBehavior{{respond: func(string) string { <-releaseProduct; return "产品的答复" }}}
+	f.self.behaviors = answering("自己的答复")
+	handler := f.server.Handler()
+	post := func(path, content string) InboxItem {
+		t.Helper()
+		rec := standAPIRequest(handler, http.MethodPost, path, `{"content":`+fmt.Sprintf("%q", content)+`}`, ownerOrigin)
+		requireStandAPIStatus(t, rec, http.StatusOK)
+		return decodeStandAPIResponse[InboxItem](t, rec)
+	}
+	status := func(id string) InboxStatus { return f.store.ItemSnapshot(id).Status }
+
+	review := post(f.chatPath(""), "跑一个长任务")
+	waitFor(t, roundTestTimeout, func() bool { return f.agent.promptCount() == 1 }, "the review stand to start")
+	productItem := post("/api/stands/"+product.ID+"/chat", "你在吗")
+	if productItem.SteeredTo != "" || len(f.store.ItemSnapshot(review.ID).Instructions) != 1 {
+		t.Fatal("跨 Stand 引导")
+	}
+	waitFor(t, roundTestTimeout, func() bool { return other.promptCount() == 1 }, "the product stand to start while the review stand is still busy")
+	if review.SubscriptionID != standChatScopeID(f.stand.ID) || productItem.SubscriptionID != standChatScopeID(product.ID) {
+		t.Fatalf("chat scopes: %q / %q", review.SubscriptionID, productItem.SubscriptionID)
+	}
+
+	// 两个对话同时在跑：各自的绑定值解析到各自的轮次
+	for scope, want := range map[string]string{standChatScopeID(f.stand.ID): review.ID, standChatScopeID(product.ID): productItem.ID} {
+		turn, err := f.engine.ResolveProxyTurnContext(scope)
+		if err != nil || turn.ItemID != want || turn.Capability == "" {
+			t.Fatalf("turn context of %s = %+v, %v; want item %s", scope, turn, err, want)
+		}
+	}
+
+	// 「我自己」对话照常处理，不等它们
+	console := post("/api/subscriptions/sub-self/agent", "今天有什么事")
+	waitFor(t, roundTestTimeout, func() bool { return status(console.ID) == StatusPendingReply }, "the self conversation round to finish while both chats are busy")
+	if status(review.ID) != StatusProcessing || status(productItem.ID) != StatusProcessing {
+		t.Fatalf("chats while the self conversation finished: %s / %s", status(review.ID), status(productItem.ID))
+	}
+
+	close(releaseProduct)
+	waitFor(t, roundTestTimeout, func() bool { return status(productItem.ID) == StatusPendingReply }, "the product chat to finish first")
+	if status(review.ID) != StatusProcessing {
+		t.Fatalf("review chat = %s while it is still blocked", status(review.ID))
+	}
+	close(releaseReview)
+	if done := f.waitItem(t, review.ID, StatusPendingReply); done.ReplyDraft != "评审的答复" {
+		t.Fatalf("review chat = %+v", done)
+	}
+	if done := f.store.ItemSnapshot(productItem.ID); done.ReplyDraft != "产品的答复" || done.StandID != product.ID {
+		t.Fatalf("product chat = %+v", done)
+	}
+	if f.agent.promptCount() != 1 || other.promptCount() != 1 || f.self.promptCount() != 1 {
+		t.Fatalf("prompts: review %d product %d self %d", f.agent.promptCount(), other.promptCount(), f.self.promptCount())
+	}
+}
+
+// 和 Stand 的对话不读任何钉钉对话的资料：「我自己」对话目录里的画像和风格不进它的冷启动上下文，
+// 它有自己的资料目录；「我自己」对话自己的轮次照常读得到。
+func TestStandChatDoesNotReadTheSelfConversationProfile(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	selfDir := ProxyWorkDir(f.dir, "sub-self")
+	if err := os.MkdirAll(selfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"style.md": "风格标记-只属于自己单聊", "profile.md": "画像标记-只属于自己单聊"} {
+		if err := os.WriteFile(filepath.Join(selfDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.agent.behaviors = answering("好的")
+	f.self.behaviors = answering("好的")
+
+	item := f.say(t, "在吗", StatusPendingReply)
+	if prompt := f.agent.prompts[0]; strings.Contains(prompt, "风格标记") || strings.Contains(prompt, "画像标记") {
+		t.Fatalf("chat round read the self conversation's profile:\n%s", prompt)
+	}
+	system, _ := f.captured.last()["system_prompt"].(string)
+	scopeDir := filepath.Join("subscriptions", standChatScopeID(f.stand.ID))
+	if !strings.Contains(system, scopeDir) || strings.Contains(system, filepath.Join("subscriptions", "sub-self")) {
+		t.Fatalf("chat round should point at its own state dir %s, not the self conversation's", scopeDir)
+	}
+	if _, err := os.Stat(filepath.Join(ProxyWorkDir(f.dir, standChatScopeID(f.stand.ID)), "memory")); err != nil {
+		t.Fatalf("chat scope state dir: %v", err)
+	}
+	if item.Source.Target != "u-sub-self" && item.Source.TargetOpenID != "open-self" {
+		t.Fatalf("chat round should keep the default account as its send target: %+v", item.Source)
+	}
+
+	// 对照：「我自己」对话的轮次读它自己的资料
+	rec := standAPIRequest(f.server.Handler(), http.MethodPost, "/api/subscriptions/sub-self/agent", `{"content":"今天有什么事"}`, ownerOrigin)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	f.waitItem(t, decodeStandAPIResponse[InboxItem](t, rec).ID, StatusPendingReply)
+	if prompt := f.self.prompts[0]; !strings.Contains(prompt, "风格标记") || !strings.Contains(prompt, "画像标记") {
+		t.Fatalf("control: the self conversation round should read its own profile:\n%s", prompt)
+	}
+}
+
+// 没有连接任何消息平台账号时：对话照常，system prompt 明说不能对外发送；提交对外动作被拒绝，不留草稿。
+func TestStandChatWithoutAnAccountCannotSend(t *testing.T) {
+	f := newStandChatFixture(t, false)
+	var replyErr error
+	f.agent.behaviors = []stubBehavior{{respond: func(prompt string) string {
+		_, replyErr = f.engine.InternalReply(context.Background(), extractTestItemID(prompt, f.engine), "想发出去的", false, nil)
+		return "现在发不出去，需要先连接消息平台"
+	}}}
+	item := f.say(t, "把结论发给我", StatusPendingReply)
+	if replyErr == nil || item.ActionPlan != nil || item.ReplyDraft != "现在发不出去，需要先连接消息平台" || f.dwsSends(t) != 0 {
+		t.Fatalf("send without an account: err=%v plan=%v draft=%q sends=%d", replyErr, item.ActionPlan != nil, item.ReplyDraft, f.dwsSends(t))
+	}
+	system, _ := f.captured.last()["system_prompt"].(string)
+	if !strings.Contains(system, "没有连接任何消息平台的账号") {
+		t.Fatal("system prompt should say that nothing can be sent without an account")
+	}
+	live, ok := f.engine.subscriptionForItem(item)
+	if !ok || live.SendPolicy != dingconfig.SendPolicyApproval || live.IsGlobalAgent() || hasSendTarget(live) {
+		t.Fatalf("chat scope config without an account = %+v ok=%v", live, ok)
+	}
+}
+
+// 升级前建的 Stand 对话轮次记在「我自己」对话名下：对话页照常列出，仍在「我自己」那条队列上；
+// 新说的话记在 Stand 对话自己的范围上。
+func TestLegacyStandChatRoundsStayInTheChat(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	f.agent.behaviors = answering("新的答复")
+	chat := f.get(t)
+	self, _ := f.engine.rawSubscription("sub-self")
+	legacy := newRoundItem(self, nil, []UserInstruction{{At: time.Now().Add(-time.Hour), Content: "升级前说的", OwnerAuthored: true}})
+	legacy.CreatedAt = time.Now().Add(-time.Hour)
+	legacy.ConsoleOrigin, legacy.CCStacked = true, true
+	legacy.CCID, legacy.StandID, legacy.ChatSession = standChatCCID(f.stand.ID), f.stand.ID, chat.SessionID
+	legacy.Status, legacy.ReplyDraft = StatusPendingReply, "升级前的答复"
+	if err := f.store.UpsertItem(legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := f.say(t, "升级后说的", StatusPendingReply)
+	items := f.get(t).Items
+	if len(items) != 2 || items[0].ID != legacy.ID || items[1].ID != fresh.ID {
+		t.Fatalf("chat after the upgrade = %+v", items)
+	}
+	if items[0].SubscriptionID != "sub-self" || items[1].SubscriptionID != standChatScopeID(f.stand.ID) {
+		t.Fatalf("round scopes: legacy %q, fresh %q", items[0].SubscriptionID, items[1].SubscriptionID)
+	}
+	sub, ok := f.engine.subscriptionForItem(legacy)
+	if !ok || sub.ID != "sub-self" || sub.Lane != "" || sub.IsGlobalAgent() {
+		t.Fatalf("legacy chat round config = %+v ok=%v", sub, ok)
+	}
+	if w := f.engine.workerForItem(sub, legacy.ID); w.subID != "sub-self" || w.lane != "" {
+		t.Fatalf("legacy chat round worker = %q lane %q", w.subID, w.lane)
+	}
+	if last := f.server.subscriptionLastActiveAt("sub-self"); !last.IsZero() {
+		t.Fatalf("a legacy chat round counted as activity of the self conversation: %v", last)
+	}
+}
+
+// Stand 对话的范围不在 config.yaml 里：读得到现算的配置，但各种只遍历对话的流程碰不到它，
+// 启动时认领走失轮次的动作也不会把它的轮次改到「我自己」名下。
+func TestStandChatScopeIsNotAConversation(t *testing.T) {
+	f := newStandChatFixture(t, true)
+	f.agent.behaviors = answering("好的")
+	item := f.say(t, "在吗", StatusPendingReply)
+	scopeID := standChatScopeID(f.stand.ID)
+	if standID, ok := standChatScopeStand(scopeID); !ok || standID != f.stand.ID {
+		t.Fatalf("scope %q -> stand %q ok=%v", scopeID, standID, ok)
+	}
+	if _, ok := standChatScopeStand("sub-self"); ok {
+		t.Fatal("a conversation id was taken for a chat scope")
+	}
+	scope, ok := f.engine.subscription(scopeID)
+	if !ok || scope.ID != scopeID || scope.CCID != standChatCCID(f.stand.ID) || scope.ProxyAgent != f.types[1] ||
+		scope.SendPolicy != dingconfig.SendPolicyApproval || scope.IsGlobalAgent() || scope.OwnerName != "" {
+		t.Fatalf("chat scope config = %+v ok=%v", scope, ok)
+	}
+	for _, sub := range f.engine.Config().Subscriptions {
+		if sub.ID == scopeID {
+			t.Fatal("the chat scope leaked into the configured conversations")
+		}
+	}
+	active := map[string]bool{"sub-self": true}
+	stats, err := f.store.AdoptOrphanItems(active, func(dingconfig.SourceConfig) string { return "sub-self" })
+	if err != nil || stats.Migrated != 0 {
+		t.Fatalf("orphan adoption touched chat rounds: %+v, %v", stats, err)
+	}
+	if got := f.store.ItemSnapshot(item.ID); got.SubscriptionID != scopeID {
+		t.Fatalf("chat round was re-attributed to %q", got.SubscriptionID)
+	}
+	rec := standAPIRequest(f.server.Handler(), http.MethodGet, "/api/subscriptions", "", nil)
+	requireStandAPIStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), scopeID) {
+		t.Fatalf("the chat scope is listed as a conversation: %s", rec.Body.String())
 	}
 }

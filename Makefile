@@ -5,7 +5,7 @@ INSTALL_DIR := $(HOME)/.cc-stand
 INSTALL_BIN := $(INSTALL_DIR)/bin/$(APP)
 INSTALL_WEB_DIST := $(INSTALL_DIR)/web-dist
 
-VERSION := v3.1.0
+VERSION := v4.0.0
 COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_TIME := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
@@ -180,6 +180,11 @@ CC_STAND_BUILD_PACKAGES := \
 	./agent/runtime \
 	./agent/traecli \
 	./bridge \
+	./bridge/checkpoint \
+	./bridge/dispatch \
+	./bridge/eventinbox \
+	./bridge/heartbeat \
+	./bridge/tree \
 	./cmd/cc-stand \
 	./cmd/cc-stand/tui \
 	./dingconfig \

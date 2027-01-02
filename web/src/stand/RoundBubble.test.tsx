@@ -51,6 +51,20 @@ it("shows what the Stand said and the result, with the process folded away", asy
   expect(screen.getByText("处理过程 round-1")).toBeVisible()
 })
 
+it("合并后没有内容时不留空气泡，有记录时只留一行可展开的提示", async () => {
+  const user = mount(<>
+    <RoundBubble item={round({ status: "superseded" })} />
+    <RoundBubble item={round({ id: "merged", status: "superseded", instructions: [{ content: "补充说明" }] })}
+      signature={<span>全局 Stand</span>} />
+  </>)
+  expect(screen.queryByRole("article")).toBeNull()
+  expect(screen.queryByText("全局 Stand")).toBeNull()
+  expect(screen.queryByText("处理过程")).toBeNull()
+  expect(screen.getByText("处理过程 merged")).not.toBeVisible()
+  await user.click(screen.getByText("已并入新轮次"))
+  expect(screen.getByText("处理过程 merged")).toBeVisible()
+})
+
 it("opens every process when 外观 says 展开", () => {
   useProcessView.setState({ expanded: true })
   mount(<>
@@ -63,7 +77,9 @@ it("opens every process when 外观 says 展开", () => {
 
 it("keeps the reply draft's process folded too", () => {
   mount(<DraftBubble item={round({ status: "draft", action_plan: { plan_id: "p2", actions: [{ action_id: "a1", type: "reply", content: "周五" }] } } as Partial<InboxItem>)} />)
-  expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "批准发送" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "无需回复" })).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument()
   expect(screen.getByText("处理过程 round-1")).not.toBeVisible()
 })
 
@@ -74,6 +90,8 @@ it("says why a round failed and offers 重跑 right there", async () => {
   expect(screen.getByText("失败")).toBeInTheDocument()
   expect(screen.getByText("处理过程 round-1")).not.toBeVisible()
   await user.click(screen.getByRole("button", { name: "重跑" }))
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "确认重新处理" }))
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/reprocess", undefined)
 })
 
@@ -85,15 +103,25 @@ it("lets you stop a round that is still running", async () => {
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/interrupt", undefined)
 })
 
-it("sends what the Stand said to you on to the conversation, as is or edited", async () => {
+const timer = { cc_id: "daily", timer_due_at: "2026-12-17T10:00:00Z" }
+it.each([
+  ["普通回复", {}],
+  ["定时汇报", timer],
+  ["脚本命中", { ...timer, script_result: "条件已满足", script_hit_event_id: 23 }],
+  ["脚本异常提醒", { ...timer, script_result: "需要重新登录" }],
+] as const)("%s 使用普通的「对你说」气泡，本人可编辑后发送", async (_, source) => {
   const post = vi.spyOn(api, "post").mockResolvedValue({})
-  const user = mount(<RoundBubble item={round({ status: "pending_reply", reply_draft: "周五下午可以" })} />)
-  expect(screen.getByText("对你说")).toBeInTheDocument()
+  const user = mount(<RoundBubble item={round({ ...source, status: "pending_reply", reply_draft: "周五下午可以" })} />)
+  expect(screen.getByText("对你说")).toBeVisible()
+  expect(screen.getByText("周五下午可以")).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "改这句话" }))
   const box = screen.getByRole("textbox", { name: "改这句话" })
   await user.clear(box)
   await user.type(box, "周五下午三点可以")
+  expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "发给对方" }))
+  expect(post).toHaveBeenCalledTimes(1)
   expect(post).toHaveBeenCalledWith("/api/inbox/round-1/reply", { content: "周五下午三点可以" })
 })
 
@@ -105,7 +133,7 @@ it("does not offer to send on in a chat with the Stand, where it sits on the lef
 
 it("puts the full record inside, opened, when you have to approve several actions or a send failed", () => {
   const view = mount(<RoundBubble item={round({ status: "draft", action_plan: plan } as Partial<InboxItem>)} />)
-  expect(screen.getByText("待你处理")).toBeInTheDocument()
+  expect(screen.getByText("待审核")).toBeInTheDocument()
   expect(screen.getByText("完整处理记录 round-1")).toBeVisible()
   cleanup()
   void view

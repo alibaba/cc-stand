@@ -1,5 +1,3 @@
-//go:build !windows
-
 package antigravity
 
 import (
@@ -13,193 +11,204 @@ import (
 	"time"
 
 	agentruntime "github.com/alibaba/cc-stand/agent/runtime"
-	"github.com/alibaba/cc-stand/internal/oneshotcli"
+	"github.com/alibaba/cc-stand/internal/acptest"
 )
 
-func TestAntigravityTerminalErrors(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "agy")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+func TestACPServer(t *testing.T) { acptest.Run() }
+
+func openSession(t *testing.T, ag agentruntime.Agent, id string) agentruntime.AgentSession {
+	t.Helper()
+	s, err := ag.StartSession(t.Context(), id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, line, log, stderr, want string
-		exitErr                       error
-		cancelled                     bool
-	}{
-		{name: "print timed out with partial output", line: "partial", log: "Print mode: timed out after 3 polls", want: "antigravity: print mode timed out"},
-		{name: "last provider error despite clean exit", log: "agent executor error: transient\nagent executor error: quota", want: "antigravity: quota"},
-		{name: "failed process with diagnostics", exitErr: errors.New("exit 1"), log: "agent executor error: quota", stderr: "try later", want: "antigravity: quota: try later"},
-		{name: "structured provider failure", line: `{"result":{"status":"FAILED","error":"model unavailable","response":"partial"}}`, want: "antigravity: model unavailable"},
-		{name: "structured failure without detail", line: `{"result":{"status":"FAILED"}}`, want: "antigravity: agy status FAILED"},
-		{name: "interrupted", line: "partial", cancelled: true, want: "antigravity turn cancelled"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			plan, err := prepareAntigravityTurn(t.Context(), bin, oneshotcli.TurnInput{SessionID: "previous", IsResume: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(plan.Cleanup)
-			i := slices.Index(plan.Args, "--log-file")
-			if i < 0 || i+1 >= len(plan.Args) {
-				t.Fatal("no log file passed to CLI")
-			}
-			if err := os.WriteFile(plan.Args[i+1], []byte(tc.log), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			plan.OnLine(tc.line, func(agentruntime.Event) {})
-			out := plan.Finalize(tc.exitErr, tc.cancelled, tc.stderr, nil)
-			if out.Err == nil || out.Err.Error() != tc.want || out.Content != "" || out.SessionID != "previous" {
-				t.Fatalf("outcome = %+v, want error %q and previous session", out, tc.want)
-			}
-		})
-	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
 }
 
-func TestAntigravityLegacyPlainTextAndLogConversationResume(t *testing.T) {
+func send(t *testing.T, s agentruntime.AgentSession, prompt string) []agentruntime.Event {
+	t.Helper()
+	if err := s.Send(prompt, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	return acptest.Turn(t, s)
+}
+
+func TestAntigravityACPManagedSession(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "agy")
-	argsLog := filepath.Join(dir, "args.log")
-	script := `#!/bin/sh
-set -eu
-if [ "${1:-}" = "--help" ]; then
-  printf 'Usage of agy:\n  -p  Run prompt\n  --conversation  Resume\n'
-  exit 0
-fi
-printf '%s\n' "$*" >>"` + argsLog + `"
-logfile=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --log-file)
-      logfile="$2"
-      shift 2
-      ;;
-    --output-format)
-      echo "unexpected --output-format on 1.0.x" >&2
-      exit 2
-      ;;
-    *)
-      shift
-      ;;
-  esac
-done
-if [ -n "$logfile" ]; then
-  printf 'I1130 12:00:00.000000 123 printmode.go:130] Print mode: conversation=b8b263a4-4b2f-4339-acc9-78b248e2b606, sending message\n' >"$logfile"
-fi
-printf 'agy plain reply\n'
-`
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	ag, err := New(map[string]any{
-		"work_dir":        dir,
-		"antigravity_bin": bin,
-		"mode":            "yolo",
-	})
+	cwd, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := ag.StartSession(context.Background(), "")
+	bin := acptest.Binary(t, t.TempDir(), "agy")
+	record := filepath.Join(t.TempDir(), "acp.jsonl")
+	const model = "fixture-model-high" // Existing agy model ID including effort.
+	def := Definition()
+	if !def.Prompt.SystemPrompt || def.Prompt.Contract != "antigravity/acp-bridge-prompt/v1" {
+		t.Fatalf("wrong prompt contract for the new transport: %+v", def.Prompt)
+	}
+	ag, err := def.New(map[string]any{"antigravity_bin": bin, "work_dir": dir, "model": model, "mode": "bypassPermissions", "system_prompt": "BRIDGE"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sess.Close()
-
-	waitRes := func() agentruntime.Event {
-		deadline := time.After(5 * time.Second)
-		for {
-			select {
-			case ev := <-sess.Events():
-				if ev.Type == agentruntime.EventError {
-					t.Fatalf("unexpected error: %v", ev.Error)
-				}
-				if ev.Type == agentruntime.EventResult {
-					return ev
-				}
-			case <-deadline:
-				t.Fatal("timed out waiting for agy result")
+	if _, external := ag.(agentruntime.ExternalSessionDiscoverer); external {
+		t.Fatal("Antigravity has not opted into external session takeover")
+	}
+	ag.(agentruntime.SessionEnvInjector).SetSessionEnv([]string{"CC_STAND_ACP_RECORD=" + record, "ACP_TEST_RESUME_SUPPORTED=1", "ACP_TEST_ENV=first"})
+	s := openSession(t, ag, "")
+	events := send(t, s, "TOOLS")
+	last := events[len(events)-1]
+	sid := last.SessionID
+	if last.Type != agentruntime.EventResult || !last.Done || last.Content != "answer:BRIDGE\n\nTOOLS" ||
+		sid != "acp-test-session" || s.CurrentSessionID() != sid || last.InputTokens != 30 || last.OutputTokens != 7 {
+		t.Fatalf("first result = %+v", last)
+	}
+	var toolCalls, toolResults int
+	for _, e := range events {
+		switch e.Type {
+		case agentruntime.EventToolUse:
+			toolCalls++
+			if e.ToolCallID != "tool-1" || e.SessionID != sid {
+				t.Fatal("tool call lost its identity")
+			}
+		case agentruntime.EventToolResult:
+			toolResults++
+			if e.ToolCallID != "tool-1" || e.SessionID != sid || e.ToolResult != "passed" {
+				t.Fatalf("tool result = %+v", e)
 			}
 		}
 	}
-
-	if err := sess.Send("hello agy", nil, nil); err != nil {
+	if toolCalls != 1 || toolResults != 1 {
+		t.Fatalf("tool calls/results = %d/%d", toolCalls, toolResults)
+	}
+	events = send(t, s, "PERMISSION")
+	if got := events[len(events)-1]; got.Type != agentruntime.EventResult || got.Content != "once" || got.SessionID != sid {
+		t.Fatalf("automatic permission = %+v, want allow_once", got)
+	}
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r1 := waitRes()
-	wantID := "b8b263a4-4b2f-4339-acc9-78b248e2b606"
-	if r1.Content != "agy plain reply" || r1.SessionID != wantID {
-		t.Fatalf("unexpected r1: %#v", r1)
+	ag.(agentruntime.SessionEnvInjector).SetSessionEnv([]string{"CC_STAND_ACP_RECORD=" + record, "ACP_TEST_RESUME_SUPPORTED=1", "ACP_TEST_ENV=second"})
+	resumed := openSession(t, ag, sid)
+	const followUp = "Explain this message: didn't answer after 3 tries. Provider said: HTTP 404."
+	events = send(t, resumed, followUp)
+	if got := events[len(events)-1]; got.Type != agentruntime.EventResult || got.Content != "answer:BRIDGE\n\n"+followUp || got.SessionID != sid {
+		t.Fatalf("resumed result = %+v", got)
 	}
 
-	if err := sess.Send("follow up", nil, nil); err != nil {
-		t.Fatal(err)
+	var calls, prompts, env []string
+	for _, req := range acptest.Read(t, record) {
+		if req.Method == "" { // Client's answer to session/request_permission.
+			continue
+		}
+		calls = append(calls, req.Method)
+		switch req.Method {
+		case "launch":
+			args := req.Params["args"].([]any)
+			pos := slices.Index(args, any(acptest.Marker))
+			if pos < 0 || len(args[pos+1:]) != 1 || args[pos+1] != "acp" || req.Params["cwd"] != cwd {
+				t.Fatalf("unexpected agy invocation: %v", req.Params)
+			}
+			env = append(env, req.Params["testEnv"].(string))
+		case "session/new", "session/resume":
+			if req.Params["cwd"] != cwd || (req.Method == "session/resume" && req.Params["sessionId"] != sid) {
+				t.Fatalf("wrong session scope: %+v", req)
+			}
+		case "session/set_model":
+			if req.Params["modelId"] != model || req.Params["sessionId"] != sid {
+				t.Fatalf("model selection = %v", req.Params)
+			}
+		case "session/prompt":
+			prompts = append(prompts, req.Params["prompt"].([]any)[0].(map[string]any)["text"].(string))
+		}
 	}
-	_ = waitRes()
-
-	logged, _ := os.ReadFile(argsLog)
-	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation "+wantID) {
-		t.Fatalf("expected --conversation on turn 2, got:\n%s", string(logged))
+	want := strings.Fields("launch initialize session/new session/set_model session/prompt session/prompt launch initialize session/resume session/set_model session/prompt")
+	if !slices.Equal(calls, want) || !slices.Equal(env, []string{"first", "second"}) ||
+		!slices.Equal(prompts, []string{"BRIDGE\n\nTOOLS", "PERMISSION", "BRIDGE\n\n" + followUp}) {
+		t.Fatalf("calls=%v, environment=%v, prompts=%q", calls, env, prompts)
 	}
 }
 
-func TestAntigravityStreamJSONMode(t *testing.T) {
+func TestAntigravityACPManualPermissionAndCancellation(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "agy-new")
-	script := `#!/bin/sh
-set -eu
-if [ "${1:-}" = "--help" ]; then
-  printf 'Usage of agy:\n  --output-format  stream-json\n'
-  exit 0
-fi
-tool='{"event":"step_update","conversation_id":"11111111-2222-3333-4444-555555555555","step_update":{"step_index":0,"state":"DONE","step_type":"tool","tool_info":{"name":"lookup","parameters":{"key":"sample"},"output":"found"},"usage":{"input_tokens":3,"cache_write_tokens":4}}}'
-printf '%s\n' "$tool" "$tool"
-printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"11111111-2222-3333-4444-555555555555","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"streamed reply","usage":{"input_tokens":15,"output_tokens":5}}}'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"11111111-2222-3333-4444-555555555555","status":"SUCCESS","response":"streamed reply","usage":{"input_tokens":18,"output_tokens":5,"cache_write_tokens":4}}}'
-`
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ag, err := New(map[string]any{"work_dir": dir, "agy_bin": bin, "mode": "yolo"})
+	ag, err := New(map[string]any{"agy_bin": acptest.Binary(t, dir, "agy"), "work_dir": dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := ag.StartSession(context.Background(), "")
+	record := filepath.Join(dir, "acp.jsonl")
+	ag.(agentruntime.SessionEnvInjector).SetSessionEnv([]string{"CC_STAND_ACP_RECORD=" + record})
+	s := openSession(t, ag, "")
+	if err := s.Send("PERMISSION", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-s.Events():
+		if ev.Type != agentruntime.EventPermissionRequest || ev.RequestID == "" {
+			t.Fatalf("manual mode did not request permission: %+v", ev)
+		}
+		if err := s.RespondPermission(ev.RequestID, agentruntime.PermissionResult{Behavior: "deny"}); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for permission request")
+	}
+	events := acptest.Turn(t, s)
+	if last := events[len(events)-1]; last.Type != agentruntime.EventResult {
+		t.Fatalf("denied permission = %+v", last)
+	}
+	denied := slices.ContainsFunc(acptest.Read(t, record), func(m acptest.Message) bool {
+		outcome, _ := m.Result["outcome"].(map[string]any)
+		return m.ID == "permission-1" && outcome["outcome"] == "cancelled" && outcome["optionId"] == nil
+	})
+	if !denied {
+		t.Fatal("denial must cancel the ACP permission request without choosing an allow option")
+	}
+	if err := s.Send("WAIT", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-s.Events():
+		if e.Type != agentruntime.EventText || e.Content != "waiting" {
+			t.Fatalf("expected active turn, got %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for active turn")
+	}
+	if err := s.Send("overlap", nil, nil); err == nil {
+		t.Fatal("accepted overlapping turn")
+	}
+	if err := s.(agentruntime.Interruptible).Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	events = acptest.Turn(t, s)
+	if last := events[len(events)-1]; last.Type != agentruntime.EventError || !errors.Is(last.Error, context.Canceled) {
+		t.Fatalf("expected a cancelled prompt: %+v", last)
+	}
+}
+
+func TestAntigravityACPModelCatalogAndInvalidConfig(t *testing.T) {
+	dir := t.TempDir()
+	bin := acptest.Binary(t, dir, "agy")
+	record := filepath.Join(dir, "acp.jsonl")
+	replies := filepath.Join(dir, "responses.json")
+	if err := os.WriteFile(replies, []byte(`{"session/new":[{"sessionId":"acp-test-session","configOptions":[{"id":"model","type":"select","name":"Model","currentValue":"base-model","options":[{"value":"base-model","name":"Base model"}]}]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ag, err := New(map[string]any{"agy_bin": bin, "work_dir": dir, "model": "invalid"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sess.Close()
-	if err := sess.Send("hi", nil, nil); err != nil {
-		t.Fatal(err)
+	ag.(agentruntime.SessionEnvInjector).SetSessionEnv([]string{"CC_STAND_ACP_RECORD=" + record, "ACP_TEST_RESPONSES_FILE=" + replies, "ACP_TEST_ERROR_METHOD=session/set_model"})
+	if got := ag.(agentruntime.ModelSwitcher).AvailableModels(t.Context()); len(got) != 1 || got[0].Name != "base-model" {
+		t.Fatalf("ACP model catalog = %+v", got)
 	}
-	deadline := time.After(5 * time.Second)
-	var toolEvents []agentruntime.Event
-	for {
-		select {
-		case ev := <-sess.Events():
-			if ev.Type == agentruntime.EventToolUse || ev.Type == agentruntime.EventToolResult {
-				toolEvents = append(toolEvents, ev)
-			}
-			if ev.Type == agentruntime.EventError {
-				t.Fatalf("unexpected error: %v", ev.Error)
-			}
-			if ev.Type == agentruntime.EventResult {
-				if ev.Content != "streamed reply" || ev.InputTokens != 18 || ev.OutputTokens != 5 || ev.CacheCreationInputTokens != 4 {
-					t.Fatalf("unexpected stream-json result: %#v", ev)
-				}
-				if len(toolEvents) != 2 {
-					t.Fatalf("repeated DONE update produced %d tool events, want 2", len(toolEvents))
-				}
-				call, result := toolEvents[0], toolEvents[1]
-				if call.Type != agentruntime.EventToolUse || call.ToolName != "lookup" || call.ToolInput != `{"key":"sample"}` ||
-					result.Type != agentruntime.EventToolResult || result.ToolResult != "found" ||
-					call.ToolCallID == "" || call.ToolCallID != result.ToolCallID || call.SessionID != ev.SessionID || result.SessionID != ev.SessionID {
-					t.Fatalf("tool events did not identify the same call and session: %#v", toolEvents)
-				}
-				return
-			}
-		case <-deadline:
-			t.Fatal("timed out")
+	s := openSession(t, ag, "")
+	if err := s.Send("must not run", nil, nil); err == nil || !strings.Contains(err.Error(), "set model") {
+		t.Fatalf("invalid model = %v", err)
+	}
+	for _, req := range acptest.Read(t, record) {
+		if req.Method == "session/prompt" {
+			t.Fatal("delivered a prompt despite rejected model selection")
 		}
 	}
 }

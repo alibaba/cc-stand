@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
+import { todoEvent } from "./conceptEvents"
+import { registrationScript, scenarios } from "./scenarios"
+import { applyDemoScript } from "./store"
 import { emitDemoSnapshot, fetchResponse, openEventStream } from "./transport"
 
 afterEach(() => {
@@ -43,6 +46,7 @@ it("answers the Stand, CC and knowledge requests from local state", async () => 
   expect((await get("/api/cc?source_kind=conversation&source_ref=sub-product&takeover=true")).cc).toMatchObject([
     { id: "cc-sub-product", stand_id: "stand-sub-product", takeover: true, created_by: "system", when: { trigger_scope: "all" } },
   ])
+  expect((await get("/api/cc?source_kind=timer&source_ref=sub-product")).cc).toEqual([])
   expect((await get("/api/cc?source_ref=sub-direct")).cc).toMatchObject([{ stand_id: "root", when: { trigger_scope: "all" }, boundary: { send_policy: "auto" } }])
   expect((await get("/api/inbox")).every((item: { stand_id?: string; cc_id?: string }) => item.stand_id === "stand-sub-product" && item.cc_id === "cc-sub-product")).toBe(true)
   expect(await get("/api/plugins")).toEqual({ plugins: [] })
@@ -105,13 +109,15 @@ it("keeps Stand chat rounds out of the conversations", async () => {
   const round = await (await send("POST", "/api/stands/root/chat", { content: "今天有什么要我处理的？" })).json()
   // 说的话在 instructions 里，答复只在控制台显示；轮次记着所属会话，产品据此把它从对话时间线和动态里滤掉。
   expect(round).toMatchObject({
-    stand_id: "root", chat_session: chat.session_id, console_origin: true, status: "pending_reply", subscription_id: "sub-direct",
+    stand_id: "root", chat_session: chat.session_id, console_origin: true, status: "pending_reply", subscription_id: "standchat_root",
     instructions: [{ content: "今天有什么要我处理的？" }], messages: [],
   })
   expect(round.reply_draft).toBeTruthy()
   expect((await get("/api/stands/root/chat")).items).toMatchObject([{ id: round.id }])
   expect((await get("/api/inbox")).filter((item: { chat_session?: string }) => item.chat_session)).toHaveLength(1)
   expect((await get("/api/subscriptions/sub-direct/messages")).pending).toEqual([])
+  // Stand 对话是独立范围，不是钉钉对话，没有消息接口。
+  expect((await fetchResponse("/api/subscriptions/standchat_root/messages")).status).toBe(404)
   // 开新对话：换一个会话，之前的轮次不再出现。
   const next = await (await send("POST", "/api/stands/root/chat/new")).json()
   expect(next.session_id).not.toBe(chat.session_id)
@@ -119,14 +125,142 @@ it("keeps Stand chat rounds out of the conversations", async () => {
   expect((await fetchResponse("/api/stands/stand-missing/chat")).status).toBe(404)
 })
 
+it("talks to a Stand even without a self conversation", async () => {
+  // 「我自己」对话整份写回时去掉 owner_name，模拟没有它的状态；说完再还原。
+  const self = await get("/api/subscriptions/sub-direct")
+  expect((await send("PUT", "/api/subscriptions/sub-direct", { ...self, owner_name: undefined })).ok).toBe(true)
+  const round = await (await send("POST", "/api/stands/root/chat", { content: "没有「我自己」也能说话" })).json()
+  expect(round).toMatchObject({ stand_id: "root", subscription_id: "standchat_root", status: "pending_reply" })
+  expect(round.reply_draft).toBeTruthy()
+  expect((await send("PUT", "/api/subscriptions/sub-direct", self)).ok).toBe(true)
+})
+
+it("keeps activity and conversation controls local and leaves running rounds alone", async () => {
+  const outside = vi.fn()
+  vi.stubGlobal("fetch", outside)
+  const post = async (path: string, body: object = {}) => (await send("POST", path, body)).json()
+  expect(await post("/api/poll-once")).toEqual({ new_messages: 0 })
+  expect(await post("/api/subscriptions/sub-product/messages/sync")).toMatchObject({ new_messages: 0 })
+  expect(await post("/api/subscriptions/sub-product/init-memory", { async: true })).toMatchObject({ status: "started" })
+  const result = await post("/api/inbox/batch-dismiss", { ids: ["round-review", "round-review", "round-dependencies"] })
+  expect(result).toMatchObject({ dismissed: 1, results: [{ id: "round-review", ok: true }, { id: "round-dependencies", ok: false }] })
+  expect((await get("/api/inbox/round-review")).status).toBe("ignored")
+  expect((await get("/api/inbox/round-dependencies")).status).toBe("processing")
+  expect(outside).not.toHaveBeenCalled()
+})
+
 it("no longer answers the endpoints of deleted pages and controls", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
   for (const path of ["/api/usage", "/api/session-shortcuts", "/api/subscriptions/sub-product/agents-md", "/api/subscriptions/sub-product/dreams"]) {
     expect((await fetchResponse(path)).status).toBe(404)
   }
-  for (const path of ["/api/prompt-preview", "/api/poll-once", "/api/subscriptions/sub-product/messages/sync", "/api/subscriptions/sub-product/dismiss-all"]) {
+  for (const path of ["/api/prompt-preview", "/api/subscriptions/sub-product/dismiss-all"]) {
     expect((await send("POST", path, {})).status).toBe(404)
   }
   expect((await send("DELETE", "/api/subscriptions/sub-product")).status).toBe(404)
-  expect(warn).toHaveBeenCalledTimes(9)
+  expect(warn).toHaveBeenCalledTimes(7)
+})
+
+it.each([
+  ["registration", 0, ["reply"]],
+  ["agent-handoff", 1, ["reply"]],
+  ["personal-todo", 1, ["todo_create", "reply"]],
+] as const)("手动交给 Stand 时沿用 %s 的拟稿步骤，只记录实际交代", async (id, step, actions) => {
+  const script = scenarios.find(scene => scene.id === id)!
+  const state = applyDemoScript(script, step)
+  const path = "/api/subscriptions/sub-" + id
+  const initial = structuredClone(state.messages["sub-" + id].messages)
+  const content = "细节先留在这里，给我看过再发。"
+  const result = await (await send("POST", path + "/agent", { content })).json()
+  expect(state.inbox).toHaveLength(1)
+  expect(result).toMatchObject({ status: "draft", instructions: [{ content, owner_authored: true }] })
+  expect(state.inbox[0].action_plan?.actions.map(action => action.type)).toEqual(actions)
+  expect((await get(path + "/messages")).messages).toEqual(initial)
+  expect(state.todoDemo?.tasks ?? []).toEqual([])
+})
+
+it("单独交代和追加要求都不生成普通消息或直发气泡", async () => {
+  const state = applyDemoScript(scenarios.find(scene => scene.id === "agent-handoff")!, 6)
+  const post = (content: string) => send("POST", "/api/subscriptions/sub-agent-handoff/agent", { content })
+  const before = structuredClone(state.messages["sub-agent-handoff"].messages)
+  const first = await (await post("先留在草稿")).json()
+  const next = await (await post("补充交稿日期")).json()
+  expect(next).toMatchObject({
+    id: first.id, message: { id: "", content: "" }, messages: [], triggered_message_ids: [],
+    instructions: [{ content: "先留在草稿" }, { content: "补充交稿日期" }],
+  })
+  expect(state.inbox).toHaveLength(2)
+  expect(state.messages["sub-agent-handoff"].messages).toEqual(before)
+})
+
+it("手动直发只回显一次，跳过本对话排队中的自动回复", async () => {
+  const state = applyDemoScript(scenarios.find(scene => scene.id === "agent-handoff")!, 8)
+  const pending = state.inbox.at(-1)!
+  const other = { ...pending, id: "other", subscription_id: "sub-direct" }
+  const privateTurn = { ...pending, id: "instruction", console_origin: true }
+  state.inbox.push(other, privateTurn)
+  const path = "/api/subscriptions/sub-agent-handoff"
+  const history = state.messages["sub-agent-handoff"].messages
+  const count = history.length
+  const content = "收到，周五见。"
+  const result = await (await send("POST", path + "/send", { content })).json()
+  expect(result).toMatchObject({
+    direct: true, status: "sent", reply_draft: content, triggered_message_ids: [],
+    message: { content, is_self: true, conversation_id: "cid-sub-agent-handoff" },
+  })
+  expect(result.action_plan).toBeUndefined()
+  expect(state.inbox.filter(entry => entry.direct)).toHaveLength(1)
+  expect(history).toHaveLength(count + 1)
+  expect(history.at(-1)).toEqual(result.message)
+  expect(pending.status).toBe("ignored")
+  expect(other.status).toBe("queued")
+  expect(privateTurn.status).toBe("queued")
+})
+
+it.each(["retry", "reconcile"])("演示里的 %s 只处理状态匹配的发送记录", async action => {
+  const step = registrationScript.steps.findIndex(frame => frame.focus === "send")
+  const item = applyDemoScript(registrationScript, step).inbox.at(-1)!
+  const attempt = item.action_attempts![0]
+  item.status = "failed"
+  attempt.status = "failed"
+  attempt.delivery_uncertain = action === "reconcile"
+  const path = `/api/inbox/${item.id}/action-plan/`
+  const wrongAction = action === "retry" ? "reconcile" : "retry"
+  expect((await send("POST", path + wrongAction)).status).toBe(409)
+  expect((await send("POST", path + action)).ok).toBe(true)
+  expect(item.status).toBe("sent")
+  expect(attempt.delivery_uncertain).toBe(false)
+})
+
+const personalTodo = scenarios.find(script => script.id === "personal-todo")!
+const tasksURL = "/api/plugins/todos"
+
+it.each([
+  { script: todoEvent, focus: "todoPlan" },
+  { script: personalTodo, focus: "todoCreate" },
+])("$script.id 仅在批准后写入待办，手动勾选更新原记录", async ({ script, focus }) => {
+  const step = script.steps.findIndex(frame => frame.focus === focus)
+  const draft = () => applyDemoScript(script, step).inbox.at(-1)!
+  const ignored = draft()
+  expect((await send("POST", `/api/inbox/${ignored.id}/ignore`)).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toEqual([])
+
+  const approved = draft()
+  expect((await send("POST", `/api/inbox/${approved.id}/approve`)).ok).toBe(true)
+  const id = approved.action_attempts![0].resource_id
+  expect(id).toBeTruthy()
+  const task = { id, title: approved.action_plan!.actions[0].title, done: false }
+  expect((await get(tasksURL)).tasks).toMatchObject([task])
+  expect((await send("POST", `${tasksURL}/${id}/done`, { done: true })).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toMatchObject([{ ...task, done: true }])
+  expect((await get(tasksURL + "?done=false")).tasks).toEqual([])
+})
+
+it.each(["ignore", "approve"])("一人群确认完成待办（%s）只影响原任务", async action => {
+  const step = personalTodo.steps.findIndex(frame => frame.focus === "todoDone")
+  const turn = applyDemoScript(personalTodo, step).inbox.at(-1)!
+  const [task] = (await get(tasksURL)).tasks
+  expect(task).toMatchObject({ id: turn.action_plan!.actions[0].target!.task_id, done: false })
+  expect((await send("POST", `/api/inbox/${turn.id}/${action}`)).ok).toBe(true)
+  expect((await get(tasksURL)).tasks).toEqual([{ ...task, done: action === "approve" }])
 })

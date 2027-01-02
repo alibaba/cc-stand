@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Bot, ImagePlus, Send, Undo2 } from "lucide-react"
+import { AtSign, Bot, ImagePlus, Send, Undo2, X } from "lucide-react"
 import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
@@ -14,60 +14,98 @@ import type { InboxItem, Subscription } from "@/types/api"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
 import { QueuedMessages, type QueuedAgentMessage } from "./queued-messages"
+import { StandPicker, type Recipient } from "./stand-picker"
 import { ImagePreviews } from "./image-previews"
+import { useSendStandChat } from "@/stand/chat"
+import { usePaneEditor } from "@/workspace/editing"
 
 const DIRECT_UNDO_MS = 1500
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
 /**
  * 单一对话框（D5）：
- * - Enter：交给 Stand，忙时排队；在输入框上方选择消息立即干预当前轮次
+ * - Enter：交给 Stand，优先补充当前任务，仍在排队时可手动调整方向
  * - Shift+Enter：换行（保持 IM 肌肉记忆）
  * - ⌘/Ctrl+Enter：直发对方，1.5s 本地撤销窗
+ * 和 Stand 的对话也用它（传 stand）：只有「发送」，没有 @ 和直发。
  */
 export function UnifiedComposer({
   subscription,
+  stand,
   activeItem,
   queuedMessages = [],
-  agentOnly = false,
+  agentOnly: agentOnlyProp = false,
+  compact = false,
 }: {
-  subscription: Subscription
-  /** 当前订阅正在处理的轮次，用于排队提示和显式干预 */
+  subscription?: Subscription
+  /** 和这个 Stand 的对话：话发给它，不属于任何钉钉对话 */
+  stand?: { id: string; name: string }
+  /** 默认通道的活跃轮次，仅用于输入提示。各排队项持有独立的引导目标 */
   activeItem: InboxItem | null
   queuedMessages?: QueuedAgentMessage[]
   agentOnly?: boolean
+  compact?: boolean
 }) {
-  const toAgent = "交给 Stand"
+  const agentOnly = agentOnlyProp || !!stand
+  const toAgent = stand ? "发送" : "交给 Stand"
+  const scopeId = stand ? `stand:${stand.id}` : `conversation:${subscription?.id ?? ""}`
   const inputId = React.useId()
   const [text, setText] = React.useState("")
+  const [recipient, setRecipient] = React.useState<Recipient>()
+  const directLabel = subscription?.source?.type === "group" ? "直发群聊" :
+    subscription?.name && !subscription.owner_name ? "直发给" + subscription.name : "直发对方"
+  const agentLabel = recipient ? "交给 " + recipient.label : toAgent
+  const [picking, setPicking] = React.useState(false)
+  const textarea = React.useRef<HTMLTextAreaElement>(null)
+  const mentionAt = React.useRef<number | null>(null)
   const [images, setImages] = React.useState<File[]>([])
   const [pendingDirect, setPendingDirect] = React.useState<ConsoleMessageInput | null>(null)
   const directTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
-  const currentSubscription = React.useRef(subscription.id)
-  currentSubscription.current = subscription.id
+  const currentSubscription = React.useRef(scopeId)
+  currentSubscription.current = scopeId
 
-  const agentTurn = useStartAgentTurn(subscription.id)
-  const direct = useDirectSend(subscription.id)
-
-  // 切订阅时丢弃未提交状态
-  React.useEffect(() => {
-    setText("")
-    setImages([])
-    setPendingDirect(null)
-    if (directTimer.current) clearTimeout(directTimer.current)
-  }, [subscription.id])
-
-  React.useEffect(
-    () => () => {
-      if (directTimer.current) clearTimeout(directTimer.current)
-    },
-    [],
-  )
+  const subscriptionTurn = useStartAgentTurn(subscription?.id ?? "")
+  const standTurn = useSendStandChat(stand?.id ?? "")
+  const agentTurn = stand ? standTurn : subscriptionTurn
+  const direct = useDirectSend(subscription?.id ?? "")
 
   const busy = agentTurn.isPending || direct.isPending
   const frozen = busy || !!pendingDirect
   const hasInput = !!text.trim() || images.length > 0
+
+  const undoDirect = () => {
+    if (directTimer.current === null || !pendingDirect) return
+    clearTimeout(directTimer.current)
+    directTimer.current = null
+    setText(pendingDirect.content)
+    setImages(pendingDirect.images ?? [])
+    setPendingDirect(null)
+  }
+
+  const drafts = usePaneEditor(!busy && (text || images.length || recipient || pendingDirect) ? {
+    kind: "message", undoDirect,
+    keep: () => {
+      drafts?.set(scopeId, { text: pendingDirect?.content ?? text, images: pendingDirect?.images ?? images, recipient })
+    },
+  } : undefined)
+
+  React.useLayoutEffect(() => {
+    // 工作区按资源重新挂载，只取回本人选择保留的草稿。整页切订阅仍清空输入。
+    const draft = drafts?.get(scopeId)
+    if (!drafts || draft) {
+      drafts?.delete(scopeId)
+      setText(draft?.text ?? "")
+      setImages(draft?.images ?? [])
+      setRecipient(draft?.recipient)
+      setPendingDirect(null)
+      setPicking(false)
+    }
+    return () => {
+      if (directTimer.current !== null) clearTimeout(directTimer.current)
+      directTimer.current = null
+    }
+  }, [scopeId, drafts])
 
   const addImages = (files: File[]) => {
     if (frozen) return
@@ -88,14 +126,19 @@ export function UnifiedComposer({
 
   const submitToAgent = () => {
     const content = text.trim()
-    if (!hasInput || frozen) return
-    const submittedTo = subscription.id
-    agentTurn.mutate(images.length ? { content, images } : content, {
-      onSuccess: () => {
+    if (!hasInput || frozen || picking) return
+    const submittedTo = scopeId
+    const message = recipient ? { content, target: recipient.target, ...(images.length && { images }) } : images.length ? { content, images } : content
+    agentTurn.mutate(message, {
+      onSuccess: item => {
         if (currentSubscription.current !== submittedTo) return
         setText("")
+        setRecipient(undefined)
         setImages([])
-        toast.success(activeItem ? "已加入队列" : "已交给 Stand")
+        const queued = item?.status === "queued" && (recipient ? item.console_target_task_id : activeItem)
+        if (item?.steered_to) toast.success("已补充到当前任务")
+        else if (queued) toast.success("已加入队列")
+        else if (!stand) toast.success("已交给 Stand")
       },
       onError: (err) => errorToast(`发起失败：${err.message}`),
     })
@@ -103,14 +146,15 @@ export function UnifiedComposer({
 
   const stageDirectSend = () => {
     const content = text.trim()
-    if (!hasInput || frozen) return
+    if (!hasInput || frozen || recipient || picking || agentOnly) return
     // 1.5s 撤销窗：超时才真正出手
     const message = { content, images }
-    const submittedTo = subscription.id
-    setPendingDirect(message)
+    const submittedTo = scopeId
+    setPendingDirect({ content: text, images })
     setText("")
     setImages([])
     directTimer.current = setTimeout(() => {
+      directTimer.current = null
       direct.mutate(images.length ? message : content, {
         onSuccess: () => toast.success("已直发"),
         onError: (err) => {
@@ -125,15 +169,9 @@ export function UnifiedComposer({
     }, DIRECT_UNDO_MS)
   }
 
-  const undoDirect = () => {
-    if (directTimer.current) clearTimeout(directTimer.current)
-    if (pendingDirect) { setText(pendingDirect.content); setImages(pendingDirect.images ?? []) }
-    setPendingDirect(null)
-  }
-
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter") return
     if (isIMEComposing(e)) return
+    if (e.key !== "Enter") return
     if (e.shiftKey) return // Shift+Enter = 换行
     e.preventDefault()
     if (e.metaKey || e.ctrlKey) {
@@ -144,9 +182,9 @@ export function UnifiedComposer({
   }
 
   return (
-    <div className={cn("shrink-0 bg-background px-4 pb-3 pt-2 sm:px-6", !agentOnly && "max-[1140px]:pb-16")}>
-      <div className="mx-auto max-w-conversation-input">
-        {pendingDirect && (
+    <div className={cn("shrink-0 bg-background", compact ? "pl-2 pr-[var(--composer-inset-right,0.5rem)] pb-2 pt-1" : ["px-4 pb-3 pt-2 sm:px-6", !agentOnly && "max-[1140px]:pb-16"])}>
+      <div className="@container/compose mx-auto max-w-conversation-input">
+        {pendingDirect && !direct.isPending && (
           <div
             role="status"
             className="mb-2 flex items-center gap-2 rounded-md bg-warning-soft px-3 py-1.5 text-xs text-warning"
@@ -164,16 +202,55 @@ export function UnifiedComposer({
             </button>
           </div>
         )}
-        <QueuedMessages messages={queuedMessages} target={activeItem} />
-        <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50">
+        <QueuedMessages messages={queuedMessages} />
+        <div className="relative rounded-2xl bg-surface-muted/70 focus-within:outline-2 focus-within:outline-primary/50"
+          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setPicking(false) }}
+          onKeyDown={e => {
+            if (!picking || isIMEComposing(e)) return
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-stand-picker] button:enabled"))
+              if (!options.length) return
+              e.preventDefault()
+              const index = options.findIndex(button => button === e.target)
+              const next = e.key === "ArrowDown" ? index + 1 : index <= 0 ? options.length - 1 : index - 1
+              options[next % options.length].focus()
+            }
+            if (e.key === "Escape") {
+              e.stopPropagation()
+              setPicking(false)
+              textarea.current?.focus()
+            }
+          }}>
+          {picking && !agentOnly && subscription && <StandPicker subscriptionId={subscription.id} choose={choice => {
+            const at = mentionAt.current
+            if (at !== null) setText(text.slice(0, at) + text.slice(at + 1))
+            setRecipient(choice)
+            setPicking(false)
+            textarea.current?.focus()
+          }} />}
+          {recipient && <button type="button" aria-label="移除指定 Stand" disabled={frozen}
+            className="ml-3 mt-2 inline-flex max-w-[90%] items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary"
+            onClick={() => { setRecipient(undefined); textarea.current?.focus() }}>
+            <span className="truncate">@{recipient.label}</span><X className="size-3" aria-hidden />
+          </button>}
           <label htmlFor={inputId} className="sr-only">
             {agentOnly ? toAgent : `${toAgent} 或直发`}
           </label>
           <Textarea
+            ref={textarea}
             id={inputId}
             rows={2}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={e => {
+              const { value, selectionStart } = e.currentTarget
+              const event = e.nativeEvent as InputEvent
+              const at = selectionStart - 1
+              const open = !agentOnly && !event.isComposing && event.inputType === "insertText" && event.data === "@"
+                && value[at] === "@" && (at === 0 || /\s/.test(value[at - 1]))
+              mentionAt.current = open ? at : null
+              setPicking(open)
+              setText(value)
+            }}
             onKeyDown={onKeyDown}
             disabled={frozen}
             onPaste={(e) => {
@@ -184,48 +261,54 @@ export function UnifiedComposer({
               addImages(files)
             }}
             placeholder={
-              agentOnly
+              stand
+                ? activeItem ? `${stand.name} 正在处理，这时发的话会并进这一轮` : `给${stand.name}发消息…`
+                : agentOnly
                 ? "跟全局 Stand 说…"
-                : activeItem
-                ? "补充任务，或告诉 Stand 接下来做什么…"
-                : "交给 Stand"
+                : (recipient ? recipient.target.task_id : activeItem)
+                ? "补充当前任务…"
+                : recipient ? "交给指定的 Stand" : "交给 Stand"
             }
-            className="block min-h-[76px] rounded-2xl border-0 bg-transparent px-4 pb-2 pt-3 focus-visible:outline-none"
+            className={cn("block rounded-2xl border-0 bg-transparent focus-visible:outline-none", compact ? "min-h-12 px-2 py-1.5" : "min-h-[76px] px-4 pb-2 pt-3")}
           />
           {images.length > 0 && <div className="px-4 pb-2">
             <ImagePreviews images={images} onRemove={frozen ? undefined : (index) => setImages((current) => current.filter((_, i) => i !== index))} />
-            {!agentOnly && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
+            {!agentOnly && !recipient && <p className="mt-1 text-[11px] text-text-muted">{toAgent} 可分析图片；直发会发送为文件附件</p>}
           </div>}
-          <div className="flex items-center justify-between gap-2 px-3 pb-2">
-            <div className="flex items-center gap-1">
+          <div className={cn("flex flex-wrap items-center justify-between gap-1", compact ? "px-1 pb-1 [&_button]:h-8 [&_button]:px-2 [&_button]:text-xs [&_button.w-11]:w-8" : "px-2 pb-2 @max-[330px]/compose:px-1")}>
+            <div className={cn("flex min-w-0 items-center", compact ? "flex-wrap gap-x-0 gap-y-1" : "gap-0.5")}>
+            {!agentOnly && <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8"
+              aria-label="@Stand" aria-expanded={picking} disabled={frozen} title="选择关联 Stand"
+              onClick={() => { mentionAt.current = null; setPicking(!picking) }}><AtSign className="h-4 w-4" aria-hidden /></Button>}
             <input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" aria-label="选择图片" disabled={frozen} onChange={(e) => { addImages(Array.from(e.target.files ?? [])); e.target.value = "" }} />
-            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
+            <Button variant="ghost" size="sm" className="h-11 w-11 rounded-full p-0 text-text-muted @max-[330px]/compose:h-9 @max-[330px]/compose:w-8" onClick={() => fileInput.current?.click()} disabled={frozen} aria-label="添加图片" title="添加图片，也可直接粘贴截图">
               <ImagePlus className="h-4 w-4" aria-hidden />
             </Button>
-            {!agentOnly && <Button
-              variant="ghost"
+            {!agentOnly && !recipient && <Button
+              variant="secondary"
               size="sm"
-              className="h-11 rounded-full px-3 text-text-muted active:bg-surface-muted"
+              className="h-9 min-w-0 rounded-full px-3 text-text-secondary active:bg-surface-muted @max-[330px]/compose:px-2"
               onClick={stageDirectSend}
               loading={direct.isPending}
-              disabled={!hasInput || frozen}
+              disabled={!hasInput || frozen || !!recipient || picking}
               aria-label="直发对方"
+              title={directLabel + " · ⌘/Ctrl+Enter · 1.5 秒内可撤销"}
             >
               <Send className="h-3.5 w-3.5" aria-hidden />
-              直发
+              <span className="max-w-28 truncate @max-[330px]/compose:max-w-16">{directLabel}</span>
             </Button>}
             </div>
             <Button
               size="sm"
-              className="h-11 rounded-full px-4 active:bg-primary/80"
+              className="ml-auto h-9 min-w-0 max-w-full rounded-full px-4 active:bg-primary/80 @max-[330px]/compose:px-2"
               onClick={submitToAgent}
               loading={agentTurn.isPending}
-              disabled={!hasInput || frozen}
-              aria-label={toAgent}
-              title={agentOnly ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
+              disabled={!hasInput || frozen || picking}
+              aria-label={agentLabel}
+              title={agentOnly || recipient ? "Enter 交给 Stand · Shift+Enter 换行" : "Enter 交给 Stand · Shift+Enter 换行 · ⌘Enter 直发对方"}
             >
-              <Bot className="h-3.5 w-3.5" aria-hidden />
-              {toAgent}
+              {stand ? <Send className="h-3.5 w-3.5" aria-hidden /> : <Bot className="h-3.5 w-3.5" aria-hidden />}
+              <span className="truncate">{agentLabel}</span>
             </Button>
           </div>
         </div>

@@ -8,8 +8,8 @@ import { MissionDetail, MissionPanelBody } from "./mission-panel"
 import { InternalMessageCard } from "@/components/timeline/internal-message-card"
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, params, search, className }: { children: ReactNode; params: { subscriptionId: string }; search: { mission: string }; className: string }) =>
-    <a className={className} href={`/subscriptions/${params.subscriptionId}?mission=${search.mission}`}>{children}</a>,
+  Link: ({ children, params, search, className }: { children: ReactNode; params: { subscriptionId?: string; standId?: string }; search?: { mission: string }; className: string }) =>
+    <a className={className} href={params.standId ? `/stand-chats/${params.standId}` : `/subscriptions/${params.subscriptionId}?mission=${search?.mission}`}>{children}</a>,
 }))
 
 const record: MissionRecord = {
@@ -28,6 +28,7 @@ function renderWithQuery(children: ReactNode) {
 beforeEach(() => {
   vi.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/api/subscriptions") return subscriptions
+    if (path === "/api/stands") return { stands: [{ id: "reviewer", name: "评审", path: "review", parent_id: "root", cc_count: 1 }] }
     if (path.startsWith("/api/missions?")) return { records: [record] }
     if (path.startsWith("/api/missions/mission-a?")) return {
       record,
@@ -48,6 +49,24 @@ describe("Mission conversation context", () => {
     expect(select).toHaveBeenCalledWith(record.id)
     expect(api.get).toHaveBeenCalledWith("/api/missions?subscription_id=b&scope=received&include_archived=true&offset=0&limit=20")
     expect(screen.queryByText("请补充监控情况。")).not.toBeInTheDocument()
+  })
+
+  it("routes independent Stand participants to their own chat and identifies the return sender", async () => {
+    const sender = "standchat_reviewer"
+    const continuation = { id: "result", from: sender, from_stand_id: "reviewer", to: "a", content: "已复核", created_at: record.updated_at }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      if (path === "/api/subscriptions") return subscriptions
+      if (path === "/api/stands") return { stands: [{ id: "reviewer", name: "评审", path: "review", parent_id: "root", cc_count: 1 }] }
+      return { record: { ...record, participants: ["a", sender] }, messages: [continuation] }
+    })
+    render(<QueryClientProvider client={client}>
+      <MissionDetail id={record.id} subscriptionId="a" />
+      <InternalMessageCard item={{ subscription_message: continuation } as InboxItem} onOpenMission={vi.fn()} />
+    </QueryClientProvider>)
+    expect(await screen.findByRole("link", { name: /评审.*独立对话/ })).toHaveAttribute("href", "/stand-chats/reviewer")
+    expect(screen.getByText("评审 → 分析订阅")).toBeVisible()
+    expect(screen.queryByText(/standchat_reviewer/)).not.toBeInTheDocument()
   })
 
   it("keeps the same Mission when following participant links", async () => {

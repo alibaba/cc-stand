@@ -4,6 +4,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Archive, ArrowUpRight, Check, ChevronRight, Pencil } from "lucide-react"
 import { api } from "@/api/client"
 import { MISSION_PAGE_SIZE, useMissionDetail, useMissionRecords } from "@/api/missions"
+import { useStands } from "@/stand/api"
+import { standChatId } from "@/stand/stands"
 import { useSubscriptions } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/input"
@@ -80,7 +82,10 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
   const detail = useMissionDetail(id, offset)
   const subscriptions = useSubscriptions()
   const client = useQueryClient()
-  const name = (id: string) => subscriptions.data?.find((sub) => sub.id === id)?.name || id
+  const stands = useStands()
+  const name = (id: string, standId = standChatId(id)) => standId
+    ? stands.find(s => s.id === standId)?.name ?? "Stand"
+    : subscriptions.data?.find((sub) => sub.id === id)?.name || id
   const update = useMutation({
     mutationFn: ({ operation, body }: { operation: "update" | "archive"; body?: { progress: string } }) => api.post<MissionRecord>(`/api/missions/${encodeURIComponent(id)}/${operation}`, body ?? {}),
     onSuccess: () => { setProgress(null); client.invalidateQueries({ queryKey: ["missions"] }) },
@@ -118,14 +123,25 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
       <section className="space-y-2 px-4 pb-6">
         <h3 className="text-xs font-semibold">参与订阅 <span className="ml-1 font-normal text-text-muted">{record.participants.length}</span></h3>
         <div className="space-y-1" aria-label="参与订阅">
-          {record.participants.map((participantId) => (
-            <Link key={participantId} to="/subscriptions/$subscriptionId" params={{ subscriptionId: participantId }} search={{ mission: id }} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-surface-muted">
-              <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", participantId === subscriptionId ? "bg-primary" : "bg-text-subtle")} aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{name(participantId)}</span>
-              <span className="text-[10px] text-text-muted">{participantId === subscriptionId ? "当前对话" : participantId === record.origin_subscription_id ? "发起方" : ""}</span>
-              <ArrowUpRight className="h-3 w-3 text-text-muted" aria-hidden />
-            </Link>
-          ))}
+          {record.participants.map((participantId) => {
+            const standId = standChatId(participantId)
+            if (standId) return (
+              <Link key={participantId} to="/stand-chats/$standId" params={{ standId }} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-surface-muted">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-text-subtle" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{name(participantId)}</span>
+                <span className="text-[10px] text-text-muted">独立对话</span>
+                <ArrowUpRight className="h-3 w-3 text-text-muted" aria-hidden />
+              </Link>
+            )
+            return (
+              <Link key={participantId} to="/subscriptions/$subscriptionId" params={{ subscriptionId: participantId }} search={{ mission: id }} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-surface-muted">
+                <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", participantId === subscriptionId ? "bg-primary" : "bg-text-subtle")} aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{name(participantId)}</span>
+                <span className="text-[10px] text-text-muted">{participantId === subscriptionId ? "当前对话" : participantId === record.origin_subscription_id ? "发起方" : ""}</span>
+                <ArrowUpRight className="h-3 w-3 text-text-muted" aria-hidden />
+              </Link>
+            )
+          })}
         </div>
       </section>
       <section className="space-y-4 p-4">
@@ -133,7 +149,7 @@ export function MissionDetail({ id, subscriptionId }: { id: string; subscription
         {detail.data?.messages.length === 0 && <p className="text-xs text-text-muted">尚无内部消息</p>}
         {detail.data?.messages.map((message) => (
           <article key={message.id} className="border-l border-violet-200 pl-3 dark:border-violet-500/30">
-            <p className="break-words text-[11px] font-medium">{name(message.from)} → {name(message.to)}</p>
+            <p className="break-words text-[11px] font-medium">{name(message.from, message.from_stand_id)} → {name(message.to, message.to_stand_id)}</p>
             <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-6 text-text-secondary">{message.content}</p>
             <div className="mt-1 flex items-center gap-2 text-[10px] text-text-muted"><time>{formatTime(message.created_at)}</time>{message.status && <span>{statusLabel(message.status)}</span>}</div>
           </article>

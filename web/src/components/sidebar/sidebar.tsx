@@ -4,8 +4,11 @@ import { Activity, AlertTriangle, ChevronDown, ListFilter, MessageSquare, Plus, 
 import type { LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { sidebarRow } from "@/stand/layout"
+import { needsReview } from "@/stand/review"
+import { useStands as useStandInfos } from "@/api/stands"
 import { useStands } from "@/stand/api"
-import { isNamedStand } from "@/stand/stands"
+import { isNamedStand, noCcText, useSidebarLayout, type Stand } from "@/stand/stands"
+import { ResizeHandle, SidebarWidthHandle } from "./resize-handle"
 import { GlobalBadge } from "@/stand/CcStand"
 import { NewStandDialog } from "@/stand/NewStandDialog"
 import { AddConversationDialog } from "@/stand/AddConversationDialog"
@@ -20,7 +23,6 @@ import {
 } from "@/api/queries"
 import type { DWSAvailabilityIssue, Subscription } from "@/types/api"
 import {
-  isOpenItem,
   isVisibleSendPolicyFilter,
   matchesSubscriptionQuery,
 } from "@/lib/labels"
@@ -45,16 +47,17 @@ const sidebarLinkIconClass = "size-4 shrink-0 text-text-muted group-data-[status
 type ConversationTypeFilter = "all" | "user" | "group"
 type SubscriptionStateFilter = "all" | "active" | "paused"
 
-function UnreadCount({ count, active }: { count: number; active: boolean }) {
+function ReviewCount({ count, active }: { count: number; active: boolean }) {
   if (count <= 0) return null
   return (
     <span
       className={cn(
-        "inline-flex h-4 min-w-4 items-center justify-center rounded px-1 font-mono text-[10px] font-medium leading-none tabular-nums",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-[11px] font-medium leading-none tabular-nums",
         active
-          ? "bg-primary/15 text-primary"
-          : "bg-surface-muted text-text-subtle group-hover/row:bg-border",
+          ? "bg-amber-200 text-amber-950 dark:bg-amber-400/25 dark:text-amber-200"
+          : "bg-amber-100/80 text-amber-900 dark:bg-amber-400/15 dark:text-amber-200",
       )}
+      title={`${count} 条待处理`}
     >
       {count > 99 ? "99+" : count}
     </span>
@@ -158,7 +161,6 @@ export function Sidebar({
   }, [itemsBySub])
 
   const shouldShowSub = React.useCallback((sub: Subscription): boolean => {
-    if (sub.owner_name) return false
     if (sendPolicyFilter !== "all" && sub.send_policy !== sendPolicyFilter)
       return false
     if (conversationType !== "all" && sub.source.type !== conversationType)
@@ -181,18 +183,30 @@ export function Sidebar({
 
   // 全局 Stand 排第一（带「全局」），下面是专职 Stand；还没起名的本对话的 Stand 只在自己的对话里
   const stands = useStands().filter(stand => stand.global || isNamedStand(stand))
+  // 第二行：职责，没写就是 CC 数。刷新失败时留着上次的列表，但不再说哪个 Stand 没有 CC
+  const { isError: standsFailed } = useStandInfos()
+  const standNote = (stand: Stand) => stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : standsFailed ? "CC 加载失败" : noCcText)
   const [standsCollapsed, setStandsCollapsedState] = React.useState(() => localStorage.getItem("cc-stand-sidebar-stands-collapsed") === "1")
   const setStandsCollapsed = (collapsed: boolean) => {
     localStorage.setItem("cc-stand-sidebar-stands-collapsed", collapsed ? "1" : "0")
     setStandsCollapsedState(collapsed)
   }
   const hasConversations = (subscriptions.data?.length ?? 0) > 0
+  // 拖出来的 Stand 列表高度；没拖过时最多占四成高，超出滚动。宽度见 SidebarWidthHandle
+  const layout = useSidebarLayout()
+  const asideRef = React.useRef<HTMLElement>(null)
+  const standsRef = React.useRef<HTMLDivElement>(null)
+  const resizeStands = (delta: number) => {
+    const current = layout.standsHeight ?? standsRef.current?.offsetHeight ?? 0
+    const max = (asideRef.current?.offsetHeight ?? 800) - 200
+    layout.setStandsHeight(Math.round(Math.min(max, Math.max(64, current + delta))))
+  }
 
   // 再次点击当前订阅时，按时间从晚到早定位待处理消息
   const handleSubClick = (subId: string) => {
     const subItems = itemsBySub.get(subId) ?? []
     const matchingItems = subItems
-      .filter(isOpenItem)
+      .filter(needsReview)
       .sort((a, b) => toMillis(b.updated_at) - toMillis(a.updated_at))
 
     if (matchingItems.length === 0) {
@@ -234,7 +248,7 @@ export function Sidebar({
     const active = params.subscriptionId === sub.id
     const disabled = sub.enabled === false
     const isSelf = !!sub.owner_name
-    const badgeCount = (itemsBySub.get(sub.id) ?? []).filter(isOpenItem).length
+    const badgeCount = (itemsBySub.get(sub.id) ?? []).filter(needsReview).length
     const latestMs = lastActiveMs(sub)
     const name = sub.name || sub.source.target
     const unresolvedIssue = unresolvedBySub.get(sub.id)
@@ -315,7 +329,7 @@ export function Sidebar({
               </TooltipContent>
             </Tooltip>
           )}
-          <UnreadCount count={badgeCount} active={active} />
+          <ReviewCount count={badgeCount} active={active} />
           {!isSelf && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -370,8 +384,9 @@ export function Sidebar({
 
   return (
     <aside
+      ref={asideRef}
       className={cn(
-        "flex shrink-0 flex-col bg-surface-muted/35",
+        "relative flex shrink-0 flex-col bg-surface-muted/35",
         stackedOnMobile
           ? "min-h-0 w-full sm:w-app-sidebar"
           : "w-app-sidebar",
@@ -407,12 +422,18 @@ export function Sidebar({
         >
           <Activity className={sidebarLinkIconClass} aria-hidden />
           动态
+          <span className="ml-auto"><ReviewCount count={items.filter(needsReview).length} active={false} /></span>
         </Link>
       </nav>
 
-      {/* Stand 列表在对话之前，可以折叠 */}
+      <SidebarWidthHandle />
+
+      {/* Stand 列表在对话之前，可以折叠；高度可拖，超出滚动 */}
       {stands.length > 0 && (
-        <div className="shrink-0 px-2 pt-3">
+        <div ref={standsRef}
+          style={!standsCollapsed && layout.standsHeight ? { height: layout.standsHeight } : undefined}
+          className={cn("min-h-0 shrink-0 flex-col px-2 pt-3", !standsCollapsed && !layout.standsHeight && "max-h-[40%]",
+            stackedOnMobile && !mobileExpanded ? "hidden sm:flex" : "flex")}>
           <div className="flex items-center justify-between pr-2">
             <button type="button" aria-expanded={!standsCollapsed} onClick={() => setStandsCollapsed(!standsCollapsed)}
               className="flex items-center gap-1 px-2 pb-1 text-xs font-medium text-text-subtle hover:text-text-primary">
@@ -422,22 +443,26 @@ export function Sidebar({
             {/* 新建 Stand：建好后到它的概览 */}
             <NewStandDialog compact onCreated={(id) => void navigate({ to: "/stands/$standId", params: { standId: id } })} />
           </div>
-          {!standsCollapsed && <div className="space-y-0.5">
+          {!standsCollapsed && <div className="-mx-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2">
             {stands.map((stand) => (
-              <Link key={stand.id} to="/stands/$standId" params={{ standId: stand.id }} activeOptions={{ exact: true }}
+              // 对话 tab 里点 Stand 直接进它的对话；概览在左上角 Stand 入口
+              <Link key={stand.id} to="/stand-chats/$standId" params={{ standId: stand.id }}
                 aria-current={params.standId === stand.id ? "page" : undefined}
                 className={cn("group", sidebarRow, "min-h-13")}>
                 <StandAvatar name={stand.name} character={stand.character} className="size-9" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{stand.name}</span>{stand.global && <GlobalBadge />}</span>
-                  <span className="block truncate text-[11px] text-text-subtle">
-                    {stand.description || (stand.ccCount ? `${stand.ccCount} 条 CC` : "还没有 CC")}
-                  </span>
+                  <span title={standNote(stand)} className="block truncate text-[11px] text-text-subtle">{standNote(stand)}</span>
                 </span>
               </Link>
             ))}
           </div>}
         </div>
+      )}
+      {stands.length > 0 && !standsCollapsed && (
+        <ResizeHandle orientation="horizontal" label="调整 Stand 列表高度" onResize={resizeStands}
+          onReset={() => useSidebarLayout.setState({ standsHeight: null })}
+          className={cn("h-2 shrink-0 px-3", stackedOnMobile ? "hidden sm:block" : "block")} />
       )}
 
       {/* 订阅列表 */}

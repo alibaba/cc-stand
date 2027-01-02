@@ -18,8 +18,9 @@ import { EmptyState } from "@/components/ui/empty-state"
 import { SubscriptionName } from "@/components/subscription-name"
 import { pageFrame, pageTitle } from "@/stand/layout"
 import { ConversationStandButton, ConversationStandPanel } from "@/stand/ConversationStandControl"
-import { ConversationSidePanel, type ConversationSideTab } from "@/stand/ConversationSidePanel"
+import { ConversationSidePanel, isWidePanel, type ConversationSideTab } from "@/stand/ConversationSidePanel"
 import { ConversationActivity } from "@/stand/ConversationActivity"
+import { ConversationSettings, ConversationSummary, ConversationTools } from "@/stand/ConversationTools"
 import type { ActivityKind } from "@/stand/activity"
 import { useBubbleIdentity } from "@/stand/bubble-identity"
 
@@ -59,15 +60,15 @@ export function InboxPage() {
     if (mission) setSide("missions")
     else if (rule) setSide("delegation")
   }, [mission, rule])
-  // 链接里的 side 参数打开 CC 或动态；换到不带它的地址时收起
+  // 从动态进入关联事项时 URL 会去掉 side，仍须保留详情面板。
   const lastSideParam = React.useRef(sideParam)
   React.useEffect(() => {
     if (sideParam) {
       setSide(sideParam === "activity" ? "missions" : "delegation")
       if (sideParam === "activity") setActivityKind(undefined)
-    } else if (lastSideParam.current) setSide(null)
+    } else if (lastSideParam.current && !mission && !rule) setSide(null)
     lastSideParam.current = sideParam
-  }, [sideParam])
+  }, [sideParam, mission, rule])
 
   const openMission = (id: string) => {
     if (!params.subscriptionId) return
@@ -116,7 +117,9 @@ export function InboxPage() {
                 setSide(tab)
                 if (tab === "missions") setActivityKind(undefined)
               }}>
-              {side === "delegation" ? (
+              {side === "settings" ? (
+                <ConversationSettings subscription={subscription} onRules={() => setSide("delegation")} />
+              ) : side === "delegation" ? (
                 <ConversationStandPanel bare subscription={subscription} initialRuleId={rule}
                   backRef={delegationBack} onEditingChange={setDelegationEditing}
                   onReturnToList={rule ? () => {
@@ -125,7 +128,8 @@ export function InboxPage() {
               ) : missionPanel?.kind === "detail" ? (
                 <MissionPanelBody subscriptionId={subscription.id} view={missionPanel} selectedId={visibleRecord?.id} onSelect={openMission} />
               ) : (
-                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission} />
+                <ConversationActivity key={activityKind ?? "all"} subscriptionId={subscription.id} initialKind={activityKind} onOpenMission={openMission}
+                  onRevealReply={() => { if (!isWidePanel()) setSide(null) }} />
               )}
             </ConversationSidePanel>
           )}
@@ -154,15 +158,18 @@ function ConversationHeader({
   actions?: React.ReactNode
 }) {
   return (
-    <div className={cn("relative z-10 flex shrink-0 items-center gap-2 bg-surface", pageFrame, "pb-3 pt-6 sm:pt-8")}>
-      <SubscriptionName
-        as="h1"
-        name={displayName ?? (subscription.name || subscription.source.target)}
-        className={cn("min-w-16", pageTitle)}
-      />
-      {subscription.external_org && <ExternalOrgBadge />}
-      {subscription.enabled === false && <span className="text-xs text-warning">暂停</span>}
-      {actions && <div className="ml-auto shrink-0">{actions}</div>}
+    <div className="@container relative z-10 shrink-0 border-b border-border/70 bg-surface">
+      <div className={cn(pageFrame, "pb-1.5 pt-3 @min-[520px]:pt-5")}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <SubscriptionName as="h1" name={displayName ?? (subscription.name || subscription.source.target)}
+            className={cn("min-w-16 max-w-full", pageTitle)} />
+          {subscription.external_org && <ExternalOrgBadge />}
+          {subscription.enabled === false && <span className="text-xs text-warning">暂停</span>}
+          <div className="ml-auto max-w-full">{actions}</div>
+        </div>
+        <ConversationSummary subscription={subscription} />
+        <ConversationTools subscription={subscription} />
+      </div>
     </div>
   )
 }

@@ -362,7 +362,9 @@ func TestTalkQueueTTLStopsIngestionBeforeExpiryPoll(t *testing.T) {
 	msg := f.peerMessage("after-ingest-expiry", "TTL后正常订阅仍可归档，不能新增Talk引用")
 	sub := queued.Subscription
 	sub.ID = "synthetic-normal-history-after-expiry"
-	if _, owned, err := f.engine.persistProfileMessages(context.Background(), sub, []platformapi.Message{msg}, []platformapi.Message{msg}, msg.CreateTimeUnixMilli); err != nil || owned {
+	if _, owned, err := f.engine.withMessageLease(context.Background(), sub, []platformapi.Message{msg}, []platformapi.Message{msg}, func(owned bool) (int, error) {
+		return f.engine.store.PersistMessages(sub.ID, []platformapi.Message{msg}, msg.CreateTimeUnixMilli)
+	}); err != nil || owned {
 		t.Fatalf("TTL-expired lease still admitted profile input: owned=%t err=%v", owned, err)
 	}
 	f.transport.mu.Lock()
@@ -389,6 +391,8 @@ func TestTalkQueueMessengerInheritsOnlyConfiguredCLIAndHome(t *testing.T) {
 		cfg.Model, cfg.SystemPrompt, cfg.PermissionMode, cfg.WorkDir = "must-not-inherit", "must-not-inherit", "must-not-inherit", "/synthetic/other-cwd"
 		f.engine.cfg.Agents[role] = cfg
 	}
+	// The built-in matcher only copies type and model, not CLI options.
+	f.engine.cfg.Agents[dingconfig.SemanticMatcherProfile] = dingconfig.AgentConfig{Type: "codex"}
 	f.engine.cfg.Agents["unrelated-agent"] = dingconfig.AgentConfig{Type: "claudecode", Options: map[string]any{"cli_path": "unrelated-cli", "codex_home": "/unrelated/home"}}
 	f.engine.pollMu.Unlock()
 	var received map[string]any

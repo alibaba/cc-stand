@@ -121,7 +121,7 @@ func TestNarrowedStartupLoadBoundsResidentSet(t *testing.T) {
 }
 
 // TestNarrowedStartupKeepsWorkingSetResident pins the residency exceptions:
-// unsettled delivery attempts, Mission-linked rounds and pending reaction
+// unsettled delivery attempts and pending reaction
 // cleanup stay resident regardless of age.
 func TestNarrowedStartupKeepsWorkingSetResident(t *testing.T) {
 	dir := t.TempDir()
@@ -135,10 +135,6 @@ func TestNarrowedStartupKeepsWorkingSetResident(t *testing.T) {
 	uncertain := evictionFixtureItem("old-uncertain", "sub_a", StatusSent, old)
 	uncertain.ActionAttempts = []ActionAttempt{{ActionID: "a1", Status: ActionDeliveryUnknown}}
 	insertEvictionFixture(t, store, uncertain)
-
-	missionLinked := evictionFixtureItem("old-mission", "sub_a", StatusSent, old)
-	missionLinked.MissionLink = &MissionLink{MissionID: "mission-1"}
-	insertEvictionFixture(t, store, missionLinked)
 
 	reactionPending := evictionFixtureItem("old-reaction", "sub_a", StatusSent, old)
 	reactionPending.TriggerReactions = []TriggerReaction{{MessageID: "m1", Emoji: "👌"}}
@@ -159,7 +155,7 @@ func TestNarrowedStartupKeepsWorkingSetResident(t *testing.T) {
 	for _, item := range reopened.ListInbox() {
 		resident[item.ID] = true
 	}
-	for _, id := range []string{"old-uncertain", "old-mission", "old-reaction"} {
+	for _, id := range []string{"old-uncertain", "old-reaction"} {
 		if !resident[id] {
 			t.Fatalf("working-set round %s must stay resident", id)
 		}

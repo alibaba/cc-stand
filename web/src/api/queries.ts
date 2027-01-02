@@ -34,6 +34,7 @@ import type {
   ExecutionSessionInfo,
   Group,
   InboxItem,
+  InboxRow,
   PromptProfile,
   PromptRole,
   PromptRisk,
@@ -61,7 +62,7 @@ export const queryKeys = {
   subscriptionCleanupVersion: (id: string) => ["subscription-cleanup", id, "version"] as const,
   inbox: ["inbox"] as const,
   blockedInbox: ["inbox-blocked"] as const,
-  inboxItem: (id: string) => ["inbox", id] as const,
+  inboxItem: (id: string) => ["inbox", "detail", id] as const,
   executionSessions: ["execution-sessions"] as const,
   daemonStatus: ["daemon", "status"] as const,
   dwsStatus: ["dws", "status"] as const,
@@ -284,7 +285,7 @@ export function fetchOlderMessages(id: string, before: string) {
 }
 
 /** 和 Stand 直接对话的轮次不算对话里的处理：时间线、动态、计数都不含它，只在和 Stand 的对话里看 */
-function withoutStandChat(items: InboxItem[]) {
+function withoutStandChat<T extends InboxRow>(items: T[]) {
   return items.some((item) => item.chat_session) ? items.filter((item) => !item.chat_session) : items
 }
 
@@ -293,11 +294,21 @@ export function useInbox(opts?: { includeSystem?: boolean }) {
   return useQuery({
     queryKey: includeSystem ? [...queryKeys.inbox, "include-system"] : queryKeys.inbox,
     queryFn: () =>
-      api.get<InboxItem[]>(
-        includeSystem ? "/api/inbox?include_system=1" : "/api/inbox",
+      api.get<InboxRow[]>(
+        includeSystem ? "/api/inbox?include_system=1" : "/api/inbox?view=activity",
       ),
-    select: withoutStandChat,
+    select: withoutStandChat<InboxRow>,
     refetchInterval: 15_000,
+  })
+}
+
+/** 预览和详情分开缓存。轮次更改后，等新版详情加载完成才能再次操作。 */
+export function useInboxDetail(row: InboxRow) {
+  return useQuery({
+    queryKey: [...queryKeys.inboxItem(row.id), row.revision, row.updated_at, row.status, row.plan_id],
+    queryFn: () => api.get<InboxItem>(`/api/inbox/${encodeURIComponent(row.id)}`),
+    gcTime: 15_000,
+    retry: false,
   })
 }
 
@@ -313,7 +324,7 @@ export function useSubscriptionInbox(subscriptionId: string | undefined) {
         `/api/inbox?subscription_id=${encodeURIComponent(subscriptionId!)}`,
       ),
     enabled: !!subscriptionId,
-    select: withoutStandChat,
+    select: withoutStandChat<InboxItem>,
     refetchInterval: 15_000,
   })
 }
@@ -669,17 +680,25 @@ export function useDeleteSubscription() {
   })
 }
 
-/** 直发：绕过 proxy 走 DWS 发送层（⌘+Enter） */
+export interface ConsoleTarget {
+  cc_id: string
+  stand_id: string
+  binding_version: string
+  task_id?: string
+}
+
 export interface ConsoleMessageInput {
+  target?: ConsoleTarget
   content: string
   images?: File[]
 }
 
 export function consoleMessageBody(input: string | ConsoleMessageInput) {
   const message = typeof input === "string" ? { content: input } : input
-  if (!message.images?.length) return { content: message.content }
+  if (!message.images?.length) return { content: message.content, ...(message.target && { target: message.target }) }
   const form = new FormData()
   form.append("content", message.content)
+  if (message.target) form.append("target", JSON.stringify(message.target))
   for (const image of message.images) form.append("images", image, image.name)
   return form
 }
@@ -752,6 +771,7 @@ export function usePendingAgentTurns(subscriptionId: string) {
     filters: { mutationKey: ["start-agent-turn", subscriptionId], status: "pending" },
     select: (mutation) => ({
       content: typeof mutation.state.variables === "string" ? mutation.state.variables : (mutation.state.variables as ConsoleMessageInput).content,
+      target: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).target,
       images: typeof mutation.state.variables === "string" ? undefined : (mutation.state.variables as ConsoleMessageInput).images,
       submittedAt: mutation.state.submittedAt,
       existingIds: (mutation.state.context as { existingIds: string[] } | undefined)?.existingIds,
@@ -763,6 +783,7 @@ function useInboxAction<TBody = void>(
   path: (id: string) => string,
 ) {
   const inv = useInvalidate()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: ({
       id,
@@ -772,8 +793,9 @@ function useInboxAction<TBody = void>(
       subscriptionId?: string
       body?: TBody
     }) => api.post<{ status: string }>(path(id), body),
-    onSuccess: (_data, vars) => {
+    onSettled: (_data, _error, vars) => {
       inv.inbox()
+      qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
       if (vars.subscriptionId) inv.messages(vars.subscriptionId)
     },
   })
@@ -858,32 +880,42 @@ export function useDismissAll() {
   })
 }
 
-/** 批量重试确定失败的 Action Plan；unknown/sending 会被逐条拒绝。 */
-export function useBatchRetryActionPlans() {
+function useBatchInbox<T extends BatchRetryResponse | BatchDismissResponse>(path: string, aggregate: (pages: T[]) => T) {
   const inv = useInvalidate()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (ids: string[]) =>
-      api.post<BatchRetryResponse>("/api/inbox/batch-retry", { ids }),
-    onSuccess: () => {
+    mutationFn: async (ids: string[]) => {
+      const pages: T[] = []
+      // 每次请求最多 500 个不同的 ID。遇到通信错误立即停止，不重放。
+      const unique = [...new Set(ids)]
+      for (let index = 0; index < unique.length; index += 500) {
+        const page = await api.post<T>(path, {
+          ids: unique.slice(index, index + 500),
+        })
+        pages.push(page)
+      }
+      return aggregate(pages)
+    },
+    retry: false,
+    onSettled: () => {
       inv.inbox()
       qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
     },
   })
 }
 
-/** 批量忽略 draft/failed 条目；其余状态会被逐条拒绝。 */
+export function useBatchRetryActionPlans() {
+  return useBatchInbox<BatchRetryResponse>("/api/inbox/batch-retry", pages => ({
+    retried: pages.reduce((sum, page) => sum + page.retried, 0),
+    results: pages.flatMap(page => page.results),
+  }))
+}
+
 export function useBatchDismissItems() {
-  const inv = useInvalidate()
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (ids: string[]) =>
-      api.post<BatchDismissResponse>("/api/inbox/batch-dismiss", { ids }),
-    onSuccess: () => {
-      inv.inbox()
-      qc.invalidateQueries({ queryKey: queryKeys.blockedInbox })
-    },
-  })
+  return useBatchInbox<BatchDismissResponse>("/api/inbox/batch-dismiss", pages => ({
+    dismissed: pages.reduce((sum, page) => sum + page.dismissed, 0),
+    results: pages.flatMap(page => page.results),
+  }))
 }
 
 export function useDismissSubscription() {
@@ -956,7 +988,7 @@ export function initSubscriptionMemory(
 export function useInitMemory(subscriptionId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: { since?: string; enable_dream?: boolean }) =>
+    mutationFn: (body: { since?: string; enable_dream?: boolean; async?: boolean }) =>
       initSubscriptionMemory(subscriptionId, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.agentsMd(subscriptionId) })

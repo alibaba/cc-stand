@@ -1,25 +1,23 @@
 # 故障排查
 
-## 最小信息收集
+## 先分清安装、服务和登录问题
 
-先收集状态与健康，不要贴原始私聊 payload、认证输出、token、cookie 或 API key：
+- 严格只读时，先用 `curl -fsS http://127.0.0.1:8420/healthz` 检查实际地址，再查看已运行的服务和脱敏日志。不要为诊断启动 Daemon 或轮询。npm 启动器即使只查版本也可能准备主程序或 DWS。若本机已有独立二进制，使用它查询状态。
+- npm 安装报错时，用 `npm view cc-stand@4.0.0 version --registry=https://registry.npmjs.org/` 单独检查包。若包可见但脚本下载失败，检查 GitHub Release 的系统、架构与归档访问。若仍运行旧版本，检查命令路径、npm 前缀、服务管理器和已运行服务的构建戳。按[安装说明](install.md)修复，不修改全局 registry。
+- 允许正常检查时，在与服务相同的配置和地址下按需执行下列命令。只提取必要字段，禁止回显私聊、组织与员工标识、凭据或认证原文。
 
 ```bash
 cc-stand status --json
 cc-stand daemon status --json
 cc-stand dws status --json
-curl -fsS http://127.0.0.1:8420/healthz
+cc-stand inbox list --open --metadata-only --json
 ```
 
-然后运行：
+`cc-stand doctor --json` 会确保默认配置存在，内置 DWS 且本机缺失或过旧时还可能安装官方程序。需要严格只读时跳过。报告分别说明服务、Daemon、DWS、Agent、待处理数量与实际数据目录。
 
-```bash
-cc-stand doctor --json
-```
+## 3.x 升级失败、记忆未出现或旧程序无法启动
 
-注意：当前 `doctor` 不完全只读。它会确保默认配置存在；发布产物内置 DWS 且本机缺失/过旧时，还会幂等落盘内置官方 DWS。若用户要求严格无修改诊断，先只用 status、health、进程和日志检查，再说明这一行为后运行 doctor。
-
-报告至少区分：server、daemon、DWS installed/authenticated/version/self、逐 Agent 依赖、schedule、Inbox 数量、leaked processes 和实际 config/data dir。
+先停止重复启动，保留原目录和备份。核对进程归属、目录权限、磁盘空间和服务版本。旧 coordinator 记录可能阻止迁移。多个订阅共用工作目录、空白模板或同名文件会影响记忆复制。查看启动日志的迁移摘要，核对接管 CC 的工作子目录和原订阅目录。不要删除旧数据、手改 schema 或重置游标。恢复方法见[升级与回滚](install.md)。
 
 ## DWS 未安装、过旧或后端上下文不一致
 
@@ -34,7 +32,8 @@ dws auth status --format json
 
 修复顺序：
 
-1. 顶部「刷新连接」——v2.5.3 起的统一入口，安装/升级、登录与订阅组织归属修复都在同一弹窗内完成；安装/升级也可在设置页「DWS 可用性」里单独操作；
+1. 在「全局设置 → 服务与连接 → 钉钉 DWS」核对安装、登录和目标组织。优先使用界面的「一键安装」，确认需要修复的范围。
+
 2. 内置 DWS 可用时：
 
 ```bash
@@ -92,7 +91,7 @@ cc-stand doctor --json
 - Agent CLI 未完成自身登录；
 - 显式 `hermes_bin` 在 PATH 外：若 adapter 构造成功，doctor 会正确标为可用；
 - `run_as_user`：当前 operator 无法验证目标用户 PATH，doctor 会标为 unverified；
-- Hermes 被配置为 proxy：配置校验会拒绝。Hermes 只能用于 execution，`agent set-default hermes` 也无效；
+- Hermes 可用于消息处理和任务执行。确认 CLI 支持 `hermes acp`。Antigravity 要求 `agy acp`。语义判断单独核对 `semantic_matcher`，详见[配置参考](configuration.md)。
 - 切换 Agent/model/workdir/Prompt 后手工恢复旧 session ID：runtime fingerprint 不兼容，应启动 fresh session。
 
 ## session Close 超时与 leaked processes
@@ -110,7 +109,7 @@ OpenCode 等 session Close 已有有界超时、升级终止与 leak registry。
 
 ## 消息未进入、漏消息或重复
 
-检查：
+先检查对话是否暂停、目标 CC 是否启用、Stand 和发送人是否正确，再核对规则、语义匹配与「动态 → 语义匹配」里的结果。多条 CC 可能独立命中。同一条 CC 同时选中两种方式时，规则命中会跳过模型。只需回看单个对话时用「拉取消息」，避免用全局「同步消息」做诊断。继续核对以下项目。
 
 1. 订阅启用状态、`source.target`、`source.profile` 与 trigger；
 2. daemon 最近一次 poll 与 DWS 权限/限流；
@@ -156,23 +155,16 @@ OpenCode 等 session Close 已有有界超时、升级终止与 leak registry。
 
 不要重新发送相同聊天请求、编辑 attempt、删除 `state.json` 或让 execution Agent 直调 DWS。
 
-## 批量恢复阻塞 Inbox
+## 待审核或失败状态仍在
 
-控制台「阻塞」筛选按 action delivery 聚合 failed / unknown / sending，与普通“失败”条目筛选不同。
+在「动态」分别筛选待审核、待核对、失败、进行中或已处理。对话内点击同名状态可跳转到对应条目。
 
-- 「明确失败」可批量重试；只重放可证明失败的动作；
-- draft / failed 可批量忽略；
-- unknown 和 sending 会被批量重试拒绝，必须逐条核对或先恢复 daemon。
+- 待审核草稿可以编辑、批准或忽略。保存修改后仍待审核。
+- 失败时逐项核对执行结果。只重试已证明失败且仍需执行的部分，避免重复已成功的动作。
+- 「全部忽略」处理当前范围内符合条件的草稿和明确失败项。核对确认框中的范围和数量后再执行。新到达的项目、待核对和进行中仍可能显示。
+- `unknown` 与 `sending` 不要批量重试。先核对实际投递结果和 Daemon 恢复情况。
 
-对应 API：
-
-```text
-GET  /api/inbox/blocked
-POST /api/inbox/batch-retry
-POST /api/inbox/batch-dismiss
-```
-
-批量操作不会越过单条校验：未审批计划不会执行，unknown 不会被强制重放。
+具体范围与单条操作见[工作台操作](workbench.md)。
 
 ## 待办堆积或没有自动完成
 
@@ -203,12 +195,14 @@ Web 轨迹和工具结果使用稳定脱敏类别：
 
 ## init-memory 或 Dream 未完成
 
+先查看已有结果和断点。维护命令会打开本地存储。需要手动运行时先停服、做好备份，避免两个写进程争用。
+
 `init-memory` 返回 partial 时，已拉取分段已经落盘。保持完全相同的 `--since` 再次运行，从持久化断点续拉；不要删除 checkpoint、修改起点或重头导入。
 
 Dream 先 dry-run 并读取结构化 status：
 
 ```bash
-cc-stand dream <subscription_id> --dry-run
+cc-stand dream --dry-run <subscription_id>
 ```
 
 - `no_op`：cursor 后无新消息，不是失败；
@@ -252,9 +246,9 @@ WebUI 显示 HTTP 409 /「配置保存冲突」时，本地草稿会保留。让
 
 先强制刷新，再按 runtime owner 使用正确更新方式：
 
-- 源码 + launchd：`git pull && make restart`；
+- 源码和 launchd 部署先核对 GitHub 目标版本与本地修改，再用对应仓库的构建和重启脚本。
 - Desktop：安装新版 Desktop；
-- npm/npx 或独立二进制：按原安装方式更新；
+- npm 或 npx 使用[公网安装命令](install.md)。独立程序核对 GitHub 对应版本。
 - 自定义 Web：同步替换二进制与 Web 目录。
 
 检查 `/api/version/check` 的 `runtime_owner`、`web_source`、`update_action`、`update_guidance`。managed Web 的 version/commit 不匹配时 server 会回退内嵌页面。不要伪造 runtime owner 或只替换后端文件。
@@ -265,13 +259,13 @@ WebUI 显示 HTTP 409 /「配置保存冲突」时，本地草稿会保留。让
 curl -fsS http://127.0.0.1:8420/healthz
 lsof -iTCP:8420 -sTCP:LISTEN
 cc-stand config path
-pgrep -af cc-stand
+pgrep -x cc-stand
 ```
 
-端口冲突时改用：
+先确认原服务是否已在运行。只在确定数据目录空闲且需要换端口时，单独启动控制台。并行试用请按[安装说明](install.md)隔离配置、工作目录和数据。
 
 ```bash
-cc-stand server --addr 127.0.0.1:8421 --start-daemon
+cc-stand server --addr 127.0.0.1:8421
 ```
 
 同一 data dir 只能有一个写进程。启动时报 `.lock` / owner PID 时，先按当前管理方式停止旧进程：

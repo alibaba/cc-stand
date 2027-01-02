@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	agentruntime "github.com/alibaba/cc-stand/agent/runtime"
+	"github.com/alibaba/cc-stand/bridge/dispatch"
 	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	platformapi "github.com/alibaba/cc-stand/platform"
@@ -37,6 +39,19 @@ func replyingStubAgent(engine **Engine, text string) *stubAgent {
 		respond: func(prompt string) string {
 			if itemID := extractTestItemID(prompt, *engine); itemID != "" {
 				_, _ = (*engine).InternalReply(context.Background(), itemID, text, false, nil)
+			}
+			return "已处理"
+		},
+	}}}
+}
+
+// replyingStubAgentOn 和 replyingStubAgent 一样提交一条回复，但按 Proxy 会话的绑定值（处理键）找到
+// 自己那条通道上的轮次：同一个对话上几条通道同时在跑时，没有「唯一活动的轮次」可猜。
+func replyingStubAgentOn(engine **Engine, binding, text string) *stubAgent {
+	return &stubAgent{behaviors: []stubBehavior{{
+		respond: func(string) string {
+			if turn, err := (*engine).ResolveProxyTurnContext(binding); err == nil {
+				_, _ = (*engine).InternalReply(context.Background(), turn.ItemID, text, false, nil)
 			}
 			return "已处理"
 		},
@@ -444,8 +459,9 @@ func TestTakeoverWhenReplacesSubscriptionTriggers(t *testing.T) {
 // 对话自己的轮次照旧由它的接管 CC 处理（这里在对话自己的 Stand 上，用对话的 Agent）；没命中的消息不开叠加轮次。
 func TestStackedCCRunsBesideTheConversation(t *testing.T) {
 	var engine *Engine
-	legacy := replyingStubAgent(&engine, "旧体系")
-	standAgent := replyingStubAgent(&engine, "评审记下了")
+	// 对话自己的轮次和叠加 CC 的轮次并行，各按自己的绑定值找轮次。
+	legacy := replyingStubAgentOn(&engine, "sub_test", "旧体系")
+	standAgent := replyingStubAgentOn(&engine, dispatch.ProcessingKey("sub_test", dispatch.CCLane("cc_review")), "评审记下了")
 	legacyType := fmt.Sprintf("stub-legacy-%d", time.Now().UnixNano())
 	standType := fmt.Sprintf("stub-stand-%d", time.Now().UnixNano())
 	registerTestAgent(t, legacyType, func(map[string]any) (agentruntime.Agent, error) { return legacy, nil })
@@ -638,5 +654,173 @@ func TestStackedCCExternalExecuteUsesStandExecutionAgent(t *testing.T) {
 	}
 	if start.Agent.Model != "stand-exec-model" || !start.Ephemeral {
 		t.Fatalf("stacked cc execution = model %q ephemeral %v", start.Agent.Model, start.Ephemeral)
+	}
+}
+
+// 叠加 CC 的轮次在它自己的通道上：对话自己的轮次还在跑时它照常处理，两边互不等待。
+// 两条通道的 Proxy 会话绑定值是各自的处理键：解析到各自的轮次，capability 不通用，绑定文件分开。
+func TestStackedCCRunsInItsOwnLane(t *testing.T) {
+	releaseMain, releaseStacked := make(chan struct{}), make(chan struct{})
+	main := &stubAgent{behaviors: []stubBehavior{{respond: func(string) string { <-releaseMain; return "对话的答复" }}}}
+	stacked := &stubAgent{behaviors: []stubBehavior{{respond: func(string) string { <-releaseStacked; return "评审的答复" }}}}
+	mainType := fmt.Sprintf("stub-lane-main-%d", time.Now().UnixNano())
+	stackedType := fmt.Sprintf("stub-lane-stacked-%d", time.Now().UnixNano())
+	registerTestAgent(t, mainType, func(map[string]any) (agentruntime.Agent, error) { return main, nil })
+	registerTestAgent(t, stackedType, func(map[string]any) (agentruntime.Agent, error) { return stacked, nil })
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg := &dingconfig.Config{
+		Runtime: dingconfig.RuntimeConfig{DataDir: dir, ListenInterval: time.Second},
+		Agents: map[string]dingconfig.AgentConfig{
+			"subscription_proxy": {Type: mainType},
+			"execution":          {Type: mainType},
+		},
+		Subscriptions: []dingconfig.SubscriptionConfig{{
+			ID: "sub_test", Name: "测试订阅", Platform: "dingtalkdws",
+			Source:     dingconfig.SourceConfig{Type: "user", Target: "u1", TargetOpenID: "open-u1"},
+			Mode:       dingconfig.ModeTranslatePrivate,
+			SendPolicy: dingconfig.SendPolicyApproval,
+			ProxyAgent: "subscription_proxy",
+		}},
+	}
+	cfg.ApplyDefaults()
+	engine := NewEngine(cfg, store)
+	engine.SetBatchWindow(20 * time.Millisecond)
+	t.Cleanup(func() { drainEngine(engine) })
+	sub := cfg.Subscriptions[0]
+	ws, err := tree.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := ws.CreateStand("", "评审", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.UpdateStand(stand.ID, tree.StandPatch{ProxyAgent: &stackedType}); err != nil {
+		t.Fatal(err)
+	}
+	rule := CCRule{ID: "cc_review", StandID: stand.ID, Folder: "评审请求",
+		Source: CCSource{Kind: CCSourceConversation, Ref: sub.ID},
+		When:   CCWhen{TriggerScope: dingconfig.TriggerScopeAll, TriggerKeywords: []string{"评审"}}}
+	if err := normalizeCC(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutCC(rule, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetWorkspace(ws)
+	engine.ensureConversationCCs(cfg.Subscriptions, ccSeedSubscription, true)
+	laneKey := dispatch.ProcessingKey(sub.ID, dispatch.CCLane(rule.ID))
+
+	engine.EnqueueMessage(sub, testMessage("m1", "帮我评审一下这个方案"))
+	waitFor(t, roundTestTimeout, func() bool { return main.promptCount() == 1 && stacked.promptCount() == 1 },
+		"the conversation round and the stacked cc round to be running at the same time")
+	var ccItem, mainItem *InboxItem
+	for _, item := range engine.store.ListInbox() {
+		if item.CCStacked {
+			ccItem = item
+		} else {
+			mainItem = item
+		}
+	}
+	if ccItem == nil || mainItem == nil || ccItem.Status != StatusProcessing || mainItem.Status != StatusProcessing {
+		t.Fatalf("rounds while both agents are busy: cc %+v main %+v", ccItem, mainItem)
+	}
+	if lane := itemLane(ccItem); lane != dispatch.CCLane(rule.ID) || itemLane(mainItem) != "" {
+		t.Fatalf("lanes: stacked %q, conversation %q", lane, itemLane(mainItem))
+	}
+	engine.mu.Lock()
+	mainWorker, laneWorker := engine.workers[sub.ID], engine.workers[laneKey]
+	engine.mu.Unlock()
+	if mainWorker == nil || laneWorker == nil || mainWorker == laneWorker || laneWorker.subID != sub.ID || laneWorker.lane != dispatch.CCLane(rule.ID) {
+		t.Fatalf("workers: conversation %v, stacked lane %v", mainWorker != nil, laneWorker != nil)
+	}
+
+	// 各自的绑定值解析到各自的轮次；一条通道的 capability 在另一条上不成立
+	mainTurn, err := engine.ResolveProxyTurnContext(sub.ID)
+	if err != nil || mainTurn.ItemID != mainItem.ID {
+		t.Fatalf("conversation turn = %+v, %v; want item %s", mainTurn, err, mainItem.ID)
+	}
+	laneTurn, err := engine.ResolveProxyTurnContext(laneKey)
+	if err != nil || laneTurn.ItemID != ccItem.ID {
+		t.Fatalf("stacked lane turn = %+v, %v; want item %s", laneTurn, err, ccItem.ID)
+	}
+	if mainTurn.Capability == "" || mainTurn.Capability == laneTurn.Capability {
+		t.Fatalf("capabilities must be distinct: %q / %q", mainTurn.Capability, laneTurn.Capability)
+	}
+	if !engine.proxyTurnCapabilityMatches(laneKey, ccItem.ID, laneTurn.Capability) || !engine.proxyTurnCapabilityMatches(sub.ID, mainItem.ID, mainTurn.Capability) {
+		t.Fatal("a lane's own capability must match its own round")
+	}
+	if engine.proxyTurnCapabilityMatches(sub.ID, mainItem.ID, laneTurn.Capability) || engine.proxyTurnCapabilityMatches(laneKey, ccItem.ID, mainTurn.Capability) {
+		t.Fatal("a capability was accepted on the other lane")
+	}
+	if !engine.activeProxyWillSummarize(sub.ID, ccItem.ID) || !engine.activeProxyWillSummarize(sub.ID, mainItem.ID) {
+		t.Fatal("both rounds are active on the conversation, each in its own lane")
+	}
+
+	// 绑定文件各用各的，写的是各自的处理键
+	stateDir := ProxyWorkDir(dir, sub.ID)
+	readBinding := func(name string) ProxyContextFile {
+		t.Helper()
+		var binding ProxyContextFile
+		if err := json.Unmarshal([]byte(mustReadFile(t, filepath.Join(stateDir, name))), &binding); err != nil {
+			t.Fatal(err)
+		}
+		return binding
+	}
+	if got := readBinding("tool-context.json"); got.SubscriptionID != sub.ID || got.Capability != mainTurn.Capability {
+		t.Fatalf("conversation binding file = %+v", got)
+	}
+	if got := readBinding("tool-context.cc_review.json"); got.SubscriptionID != laneKey || got.Capability != laneTurn.Capability {
+		t.Fatalf("stacked lane binding file = %+v", got)
+	}
+
+	// 叠加 CC 先跑完，对话自己的轮次还在跑
+	finished := func(id string) bool {
+		status := engine.store.ItemSnapshot(id).Status
+		return status != StatusProcessing && status != StatusQueued
+	}
+	close(releaseStacked)
+	waitFor(t, roundTestTimeout, func() bool { return finished(ccItem.ID) }, "the stacked cc round to finish while the conversation round is still running")
+	if finished(mainItem.ID) {
+		t.Fatal("the conversation round ended while its agent is still blocked")
+	}
+	waitFor(t, roundTestTimeout, func() bool { return readBinding("tool-context.cc_review.json").Capability == "" }, "the stacked lane binding to be revoked after its turn")
+	if got := readBinding("tool-context.json"); got.Capability != mainTurn.Capability {
+		t.Fatalf("finishing the stacked lane touched the conversation binding: %+v", got)
+	}
+	if _, err := engine.ResolveProxyTurnContext(laneKey); err == nil {
+		t.Fatal("the stacked lane still resolves a turn after it finished")
+	}
+	if turn, err := engine.ResolveProxyTurnContext(sub.ID); err != nil || turn.ItemID != mainItem.ID {
+		t.Fatalf("conversation turn after the stacked lane finished = %+v, %v", turn, err)
+	}
+	close(releaseMain)
+	waitFor(t, roundTestTimeout, func() bool { return finished(mainItem.ID) }, "the conversation round to finish")
+	drainEngine(engine)
+	if main.promptCount() != 1 || stacked.promptCount() != 1 {
+		t.Fatalf("prompts: conversation %d stacked %d", main.promptCount(), stacked.promptCount())
+	}
+}
+
+// 绑定值里取范围键：范围自己的通道上就是对话 id；带通道的取前半段；读配置的入口两种都认。
+func TestProxyBindingScope(t *testing.T) {
+	engine, sub := newRoundTestEngine(t, &stubAgent{})
+	laneKey := dispatch.ProcessingKey(sub.ID, dispatch.CCLane("cc_review"))
+	if proxyBindingScope(sub.ID) != sub.ID || proxyBindingScope(" "+laneKey+" ") != sub.ID {
+		t.Fatalf("binding scopes: %q / %q", proxyBindingScope(sub.ID), proxyBindingScope(laneKey))
+	}
+	if live, ok := engine.subscription(laneKey); !ok || live.ID != sub.ID {
+		t.Fatalf("config lookup by a lane binding = %+v ok=%v", live, ok)
+	}
+	if _, err := engine.ResolveProxyTurnContext(laneKey); err == nil {
+		t.Fatal("a lane without an active turn resolved a turn context")
+	}
+	if proxyContextFileName("") != "tool-context.json" || proxyContextFileName(dispatch.CCLane("cc/..\\x")) != "tool-context.cc____x.json" {
+		t.Fatalf("binding file names: %q / %q", proxyContextFileName(""), proxyContextFileName(dispatch.CCLane("cc/..\\x")))
 	}
 }

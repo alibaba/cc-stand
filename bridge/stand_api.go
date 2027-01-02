@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/cc-stand/bridge/checkpoint"
 	"github.com/alibaba/cc-stand/bridge/tree"
+	"github.com/alibaba/cc-stand/dingconfig"
 )
 
 type standView struct {
@@ -61,6 +63,8 @@ func (s *Server) handleStandByID(w http.ResponseWriter, r *http.Request) (any, e
 			return nil, methodNotAllowed()
 		}
 		return s.patchStand(r, id)
+	case "knowledge":
+		return s.handleStandKnowledge(r, id)
 	case "chat":
 		switch r.Method {
 		case http.MethodGet:
@@ -73,7 +77,7 @@ func (s *Server) handleStandByID(w http.ResponseWriter, r *http.Request) (any, e
 		if r.Method != http.MethodPost {
 			return nil, methodNotAllowed()
 		}
-		if err := s.authorizeManualSubscriptionControl(r); err != nil {
+		if err := s.checkManagement(r, checkpoint.OpStandChatNewSession); err != nil {
 			return nil, err
 		}
 		chat, err := s.engine.NewStandChatSession(id)
@@ -114,19 +118,20 @@ func (s *Server) standChat(r *http.Request, id string) (any, error) {
 // postStandChat 把本人说的一句话交给这个 Stand。请求体和控制台给对话发指令的一样（文字加图片），
 // 权限也一样：只给本人用。
 func (s *Server) postStandChat(w http.ResponseWriter, r *http.Request, id string) (any, error) {
-	if err := s.authorizeManualSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpStandChatSay); err != nil {
 		return nil, err
 	}
 	// 先确认能聊再读请求体，免得图片落了盘才发现聊不了。
 	if _, err := s.engine.StandChat(id); err != nil {
 		return nil, standChatAPIError(err)
 	}
-	if _, ok := s.engine.standChatBase(); !ok {
-		return nil, standChatAPIError(ErrStandChatNoSelf)
-	}
 	input, err := s.readConsoleSubmission(w, r)
 	if err != nil {
 		return nil, err
+	}
+	if input.Target != nil || input.ContextIDs != nil {
+		input.cleanup()
+		return nil, httpError{status: http.StatusBadRequest, msg: "独立 Stand 对话不接受定向交办"}
 	}
 	if err := r.Context().Err(); err != nil {
 		input.cleanup()
@@ -146,7 +151,7 @@ func standChatAPIError(err error) error {
 		return httpError{status: http.StatusServiceUnavailable, msg: "workspace unavailable"}
 	case errors.Is(err, tree.ErrNotFound):
 		return httpError{status: http.StatusNotFound, msg: "stand not found"}
-	case errors.Is(err, ErrStandChatNoSelf), errors.Is(err, ErrStandChatBusy):
+	case errors.Is(err, ErrStandChatBusy):
 		return httpError{status: http.StatusConflict, msg: err.Error()}
 	}
 	return treeAPIError(err)
@@ -182,7 +187,7 @@ func firstBodyLine(content string, maxRunes int) string {
 // patchStand 改 Stand 用的 Agent、形象和名字；字段不传表示不改，Agent 和形象传空串表示用默认。
 // 改名字时，还没起名的对话 Stand 从 conversations/ 移到根下并转正，其余 Stand 原地改名。
 func (s *Server) patchStand(r *http.Request, id string) (any, error) {
-	if err := s.authorizeManualOrGlobalSubscriptionControl(r); err != nil {
+	if err := s.checkManagement(r, checkpoint.OpStandWrite); err != nil {
 		return nil, err
 	}
 	var body struct {
@@ -199,6 +204,9 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 		if name == nil || strings.TrimSpace(*name) == "" {
 			continue
 		}
+		if agents[strings.TrimSpace(*name)].Type == dingconfig.APIOnly {
+			return nil, httpError{status: http.StatusBadRequest, msg: "仅 API 配置只能用于语义匹配"}
+		}
 		if _, ok := agents[strings.TrimSpace(*name)]; !ok && !agentTypeRegistered(strings.TrimSpace(*name)) {
 			return nil, httpError{status: http.StatusBadRequest, msg: "unknown agent " + strings.TrimSpace(*name)}
 		}
@@ -213,13 +221,27 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	paths := []string{}
 	if body.Name != nil {
 		// 改名会挪目录：原来的位置也要通知到
-		if before, err := workspace.Stand(id); err == nil {
+		if before, err := workspace.Stand(id); err == nil && (before.Placeholder || strings.TrimSpace(*body.Name) != before.Name) {
 			paths = append(paths, before.Path)
 		}
 	}
-	stand, err := workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character, Name: body.Name})
+	var stand tree.Stand
+	update := func() (_ string, err error) {
+		stand, err = workspace.UpdateStand(id, tree.StandPatch{ProxyAgent: body.ProxyAgent, ExecutionAgent: body.ExecutionAgent, Character: body.Character, Name: body.Name})
+		return stand.Path, err
+	}
+	var record *tree.Record
+	if len(paths) > 0 {
+		// 目录挪了，里面的知识文档要接上原来的版本；只改 Agent 和形象不碰版本库。
+		record, err = s.versions.Track(paths[0], "改名或移动", s.changeActor(r), update)
+	} else {
+		_, err = update()
+	}
 	if err != nil {
 		return nil, treeAPIError(err)
+	}
+	if len(paths) > 0 && paths[0] != stand.Path {
+		s.renameDocCCPaths(treePath(paths[0]), treePath(stand.Path))
 	}
 	if len(paths) == 0 || paths[0] != stand.Path {
 		paths = append(paths, stand.Path)
@@ -227,12 +249,8 @@ func (s *Server) patchStand(r *http.Request, id string) (any, error) {
 	// CC 引用的是 Stand 的 id，改名、挪位置之后重读一遍，工作目录跟着变，旧会话自然失配。
 	s.reloadCCs()
 	s.Broadcast("tree_changed", map[string]any{"paths": paths})
-	return stand, nil
-}
-
-func (s *Server) handlePlugins(_ http.ResponseWriter, r *http.Request) (any, error) {
-	if r.Method != http.MethodGet {
-		return nil, methodNotAllowed()
-	}
-	return map[string]any{"plugins": []any{}}, nil
+	return struct {
+		tree.Stand
+		versionReceipt
+	}{stand, versionReceiptOf(record)}, nil
 }

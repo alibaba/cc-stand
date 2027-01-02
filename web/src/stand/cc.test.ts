@@ -45,6 +45,29 @@ describe("triggerToRule", () => {
     })
   })
 
+  it("定时 CC 只写入时间条件，不带上此前填的消息条件", () => {
+    const schedule = { once_at: "2030-01-02T18:00:00+08:00" }
+    const timer = triggerToRule({ ...draft, schedule, reaction: "赞", smartEnabled: true, instruction: " 提醒我 " }, "sub-1", conversation)
+    expect(timer.source).toEqual({ kind: "timer", ref: "sub-1" })
+    expect(timer.when).toEqual({ schedule })
+    expect(timer.prompt).toBe("提醒我")
+    expect(timer.boundary).toBeNull()
+  })
+
+  it("定时 CC 改期、暂停不继承群消息触发器，也不放开空动作边界", () => {
+    const stored = rule({
+      source: { kind: "timer", ref: "sub-1" }, when: { schedule: { cron_expr: "0 18 * * *" } },
+      prompt: "汇总", boundary: { allowed_actions: [] }, next_at: "2030-01-02T18:00:00+08:00",
+    })
+    const shown = ruleToTrigger(stored, { ...conversation, trigger_keywords: ["{me}"], reaction_emoji: "赞" })
+    expect(shown).toMatchObject({ schedule: stored.when?.schedule, nextAt: stored.next_at, condition: "all", reaction: undefined })
+    const paused = triggerToRule({ ...shown, enabled: false }, "sub-1")
+    expect(paused).toMatchObject({ state: "paused", source: stored.source, when: stored.when, boundary: stored.boundary })
+    const schedule = { cron_expr: "0 17 * * *" }
+    expect(triggerToRule({ ...shown, schedule }, "sub-1").when).toEqual({ schedule })
+    expect(ruleToTrigger({ ...paused, disabled_reason: "已暂停" }).disabledReason).toBe("已暂停")
+  })
+
   it("expands action groups and distinguishes 只整理信息 from 全部允许", () => {
     expect(triggerToRule({ ...draft, allowedActions: ["reply", "todo"] }, "sub-1", conversation).boundary)
       .toEqual({ allowed_actions: ["reply", "todo_create", "todo_update", "todo_done"] })
@@ -96,5 +119,19 @@ describe("folderFromName", () => {
     expect(folderFromName("产品 评审/登录页")).toBe("产品-评审-登录页")
     expect(folderFromName("..")).toBe("对话")
     expect(folderFromName("")).toBe("对话")
+  })
+})
+
+it("仅启用语义匹配与规则优先的 CC 都能回读，取消语义匹配不保留描述", () => {
+  const semantic_trigger = { description: "有人请我确认时间" }
+  const trigger_match = { all: [] }
+  const raw = rule({ when: { trigger_scope: "others", semantic_trigger, trigger_match } })
+  const draft = ruleToTrigger(raw)
+  expect(draft).toMatchObject({ ruleEnabled: false, smartEnabled: true, description: semantic_trigger.description })
+  expect(triggerToRule(draft, "sub-1").when).toEqual(raw.when)
+  const both = triggerToRule({ ...draft, ruleEnabled: true, condition: "keywords", keywords: ["改期"] }, "sub-1")
+  expect(both.when).toEqual({ ...raw.when, trigger_keywords: ["改期"] })
+  expect(triggerToRule({ ...ruleToTrigger(both), smartEnabled: false }, "sub-1").when).toEqual({
+    trigger_scope: "others", trigger_keywords: ["改期"], trigger_match,
   })
 })

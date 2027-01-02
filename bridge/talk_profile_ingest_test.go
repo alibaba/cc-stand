@@ -209,7 +209,7 @@ func TestTalkProfileIngestPinsLateInputBeyondHistoryRetention(t *testing.T) {
 	f := newTalkEngineFixture(t, dingconfig.SendPolicyAlways)
 	subID := f.cfg.Subscriptions[0].ID
 	// This late-arriving message will sort below the retained history window.
-	newer := make([]platformapi.Message, maxStoredMessages)
+	newer := make([]platformapi.Message, 5000)
 	for i := range newer {
 		newer[i] = f.peerMessage(fmt.Sprintf("newer-history-%d", i), "合成历史占位")
 		newer[i].CreateTimeUnixMilli = time.Now().Add(time.Hour).UnixMilli() + int64(i)

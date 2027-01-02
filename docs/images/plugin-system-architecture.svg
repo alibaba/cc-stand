@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">cc-stand 4.0 插件体系整体架构与隔离边界</title>
+  <desc id="arch-desc">展示工作台 web、bridge 单写者与门禁、底层平台能力/隔离运行时，以及磁盘上插件代码目录、控制面 SQLite 与独立插件数据目录的物理隔离关系。</desc>
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .title { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px; fill: #64748b; }
+      .zone { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.2; rx: 12; }
+      .zone-teal { fill: #f0fdfa; stroke: #5eead4; stroke-width: 1.2; rx: 12; }
+      .zone-amber { fill: #fffbeb; stroke: #fcd34d; stroke-width: 1.2; rx: 12; }
+      .zone-label { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 700; fill: #1e293b; }
+      .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.2; rx: 8; }
+      .box-teal { fill: #ffffff; stroke: #0f766e; stroke-width: 1.5; rx: 8; }
+      .box-red { fill: #fef2f2; stroke: #ef4444; stroke-width: 1.4; rx: 8; }
+      .box-dashed { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.2; stroke-dasharray: 5 4; rx: 8; }
+      .box-title { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12.5px; font-weight: 600; fill: #0f172a; }
+      .box-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; fill: #475569; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; fill: #334155; }
+      .badge { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; font-weight: 600; }
+      .line { stroke: #475569; stroke-width: 1.4; fill: none; }
+      .line-teal { stroke: #0f766e; stroke-width: 1.6; fill: none; }
+      .line-red { stroke: #dc2626; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .edge-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10.5px; fill: #334155; }
+      .edge-red { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10.5px; font-weight: 600; fill: #b91c1c; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="958" height="558" rx="14" class="bg"/>
+  <text x="28" y="34" class="title">cc-stand 4.0 插件体系整体架构与隔离边界</text>
+  <text x="28" y="54" class="subtitle">一期聚焦插件底座 + 待办（#44）+ 日历（#45）；虚线框为后续阶段预留扩展位</text>
+
+  <!-- Layer 1: Web Console -->
+  <rect x="24" y="70" width="912" height="104" class="zone"/>
+  <text x="40" y="92" class="zone-label">控制台界面（web/）— 纯展示与本人确认入口</text>
+
+  <rect x="40" y="104" width="204" height="56" class="box"/>
+  <text x="52" y="124" class="box-title">动态导航栏</text>
+  <text x="52" y="142" class="box-text">核心 | 已启用插件页 | ＋</text>
+
+  <rect x="260" y="104" width="212" height="56" class="box"/>
+  <text x="272" y="124" class="box-title">插件页（/plugins）</text>
+  <text x="272" y="142" class="box-text">已安装 / 插件库 / 交给全局 Stand</text>
+
+  <rect x="488" y="104" width="212" height="56" class="box"/>
+  <text x="500" y="124" class="box-title">CC 规则配置面板</text>
+  <text x="500" y="142" class="box-text">选插件触发器 · 勾插件允许动作</text>
+
+  <rect x="716" y="104" width="204" height="56" class="box"/>
+  <text x="728" y="124" class="box-title">插件页面宿主</text>
+  <text x="728" y="142" class="box-text">一期：内置路由 · 后续：iframe 沙箱</text>
+
+  <!-- Arrows Web <-> Bridge -->
+  <line x1="142" y1="160" x2="142" y2="206" class="line" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <text x="150" y="190" class="edge-text">SSE plugins_changed</text>
+
+  <line x1="366" y1="160" x2="366" y2="206" class="line-teal" marker-end="url(#arrow-teal)"/>
+  <text x="374" y="190" class="edge-text">仅本人可调安装/授权</text>
+
+  <line x1="594" y1="160" x2="594" y2="206" class="line" marker-end="url(#arrow)"/>
+  <text x="602" y="190" class="edge-text">/api/cc 规则读写</text>
+
+  <line x1="818" y1="160" x2="818" y2="206" class="line" marker-end="url(#arrow)"/>
+  <text x="826" y="190" class="edge-text">动作与数据接口</text>
+
+  <!-- Layer 2: Bridge -->
+  <rect x="24" y="208" width="912" height="140" class="zone-teal"/>
+  <text x="40" y="230" class="zone-label">bridge 内核（单写者 + 安全门禁，不载入第三方进程内代码）</text>
+
+  <rect x="40" y="244" width="208" height="88" class="box-teal"/>
+  <text x="52" y="264" class="box-title">PluginManager</text>
+  <text x="52" y="282" class="box-text">• 目录扫描与静态校验（check）</text>
+  <text x="52" y="298" class="box-text">• 权限膨胀检测 pending_reapproval</text>
+  <text x="52" y="314" class="box-text">• 可逆生命周期启停与资源回收</text>
+
+  <rect x="264" y="244" width="208" height="88" class="box-teal"/>
+  <text x="276" y="264" class="box-title">授权门禁与 Stand 路由</text>
+  <text x="276" y="282" class="box-text">• 硬拒绝 Agent 写安装/授权接口</text>
+  <text x="276" y="298" class="box-text">• 按 stand_ids 白名单过滤可见能力</text>
+  <text x="276" y="314" class="box-text">• 按白名单注入插件 skills/</text>
+
+  <rect x="488" y="244" width="208" height="88" class="box-teal"/>
+  <text x="500" y="264" class="box-title">触发器源 → CC Engine</text>
+  <text x="500" y="282" class="box-text">• source.kind = "plugin"</text>
+  <text x="500" y="298" class="box-text">• 动态对账日程/待办变更</text>
+  <text x="500" y="314" class="box-text">• 匹配 Stand + prompt + 边界</text>
+
+  <rect x="712" y="244" width="208" height="88" class="box-teal"/>
+  <text x="724" y="264" class="box-title">Action Plan &amp; 发送策略</text>
+  <text x="724" y="282" class="box-text">• 校验 allowed_actions</text>
+  <text x="724" y="298" class="box-text">• external_write 过 send_policy</text>
+  <text x="724" y="314" class="box-text">• 幂等键与 unknown 人工核对</text>
+
+  <!-- Internal Bridge Flow -->
+  <line x1="248" y1="288" x2="262" y2="288" class="line-teal" marker-end="url(#arrow-teal)"/>
+  <line x1="472" y1="288" x2="486" y2="288" class="line-teal" marker-end="url(#arrow-teal)"/>
+  <line x1="696" y1="288" x2="710" y2="288" class="line-teal" marker-end="url(#arrow-teal)"/>
+
+  <!-- Layer 3 Left: Runtimes -->
+  <rect x="24" y="388" width="446" height="148" class="zone"/>
+  <text x="128" y="408" class="zone-label">执行载体（能力 Seam 复用 + 进程隔离）</text>
+
+  <rect x="40" y="422" width="204" height="100" class="box-teal"/>
+  <rect x="184" y="428" width="52" height="18" rx="4" fill="#ccfbf1"/>
+  <text x="196" y="441" class="badge" fill="#0f766e">Phase 1</text>
+  <text x="52" y="442" class="box-title">builtin 平台能力</text>
+  <text x="52" y="460" class="mono">platform.Tasks</text>
+  <text x="52" y="476" class="mono">platform.Calendar</text>
+  <text x="52" y="494" class="box-text">由 DWS 等平台适配实现</text>
+  <text x="52" y="510" class="box-text">凭据不暴露给插件与模型</text>
+
+  <rect x="256" y="422" width="198" height="100" class="box-dashed"/>
+  <rect x="394" y="428" width="52" height="18" rx="4" fill="#f1f5f9"/>
+  <text x="406" y="441" class="badge" fill="#475569">Phase 2</text>
+  <text x="268" y="442" class="box-title">外部隔离运行时</text>
+  <text x="268" y="460" class="box-text">• CLI 子进程（JSON 协议）</text>
+  <text x="268" y="476" class="box-text">• HTTP / Webhook 动作</text>
+  <text x="268" y="492" class="box-text">• MCP Server 客户端托管</text>
+  <text x="268" y="510" class="box-text">有界超时 + 最小环境变量</text>
+
+  <!-- Layer 3 Right: Disk Isolation -->
+  <rect x="486" y="388" width="450" height="148" class="zone-amber"/>
+  <text x="742" y="408" class="zone-label">磁盘物理隔离（&lt;data_dir&gt;/）</text>
+
+  <rect x="502" y="422" width="134" height="100" class="box"/>
+  <text x="512" y="442" class="box-title">代码与声明</text>
+  <text x="512" y="460" class="mono">plugins/&lt;id&gt;/</text>
+  <text x="512" y="476" class="mono">├ plugin.yaml</text>
+  <text x="512" y="490" class="mono">├ RECIPE.md</text>
+  <text x="512" y="504" class="mono">└ skills/</text>
+  <text x="512" y="517" class="box-text">升级/卸载可替换</text>
+
+  <rect x="646" y="422" width="134" height="100" class="box-red"/>
+  <text x="656" y="442" class="box-title">控制面主库</text>
+  <text x="656" y="460" class="mono">state.db</text>
+  <text x="656" y="476" class="box-text">plugins 授权表</text>
+  <text x="656" y="492" class="box-text">CC / Inbox / 审批</text>
+  <text x="656" y="512" class="edge-red">仅 bridge 单写</text>
+
+  <rect x="790" y="422" width="134" height="100" class="box-dashed"/>
+  <text x="800" y="442" class="box-title">插件数据（预留）</text>
+  <text x="800" y="460" class="mono">plugin-data/&lt;id&gt;/</text>
+  <text x="800" y="476" class="box-text">独立 SQLite / 文件</text>
+  <text x="800" y="492" class="box-text">如人际图谱 graph.db</text>
+  <text x="800" y="512" class="box-text">卸载默认保留</text>
+
+  <!-- Vertical connections Bridge <-> Layer 3 -->
+  <line x1="112" y1="332" x2="112" y2="420" class="line-teal" marker-end="url(#arrow-teal)"/>
+  <line x1="816" y1="332" x2="816" y2="362" class="line"/>
+  <line x1="816" y1="362" x2="112" y2="362" class="line"/>
+
+  <line x1="569" y1="348" x2="569" y2="420" class="line" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <line x1="713" y1="348" x2="713" y2="420" class="line" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+
+  <!-- Hard Forbidden Boundary Line -->
+  <path d="M 388 422 L 388 375 L 680 375 L 680 420" class="line-red" marker-end="url(#arrow-red)"/>
+  <rect x="424" y="363" width="176" height="20" rx="4" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="434" y="377" class="edge-red">禁止插件直连 state.db 与凭据</text>
+</svg>

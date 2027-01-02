@@ -34,33 +34,11 @@ CREATE TABLE IF NOT EXISTS action_plan_index (
   plan_id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS mission_link_index (
-  link_key TEXT PRIMARY KEY,
-  item_id TEXT NOT NULL,
-  mission_id TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS reaction_pending_index (
   item_id TEXT PRIMARY KEY
 );
 `)
 	return err
-}
-
-// missionLinkIndexKey derives the idempotency key for MissionLink equality:
-// every field participates, mirroring the struct-value comparison it
-// replaces. MissionLink is immutable once written, so the key is stable.
-func missionLinkIndexKey(link *MissionLink) string {
-	if link == nil {
-		return ""
-	}
-	return strings.Join([]string{
-		link.MissionID,
-		link.StepID,
-		string(link.Kind),
-		link.WorkKey,
-		link.AssignmentRef,
-		link.EndpointRef,
-	}, "\x00")
 }
 
 // maintainSemanticIndexesTx rewrites the semantic index rows for one item:
@@ -74,9 +52,6 @@ func maintainSemanticIndexesTx(tx *sql.Tx, item *InboxItem) error {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM action_plan_index WHERE item_id = ?", item.ID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM mission_link_index WHERE item_id = ?", item.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM reaction_pending_index WHERE item_id = ?", item.ID); err != nil {
@@ -101,13 +76,6 @@ func maintainSemanticIndexesTx(tx *sql.Tx, item *InboxItem) error {
 				"INSERT INTO todo_intent_index (item_id, action_id, intent_key, payload_hash, attempt_status, resource_id) VALUES (?, ?, ?, ?, ?, ?)",
 				item.ID, action.ActionID, action.TodoIntentKey, todoPayloadHash(action), status, resourceID,
 			); err != nil {
-				return err
-			}
-		}
-	}
-	if item.MissionLink != nil {
-		if key := missionLinkIndexKey(item.MissionLink); key != "" {
-			if _, err := tx.Exec("INSERT INTO mission_link_index (link_key, item_id, mission_id) VALUES (?, ?, ?) ON CONFLICT(link_key) DO UPDATE SET item_id = excluded.item_id, mission_id = excluded.mission_id", key, item.ID, item.MissionLink.MissionID); err != nil {
 				return err
 			}
 		}
@@ -227,22 +195,6 @@ func (b *sqliteBackend) planItemID(planID string) (string, bool, error) {
 	}
 	var itemID string
 	err := b.db.QueryRow("SELECT item_id FROM action_plan_index WHERE plan_id = ?", planID).Scan(&itemID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return itemID, true, nil
-}
-
-// missionLinkItemID resolves the round holding the given MissionLink key.
-func (b *sqliteBackend) missionLinkItemID(linkKey string) (string, bool, error) {
-	if b == nil || b.db == nil {
-		return "", false, ErrStoreClosed
-	}
-	var itemID string
-	err := b.db.QueryRow("SELECT item_id FROM mission_link_index WHERE link_key = ?", linkKey).Scan(&itemID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

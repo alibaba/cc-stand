@@ -31,7 +31,7 @@ func TestGrantCrossOrgDataAuthTimedUsesOfficialCommand(t *testing.T) {
 	if result.ExpiresAt != "2026-08-28 17:00:00" {
 		t.Fatalf("expires_at = %q", result.ExpiresAt)
 	}
-	want := "chat data-auth cross-org --all --grant-type timed --ttl 24h --format json --profile corp-a:user-a"
+	want := "chat data-auth cross-org --all --grant-type timed --ttl 24h --yes --format json --profile corp-a:user-a"
 	data, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)

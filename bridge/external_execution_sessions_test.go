@@ -75,6 +75,24 @@ func TestExecutionCatalogDiscoversConfiguredAgentOutsideSubscriptionDefault(t *t
 	t.Fatalf("configured alternate agent session absent: %#v", catalog)
 }
 
+func TestExecutionSelectionIgnoresImplicitSemanticMatcher(t *testing.T) {
+	engine, sub, _ := newInternalTestEngine(t, dingconfig.SendPolicyApproval)
+	cfg := engine.Config()
+	cfg.Agents["named"] = dingconfig.AgentConfig{Type: "unique-worker", Model: "execution"}
+	cfg.Agents[dingconfig.SemanticMatcherProfile] = dingconfig.AgentConfig{Type: "unique-worker", Model: "routing"}
+	got, err := engine.selectExecutionAgentConfigFrom(cfg, sub, "unique-worker", "", "", "")
+	if err != nil || got.Model != "execution" {
+		t.Fatalf("execution by type: got %q, %v", got.Model, err)
+	}
+	if name := configuredExecutionAgentName(cfg.Agents, "unique-worker", ""); name != "named" {
+		t.Fatalf("execution name %q", name)
+	}
+	got, err = engine.selectExecutionAgentConfigFrom(cfg, sub, dingconfig.SemanticMatcherProfile, "", "", "")
+	if err != nil || got.Model != "routing" {
+		t.Fatalf("explicit selection: got %q, %v", got.Model, err)
+	}
+}
+
 func TestLegacySessionWithAmbiguousSameTypeDoesNotInheritDefaultModel(t *testing.T) {
 	engine, sub, _ := newInternalTestEngine(t, dingconfig.SendPolicyApproval)
 	engine.pollMu.Lock()

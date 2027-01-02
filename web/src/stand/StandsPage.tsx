@@ -1,4 +1,5 @@
 import { pageTabClass } from "@/components/ui/styles"
+import { SidebarWidthHandle } from "@/components/sidebar/resize-handle"
 import { useEffect } from "react"
 import { Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router"
 import { Activity, MessageSquare } from "lucide-react"
@@ -78,12 +79,18 @@ export function StandsPage() {
         </ul>
 
       </nav>
+      {/* 左侧栏宽度拖动条，和对话页共用一个宽度 */}
+      <div className="relative hidden w-0 shrink-0 sm:block"><SidebarWidthHandle /></div>
       {showOverview ? <StandStatusOverview /> : (
         <article aria-label={selected.name} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className={pageBody}>
             {/* 是哪个 Stand：头像、名字、一句职责 */}
             <div className="mb-5 flex items-center gap-3">
-              <StandAvatar name={selected.name} character={selected.character} placeholder={selected.placeholder} className="size-12" />
+              {/* 头像和对话页那边的头像来回切：对话页点头像到这里，这里点头像回对话 */}
+              <Link to="/stand-chats/$standId" params={{ standId: selected.id }} title="回到对话" aria-label={`回到与${selected.name}的对话`}
+                className="shrink-0 rounded-md transition-opacity hover:opacity-75 focus-visible:outline-2 focus-visible:outline-primary">
+                <StandAvatar name={selected.name} character={selected.character} placeholder={selected.placeholder} className="size-12" />
+              </Link>
               <div className="min-w-0 flex-1">
                 <h1 className="flex items-center gap-2 truncate text-lg font-semibold">{selected.name}{selected.global && <GlobalBadge />}</h1>
                 {selected.description && <p className="truncate text-sm text-text-muted">{selected.description}</p>}
@@ -91,7 +98,7 @@ export function StandsPage() {
               <Link to="/stand-chats/$standId" params={{ standId: selected.id }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-text-muted hover:bg-surface-muted hover:text-text-primary">
                 <MessageSquare className="size-4" aria-hidden />
-                与 Stand 对话
+                去对话
               </Link>
             </div>
             <header className="mb-7 flex flex-wrap items-center gap-x-4 gap-y-2">

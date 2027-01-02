@@ -1,8 +1,8 @@
 # 共用 ACP 会话与订阅上下文
 
-状态：已实现，四个 provider 已通过 L2；OpenClaw 另完成一次本人钉钉 L3 验证。Hermes、OpenCode、OpenClaw 和 Qoder 各保留一个 AgentType，
-角色继续由 bridge 配置。生产主路径分别是 `hermes acp`、`opencode acp`、`openclaw acp`、
-`qodercli --acp`，共用现有 acp-go-sdk，不引入通用 gateway。
+Antigravity 通过 `agy acp` 使用共享 ACP 会话，已完成[两类角色的真实模型验证](agent-interaction-verification.md#antigravity-acp)。
+最早接入的 Hermes、OpenCode、OpenClaw 和 Qoder 也已通过 L2，OpenClaw 另完成一次本人钉钉 L3 验证。
+各 Agent 使用自己的 CLI 入口，共用现有 acp-go-sdk。Proxy 和 Execution 角色由 bridge 配置。
 
 千问办公 `qwenwork` 已评估 CN 内置 ACP，但实测 job/device token 无法完成 ACP 会话认证，
 因此当前使用原生 stream-json。具体缺口、凭据刷新和重新评估条件见
@@ -35,13 +35,16 @@ new/resume/load/fork 各自只使用本次响应的模型配置目录，不能�
 还是惰性 Send 中失败，bridge 都先清除持久化恢复 ID，再有界启动新会话；已投递后的审计失败、
 人工中断和已消费 ACP prompt 恢复额度的 Round 不进入惰性 Send 的清 ID 路径。详见
 [未绑定的 ACP 恢复](acp-unrestored-session.md)。Prompt 发送后断连不得自动重放。
-取消优先等待 ACP prompt 返回 cancelled；不响应取消时关闭该连接后再重建，避免尾部事件串入后继轮。
+取消优先等待 ACP prompt 返回 `cancelled`。调用方可用 `errors.Is(err, context.Canceled)`
+识别已取消的轮次。不响应取消时关闭该连接后再重建，避免尾部事件串入后继轮。
 初始化、会话准备和进程回收必须有界，放弃回收沿用 core leak registry。
 事件背压不持有取消控制锁：`sendMu` 串行化 Send 与终态交接，`turnMu` 只保护当前轮次身份和
 cancel 写入。client 的更新锁继续保证工具配对、文本与终态顺序；等待它或等待消费者时不能持有
 `turnMu`。无消费者或断连时，Interrupt 仍能走已有 3 秒超时关闭路径，以 session context 取消唤醒
 阻塞生产者。终态入队并清理轮次之前不接受后继 Send，捕获的旧取消不能影响新轮。
 
+Hermes 有时会把上游 HTTP 错误写在正常结束的回复里。只有 Hermes adapter 识别该诊断，
+返回固定错误和可识别的 HTTP 状态码。上游错误正文不进入错误日志，其他 adapter 的普通回复按协议终态处理。
 Hermes 自动权限只选择单次允许；不实现尚未可靠验证的 steer。
 
 Hermes 旧 one-shot session 不续接，使用新 ACP 会话，bridge 的订阅记忆和消息历史保留。
@@ -51,6 +54,23 @@ ACP session/list 不提供消息总数，OpenCode 列表不再另查本地 SQLit
 保持默认值（计数不可用），不能把它解释为远端空会话。
 子进程 Env 的 nil 表示继承，显式空切片表示空环境；client 保留独立快照，terminal 使用同一基础环境。
 OpenCode 原生删除命令使用与 ACP 相同的配置快照和环境，避免删除时误落入默认 profile。
+
+## Antigravity
+
+Antigravity 使用[官方 ACP 端点](https://antigravity.google/docs/cli/acp/)。共享描述符以
+`agy acp` 启动子进程，工作目录与 ACP new/resume 的 cwd 相同。模型目录从
+`session/new` 的 `configOptions` 读取。显式模型走 `session/set_model`，CLI 1.5.11 实测
+接受目录中的基础 ID 和 `agy models` 中带推理档位的 ID。仅按基础 ID 校验会拒绝旧 YAML
+中的有效值。未指定模型时保留原生选择，模型设置失败时不投递 prompt。
+
+每个连接首轮前置 bridge 的提示词并继承本轮授权环境。自动权限对 ACP 请求只选
+`allow_once`，没有单次允许选项时取消请求。手动模式将请求交给调用方，Antigravity
+自身已有的权限规则仍然生效。适配器不传 CLI 全局跳过权限的参数，也不开放外部会话接管。
+
+提示词契约从 `antigravity/oneshot-stream-json/v1` 更新为 `antigravity/acp-bridge-prompt/v1`。
+bridge 按已有指纹规则为旧托管会话新建模型上下文，保留订阅消息、记忆和业务执行记录。
+协议错误沿共享 transport 返回，不切换到 print 模式重放。验证入口和结果见
+[交互验证记录](agent-interaction-verification.md#antigravity-acp)。
 
 ## DeepSeek Harness 与模型配置
 

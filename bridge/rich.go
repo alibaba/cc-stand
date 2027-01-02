@@ -105,7 +105,10 @@ func (e *Engine) RichReadMessage(ctx context.Context, subID, messageID, refID st
 	if !ok {
 		return nil, fmt.Errorf("subscription %q not found", subID)
 	}
-	msgs := e.store.LoadMessages(subID, 0, 0, maxStoredMessages)
+	msgs, err := e.store.storedMessages(ctx, subID, []string{messageID}, true)
+	if err != nil {
+		return nil, err
+	}
 	for _, msg := range msgs {
 		if msg.ID != messageID && msg.OpenMessageID != messageID {
 			continue

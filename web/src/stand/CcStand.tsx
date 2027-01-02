@@ -84,8 +84,8 @@ export function DelegationRow({ leading, trigger, meta, enabled, note, status, c
   trigger: string
   meta: string
   enabled: boolean
-  note?: string
-  status?: string
+  note?: ReactNode
+  status?: ReactNode
 } & ComponentProps<"button">) {
   return (
     <button type="button" {...props} className={cn(delegationRowClass, className)}>
@@ -100,9 +100,9 @@ export function DelegationRowBody({ leading, trigger, meta, enabled, note, statu
   meta: string
   enabled: boolean
   /** 状态下方的补充，例如最近触发时间 */
-  note?: string
+  note?: ReactNode
   /** 替换「已启用 / 已暂停」 */
-  status?: string
+  status?: ReactNode
 }) {
   return (
     <>
@@ -111,7 +111,7 @@ export function DelegationRowBody({ leading, trigger, meta, enabled, note, statu
         <span className="block break-words text-sm font-medium">{trigger}</span>
         <span className="mt-0.5 line-clamp-2 text-xs text-text-muted">{meta}</span>
       </span>
-      <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs">
+      <span className="flex max-w-[40%] shrink-0 flex-col items-end gap-0.5 text-right text-xs">
         <span className={enabled ? "text-primary" : "text-text-muted"}>{status ?? delegationStatus(enabled)}</span>
         {note && <span className="text-[11px] text-text-muted">{note}</span>}
       </span>

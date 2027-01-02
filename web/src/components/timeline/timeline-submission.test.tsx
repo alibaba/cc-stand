@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { api } from "@/api/client"
 import { queryKeys } from "@/api/queries"
+import { standKeys } from "@/api/stands"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { errorToast } from "@/lib/error-toast"
 import type { InboxItem, Subscription } from "@/types/api"
@@ -221,6 +222,27 @@ it("keeps a console failure visible even when no Agent events were emitted", asy
   expect(screen.getByRole("status", { name: "Agent 状态：失败" })).toBeVisible()
 })
 
+it("自动引导快照先于提交回执时只展示一次输入，不出现调整方向按钮", async () => {
+  const active = { ...acceptedItem(), id: "active", instructions: [] }
+  snapshots.synthetic = [active]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  const submit = deferred<InboxItem>()
+  vi.spyOn(api, "post").mockReturnValue(submit.promise)
+  render(view())
+  const input = screen.getByRole("textbox", { name: "交给 Stand 或直发" })
+  fireEvent.change(input, { target: { value: content } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  await screen.findByText("正在加入队列…")
+  const source = { ...acceptedItem(), status: "superseded" as const, steered_to: active.id }
+  snapshots.synthetic = [{ ...active, revision: 2, instructions: source.instructions }, source]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  await screen.findByRole("article", { name: "交给 Stand 的消息" })
+  expect(screen.queryByRole("region", { name: "待处理消息" })).toBeNull()
+  await act(async () => submit.resolve(source))
+  expect(screen.queryByRole("button", { name: "调整方向" })).toBeNull()
+  expect(screen.getAllByText(content)).toHaveLength(1)
+})
+
 it("queues a busy console submission without a second running bubble, then explicitly guides exactly once", async () => {
   const active = { ...acceptedItem(), id: "active", instructions: [{ at: new Date().toISOString(), content: "正在处理的合成任务", owner_authored: true }] }
   snapshots.synthetic = [active]
@@ -260,6 +282,37 @@ it("queues a busy console submission without a second running bubble, then expli
   await waitFor(() => expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument())
   expect(screen.getAllByRole("article", { name: "Agent 处理气泡" })).toHaveLength(1)
   expect(screen.getAllByRole("article", { name: "交给 Stand 的消息" }).filter((node) => node.textContent?.includes(content))).toHaveLength(1)
+})
+
+it.each([false, true])("引导点名 CC 的活跃任务，忽略之后启动的其他 Stand，叠加 CC %s", async stacked => {
+  const rule = { id: "cc-dev", stand_id: "dev", active_task: { id: "run-1", summary: "核对文档" }, takeover: !stacked }
+  const filter = { source_ref: subscription.id }
+  client.setQueryData(standKeys.ccList(filter), { cc: [rule] })
+  client.setQueryData(standKeys.stands, { stands: [] })
+  const running = { ...acceptedItem(), id: "run-1", cc_id: "cc-dev", stand_id: "dev", cc_stacked: stacked, console_origin: false }
+  const newer = { ...running, id: "run-2", cc_id: "cc-b", stand_id: "other", cc_stacked: !stacked, created_at: "2040-01-02T12:00:00Z" }
+  const queued = { ...acceptedItem(), id: "queued", status: "queued" as const, cc_id: rule.id, stand_id: "dev", cc_stacked: stacked, console_target_task_id: "run-1" }
+  snapshots.synthetic = [newer, running, queued]
+  client.setQueryData([...queryKeys.inbox, subscription.id], snapshots.synthetic)
+  const post = vi.spyOn(api, "post").mockResolvedValue({ status: "ok" })
+  render(<QueryClientProvider client={client}><TooltipProvider>
+    <Timeline subscription={subscription} onOpenMission={vi.fn()} bubbleIdentity={item => ({ signature: null, name: item.stand_id })} />
+  </TooltipProvider></QueryClientProvider>)
+  const queue = screen.getByRole("region", { name: "待处理消息" })
+  expect(queue).toHaveTextContent("@dev")
+  fireEvent.click(within(queue).getByRole("button", { name: "调整方向" }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith("/api/inbox/queued/steer", { target_id: "run-1" }))
+  act(() => client.setQueryData(standKeys.ccList(filter), { cc: [{ ...rule, active_task: { id: "replacement" } }] }))
+  await waitFor(() => expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument())
+})
+
+it("空闲的对话 Stand 不显示其他 CC 的调整按钮", () => {
+  const running = { ...acceptedItem(), id: "dev", cc_id: "cc-dev", stand_id: "dev", cc_stacked: true }
+  const queued = { ...acceptedItem(), status: "queued" as const }
+  client.setQueryData([...queryKeys.inbox, subscription.id], [running, queued])
+  render(view())
+  expect(screen.queryByRole("button", { name: "调整方向" })).not.toBeInTheDocument()
+  expect(screen.queryByRole("region", { name: "待处理消息" })).not.toBeInTheDocument()
 })
 
 it("keeps the queued input when guiding loses a race with a changed target", async () => {

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { StandCharacterPicker } from "@/components/stand-avatar"
 import { agentTypeLabel } from "@/lib/labels"
 import { nextStandCharacter, type Stand } from "./stands"
+import { isWorkerProfile } from "./cc"
 import { usePatchStand, useStands } from "./api"
 
 export function StandSettings({ stand }: { stand: Stand }) {
@@ -17,7 +18,7 @@ export function StandSettings({ stand }: { stand: Stand }) {
     proxyAgent: stand.proxyAgent ?? "",
     executionAgent: stand.executionAgent ?? "",
   }))
-  const profiles = Object.entries(config.data?.agents ?? {}).map(([value, profile]) => ({
+  const profiles = Object.entries(config.data?.agents ?? {}).filter(([name, profile]) => isWorkerProfile(name, profile.type)).map(([value, profile]) => ({
     value, label: `${value} · ${agentTypeLabel(profile.type)}${profile.model ? ` · ${profile.model}` : ""}`,
   }))
   const runtimeFields = [

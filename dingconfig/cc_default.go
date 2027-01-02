@@ -1,6 +1,7 @@
 package dingconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,27 +9,70 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// CCSchedule 是定时 CC 的计划，指定时刻、日历规则与固定间隔三选一。
+type CCSchedule struct {
+	CronExpr        string `yaml:"cron_expr,omitempty" json:"cron_expr,omitempty"`
+	OnceAt          string `yaml:"once_at,omitempty" json:"once_at,omitempty"`
+	IntervalSeconds int64  `yaml:"interval_seconds,omitempty" json:"interval_seconds,omitempty"`
+}
+
+func (s *CCSchedule) UnmarshalJSON(data []byte) error {
+	type plain CCSchedule
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(s))
+}
+
+// CCScript 是临时监测的单次检查，解释器参数由 Engine 固定。
+type CCScript struct {
+	Language string `yaml:"language" json:"language"`
+	Code     string `yaml:"code" json:"code,omitempty"`
+}
+
 // CCWhen 是 CC 的「什么时候」；对话来源沿用订阅的消息触发字段。
 // 定义放在这里，是因为新对话的默认规则（存在 config.yaml）和 CC（存在 state.db）共用这一个形状。
 type CCWhen struct {
-	TriggerScope    string        `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
-	TriggerKeywords []string      `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
-	TriggerMatch    *TriggerMatch `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
-	ReactionEmoji   string        `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
+	Script          *CCScript        `yaml:"script,omitempty" json:"script,omitempty"`
+	Schedule        *CCSchedule      `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Semantic        *SemanticTrigger `yaml:"semantic_trigger,omitempty" json:"semantic_trigger,omitempty"`
+	TriggerScope    string           `yaml:"trigger_scope,omitempty" json:"trigger_scope,omitempty"`
+	TriggerKeywords []string         `yaml:"trigger_keywords,omitempty" json:"trigger_keywords,omitempty"`
+	TriggerMatch    *TriggerMatch    `yaml:"trigger_match,omitempty" json:"trigger_match,omitempty"`
+	ReactionEmoji   string           `yaml:"reaction_emoji,omitempty" json:"reaction_emoji,omitempty"`
+	PluginParams    map[string]any   `yaml:"plugin_params,omitempty" json:"plugin_params,omitempty"`
 }
 
 // IsZero：一项都没写。
 func (w CCWhen) IsZero() bool {
-	return w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == ""
+	return w.Script == nil && w.Schedule == nil && w.Semantic == nil && w.TriggerScope == "" && w.TriggerKeywords == nil && w.TriggerMatch == nil && w.ReactionEmoji == "" && len(w.PluginParams) == 0
 }
 
 // Clone 返回不共享切片和指针的副本。
 func (w CCWhen) Clone() CCWhen {
 	out := w
+	if w.Script != nil {
+		v := *w.Script
+		out.Script = &v
+	}
+	if w.Schedule != nil {
+		v := *w.Schedule
+		out.Schedule = &v
+	}
+	if w.Semantic != nil {
+		v := *w.Semantic
+		out.Semantic = &v
+	}
 	if w.TriggerKeywords != nil {
 		out.TriggerKeywords = append([]string{}, w.TriggerKeywords...)
 	}
 	out.TriggerMatch = cloneTriggerMatch(w.TriggerMatch)
+	if w.PluginParams != nil {
+		cp := make(map[string]any, len(w.PluginParams))
+		for k, v := range w.PluginParams {
+			cp[k] = v
+		}
+		out.PluginParams = cp
+	}
 	return out
 }
 
@@ -213,6 +257,15 @@ func (r *DefaultSubscriptionRule) applyDefaults(kind string) {
 }
 
 func validateDefaultSubscriptionRule(name string, rule DefaultSubscriptionRule) error {
+	if rule.When.Script != nil {
+		return fmt.Errorf("%s.when.script 仅适用于脚本 CC", name)
+	}
+	if rule.When.Schedule != nil {
+		return fmt.Errorf("%s.when.schedule 仅适用于定时 CC", name)
+	}
+	if err := rule.When.ValidateSemantic(); err != nil {
+		return fmt.Errorf("%s.when: %w", name, err)
+	}
 	if !ValidTriggerScope(rule.When.TriggerScope) {
 		return fmt.Errorf("%s.when.trigger_scope must be all, others, me, or none", name)
 	}

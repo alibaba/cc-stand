@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { create } from "zustand"
 import { Link } from "@tanstack/react-router"
-import { Check, ChevronDown, Maximize2, SquarePen } from "lucide-react"
-import { useSubscriptions } from "@/api/queries"
+import { Check, ChevronDown, Maximize2, SquarePen, X } from "lucide-react"
 import { CcStandMark } from "@/components/cc-stand-mark"
 import { StandAvatar } from "@/components/stand-avatar"
 import { Button } from "@/components/ui/button"
@@ -17,7 +17,7 @@ import { useStands } from "./api"
 
 // 浮标的位置与当前对话的 Stand 记在本地：拖到哪、切到谁，刷新后保持。
 // panel 是对话窗被拖过之后的位置（左上角）；没拖过就跟着浮标弹出。
-type LauncherState = { standId?: string; side: "left" | "right"; bottom: number; panel?: { x: number; y: number } }
+type LauncherState = { standId?: string; open?: boolean; side: "left" | "right"; bottom: number; panel?: { x: number; y: number } }
 const storageKey = "cc-stand-launcher"
 const fabSize = 56
 const edge = 16
@@ -31,8 +31,8 @@ function loadLauncher(): LauncherState {
   }
 }
 
-// 左下角是全局工具（设置，底边 16px、高 36px），贴左边时停在它上方
-const leftToolsHeight = edge + 36 + 8
+// 左下角为设置和侧栏开关留出两行，每行 36px，行间距 4px。
+const leftToolsHeight = edge + 36 * 2 + 4 + 8
 
 function clampBottom(bottom: number, side: LauncherState["side"]) {
   return Math.min(Math.max(bottom, side === "left" ? leftToolsHeight : edge), window.innerHeight - fabSize - edge)
@@ -43,13 +43,42 @@ function spaced(name: string) {
   return /[A-Za-z0-9]$/.test(name) ? `${name} ` : name
 }
 
+// 外部触发打开浮标并切到指定 Stand（如插件页「让 Stand 帮你装」）
+export const useStandLauncherControl = create<{
+  signal: number
+  targetStandId?: string
+  /** 只是把它亮出来：不把光标抢到输入框里 */
+  quiet?: boolean
+  openForStand: (standId?: string, quiet?: boolean) => void
+}>((set) => ({
+  signal: 0,
+  targetStandId: undefined,
+  openForStand: (standId, quiet) => set((state) => ({ signal: state.signal + 1, targetStandId: standId, quiet })),
+}))
+
 // 浮标：默认是全局 Stand，可以拖动并贴到左右边；点开即与当前 Stand 对话。左上角选一个 Stand 就是和它开一次新对话，
 // 旁边的按钮也可以和当前 Stand 重新开始。
 export function StandLauncher() {
-  const [open, setOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [draft, setDraft] = useState("")
   const [launcher, setLauncher] = useState(loadLauncher)
+  // 开着还是关着、在和哪个 Stand 说，都和位置一起记在本机：换页面、刷新后保持原样
+  const open = !!launcher.open
+  const setOpen = (value: boolean) => setLauncher((state) => ({ ...state, open: value }))
+  const externalSignal = useStandLauncherControl((state) => state.signal)
+  const externalStandId = useStandLauncherControl((state) => state.targetStandId)
+
+  const isOpen = useRef(open)
+  isOpen.current = open
+  const quietOpen = useRef(false)
+
+  useEffect(() => {
+    if (!externalSignal) return
+    const quiet = !!useStandLauncherControl.getState().quiet
+    if (quiet && isOpen.current) return
+    quietOpen.current = quiet
+    setLauncher((current) => ({ ...current, ...(externalStandId ? { standId: externalStandId } : {}), open: true }))
+  }, [externalSignal, externalStandId])
   // 拖动中的实时位置（左上角坐标）；松手后贴边并清空
   const [dragAt, setDragAt] = useState<{ x: number; y: number } | null>(null)
   const drag = useRef<{ startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null>(null)
@@ -61,7 +90,6 @@ export function StandLauncher() {
   const panelDrag = useRef<{ offsetX: number; offsetY: number } | null>(null)
   const stands = useStands()
   const rememberStand = useStandView((state) => state.rememberStand)
-  const ownConversation = useSubscriptions().data?.find((subscription) => subscription.owner_name)
   const globalStand = stands.find(({ global }) => global)
   const choices = [...(globalStand ? [globalStand] : []), ...stands.filter(isNamedStand)]
   const current = choices.find(({ id }) => id === launcher.standId) ?? globalStand
@@ -131,18 +159,19 @@ export function StandLauncher() {
     setDragAt(null)
   }
 
+  const bottom = clampBottom(launcher.bottom, launcher.side)
   const fabStyle = dragAt
     ? { left: dragAt.x, top: dragAt.y, transition: "none" }
-    : { [launcher.side]: edge, bottom: launcher.bottom }
+    : { [launcher.side]: edge, bottom }
   // 对话窗：拖过就停在拖到的地方；没拖过跟着浮标，浮标在下半屏时向上弹出，在上半屏时向下弹出
   const viewport = typeof window === "undefined" ? 800 : window.innerHeight
-  const opensUp = launcher.bottom < viewport / 2
+  const opensUp = bottom < viewport / 2
   const placed = panelAt ?? launcher.panel
   const panelStyle = placed
     ? { left: placed.x, top: placed.y, height: `min(36rem, calc(100dvh - ${placed.y + edge}px))` }
     : opensUp
-      ? { [launcher.side]: edge, bottom: launcher.bottom + fabSize + 8, height: `min(36rem, calc(100dvh - ${launcher.bottom + fabSize + 8 + edge}px))` }
-      : { [launcher.side]: edge, top: viewport - launcher.bottom + 8, height: `min(36rem, calc(100dvh - ${viewport - launcher.bottom + 8 + edge}px))` }
+      ? { [launcher.side]: edge, bottom: bottom + fabSize + 8, height: `min(36rem, calc(100dvh - ${bottom + fabSize + 8 + edge}px))` }
+      : { [launcher.side]: edge, top: viewport - bottom + 8, height: `min(36rem, calc(100dvh - ${viewport - bottom + 8 + edge}px))` }
 
   function clampPanel(x: number, y: number, width: number) {
     return { x: Math.min(Math.max(x, edge), window.innerWidth - width - edge), y: Math.min(Math.max(y, edge), window.innerHeight - 160) }
@@ -191,7 +220,13 @@ export function StandLauncher() {
       </DialogTrigger>
       <DialogContent showClose={false} style={panelStyle}
         // 打开时直接能打字，不把焦点（和焦点框）放在切换按钮上
-        onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus() }}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          if (!quietOpen.current) input.current?.focus()
+          quietOpen.current = false
+        }}
+        // 点页面别处（换页面、点导航）不关；只有点浮标或按 Esc 才收起
+        onInteractOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           if (!menuOpen) return
           event.preventDefault()
@@ -210,7 +245,7 @@ export function StandLauncher() {
             <ChevronDown className={cn("size-3.5 shrink-0 text-text-muted transition-transform", menuOpen && "rotate-180")} aria-hidden />
           </button>
           {current && (
-            <button type="button" aria-label="开新对话" title="开新对话：之前的内容不再显示，它从头开始" disabled={newChat.isPending || busy || !items.length}
+            <button type="button" aria-label="新对话" title="新对话：之前的内容不再显示，它从头开始" disabled={newChat.isPending || busy || !items.length}
               onClick={() => newChat.mutate(current.id, { onError: (error) => errorToast(`没开成：${error.message}`) })}
               className="ml-auto grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary disabled:cursor-default disabled:opacity-40">
               <SquarePen className="size-4" aria-hidden />
@@ -223,6 +258,10 @@ export function StandLauncher() {
               <Maximize2 className="size-4" aria-hidden />
             </Link>
           )}
+          <button type="button" aria-label="收起" title="收起" onClick={() => setOpen(false)}
+            className={cn(!current && "ml-auto", "grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary")}>
+            <X className="size-4" aria-hidden />
+          </button>
           {menuOpen && <>
             <div aria-hidden className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
             <div role="menu" aria-label="切换 Stand" className="absolute top-full left-3 z-20 w-64 rounded-xl bg-surface p-1.5 shadow-lg ring-1 ring-border/50">
@@ -240,10 +279,6 @@ export function StandLauncher() {
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-1.5 pb-0.5 text-xs">
                 <Link to="/stands" role="menuitem" onClick={() => setOpen(false)} className="text-text-secondary hover:text-primary">管理 Stand</Link>
-                {ownConversation && (
-                  <Link to="/subscriptions/$subscriptionId" params={{ subscriptionId: ownConversation.id }} role="menuitem" onClick={() => setOpen(false)}
-                    className="text-text-secondary hover:text-primary">我自己</Link>
-                )}
               </div>
             </div>
           </>}

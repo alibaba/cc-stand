@@ -129,6 +129,19 @@ func TestCheckConfiguredDeepSeekBinary(t *testing.T) {
 	}
 }
 
+func TestCheckConfiguredAgentsSkipsRouterOnlyProfiles(t *testing.T) {
+	cfg := dingconfig.DefaultConfig()
+	cfg.Agents["fast"] = dingconfig.AgentConfig{Type: dingconfig.APIOnly}
+	cfg.DefaultRouterAgent = "fast"
+	for _, check := range checkConfiguredAgents(cfg) {
+		if check.Name == dingconfig.SemanticMatcherProfile || check.Name == "fast" {
+			t.Fatalf("router-only dependency probed: %s", check.Name)
+		}
+	}
+	cfg.DefaultExecutionAgent = dingconfig.SemanticMatcherProfile
+	findAgentCheck(t, checkConfiguredAgents(cfg), dingconfig.SemanticMatcherProfile)
+}
+
 func TestCheckConfiguredAgentsRejectsRemovedLoopat(t *testing.T) {
 	cfg := &dingconfig.Config{
 		Agents: map[string]dingconfig.AgentConfig{"execution": {Type: "loopat"}},

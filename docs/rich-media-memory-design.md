@@ -30,7 +30,7 @@ cc-stand 的消息仓库原先主要保存文本和图片 `mediaId`。dream 巩�
 `subscription_id + message_id + ref_id` 定位。未分享到消息的独立资源直接使用
 其 DWS 稳定标识定位：听记使用 `taskUuid`，文档使用 `nodeId` 或 URL。
 
-正文不写入 `messages/*.json` 或 archive raw JSONL，只缓存到：
+富媒体正文按以下路径单独缓存，消息表和按需导出的 JSONL 不收录这份缓存。
 
 ```text
 runtime.data_dir/rich/dingtalkdws/<subscription_id>/<hash>.json

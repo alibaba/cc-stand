@@ -92,4 +92,3 @@ export const delegateScript = {
     if (stepIndex >= 4) approveRound(groupId, groupReviewRoundId)
   },
 } satisfies RoadmapScript
-

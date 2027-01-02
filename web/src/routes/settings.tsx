@@ -1,5 +1,6 @@
 import * as React from "react"
 import { fetchResponse } from "@/api/transport"
+import { api } from "@/api/client"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -23,6 +24,7 @@ import { toast } from "sonner"
 import { errorToast } from "@/lib/error-toast"
 import { isIMEComposing } from "@/lib/ime"
 import { dwsRepairLabel, isDwsCoreHealthy } from "@/lib/dws-health"
+import { apiOnly, hasSmartMatcher, isWorkerProfile, semanticMatcher, supportsSmartMatching } from "@/stand/cc"
 import { useStands } from "@/stand/api"
 import { useNavLayout, useProcessView } from "@/stand/stands"
 import { DwsRepairProgress } from "@/components/dws-repair-progress"
@@ -72,6 +74,12 @@ import type {
 } from "@/types/api"
 
 type AgentForm = AgentConfig
+
+const routerProtocols = [
+  { value: "openai", label: "OpenAI 兼容", placeholder: "https://api.openai.com/v1" },
+  { value: "anthropic", label: "Anthropic 兼容", placeholder: "https://api.anthropic.com/v1" },
+  { value: "jev", label: "TypeSafe Jev", placeholder: "https://api.typesafe.ai/v1" },
+] as const
 export type SettingsSection = "daemon" | "connectors" | "notifications" | "about"
 const SETTINGS_TABS = [
   { id: "connectors", label: "服务与连接" },
@@ -79,6 +87,7 @@ const SETTINGS_TABS = [
   { id: "notifications", label: "通知" },
   { id: "signature", label: "署名" },
   { id: "appearance", label: "外观" },
+  { id: "storage", label: "存储" },
   { id: "about", label: "关于" },
 ] as const
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"]
@@ -140,6 +149,7 @@ export function SettingsPage({ embedded = false, initialSection }: { embedded?: 
               {id === "notifications" && <NotificationSettings />}
               {id === "signature" && <ReplyDisclaimerCard />}
               {id === "appearance" && <AppearanceCard />}
+              {id === "storage" && <StorageCard />}
               {id === "about" && <div className="space-y-4">
                 <h2 className="text-sm font-medium text-text-primary">关于 cc-stand</h2>
                 <ServiceInfoCard />
@@ -214,7 +224,6 @@ export function ServiceInfoCard() {
   const rows = [
     ["版本", status.data?.version || "dev"],
     ["地址", serviceUrl.origin],
-    ["数据目录", status.data?.data_dir || "-"],
   ]
 
   React.useEffect(() => {
@@ -1153,13 +1162,16 @@ export function AgentsConfigCard() {
 
   const defaultProxy = config.data?.default_proxy_agent || "subscription_proxy"
   const defaultExecution = config.data?.default_execution_agent || "execution"
-  const isGlobalDefault = selected === defaultProxy || selected === defaultExecution
+  const isBuiltinMatcher = selected === semanticMatcher
+  const workerNames = agentNames.filter(name => isWorkerProfile(name, config.data?.agents[name]?.type))
+  const matcherChoices = [semanticMatcher, ...agentNames.filter(name => name !== semanticMatcher && supportsSmartMatching(config.data?.agents[name]?.type))]
+  const isGlobalDefault = selected === defaultProxy || selected === defaultExecution || selected === config.data?.default_router_agent
   const referencingStand = stands.find(({ proxyAgent, executionAgent }) =>
     proxyAgent === selected || executionAgent === selected,
   )
 
   const isBuiltinTemplate =
-    selected === "subscription_proxy" || selected === "execution"
+    selected === "subscription_proxy" || selected === "execution" || isBuiltinMatcher
 
   const referencingSubs = React.useMemo(() => {
     if (!config.data || !selected) return [] as string[]
@@ -1183,7 +1195,7 @@ export function AgentsConfigCard() {
   const keyChangeBlockedReason = React.useMemo(() => {
     if (!selected) return "先选中一个 agent"
     if (isBuiltinTemplate)
-      return "subscription_proxy 与 execution 是内置模板，对话缺省引用它们。可修改 type，但不能删除或重命名。"
+      return "内置模板可修改配置，不能删除或重命名。"
     if (isGlobalDefault) return "该 Profile 正在作为全局默认，请先选择其他默认 Profile。"
     if (referencingStand) return `${referencingStand.name} 正在使用此 Agent，请先在 Stand 中切换。`
     if (referencingSubs.length > 0) {
@@ -1199,6 +1211,15 @@ export function AgentsConfigCard() {
 
   const canModifyKey = !!selected && keyChangeBlockedReason === ""
 
+  const canUseAPI = (isBuiltinMatcher || !isBuiltinTemplate) && selected !== defaultProxy && selected !== defaultExecution
+    && !referencingStand && !referencingSubs.length && !isReferencedByA2A
+  const isAPI = form?.type === apiOnly
+  const protocol = routerProtocols.find(item => item.value === form?.api_protocol) ?? routerProtocols[0]
+  const savedProfile = config.data?.agents[selected]
+  const keepKey = savedProfile?.type === apiOnly && savedProfile.base_url === form?.base_url?.trim()
+  const incompleteAPI = isAPI && (!form.model.trim() || !form.base_url?.trim() || (!keepKey && !form.api_key?.trim()))
+  const availableTypes = isBuiltinMatcher || selected === config.data?.default_router_agent
+    ? agentTypes.filter(supportsSmartMatching) : agentTypes
   const trimmedNewName = renameInput.trim()
   const renameInputInvalid = React.useMemo(() => {
     if (!renaming) return ""
@@ -1208,7 +1229,8 @@ export function AgentsConfigCard() {
     if (trimmedNewName === selected) return "" // 允许保留原名以便直接取消
     if (
       trimmedNewName === "subscription_proxy" ||
-      trimmedNewName === "execution"
+      trimmedNewName === "execution" ||
+      trimmedNewName === semanticMatcher
     )
       return "不能使用内置模板名"
     if (config.data?.agents?.[trimmedNewName]) return "已存在同名 agent"
@@ -1225,19 +1247,18 @@ export function AgentsConfigCard() {
     return JSON.stringify(agentToForm(config.data.agents[selected])) !== JSON.stringify(form)
   }, [config.data, form, formName, selected])
 
-  const setDefault = (role: "proxy" | "execution", name: string) => {
+  const setDefault = (role: "proxy" | "execution" | "router", name: string) => {
     if (!config.data || !name || dirty) return
     const next = cloneConfig(config.data)
-    if (role === "proxy") next.default_proxy_agent = name
-    else next.default_execution_agent = name
+    const key = `default_${role}_agent` as const
+    next[key] = name
     updateConfig.mutate(next, {
       onSuccess: (saved) => {
-        const actual = role === "proxy" ? saved.default_proxy_agent : saved.default_execution_agent
-        if (actual !== name) {
+        if (saved[key] !== name) {
           errorToast("当前服务未保存全局默认，请更新服务后重试")
           return
         }
-        toast.success(`${role === "proxy" ? "Proxy" : "Execution"} 全局默认已更新`)
+        toast.success("全局默认已更新")
       },
       onError: (e) => errorToast(`设置默认失败：${e.message}`),
     })
@@ -1314,7 +1335,10 @@ export function AgentsConfigCard() {
     if (!config.data || !form) return
     const next = cloneConfig(config.data)
     if (selected) {
-      next.agents[selected] = {
+      next.agents[selected] = isAPI ? {
+        type: apiOnly, api_protocol: protocol.value, model: form.model.trim(), base_url: form.base_url?.trim(),
+        api_key: form.api_key?.trim(), work_dir: "", system_prompt: "", permission_mode: "", options: {},
+      } : {
         type: form.type.trim(),
         work_dir: form.work_dir.trim(),
         permission_mode: form.permission_mode.trim(),
@@ -1324,7 +1348,11 @@ export function AgentsConfigCard() {
       }
     }
     updateConfig.mutate(next, {
-      onSuccess: () => toast.success("配置已保存，之后的处理按新配置来"),
+      onSuccess: saved => {
+        // 仅更新密钥时，脱敏后的配置可能没有变化，须主动清空输入。
+        if (isAPI) setForm(current => current === form ? agentToForm(saved.agents[selected]) : current)
+        toast.success("配置已保存，之后的处理按新配置来")
+      },
       onError: (e) => errorToast(`保存失败：${e.message}`),
     })
   }
@@ -1344,6 +1372,34 @@ export function AgentsConfigCard() {
         >
           配置加载失败:{config.error.message}
         </CopyableError>
+      )}
+      {config.data && (
+        <fieldset className="mb-6 min-w-0 space-y-3">
+          <legend className="text-sm font-medium text-text-primary">全局默认</legend>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {([
+              ["proxy", "消息处理", defaultProxy, workerNames],
+              ["execution", "任务执行", defaultExecution, workerNames],
+              ["router", "语义匹配", config.data.default_router_agent || semanticMatcher, matcherChoices],
+            ] as const).map(([role, label, value, choices]) => {
+              const id = `${defaultFieldId}-${role}`
+              return (
+                <div key={role} className="min-w-0 space-y-1.5">
+                  <label htmlFor={id} className="text-xs font-medium text-text-secondary">{label}</label>
+                  <ComboboxSelect id={id} value={value} entries={choices.map((name) => ({ value: name }))}
+                    disabled={!choices.length || dirty || updateConfig.isPending}
+                    renderButton={() => value || "选择 Agent"}
+                    renderEntry={(entry) => entry.value}
+                    onChange={(name) => { if (name !== value) setDefault(role, name) }} />
+                </div>
+              )
+            })}
+          </div>
+          {hasSmartMatcher(config.data)
+            ? <p className="text-xs text-text-muted">根据自然语言描述，判断哪些消息需要 Stand 处理。</p>
+            : <p role="alert" className="text-xs text-destructive">语义匹配支持「仅 API」、Codex、Claude Code 和 Pi，请选择对应配置。</p>}
+          {dirty && <p className="text-xs text-text-muted">保存当前修改后，可以切换全局默认。</p>}
+        </fieldset>
       )}
       {config.data && (
         <div className="grid gap-4">
@@ -1459,12 +1515,37 @@ export function AgentsConfigCard() {
                     <AgentTemplateSelect
                       id="agent-type"
                       value={form.type}
-                      options={agentTypes}
+                      options={canUseAPI ? [...availableTypes, apiOnly] : availableTypes}
                       disabled={updateConfig.isPending}
-                      onChange={(type) => setForm({ ...form, type, model: "" })}
+                      onChange={(type) => {
+                        if (type !== form.type) setForm({ ...form, type, model: "", api_protocol: undefined, base_url: undefined, api_key: undefined })
+                      }}
                     />
                   </Field>
-                  <Field label="模型" className="min-w-0 space-y-1.5">
+                  {isAPI ? <>
+                    <Field label="接口协议" className="min-w-0 space-y-1.5">
+                      <ComboboxSelect id="router-protocol" entries={[...routerProtocols]} value={protocol.value}
+                        disabled={updateConfig.isPending} renderButton={() => protocol.label} renderEntry={entry => entry.label}
+                        onChange={value => {
+                          const picked = routerProtocols.find(item => item.value === value)
+                          if (picked) setForm({ ...form, api_protocol: picked.value })
+                        }} />
+                    </Field>
+                    <Field label="Base URL" className="min-w-0 space-y-1.5 sm:col-span-2">
+                      <Input type="url" required value={form.base_url ?? ""} placeholder={protocol.placeholder}
+                        onChange={e => setForm({ ...form, base_url: e.target.value })} />
+                    </Field>
+                    <Field label="模型名称" className="min-w-0 space-y-1.5">
+                      <Input value={form.model} placeholder="输入模型 ID" required
+                        onChange={e => setForm({ ...form, model: e.target.value })} />
+                    </Field>
+                    <Field label="API Key" className="min-w-0 space-y-1.5">
+                      <Input type="password" autoComplete="new-password" value={form.api_key ?? ""} required={!keepKey}
+                        placeholder={keepKey ? "已保存，留空不变" : "输入 API Key"}
+                        onChange={e => setForm({ ...form, api_key: e.target.value })} />
+                    </Field>
+                    <p className="text-xs text-text-muted sm:col-span-2">语义匹配会把消息和近期对话发给此模型。</p>
+                  </> : <Field label="模型" className="min-w-0 space-y-1.5">
                     <AgentModelSelect
                       id="agent-model"
                       agentType={form.type}
@@ -1472,14 +1553,14 @@ export function AgentsConfigCard() {
                       disabled={updateConfig.isPending}
                       onChange={(model) => setForm({ ...form, model })}
                     />
-                  </Field>
-                  <Field label="权限模式" className="min-w-0 space-y-1.5">
+                  </Field>}
+                  {!isBuiltinMatcher && !isAPI && <Field label="权限模式" className="min-w-0 space-y-1.5">
                     <Input
                       value={form.permission_mode}
                       onChange={(e) => setForm({ ...form, permission_mode: e.target.value })}
                       placeholder="留空使用 agent 默认权限"
                     />
-                  </Field>
+                  </Field>}
                 </div>
               )}
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -1499,7 +1580,7 @@ export function AgentsConfigCard() {
                     {keyChangeBlockedReason && <TooltipContent>{keyChangeBlockedReason}</TooltipContent>}
                   </Tooltip>
                 )}
-                <Button size="sm" loading={updateConfig.isPending} disabled={!dirty} onClick={save}>
+                <Button size="sm" loading={updateConfig.isPending} disabled={!dirty || incompleteAPI} onClick={save}>
                   <Save className="h-3 w-3" aria-hidden />
                   保存
                 </Button>
@@ -1507,29 +1588,6 @@ export function AgentsConfigCard() {
             </div>
           )}
         </div>
-      )}
-      {config.data && (
-        <fieldset className="mt-8 space-y-3">
-          <legend className="text-sm font-medium text-text-primary">全局默认</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(["proxy", "execution"] as const).map((role) => {
-              const id = `${defaultFieldId}-${role}`
-              const value = role === "proxy" ? defaultProxy : defaultExecution
-              const label = role === "proxy" ? "消息处理" : "任务执行"
-              return (
-                <div key={role} className="min-w-0 space-y-1.5">
-                  <label htmlFor={id} className="text-xs font-medium text-text-secondary">{label}</label>
-                  <ComboboxSelect id={id} value={value} entries={agentNames.map((name) => ({ value: name }))}
-                    disabled={!agentNames.length || dirty || updateConfig.isPending}
-                    renderButton={() => value || "选择 Agent"}
-                    renderEntry={(entry) => entry.value}
-                    onChange={(name) => { if (name !== value) setDefault(role, name) }} />
-                </div>
-              )
-            })}
-          </div>
-          {dirty && <p className="text-xs text-text-muted">保存当前修改后，可以切换全局默认。</p>}
-        </fieldset>
       )}
     </Card>
   )
@@ -1571,6 +1629,7 @@ function Field({
 
 function agentToForm(agent: AgentConfig | undefined): AgentForm {
   return {
+    ...(agent?.type === apiOnly ? { api_protocol: agent.api_protocol ?? "openai", base_url: agent.base_url ?? "" } : {}),
     type: String(agent?.type ?? ""),
     work_dir: String(agent?.work_dir ?? ""),
     permission_mode: String(agent?.permission_mode ?? ""),
@@ -1611,24 +1670,45 @@ function AppearanceCard() {
   const setRail = useNavLayout((state) => state.setRail)
   const expanded = useProcessView((state) => state.expanded)
   const setExpanded = useProcessView((state) => state.setExpanded)
-  const row = "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-lg bg-surface-muted/50 px-4 py-3 text-sm"
+  // 和通知、署名等设置同一种行：左边名字和一句说明，右边控件，行间一条细线
   return (
-    <div className="space-y-2">
-      <div className={row}>
-        <span className="pt-1.5">导航位置</span>
+    <div className="divide-y divide-border/60">
+      <SettingRow label="导航位置" description="主导航放在顶部还是左侧">
         <Segmented aria-label="导航位置" value={rail ? "rail" : "top"} onChange={(value) => setRail(value === "rail")}
           options={[{ value: "top", label: "顶部" }, { value: "rail", label: "左侧" }]} />
-      </div>
-      <div className={row}>
-        <span className="min-w-0 flex-1 space-y-0.5 pt-1.5">
-          <span className="block">处理过程</span>
-          <span className="block text-xs text-text-muted">
-            每一轮 Stand 的思考、运行的命令和工具调用，默认收在气泡的「处理过程」里，点开才看；选「展开」就每一轮直接摊开。
-          </span>
-        </span>
+      </SettingRow>
+      <SettingRow label="处理过程" description="Stand 回复里的处理过程默认收起还是展开">
         <Segmented aria-label="处理过程" value={expanded ? "expanded" : "collapsed"} onChange={(value) => setExpanded(value === "expanded")}
           options={[{ value: "collapsed", label: "收起" }, { value: "expanded", label: "展开" }]} />
+      </SettingRow>
+    </div>
+  )
+}
+
+function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{label}</p>
+        {description && <p className="mt-0.5 text-xs text-text-muted">{description}</p>}
       </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  )
+}
+
+/** 存储：数据都在本机这个目录里 */
+function StorageCard() {
+  const status = useStatus()
+  const dir = status.data?.data_dir
+  const openDataDir = () => api.post("/api/data-dir/open").catch((error: unknown) => errorToast(error instanceof Error ? error.message : "打不开数据目录"))
+  return (
+    <div className="divide-y divide-border/60">
+      <SettingRow label="数据目录" description={dir || "读取中…"}>
+        <Button variant="secondary" size="sm" disabled={!dir} onClick={() => void openDataDir()}>
+          <FolderOpen className="size-3.5" aria-hidden />打开文件夹
+        </Button>
+      </SettingRow>
     </div>
   )
 }

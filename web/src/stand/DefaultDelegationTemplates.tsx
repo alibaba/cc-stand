@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { DelegationSection } from "./CcStand"
-import { ActionsField, OutboundField, TriggerFields, outboundLabel } from "./DelegationFields"
+import { ActionsField, OutboundField, TriggerFields, triggerError, outboundLabel } from "./DelegationFields"
 import { conversationTriggerLabel, delegationActions, isNamedStand } from "./stands"
 import { useDefaultRules, useSaveDefaultRule, useStands, type DefaultRule } from "./api"
 
@@ -72,6 +72,7 @@ function TemplateEditor({ kind, title, rule, onDone }: (typeof templates)[number
     enabled: rule.enabled,
     handler: (isPassive(rule) ? "none" : rule.standIds[0]) as Handler,
     condition: rule.condition,
+    ruleEnabled: rule.ruleEnabled, smartEnabled: rule.smartEnabled, description: rule.description,
     keywords: rule.keywords.join("，"),
     // 选了「先不交给 Stand」再选回来时，回到「他人」
     senderScope: isPassive(rule) ? undefined : rule.senderScope,
@@ -83,10 +84,10 @@ function TemplateEditor({ kind, title, rule, onDone }: (typeof templates)[number
   // 候选：全局与专职 Stand；新对话自己的 Stand 由首项代表；最后一项只建对话、不处理
   const candidates = stands.filter(stand => stand.global || isNamedStand(stand))
   const passive = form.handler === "none"
-  const words = form.keywords.split(/[，,、]/).map(item => item.trim()).filter(Boolean)
+  const words = form.keywords.split(/[，,、\n]/).map(item => item.trim()).filter(Boolean)
   // 触发器收起来的时候（不自动建立、先不交给 Stand）不校验它，也不改它
   const triggerHidden = !form.enabled || passive
-  const canSave = triggerHidden || form.condition !== "keywords" || words.length > 0
+  const canSave = triggerHidden || !triggerError(form)
 
   function save() {
     const done = { onSuccess: () => { toast.success(`${title}的默认规则已保存`); onDone() } }
@@ -97,7 +98,10 @@ function TemplateEditor({ kind, title, rule, onDone }: (typeof templates)[number
       // 先不交给 Stand 时记着原来交给谁，选回来还在
       standIds: passive ? rule.standIds : form.handler ? [form.handler] : [],
       condition: passive ? rule.condition : form.condition,
-      keywords: passive ? rule.keywords : form.condition === "keywords" ? words : [],
+      ruleEnabled: passive ? rule.ruleEnabled : form.ruleEnabled,
+      smartEnabled: passive ? rule.smartEnabled : form.smartEnabled,
+      description: passive ? rule.description : form.description,
+      keywords: passive ? rule.keywords : form.ruleEnabled !== false && form.condition === "keywords" ? words : [],
       senderScope: passive ? "none" : form.senderScope,
       reaction: form.reaction,
       instruction: form.instruction.trim() || undefined,
@@ -135,7 +139,7 @@ function TemplateEditor({ kind, title, rule, onDone }: (typeof templates)[number
           <DelegationSection step="触发器">
             <TriggerFields name={`${id}-trigger`} group={kind === "group_mentions"}
               reactions={reactions ? [reactions.random_value, ...reactions.emojis] : []}
-              value={{ condition: form.condition, senderScope: form.senderScope, reaction: form.reaction, keywords: form.keywords }}
+              value={form}
               onChange={change => setForm({ ...form, ...change })} />
           </DelegationSection>
           <DelegationSection step="要求">

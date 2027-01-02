@@ -1,9 +1,9 @@
 <!--
-仅经核验的维护者和已列入 .github/APPROVED_CONTRIBUTORS 的贡献者可提交 PR。
+仅拥有本仓库写权限的协作者（含经核验的维护者）和已列入 .github/APPROVED_CONTRIBUTORS 的贡献者可提交 PR。
 未列名的外部 PR 会自动关闭。Issue 和讨论无法授予提交资格，名单不接受申请。
 功能改动和新 Agent 请先在 Ideas 讨论。
 
-Only verified maintainers and contributors listed in .github/APPROVED_CONTRIBUTORS may open PRs.
+Only repository collaborators with write access (including verified maintainers) and contributors listed in .github/APPROVED_CONTRIBUTORS may open PRs.
 PRs from unlisted contributors close automatically. Issues and discussions cannot authorize a PR.
 The list is invitation-only. Discuss feature changes and new Agent integrations in Ideas first.
 https://github.com/alibaba/cc-stand/blob/main/CONTRIBUTING.md#pr-policy

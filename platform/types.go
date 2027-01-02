@@ -190,6 +190,40 @@ type TodoPatch struct {
 	Priority *int
 }
 
+type CalendarEventCreateInput struct {
+	Title            string
+	Start            string
+	End              string
+	IsAllDay         bool
+	Location         string
+	Description      string
+	AddOnlineMeeting *bool
+}
+
+type CalendarEventUpdateInput struct {
+	Title       string
+	Start       string
+	End         string
+	IsAllDay    *bool
+	Location    string
+	Description string
+}
+
+type CalendarEvent struct {
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	Start            string `json:"start"`
+	End              string `json:"end"`
+	IsAllDay         bool   `json:"is_all_day,omitempty"`
+	Location         string `json:"location,omitempty"`
+	Description      string `json:"description,omitempty"`
+	Status           string `json:"status,omitempty"`
+	OnlineMeetingURL string `json:"online_meeting_url,omitempty"`
+	Organizer        string `json:"organizer,omitempty"`
+	AttendeeCount    int    `json:"attendee_count,omitempty"`
+	Profile          string `json:"profile,omitempty"`
+}
+
 func (s *SelfInfo) ComparableUserID() string {
 	if s == nil || strings.EqualFold(strings.TrimSpace(s.UserID), "PUBLIC-ACCOUNT") {
 		return ""

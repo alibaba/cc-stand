@@ -97,4 +97,3 @@ export function NewStandDialog({ onCreated, triggerLabel, compact = false }: {
     </Dialog>
   )
 }
-

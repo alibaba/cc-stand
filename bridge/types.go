@@ -140,19 +140,19 @@ type OwnerCommand struct {
 // InboxItem 是一个处理轮次（round）：5 秒滚动窗内的一批消息共享一次
 // proxy 决策和至多一次 execution。Message 保留首条消息以兼容旧数据。
 type InboxItem struct {
-	TalkReturnID         string                `json:"talk_return_id,omitempty"`
-	TalkID               string                `json:"talk_id,omitempty"`
-	TalkGeneration       uint64                `json:"talk_generation,omitempty"`
-	SubscriptionMessage  *SubscriptionMessage  `json:"subscription_message,omitempty"`
-	LegacyMissionRetired bool                  `json:"legacy_mission_retired,omitempty"`
-	ID                   string                `json:"id"`
-	SubscriptionID       string                `json:"subscription_id"`
-	Subscription         string                `json:"subscription"`
-	Status               InboxStatus           `json:"status"`
-	CreatedAt            time.Time             `json:"created_at"`
-	UpdatedAt            time.Time             `json:"updated_at"`
-	Message              platformapi.Message   `json:"message"`
-	Messages             []platformapi.Message `json:"messages,omitempty"`
+	TalkReturnID        string                `json:"talk_return_id,omitempty"`
+	TalkID              string                `json:"talk_id,omitempty"`
+	TalkGeneration      uint64                `json:"talk_generation,omitempty"`
+	SubscriptionMessage *SubscriptionMessage  `json:"subscription_message,omitempty"`
+	Continuation        *Continuation         `json:"continuation,omitempty"`
+	ID                  string                `json:"id"`
+	SubscriptionID      string                `json:"subscription_id"`
+	Subscription        string                `json:"subscription"`
+	Status              InboxStatus           `json:"status"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+	Message             platformapi.Message   `json:"message"`
+	Messages            []platformapi.Message `json:"messages,omitempty"`
 	// TriggerReactions contains only reactions successfully added by the
 	// automatic trigger path, including the concrete emoji selected for random.
 	TriggerReactions []TriggerReaction `json:"trigger_reactions,omitempty"`
@@ -169,30 +169,17 @@ type InboxItem struct {
 	OwnerCommand *OwnerCommand `json:"owner_command,omitempty"`
 	// SteeredTo records an atomic transfer of queued owner input. The source
 	// remains an audit record and must never be processed again.
-	SteeredTo string `json:"steered_to,omitempty"`
-	// MissionLink preserves attribution for retired coordinator-created rounds.
-	// Its presence blocks replay even if the retirement marker is missing;
-	// new internal messages use SubscriptionMessage instead.
-	MissionLink *MissionLink `json:"mission_link,omitempty"`
-	// MissionHoldKind preserves the retired coordinator's scheduling fence for
-	// historical decoding. New subscription messages never set or consume it.
-	MissionHoldKind string `json:"mission_hold_kind,omitempty"`
-	// MissionContextProjected and the assignment/revision fields below are
-	// historical projection evidence only. New records use participant access
-	// and current Turn authority, not the retired assignment/report protocol.
-	MissionContextProjected        bool                    `json:"mission_context_projected,omitempty"`
-	MissionProjectedAssignmentRefs []string                `json:"mission_projected_assignment_refs,omitempty"`
-	MissionProjectionRevision      int64                   `json:"mission_projection_revision,omitempty"`
-	Source                         dingconfig.SourceConfig `json:"source"`
-	Mode                           string                  `json:"mode"`
-	SendPolicy                     string                  `json:"send_policy"`
-	Decision                       *Decision               `json:"decision,omitempty"`
-	ExecutionResult                string                  `json:"execution_result,omitempty"`
-	ReplyDraft                     string                  `json:"reply_draft,omitempty"`
-	ReplyQuote                     bool                    `json:"reply_quote,omitempty"`
-	ReplyAtOpenIDs                 []string                `json:"reply_at_open_ids,omitempty"`
-	ReplyExplicitAt                bool                    `json:"reply_explicit_at,omitempty"`
-	SentAt                         *time.Time              `json:"sent_at,omitempty"`
+	SteeredTo       string                  `json:"steered_to,omitempty"`
+	Source          dingconfig.SourceConfig `json:"source"`
+	Mode            string                  `json:"mode"`
+	SendPolicy      string                  `json:"send_policy"`
+	Decision        *Decision               `json:"decision,omitempty"`
+	ExecutionResult string                  `json:"execution_result,omitempty"`
+	ReplyDraft      string                  `json:"reply_draft,omitempty"`
+	ReplyQuote      bool                    `json:"reply_quote,omitempty"`
+	ReplyAtOpenIDs  []string                `json:"reply_at_open_ids,omitempty"`
+	ReplyExplicitAt bool                    `json:"reply_explicit_at,omitempty"`
+	SentAt          *time.Time              `json:"sent_at,omitempty"`
 	// ReactionSentAt records a successful explicit react/react-text side effect
 	// during the current ProcessRound invocation. The round remains open so a
 	// later reply/execute/ignore can take precedence; if no later terminal action
@@ -210,6 +197,10 @@ type InboxItem struct {
 	ActionPlan          *ActionPlan        `json:"action_plan,omitempty"`
 	ActionAttempts      []ActionAttempt    `json:"action_attempts,omitempty"`
 	ActionPlanHistory   []ActionPlanRecord `json:"action_plan_history,omitempty"`
+	// KnowledgeReads 是这一轮查过的资料和当时的版本，审批草稿时给本人看，不随回复发送。
+	KnowledgeReads []KnowledgeRead `json:"knowledge_reads,omitempty"`
+	// KnowledgeProposals 是这一轮提的资料修改建议的 id；建议本身和它的状态在版本库里。
+	KnowledgeProposals []string `json:"knowledge_proposals,omitempty"`
 	// ActionPlanApproved records the operator decision separately from the
 	// immutable, model-authored plan payload. In particular, approval must not
 	// rewrite ContinueTurn after the card has been presented for review.
@@ -295,9 +286,22 @@ type InboxItem struct {
 	// 由 CC 路径处理的轮次记下交给的 Stand 和命中的 CC；旧订阅体系处理的轮次为空。
 	StandID   string `json:"stand_id,omitempty"`
 	CCID      string `json:"cc_id,omitempty"`
-	CCStacked bool   `json:"cc_stacked,omitempty"` // 叠加 CC 的轮次：不进对话的消息去重索引，不接收对话的新消息
+	CCStacked bool   `json:"cc_stacked,omitempty"` // 额外通道，不占对话的消息去重索引
+	// 只在业务命中时记录，派生轮次沿用。检查异常不获得该事件的动作权限。
+	ScriptHitEventID    int64             `json:"script_hit_event_id,omitempty"`
+	ScriptResult        string            `json:"script_result,omitempty"`  // 脚本检查结果的固定文案，与交办要求分离
+	ScriptMessage       string            `json:"script_message,omitempty"` // 业务命中附带的外部说明
+	TimerDueAt          *time.Time        `json:"timer_due_at,omitempty"`   // 定时 CC 的原计划时刻，随派生轮次保留
+	CCVersion           string            `json:"cc_binding_version,omitempty"`
+	ConsoleContext      []string          `json:"console_context,omitempty"`
+	ConsoleTargetTaskID string            `json:"console_target_task_id,omitempty"`
+	RoutedContext       []routeBackground `json:"routed_context,omitempty"`
+	RouteIDs            []string          `json:"route_ids,omitempty"`
 	// ChatSession：Stand 对话的轮次属于哪个会话（见 stand_chat.go）；其余轮次为空。
 	ChatSession string `json:"chat_session,omitempty"`
+	// EventID：这个轮次由事件收件箱里的哪一行事件开出（见 events.go）。同一事件重新交付时
+	// 据此找到已经开出的轮次，不再开第二个。由多条消息聚合成的轮次为 0。
+	EventID int64 `json:"event_id,omitempty"`
 }
 
 // ProgramNotificationInfo 是程序通知轮次的冻结身份：来源名、调用方
@@ -376,8 +380,9 @@ type ExecutionProgressState struct {
 }
 
 type UserInstruction struct {
-	At      time.Time `json:"at"`
-	Content string    `json:"content"`
+	ConsoleContext []string  `json:"console_context,omitempty"`
+	At             time.Time `json:"at"`
+	Content        string    `json:"content"`
 	// Attachments are owner-uploaded console images, never IM message anchors.
 	Attachments []platformapi.Attachment `json:"attachments,omitempty"`
 	// OwnerAuthored distinguishes an authenticated Web/CLI instruction from a
@@ -400,7 +405,7 @@ func (i *InboxItem) AllMessages() []platformapi.Message {
 type State struct {
 	PlatformSelfInfo map[string]*platformapi.SelfInfo `json:"platform_self_info,omitempty"`
 	Talks            map[string]*TalkRecord           `json:"talks,omitempty"`
-	// Records are small shared working memory. Like legacy missions, their
+	// Records are small shared working memory. Their
 	// resident snapshots participate in full-state migration/rollback.
 	MissionRecords              map[string]*MissionRecord             `json:"mission_records,omitempty"`
 	Sessions                    map[string]string                     `json:"sessions"`
@@ -417,7 +422,6 @@ type State struct {
 	SelfInfo                    *platformapi.SelfInfo                 `json:"self_info,omitempty"`
 	ProfileSelfInfo             map[string]*platformapi.SelfInfo      `json:"profile_self_info,omitempty"`
 	Inbox                       map[string]*InboxItem                 `json:"inbox"`
-	Missions                    map[string]*MissionAggregate          `json:"missions,omitempty"`
 }
 
 // SubscriptionIngestIssueCrossOrgUnauthorized marks a conversation that DWS
@@ -703,7 +707,24 @@ func (i *InboxItem) ExtractReplyContent() string {
 	return ""
 }
 
+// Shell 包装、JSON 和 argv 都可能包含整个 heredoc，不能只截取命令首行。
+func isScriptCCCreateCommand(input string) bool {
+	return strings.Contains(input, "-script-language") && strings.Contains(input, "timer") && strings.Contains(input, "create")
+}
+
 func EventToRecord(role string, evt agentruntime.Event) EventRecord {
+	// 只替换展示副本，权限回调仍须拿到 Agent 原始输入。ACP 还可能把命令当成工具标题。
+	titleIsCommand := isScriptCCCreateCommand(evt.ToolName)
+	if titleIsCommand || isScriptCCCreateCommand(evt.ToolInput) ||
+		(evt.ToolInputRaw != nil && isScriptCCCreateCommand(fmt.Sprint(evt.ToolInputRaw))) {
+		if titleIsCommand {
+			evt.ToolName = "脚本 CC"
+		}
+		evt.ToolInput, evt.ToolInputRaw = "cc-stand timer create（脚本已隐藏）", nil
+		if isScriptCCCreateCommand(evt.ToolResult) {
+			evt.ToolResult = "脚本命令回显已隐藏"
+		}
+	}
 	errText := ""
 	if evt.Error != nil {
 		errText = evt.Error.Error()

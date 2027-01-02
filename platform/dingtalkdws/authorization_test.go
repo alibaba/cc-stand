@@ -40,6 +40,24 @@ printf '%s\n' '{"success":true,"primaryProfile":"corp-a:user-a","currentProfile"
 	}
 }
 
+func TestManagedProfilesSingleActiveWithoutPrimaryProfileIsPrimary(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "dws")
+	script := `#!/bin/sh
+printf '%s\n' '{"success":true,"currentProfile":"corp-a:user-a","profiles":[{"profile":"corp-a:user-a","corpId":"corp-a","corpName":"阿里巴巴","userId":"user-a","userName":"甲账号","status":"active","isPrimary":false,"isCurrent":true,"isOrgCurrent":true}]}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := New(map[string]any{"dws_bin": bin}).ManagedProfiles(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 1 || !profiles[0].Primary || !profiles[0].Exact || !profiles[0].Current {
+		t.Fatalf("profiles = %#v", profiles)
+	}
+}
+
 func TestParseAuthorizationPlanPreservesConfirmationMetadata(t *testing.T) {
 	plan, err := parseAuthorizationPlan([]byte(`{
   "success": true,

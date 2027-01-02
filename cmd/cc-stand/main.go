@@ -38,6 +38,7 @@ import (
 	"github.com/alibaba/cc-stand/agent/runtime"
 	_ "github.com/alibaba/cc-stand/agent/traecli"
 	"github.com/alibaba/cc-stand/bridge"
+	"github.com/alibaba/cc-stand/bridge/tree"
 	"github.com/alibaba/cc-stand/dingconfig"
 	"github.com/alibaba/cc-stand/internal/bundledws"
 	"github.com/alibaba/cc-stand/internal/distribution"
@@ -90,6 +91,8 @@ func main() {
 		runRecall(os.Args[2:])
 	case "todo":
 		runTodo(os.Args[2:])
+	case "plugin":
+		runPlugin(os.Args[2:])
 	case "react":
 		runReact(os.Args[2:])
 	case "react-text":
@@ -104,12 +107,24 @@ func main() {
 		runExecution(os.Args[2:])
 	case "ignore":
 		runIgnore(os.Args[2:])
+	case "timer":
+		if err := runTimerCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
+	case "continuation":
+		if err := runContinuationCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
 	case "mission":
 		runMission(os.Args[2:])
 	case "history":
 		runHistory(os.Args[2:])
 	case "rich":
 		runRich(os.Args[2:])
+	case "knowledge":
+		if err := runKnowledgeCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fatalErr(err)
+		}
 	case "notify":
 		runNotify(os.Args[2:])
 	case "a2a":
@@ -558,6 +573,12 @@ func checkConfiguredAgents(cfg *dingconfig.Config) []agentCheck {
 	}
 	entries := make([]entry, 0, len(cfg.Agents))
 	for name, ac := range cfg.Agents {
+		// Stand routing is optional. Its built-in type/model snapshot may lack
+		// a worker's explicit CLI path, so probing it here could falsely flag
+		// a missing dependency for entirely rule-based configurations.
+		if cfg.RouterOnly(name) {
+			continue
+		}
 		entries = append(entries, entry{name: name, agent: ac})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
@@ -730,6 +751,11 @@ func runDoctor(args []string) {
 	report["peer_handoff"] = peerHandoffDoctor(probeCtx, resolvePeerHandoffBin(*peerHandoffBin), cfg.Subscriptions)
 	probeCancel()
 	report["self_handoff"] = selfHandoffDoctor(cfg.Subscriptions)
+	gitCtx, gitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	knowledgeGit, knowledgeGitErr := tree.CheckGit(gitCtx)
+	gitCancel()
+	report["knowledge_git_version"] = knowledgeGit
+	report["knowledge_git_ok"] = knowledgeGitErr == nil
 	if *asJSON {
 		printJSON(report)
 		return
@@ -748,6 +774,11 @@ func runDoctor(args []string) {
 		fmt.Printf("bundled_dws: v%v (%v)\n", report["bundled_dws_version"], report["bundled_dws_install"])
 	} else {
 		fmt.Println("bundled_dws: not embedded in this build")
+	}
+	if knowledgeGitErr != nil {
+		fmt.Printf("knowledge_git: %v\n", knowledgeGitErr)
+	} else {
+		fmt.Printf("knowledge_git: ok (%s)\n", knowledgeGit)
 	}
 	if report["server_ok"].(bool) {
 		fmt.Printf("server: ok (%s)\n", report["server_addr"])
@@ -871,8 +902,11 @@ headless console (client of a running server, no browser needed):
   execution    list/status/history/interrupt execution sessions
   ignore       mark an inbox item as ignored (used by proxy agent)
   mission      manage shared subscription working records
+  continuation Stand 接力、回传与一次性定时唤醒
+  timer        在当前对话创建和管理自己的定时 CC（Proxy）
   history      query conversation history for a subscription (used by proxy agent)
   rich         list/read/search rich media refs (used by proxy agent)
+  knowledge    查资料、提修改建议（供 Stand 处理一轮时使用）
   notify       push a browser notification to the user (used by proxy agent)
   a2a          delegate a task to a configured A2A target (used by proxy/execution agent)
 

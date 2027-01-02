@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ReviewBasis } from "./review-basis"
 import { ActionPlanPreview } from "./action-plan-preview"
@@ -60,7 +61,8 @@ describe("ReviewBasis", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument()
   })
 
-  it("keeps each basis above its reply and outside the editor without events", () => {
+  it("keeps each basis outside its reply, clipboard and editor", async () => {
+    const user = userEvent.setup()
     const plan: ActionPlan = {
       item_id: "synthetic", plan_id: "plan", plan_hash: "hash", revision: 1,
       actions: [
@@ -74,7 +76,10 @@ describe("ReviewBasis", () => {
     for (const [i, card] of [...cards].entries()) {
       expect(card).toHaveTextContent(plan.actions[i].review_basis!)
       expect(card).toHaveTextContent(plan.actions[i].content!)
+      await user.click(screen.getAllByRole("button", { name: "复制消息" })[i])
+      expect(await navigator.clipboard.readText()).toBe(plan.actions[i].content)
     }
+    expect(onApprove).not.toHaveBeenCalled()
     fireEvent.click(screen.getAllByRole("button", { name: "编辑回复内容" })[0])
     expect(screen.getByRole("textbox", { name: "回复内容" })).toHaveValue("CUSTOMER_A")
     expect(screen.getByText("INTERNAL_A")).toBeInTheDocument()
